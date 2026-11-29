@@ -915,6 +915,7 @@ export interface Donation {
   payment_method: 'cash' | 'bkash' | 'nagad' | 'rocket' | 'bank' | 'other';
   receipt_no: string;
   donation_date: string;
+  donation_month?: string;
   note?: string;
   prayer_request?: string;
   is_monthly_pledge?: boolean;

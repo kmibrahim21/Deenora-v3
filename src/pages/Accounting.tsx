@@ -1,8 +1,8 @@
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { supabase } from 'supabase';
 import { Institution, LedgerEntry, Language, UserRole, Class, Profile, AcademicYear } from 'types';
-import { Calculator, Plus, ArrowUpCircle, ArrowDownCircle, Loader2, Save, X, DollarSign, Tag, FileText, RefreshCw, Bell, Heart, Users, BarChart3, AlertCircle, Trash2, Filter, ChevronDown, Check, Database, CheckCircle2, Clock, Calendar } from 'lucide-react';
+import { Calculator, Plus, ArrowUpCircle, ArrowDownCircle, Loader2, Save, X, DollarSign, Tag, FileText, RefreshCw, Bell, Heart, Users, BarChart3, AlertCircle, Trash2, Filter, ChevronDown, Check, Database, CheckCircle2, Clock, Calendar, Settings, Edit2 } from 'lucide-react';
 import SmartFeeAnalytics from 'components/SmartFeeAnalytics';
 import { SchoolFeeEngine, clearGlobalSchoolFeeCache } from 'components/finance/SchoolFeeEngine';
 import { QawmiFeeEngine, clearGlobalQawmiFeeCache } from 'components/finance/QawmiFeeEngine';
@@ -14,6 +14,119 @@ import { useOfflineStatus } from 'hooks/useOffline';
 import { CacheService } from 'services/cacheService';
 import { requestManager, CACHE_TTLS } from 'services/RequestManager';
 import { SmartDatePicker } from 'components/common/SmartDatePicker';
+import Donations from 'pages/Donations';
+
+type AccountingTab = 'overview' | 'ledger' | 'automation' | 'fees' | 'donations' | 'sms' | 'summary' | 'structures' | 'add-ledger';
+
+interface LedgerCategoryItem {
+  name: string;
+  defaultAmount?: number;
+}
+
+interface CustomLedgerCategories {
+  income: LedgerCategoryItem[];
+  expense: LedgerCategoryItem[];
+  hiddenDefaults: {
+    income: string[];
+    expense: string[];
+  };
+}
+
+interface DraftEntryValue {
+  amount: string;
+  note: string;
+}
+
+const normalizeCategoryItems = (rawList: any): LedgerCategoryItem[] => {
+  if (!Array.isArray(rawList)) return [];
+  const map = new Map<string, LedgerCategoryItem>();
+  rawList.forEach((item: any) => {
+    if (typeof item === 'string') {
+      const name = item.trim();
+      if (name && !map.has(name.toLowerCase())) {
+        map.set(name.toLowerCase(), { name });
+      }
+    } else if (item && typeof item === 'object' && typeof item.name === 'string') {
+      const name = item.name.trim();
+      if (name) {
+        const amt = Number(item.defaultAmount);
+        map.set(name.toLowerCase(), {
+          name,
+          ...(amt > 0 && !isNaN(amt) ? { defaultAmount: amt } : {})
+        });
+      }
+    }
+  });
+  return Array.from(map.values());
+};
+
+const MADRASAH_INCOME_CATEGORIES = [
+  'ফরম ও সিলেবাস বিক্রি',
+  'কিতাব ও ডায়েরি বিক্রি',
+  'বোর্ডিং / খানা বাবদ আয়',
+  'দোকান / ওয়াকফ ভাড়া',
+  'মাহফিল ও জলসা আদায়',
+  'এককালীন সদকা / অনুদান',
+  'মৌসুমী / চামড়া আদায়',
+  'বিবিধ আয়'
+];
+
+const MADRASAH_EXPENSE_CATEGORIES = [
+  'বোর্ডিং ও কাঁচাবাজার খরচ',
+  'রান্না ও জ্বালানি খরচ',
+  'উস্তাদ ও স্টাফ বেতন',
+  'বিদ্যুৎ ও পানি বিল',
+  'মাদরাসা মেরামত ও রক্ষণাবেক্ষণ',
+  'ছাপা ও স্টেশনারি খরচ',
+  'মেহমানদারি ও আপ্যায়ন',
+  'মাহফিল ও অনুষ্ঠান খরচ',
+  'যাতায়াত ও পরিবহন',
+  'অন্যান্য খরচ'
+];
+
+const SCHOOL_INCOME_CATEGORIES = [
+  'ফরম ও প্রসপেক্টাস বিক্রি',
+  'বই, খাতা ও ডায়েরি বিক্রি',
+  'আইডি কার্ড ও ইউনিফর্ম বিক্রি',
+  'পরিবহন / স্কুল ভ্যান ফি',
+  'ক্যান্টিন / দোকান ভাড়া',
+  'অনুষ্ঠান ও শিক্ষা সফর',
+  'বিবিধ আয়'
+];
+
+const SCHOOL_EXPENSE_CATEGORIES = [
+  'শিক্ষক ও স্টাফ বেতন',
+  'অফিস ও স্টেশনারি খরচ',
+  'ভবন / ক্যাম্পাস ভাড়া',
+  'বিদ্যুৎ ও ইন্টারনেট বিল',
+  'প্রশ্নপত্র ও ছাপা খরচ',
+  'স্কুল ভ্যান ও পরিবহন খরচ',
+  'খেলাধুলা ও বার্ষিক অনুষ্ঠান',
+  'কম্পিউটার ও আসবাবপত্র মেরামত',
+  'বিজ্ঞাপন ও মার্কেটিং',
+  'অতিথি আপ্যায়ন',
+  'অন্যান্য খরচ'
+];
+
+const normalizeLedgerAmount = (val: string): string => {
+  const bnToEn: Record<string, string> = {
+    '০': '0', '১': '1', '২': '2', '৩': '3', '৪': '4',
+    '৫': '5', '৬': '6', '৭': '7', '৮': '8', '৯': '9'
+  };
+  const converted = val.replace(/[০-৯]/g, (d) => bnToEn[d] ?? d);
+  const cleaned = converted.replace(/[^0-9.]/g, '');
+  const parts = cleaned.split('.');
+  if (parts.length > 2) return `${parts[0]}.${parts.slice(1).join('')}`;
+  return cleaned;
+};
+
+const parseInstitutionConfig = (rawConfig: any): Record<string, any> => {
+  if (!rawConfig) return {};
+  if (typeof rawConfig === 'string') {
+    try { return JSON.parse(rawConfig) || {}; } catch { return {}; }
+  }
+  return typeof rawConfig === 'object' ? rawConfig : {};
+};
 
 interface AccountingProps {
   lang: Language;
@@ -23,24 +136,33 @@ interface AccountingProps {
   profile?: Profile | null;
   activeYear?: AcademicYear | null;
   triggerRefresh?: () => void;
+  initialTab?: AccountingTab;
 }
 
-const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, profile, activeYear, triggerRefresh }) => {
+const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, profile, activeYear, triggerRefresh, initialTab }) => {
   const isTeacher = role === 'teacher';
   const canViewReports = !isTeacher || !!profile?.permissions?.can_view_reports;
+  const isMadrasah = !madrasah?.institution_type || madrasah.institution_type === 'madrasah';
+  const showDonationsTab =
+    isMadrasah &&
+    (role === 'super_admin' ||
+      ((madrasah?.config_json as any)?.modules?.donations !== false &&
+        (role === 'madrasah_admin' || role === 'accountant' || role === 'manager' || !isTeacher || !!profile?.permissions?.accounting)));
 
-  const [activeTab, setActiveTab] = useState<'overview' | 'ledger' | 'automation' | 'fees' | 'sms' | 'summary' | 'structures' | 'add-ledger'>(() => {
-    const saved = localStorage.getItem('accounting_activeTab');
-    if (saved === 'summary' && !canViewReports) return 'fees';
-    return (saved as any) || 'fees';
+  const [activeTab, setActiveTab] = useState<AccountingTab>(() => {
+    const openDonationsFlag = localStorage.getItem('open_donations_tab') === 'true';
+    if (openDonationsFlag) {
+      localStorage.removeItem('open_donations_tab');
+      if (showDonationsTab) return 'donations';
+    }
+    if (initialTab) {
+      if (initialTab === 'summary' && !canViewReports) return 'fees';
+      if (initialTab === 'donations' && !showDonationsTab) return 'fees';
+      return initialTab;
+    }
+    return 'fees';
   });
-  const [isAdding, setIsAdding] = useState(false);
-  const [entryType, setEntryType] = useState<'income' | 'expense'>('income');
-  const [amount, setAmount] = useState('');
-  const [category, setCategory] = useState('');
-  const [description, setDescription] = useState('');
   const [transactionDate, setTransactionDate] = useState(getTodayDateString());
-  const [isSubmitting, setIsSubmitting] = useState(false);
   const [activeFeeTab, setActiveFeeTab] = useState<'settings' | 'reminders' | 'stats'>('settings');
 
   const [selectedStudentForDetail, setSelectedStudentForDetail] = useState<any>(null);
@@ -71,7 +193,143 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
   const canDeleteAccounting = (madrasah?.config_json as any)?.features?.delete_accounting === true;
 
   const [type, setType] = useState<'income' | 'expense'>('income');
-  const [desc, setDesc] = useState('');
+  const [customCategories, setCustomCategories] = useState<CustomLedgerCategories>({
+    income: [],
+    expense: [],
+    hiddenDefaults: { income: [], expense: [] }
+  });
+  const [showCategorySettingsModal, setShowCategorySettingsModal] = useState(false);
+  const [settingsCatType, setSettingsCatType] = useState<'income' | 'expense'>('income');
+  const [editingCategoryName, setEditingCategoryName] = useState<string | null>(null);
+  const [newCatName, setNewCatName] = useState('');
+  const [newCatDefaultAmount, setNewCatDefaultAmount] = useState('');
+  const [isSavingCategory, setIsSavingCategory] = useState(false);
+  const [showCategoryDropdown, setShowCategoryDropdown] = useState(false);
+  const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
+  const [draftEntries, setDraftEntries] = useState<Record<string, DraftEntryValue>>({});
+  const [toast, setToast] = useState<{ show: boolean; message: string; type: 'success' | 'error' }>({
+    show: false,
+    message: '',
+    type: 'success'
+  });
+
+  const showToast = (message: string, toastType: 'success' | 'error' = 'success') => {
+    setToast({ show: true, message, type: toastType });
+  };
+
+  useEffect(() => {
+    if (!toast.show) return;
+    const timer = setTimeout(() => {
+      setToast(prev => ({ ...prev, show: false }));
+    }, 3200);
+    return () => clearTimeout(timer);
+  }, [toast.show, toast.message]);
+
+  const defaultIncomeCategories = useMemo(
+    () => (isMadrasah ? MADRASAH_INCOME_CATEGORIES : SCHOOL_INCOME_CATEGORIES),
+    [isMadrasah]
+  );
+
+  const defaultExpenseCategories = useMemo(
+    () => (isMadrasah ? MADRASAH_EXPENSE_CATEGORIES : SCHOOL_EXPENSE_CATEGORIES),
+    [isMadrasah]
+  );
+
+  useEffect(() => {
+    if (!madrasah?.id) return;
+    const config = parseInstitutionConfig(madrasah.config_json);
+    const configCustom = config?.custom_ledger_categories || {};
+    let localCustom: any = {};
+    try {
+      const stored = localStorage.getItem(`ledger_custom_cats_${madrasah.id}`);
+      if (stored) localCustom = JSON.parse(stored) || {};
+    } catch {
+      localCustom = {};
+    }
+
+    const mergeList = (a: any, b: any): LedgerCategoryItem[] => {
+      const map = new Map<string, LedgerCategoryItem>();
+      [...normalizeCategoryItems(a), ...normalizeCategoryItems(b)].forEach(item => {
+        const key = item.name.toLowerCase();
+        const prev = map.get(key);
+        map.set(key, {
+          name: item.name,
+          ...(item.defaultAmount ? { defaultAmount: item.defaultAmount } : prev?.defaultAmount ? { defaultAmount: prev.defaultAmount } : {})
+        });
+      });
+      return Array.from(map.values());
+    };
+
+    const hiddenIncome = Array.from(new Set([
+      ...(Array.isArray(configCustom?.hiddenDefaults?.income) ? configCustom.hiddenDefaults.income : []),
+      ...(Array.isArray(localCustom?.hiddenDefaults?.income) ? localCustom.hiddenDefaults.income : [])
+    ].map((s: any) => String(s || '').trim()).filter(Boolean)));
+
+    const hiddenExpense = Array.from(new Set([
+      ...(Array.isArray(configCustom?.hiddenDefaults?.expense) ? configCustom.hiddenDefaults.expense : []),
+      ...(Array.isArray(localCustom?.hiddenDefaults?.expense) ? localCustom.hiddenDefaults.expense : [])
+    ].map((s: any) => String(s || '').trim()).filter(Boolean)));
+
+    setCustomCategories({
+      income: mergeList(configCustom.income, localCustom.income),
+      expense: mergeList(configCustom.expense, localCustom.expense),
+      hiddenDefaults: {
+        income: hiddenIncome,
+        expense: hiddenExpense
+      }
+    });
+  }, [madrasah?.id, madrasah?.config_json, defaultIncomeCategories, defaultExpenseCategories]);
+
+  const getCategoriesForType = (catType: 'income' | 'expense'): Array<LedgerCategoryItem & { isCustom: boolean }> => {
+    const defaults = catType === 'income' ? defaultIncomeCategories : defaultExpenseCategories;
+    const hidden = customCategories.hiddenDefaults?.[catType] || [];
+    const customs = customCategories[catType] || [];
+    const customMap = new Map<string, LedgerCategoryItem>();
+    customs.forEach(item => customMap.set(item.name.toLowerCase(), item));
+
+    const result: Array<LedgerCategoryItem & { isCustom: boolean }> = [];
+    const seen = new Set<string>();
+
+    defaults.forEach(defName => {
+      const key = defName.toLowerCase();
+      if (hidden.includes(defName)) return;
+      const customOverride = customMap.get(key);
+      result.push({
+        name: defName,
+        ...(customOverride?.defaultAmount ? { defaultAmount: customOverride.defaultAmount } : {}),
+        isCustom: false
+      });
+      seen.add(key);
+    });
+
+    customs.forEach(item => {
+      const key = item.name.toLowerCase();
+      if (!seen.has(key)) {
+        result.push({ ...item, isCustom: true });
+        seen.add(key);
+      }
+    });
+
+    return result;
+  };
+
+  const activeCategoryList = useMemo(
+    () => getCategoriesForType(type),
+    [type, defaultIncomeCategories, defaultExpenseCategories, customCategories]
+  );
+
+  const settingsCategoryList = useMemo(
+    () => getCategoriesForType(settingsCatType),
+    [settingsCatType, defaultIncomeCategories, defaultExpenseCategories, customCategories]
+  );
+
+  const totalSelectedAmount = useMemo(() => {
+    return selectedCategories.reduce((sum, catName) => {
+      const draft = draftEntries[`${type}::${catName}`];
+      const num = parseFloat(normalizeLedgerAmount(draft?.amount || ''));
+      return sum + (!isNaN(num) && num > 0 ? num : 0);
+    }, 0);
+  }, [selectedCategories, draftEntries, type]);
 
   const uniqueMonths = React.useMemo(() => {
     const monthsSet = new Set<string>();
@@ -108,14 +366,25 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
   };
 
   useEffect(() => {
+    if (initialTab) {
+      if (initialTab === 'summary' && !canViewReports) {
+        setActiveTab('fees');
+      } else if (initialTab === 'donations' && !showDonationsTab) {
+        setActiveTab('fees');
+      } else {
+        setActiveTab(initialTab);
+      }
+    }
+  }, [initialTab, canViewReports, showDonationsTab]);
+
+  useEffect(() => {
     if (!canViewReports && activeTab === 'summary') {
       setActiveTab('fees');
     }
-  }, [canViewReports, activeTab]);
-
-  useEffect(() => {
-    localStorage.setItem('accounting_activeTab', activeTab);
-  }, [activeTab]);
+    if (!showDonationsTab && activeTab === 'donations') {
+      setActiveTab('fees');
+    }
+  }, [canViewReports, showDonationsTab, activeTab]);
 
   useEffect(() => {
     localStorage.setItem('accounting_historyTab', historyTab);
@@ -535,70 +804,324 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
     }
   };
 
-  const handleAddLedger = async () => {
-    if (!madrasah || !amount || !category) return;
-    if (!isOnline) {
-      alert("Internet required to add ledger entry.");
-      return;
-    }
-    setIsSaving(true);
-    
+  const persistCustomCategories = async (updated: CustomLedgerCategories) => {
+    if (!madrasah?.id) return;
     try {
-      const activeYearId = madrasah.config_json?.active_academic_year_id;
-      const amountNum = parseFloat(amount);
-      const tempId = crypto.randomUUID();
-      
-      const newEntry: LedgerEntry = {
-        id: tempId,
-        institution_id: madrasah.id,
-        academic_year_id: activeYearId,
-        type: type,
-        amount: amountNum,
-        category: category.trim(),
-        description: desc.trim(),
-        transaction_date: transactionDate || new Date().toISOString().split('T')[0],
-        created_at: new Date().toISOString()
+      localStorage.setItem(`ledger_custom_cats_${madrasah.id}`, JSON.stringify(updated));
+    } catch (e) {
+      console.error('LocalStorage save failed:', e);
+    }
+
+    if (!isOnline) return;
+    try {
+      const { data: instRow } = await supabase
+        .from('institutions')
+        .select('config_json')
+        .eq('id', madrasah.id)
+        .single();
+
+      const latestConfig = parseInstitutionConfig(instRow?.config_json ?? madrasah.config_json);
+      const nextConfig = {
+        ...latestConfig,
+        custom_ledger_categories: updated
       };
 
-      // Optimistic Update
-      setLedger(prev => [newEntry, ...prev]);
+      await supabase
+        .from('institutions')
+        .update({ config_json: nextConfig })
+        .eq('id', madrasah.id);
+    } catch (err) {
+      console.error('Failed to sync custom ledger categories:', err);
+    }
+  };
 
-      const { data, error } = await supabase.from('ledger').insert({
-        institution_id: madrasah.id,
-        academic_year_id: activeYearId,
-        type: type,
-        amount: amountNum,
-        category: category.trim(),
-        description: desc.trim(),
-        transaction_date: transactionDate || new Date().toISOString().split('T')[0]
-      }).select('id, institution_id, academic_year_id, type, amount, category, description, transaction_date, created_at').single();
+  const handleSwitchLedgerType = (nextType: 'income' | 'expense') => {
+    if (nextType === type) return;
+    setType(nextType);
+    setSelectedCategories([]);
+    setShowCategoryDropdown(false);
+  };
+
+  const toggleSelectCategory = (catItem: LedgerCategoryItem) => {
+    const catName = catItem.name;
+    const isAlreadySelected = selectedCategories.includes(catName);
+    if (isAlreadySelected) {
+      setSelectedCategories(prev => prev.filter(c => c !== catName));
+    } else {
+      setSelectedCategories(prev => [...prev, catName]);
+      const draftKey = `${type}::${catName}`;
+      if (catItem.defaultAmount && catItem.defaultAmount > 0 && !draftEntries[draftKey]?.amount) {
+        setDraftEntries(prev => ({
+          ...prev,
+          [draftKey]: {
+            amount: String(catItem.defaultAmount),
+            note: prev[draftKey]?.note || ''
+          }
+        }));
+      }
+    }
+  };
+
+  const startEditCategory = (catItem: LedgerCategoryItem) => {
+    setEditingCategoryName(catItem.name);
+    setNewCatName(catItem.name);
+    setNewCatDefaultAmount(catItem.defaultAmount && catItem.defaultAmount > 0 ? String(catItem.defaultAmount) : '');
+  };
+
+  const cancelEditCategory = () => {
+    setEditingCategoryName(null);
+    setNewCatName('');
+    setNewCatDefaultAmount('');
+  };
+
+  const handleAddCustomCategory = async () => {
+    const trimmed = newCatName.trim();
+    if (!trimmed || !madrasah?.id) return;
+
+    const currentVisible = getCategoriesForType(settingsCatType);
+    const oldName = editingCategoryName;
+    const isEditing = oldName !== null;
+
+    const alreadyExists = currentVisible.some(
+      c =>
+        c.name.toLowerCase() === trimmed.toLowerCase() &&
+        (!isEditing || c.name.toLowerCase() !== oldName.toLowerCase())
+    );
+    if (alreadyExists) {
+      showToast(lang === 'bn' ? 'এই খাতটি ইতিমধ্যেই তালিকাভুক্ত আছে।' : 'This category already exists.', 'error');
+      return;
+    }
+
+    const parsedDefault = parseFloat(normalizeLedgerAmount(newCatDefaultAmount));
+    const newItem: LedgerCategoryItem = {
+      name: trimmed,
+      ...(!isNaN(parsedDefault) && parsedDefault > 0 ? { defaultAmount: Math.round(parsedDefault * 100) / 100 } : {})
+    };
+
+    setIsSavingCategory(true);
+    const defaults = settingsCatType === 'income' ? defaultIncomeCategories : defaultExpenseCategories;
+    const prevHidden = customCategories.hiddenDefaults?.[settingsCatType] || [];
+    let nextHiddenForType = prevHidden.filter(h => h.toLowerCase() !== trimmed.toLowerCase());
+
+    if (isEditing && oldName) {
+      const wasDefault = defaults.includes(oldName);
+      const renamed = oldName.toLowerCase() !== trimmed.toLowerCase();
+      if (wasDefault && renamed && !nextHiddenForType.includes(oldName)) {
+        nextHiddenForType = [...nextHiddenForType, oldName];
+      }
+    }
+
+    let nextListForType: LedgerCategoryItem[];
+    if (isEditing && oldName) {
+      const existingIdx = customCategories[settingsCatType].findIndex(
+        c => c.name.toLowerCase() === oldName.toLowerCase()
+      );
+      if (existingIdx >= 0) {
+        nextListForType = customCategories[settingsCatType]
+          .map((c, idx) => (idx === existingIdx ? newItem : c))
+          .filter((c, idx, arr) => idx === arr.findIndex(x => x.name.toLowerCase() === c.name.toLowerCase()));
+      } else {
+        nextListForType = [
+          ...customCategories[settingsCatType].filter(
+            c => c.name.toLowerCase() !== oldName.toLowerCase() && c.name.toLowerCase() !== trimmed.toLowerCase()
+          ),
+          newItem
+        ];
+      }
+    } else {
+      nextListForType = [
+        ...customCategories[settingsCatType].filter(c => c.name.toLowerCase() !== trimmed.toLowerCase()),
+        newItem
+      ];
+    }
+
+    const updated: CustomLedgerCategories = {
+      ...customCategories,
+      [settingsCatType]: nextListForType,
+      hiddenDefaults: {
+        ...customCategories.hiddenDefaults,
+        [settingsCatType]: nextHiddenForType
+      }
+    };
+
+    setCustomCategories(updated);
+
+    if (isEditing && oldName && settingsCatType === type) {
+      const oldKey = `${type}::${oldName}`;
+      const newKey = `${type}::${trimmed}`;
+      setSelectedCategories(prev => {
+        if (!prev.includes(oldName)) return prev;
+        return Array.from(new Set(prev.map(c => (c === oldName ? trimmed : c))));
+      });
+      setDraftEntries(prev => {
+        if (!prev[oldKey] && oldName === trimmed) return prev;
+        const next = { ...prev };
+        const existingDraft = next[oldKey];
+        if (existingDraft) {
+          if (oldKey !== newKey) delete next[oldKey];
+          next[newKey] = {
+            amount: existingDraft.amount || (newItem.defaultAmount ? String(newItem.defaultAmount) : ''),
+            note: existingDraft.note || ''
+          };
+        }
+        return next;
+      });
+    }
+
+    setEditingCategoryName(null);
+    setNewCatName('');
+    setNewCatDefaultAmount('');
+    try {
+      await persistCustomCategories(updated);
+      showToast(
+        isEditing
+          ? (lang === 'bn' ? `"${trimmed}" খাত আপডেট করা হয়েছে।` : `Category "${trimmed}" updated.`)
+          : (lang === 'bn' ? `"${trimmed}" খাত যুক্ত করা হয়েছে।` : `Category "${trimmed}" added.`)
+      );
+    } finally {
+      setIsSavingCategory(false);
+    }
+  };
+
+  const handleRemoveCustomCategory = async (catType: 'income' | 'expense', catName: string) => {
+    if (!madrasah?.id) return;
+    const defaults = catType === 'income' ? defaultIncomeCategories : defaultExpenseCategories;
+    const isDefault = defaults.includes(catName);
+    const prevHidden = customCategories.hiddenDefaults?.[catType] || [];
+
+    const updated: CustomLedgerCategories = {
+      ...customCategories,
+      [catType]: customCategories[catType].filter(c => c.name.toLowerCase() !== catName.toLowerCase()),
+      hiddenDefaults: {
+        ...customCategories.hiddenDefaults,
+        [catType]: isDefault && !prevHidden.includes(catName) ? [...prevHidden, catName] : prevHidden
+      }
+    };
+    setCustomCategories(updated);
+    if (catType === type) {
+      setSelectedCategories(prev => prev.filter(c => c !== catName));
+    }
+    if (editingCategoryName && editingCategoryName.toLowerCase() === catName.toLowerCase()) {
+      cancelEditCategory();
+    }
+    setDraftEntries(prev => {
+      const next = { ...prev };
+      delete next[`${catType}::${catName}`];
+      return next;
+    });
+    await persistCustomCategories(updated);
+    showToast(lang === 'bn' ? `"${catName}" খাত মুছে ফেলা হয়েছে।` : `Category "${catName}" removed.`);
+  };
+
+  const updateDraftEntry = (catType: 'income' | 'expense', catName: string, field: 'amount' | 'note', value: string) => {
+    const key = `${catType}::${catName}`;
+    const nextValue = field === 'amount' ? normalizeLedgerAmount(value) : value;
+    setDraftEntries(prev => ({
+      ...prev,
+      [key]: {
+        amount: prev[key]?.amount || '',
+        note: prev[key]?.note || '',
+        [field]: nextValue
+      }
+    }));
+  };
+
+  const handleBatchSaveLedger = async () => {
+    if (!madrasah?.id) return;
+    if (!isOnline) {
+      showToast(lang === 'bn' ? 'লেনদেন সংরক্ষণের জন্য ইন্টারনেট প্রয়োজন।' : 'Internet connection required to save entries.', 'error');
+      return;
+    }
+
+    const txDate = transactionDate || getTodayDateString();
+    const rowsToInsert: Array<{
+      institution_id: string;
+      academic_year_id: string | null;
+      type: 'income' | 'expense';
+      amount: number;
+      category: string;
+      description: string;
+      transaction_date: string;
+    }> = [];
+
+    selectedCategories.forEach((catName) => {
+      const val = draftEntries[`${type}::${catName}`];
+      const amountNum = parseFloat(normalizeLedgerAmount(val?.amount || ''));
+      if (!isNaN(amountNum) && amountNum > 0 && catName.trim()) {
+        rowsToInsert.push({
+          institution_id: madrasah.id,
+          academic_year_id: activeYearId || null,
+          type,
+          amount: Math.round(amountNum * 100) / 100,
+          category: catName.trim(),
+          description: val?.note?.trim() || catName.trim(),
+          transaction_date: txDate
+        });
+      }
+    });
+
+    if (rowsToInsert.length === 0) {
+      showToast(
+        lang === 'bn'
+          ? 'খাত নির্বাচন করে সঠিক টাকার পরিমাণ লিখুন।'
+          : 'Select at least one category and enter a valid amount.',
+        'error'
+      );
+      return;
+    }
+
+    setIsSaving(true);
+    try {
+      const { data, error } = await supabase
+        .from('ledger')
+        .insert(rowsToInsert)
+        .select('id, institution_id, academic_year_id, type, amount, category, description, transaction_date, created_at');
 
       if (error) throw error;
-      if (data) {
-        setLedger(prev => prev.map(e => e.id === tempId ? data : e));
-      }
 
-      setAmount(''); setCategory(''); setDesc('');
-      setTransactionDate(new Date().toISOString().split('T')[0]);
-      setActiveTab('ledger');
+      const inserted = (data || []) as LedgerEntry[];
+      setLedger(prev => {
+        const merged = [...inserted.reverse(), ...prev];
+        CacheService.cacheData('fees', madrasah.id, merged).catch(() => {});
+        return merged;
+      });
+      setDraftEntries(prev => {
+        const next = { ...prev };
+        selectedCategories.forEach(catName => {
+          delete next[`${type}::${catName}`];
+        });
+        return next;
+      });
+      setSelectedCategories([]);
+      setShowCategoryDropdown(false);
 
-      // Clear relevant caches
-      if (madrasah?.id) {
-        requestManager.invalidatePattern('fetch:ledger:');
-        requestManager.invalidatePattern(`stats:${madrasah.id}`);
-        requestManager.invalidatePattern(`dashboard_`);
-        await CacheService.clearCache('stats', madrasah.id);
-      }
-      
+      requestManager.invalidatePattern('fetch:ledger:');
+      requestManager.invalidatePattern(`ledger:${madrasah.id}`);
+      requestManager.invalidatePattern(`stats:${madrasah.id}`);
+      requestManager.invalidatePattern(`dashboard_`);
+      await CacheService.clearCache('stats', madrasah.id);
+
       if (triggerRefresh) triggerRefresh();
-    } catch (err: any) { 
+      showToast(
+        lang === 'bn'
+          ? `সফলভাবে ${inserted.length} টি লেনদেন সংরক্ষিত হয়েছে!`
+          : `Successfully saved ${inserted.length} transaction(s)!`,
+        'success'
+      );
+    } catch (err: any) {
       if (err.message?.includes('row-level security policy')) {
-         alert("Database RLS Error: Please run the SQL migration script in Supabase SQL Editor to fix permissions for 'fees' and 'ledger' tables. You can find the script in 'src/services/migration_fees_and_ledger_rls.sql'.");
+        showToast(
+          lang === 'bn'
+            ? 'ডাটাবেজ পারমিশন ত্রুটি (RLS)। অ্যাডমিনের সাথে যোগাযোগ করুন।'
+            : 'Database RLS Error. Please check permissions for ledger table.',
+          'error'
+        );
       } else {
-         alert(err.message); 
+        showToast(err.message || (lang === 'bn' ? 'সংরক্ষণ ব্যর্থ হয়েছে।' : 'Failed to save transactions.'), 'error');
       }
-      fetchData(); // Revert on failure
-    } finally { setIsSaving(false); }
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const [refreshKey, setRefreshKey] = useState(0);
@@ -606,6 +1129,7 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
   const handleTriggerRefresh = () => {
     fetchData(true);
     setRefreshKey(prev => prev + 1);
+    if (triggerRefresh) triggerRefresh();
   };
 
   return (
@@ -648,25 +1172,33 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
         <div className={`flex p-1.5 rounded-[2rem] border overflow-x-auto no-scrollbar gap-1 ${isDark ? 'bg-slate-800/80 border-slate-700/50' : 'bg-slate-100/80 border-slate-200/50'}`}>
           <button 
             onClick={() => { setActiveTab('fees'); setSelectedStudentForDetail(null); }} 
-            className={`flex-1 min-w-[90px] py-3 text-[10px] font-black uppercase tracking-widest rounded-[1.5rem] transition-all duration-300 ${activeTab === 'fees' ? (isDark ? 'bg-slate-900 text-blue-400 shadow-sm border border-slate-700/50' : 'bg-white text-[#2563EB] shadow-sm border border-slate-200/50') : 'text-slate-400 hover:text-slate-600'}`}
+            className={`flex-1 min-w-[90px] py-3 text-[10px] font-black uppercase tracking-widest rounded-[1.5rem] transition-all duration-300 whitespace-nowrap ${activeTab === 'fees' ? (isDark ? 'bg-slate-900 text-blue-400 shadow-sm border border-slate-700/50' : 'bg-white text-[#2563EB] shadow-sm border border-slate-200/50') : 'text-slate-400 hover:text-slate-600'}`}
           >
             {lang === 'bn' ? 'শিক্ষার্থী ফি' : 'Student Fees'}
           </button>
           <button 
             onClick={() => { setActiveTab('structures'); setSelectedStudentForDetail(null); }} 
-            className={`flex-1 min-w-[90px] py-3 text-[10px] font-black uppercase tracking-widest rounded-[1.5rem] transition-all duration-300 ${activeTab === 'structures' ? (isDark ? 'bg-slate-900 text-blue-400 shadow-sm border border-slate-700/50' : 'bg-white text-[#2563EB] shadow-sm border border-slate-200/50') : 'text-slate-400 hover:text-slate-600'}`}
+            className={`flex-1 min-w-[90px] py-3 text-[10px] font-black uppercase tracking-widest rounded-[1.5rem] transition-all duration-300 whitespace-nowrap ${activeTab === 'structures' ? (isDark ? 'bg-slate-900 text-blue-400 shadow-sm border border-slate-700/50' : 'bg-white text-[#2563EB] shadow-sm border border-slate-200/50') : 'text-slate-400 hover:text-slate-600'}`}
           >
             {lang === 'bn' ? 'ফি সেটিংস' : 'Fee Settings'}
           </button>
           <button 
             onClick={() => { setActiveTab('add-ledger'); setSelectedStudentForDetail(null); }} 
-            className={`flex-1 min-w-[90px] py-3 text-[10px] font-black uppercase tracking-widest rounded-[1.5rem] transition-all duration-300 ${activeTab === 'add-ledger' ? (isDark ? 'bg-slate-900 text-blue-400 shadow-sm border border-slate-700/50' : 'bg-white text-[#2563EB] shadow-sm border border-slate-200/50') : 'text-slate-400 hover:text-slate-600'}`}
+            className={`flex-1 min-w-[90px] py-3 text-[10px] font-black uppercase tracking-widest rounded-[1.5rem] transition-all duration-300 whitespace-nowrap ${activeTab === 'add-ledger' ? (isDark ? 'bg-slate-900 text-blue-400 shadow-sm border border-slate-700/50' : 'bg-white text-[#2563EB] shadow-sm border border-slate-200/50') : 'text-slate-400 hover:text-slate-600'}`}
           >
             {lang === 'bn' ? 'লেনদেন' : 'Transactions'}
           </button>
+          {showDonationsTab && (
+            <button
+              onClick={() => { setActiveTab('donations'); setSelectedStudentForDetail(null); }}
+              className={`flex-1 min-w-[96px] py-3 text-[10px] font-black uppercase tracking-widest rounded-[1.5rem] transition-all duration-300 whitespace-nowrap ${activeTab === 'donations' ? (isDark ? 'bg-slate-900 text-blue-400 shadow-sm border border-slate-700/50' : 'bg-white text-[#2563EB] shadow-sm border border-slate-200/50') : 'text-slate-400 hover:text-slate-600'}`}
+            >
+              {lang === 'bn' ? 'দান ও অনুদান' : 'Donations'}
+            </button>
+          )}
           <button 
             onClick={() => { setActiveTab('ledger'); setSelectedStudentForDetail(null); }} 
-            className={`flex-1 min-w-[90px] py-3 text-[10px] font-black uppercase tracking-widest rounded-[1.5rem] transition-all duration-300 ${activeTab === 'ledger' ? (isDark ? 'bg-slate-900 text-blue-400 shadow-sm border border-slate-700/50' : 'bg-white text-[#2563EB] shadow-sm border border-slate-200/50') : 'text-slate-400 hover:text-slate-600'}`}
+            className={`flex-1 min-w-[90px] py-3 text-[10px] font-black uppercase tracking-widest rounded-[1.5rem] transition-all duration-300 whitespace-nowrap ${activeTab === 'ledger' ? (isDark ? 'bg-slate-900 text-blue-400 shadow-sm border border-slate-700/50' : 'bg-white text-[#2563EB] shadow-sm border border-slate-200/50') : 'text-slate-400 hover:text-slate-600'}`}
           >
             {lang === 'bn' ? 'ইতিহাস' : 'History'}
           </button>
@@ -703,6 +1235,19 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
               )}
             </>
           </div>
+
+          {activeTab === 'donations' && showDonationsTab && (
+            <Donations
+              lang={lang}
+              madrasah={madrasah}
+              role={role}
+              profile={profile || null}
+              onBack={onBack}
+              activeYear={activeYear}
+              triggerRefresh={handleTriggerRefresh}
+              embeddedInAccounting={true}
+            />
+          )}
 
           
           <div className={activeTab === 'summary' && canViewReports ? 'block' : 'hidden'}>
@@ -1010,7 +1555,7 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
                 const isStudent = 
                   (category === 'Student Fee' || 
                   category.includes('Fee') || 
-                  category.includes('ফি') || 
+                  (category.includes('ফি') && !SCHOOL_INCOME_CATEGORIES.includes(category) && !MADRASAH_INCOME_CATEGORIES.includes(category)) || 
                   category.includes('ভর্তি') || 
                   category.includes('Admission') ||
                   description.includes('FEE_ID:') ||
@@ -1193,120 +1738,296 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
       </div>
 
       <div className={activeTab === 'add-ledger' ? 'block' : 'hidden'}>
-        <div className="space-y-8 animate-in slide-in-from-bottom-5 max-w-2xl mx-auto px-2">
-          <div className={`rounded-[3rem] p-8 space-y-8 border shadow-xl ${isDark ? 'bg-slate-900 border-slate-800 shadow-slate-950/50' : 'bg-white border-white/20 shadow-blue-900/5'} backdrop-blur-sm`}>
-             <div>
-              <h3 className={`text-xl font-black font-noto ${isDark ? 'text-slate-100' : 'text-[#1E3A8A]'}`}>{lang === 'bn' ? 'লেনদেন করুন' : 'Add Transaction'}</h3>
-              <p className="text-[10px] text-slate-400 font-bold uppercase tracking-widest mt-1">{lang === 'bn' ? 'নতুন লেনদেন যোগ করুন' : 'Add new transaction'}</p>
-             </div>
+        <div className="space-y-5 animate-in slide-in-from-bottom-5 max-w-xl mx-auto px-1 sm:px-2">
+          {/* Compact Main Entry Card */}
+          <div className={`rounded-[2.2rem] p-5 sm:p-7 space-y-5 border shadow-bubble ${isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100'}`}>
+            {/* Header with Settings Icon */}
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h3 className={`text-base sm:text-lg font-black font-noto leading-tight ${isDark ? 'text-slate-100' : 'text-[#1E3A8A]'}`}>
+                  {lang === 'bn' ? 'দৈনিক আয় ও ব্যয় এন্ট্রি' : 'Daily Income & Expense'}
+                </h3>
+                <p className="text-[10px] text-slate-400 font-bold mt-0.5 font-noto">
+                  {lang === 'bn'
+                    ? 'প্রয়োজনীয় খাত নির্বাচন করে একসাথে সংরক্ষণ করুন'
+                    : 'Select categories and save transactions in one batch'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsCatType(type);
+                  setShowCategoryDropdown(false);
+                  setShowCategorySettingsModal(true);
+                }}
+                title={lang === 'bn' ? 'খাত সেটিংস' : 'Category Settings'}
+                className={`w-10 h-10 rounded-2xl border flex items-center justify-center transition-all active:scale-95 shrink-0 ${
+                  isDark
+                    ? 'bg-slate-800 border-slate-700 text-slate-300 hover:text-blue-400 hover:border-blue-500/40'
+                    : 'bg-slate-50 border-slate-200 text-slate-600 hover:text-[#2563EB] hover:border-blue-200 hover:bg-blue-50/60'
+                }`}
+              >
+                <Settings size={18} />
+              </button>
+            </div>
 
-             <div className={`flex p-1.5 rounded-[1.8rem] border shadow-inner ${isDark ? 'bg-slate-800 border-slate-700' : 'bg-slate-100 border-slate-200/50'}`}>
-                <button 
-                  onClick={() => setType('income')} 
-                  className={`flex-1 py-3.5 rounded-[1.4rem] text-[10px] font-black uppercase tracking-widest transition-all ${type === 'income' ? (isDark ? 'bg-slate-900 text-emerald-400 shadow-sm border border-slate-700/50' : 'bg-white text-emerald-500 shadow-sm border border-slate-200/50') : 'text-slate-400 hover:text-slate-600'}`}
+            {/* 1. Income / Expense Toggle & Date Row */}
+            <div className="space-y-3">
+              <div className={`flex p-1 rounded-2xl border ${isDark ? 'bg-slate-800 border-slate-700' : 'bg-slate-100/90 border-slate-200/70'}`}>
+                <button
+                  type="button"
+                  onClick={() => handleSwitchLedgerType('income')}
+                  className={`flex-1 py-2.5 px-3 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-2 ${
+                    type === 'income'
+                      ? (isDark ? 'bg-slate-900 text-emerald-400 shadow-sm border border-emerald-500/30' : 'bg-white text-emerald-600 shadow-sm border border-emerald-200/70')
+                      : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
+                  }`}
                 >
-                  {lang === 'bn' ? 'আয় (Income)' : 'Income'}
+                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 shrink-0" />
+                  <span>{lang === 'bn' ? 'আয় (Income)' : 'Income'}</span>
                 </button>
-                <button 
-                  onClick={() => setType('expense')} 
-                  className={`flex-1 py-3.5 rounded-[1.4rem] text-[10px] font-black uppercase tracking-widest transition-all ${type === 'expense' ? (isDark ? 'bg-slate-900 text-red-400 shadow-sm border border-slate-700/50' : 'bg-white text-red-500 shadow-sm border border-slate-200/50') : 'text-slate-400 hover:text-slate-600'}`}
+                <button
+                  type="button"
+                  onClick={() => handleSwitchLedgerType('expense')}
+                  className={`flex-1 py-2.5 px-3 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-2 ${
+                    type === 'expense'
+                      ? (isDark ? 'bg-slate-900 text-rose-400 shadow-sm border border-rose-500/30' : 'bg-white text-rose-600 shadow-sm border border-rose-200/70')
+                      : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
+                  }`}
                 >
-                  {lang === 'bn' ? 'ব্যয় (Expense)' : 'Expense'}
+                  <span className="w-2.5 h-2.5 rounded-full bg-rose-500 shrink-0" />
+                  <span>{lang === 'bn' ? 'ব্যয় (Expense)' : 'Expense'}</span>
                 </button>
-             </div>
+              </div>
 
-             <div className="space-y-5">
-                <div className="relative group">
-                  <div className="absolute left-5 top-1/2 -translate-y-1/2 text-slate-300 group-focus-within:text-[#2563EB] transition-colors">
-                    <DollarSign size={22} />
-                  </div>
-                  <input 
-                    type="number" 
-                    className={`w-full h-16 rounded-[1.8rem] pl-14 pr-6 font-black text-xl outline-none border-2 border-transparent focus:border-[#2563EB]/20 transition-all placeholder:text-slate-300 ${isDark ? 'bg-slate-800 text-slate-100 focus:bg-slate-900' : 'bg-slate-50 text-[#1E293B] focus:bg-white'}`} 
-                    placeholder={lang === 'bn' ? "টাকার পরিমাণ" : "Amount (৳)"} 
-                    value={amount} 
-                    onChange={(e) => setAmount(e.target.value)} 
-                  />
+              <SmartDatePicker
+                label={lang === 'bn' ? 'লেনদেনের তারিখ' : 'Transaction Date'}
+                value={transactionDate}
+                onChange={setTransactionDate}
+                lang={lang}
+                isDark={isDark}
+              />
+            </div>
+
+            {/* 2. Multi-Select Category Dropdown */}
+            <div className="relative">
+              <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1.5 block font-noto">
+                {lang === 'bn' ? 'খাত নির্বাচন করুন' : 'Select Categories'}
+              </label>
+              <button
+                type="button"
+                onClick={() => setShowCategoryDropdown(prev => !prev)}
+                className={`w-full h-13 px-4 rounded-2xl border flex items-center justify-between gap-2 font-black text-xs sm:text-sm transition-all ${
+                  showCategoryDropdown
+                    ? (isDark ? 'bg-slate-800 border-blue-500/60 text-slate-100' : 'bg-white border-blue-400 text-slate-800 ring-2 ring-blue-500/10')
+                    : (isDark ? 'bg-slate-800/80 border-slate-700 text-slate-200 hover:border-slate-600' : 'bg-slate-50 border-slate-200 text-slate-700 hover:border-blue-300')
+                }`}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <Tag size={15} className={type === 'income' ? 'text-emerald-500 shrink-0' : 'text-rose-500 shrink-0'} />
+                  {selectedCategories.length === 0 ? (
+                    <span className="text-slate-400 font-bold font-noto truncate">
+                      {lang === 'bn' ? 'খাত নির্বাচন করুন (এক বা একাধিক)...' : 'Select one or more categories...'}
+                    </span>
+                  ) : (
+                    <span className={`font-black font-noto truncate ${type === 'income' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                      {lang === 'bn'
+                        ? `${selectedCategories.length} টি খাত নির্বাচিত`
+                        : `${selectedCategories.length} categor${selectedCategories.length === 1 ? 'y' : 'ies'} selected`}
+                    </span>
+                  )}
                 </div>
+                <ChevronDown
+                  size={16}
+                  className={`text-slate-400 shrink-0 transition-transform duration-200 ${showCategoryDropdown ? 'rotate-180' : ''}`}
+                />
+              </button>
 
-                <div className="flex flex-col sm:flex-row gap-4">
-                  <div className="flex-1 space-y-3">
-                    <div className="relative group">
-                      <div className="absolute left-5 top-1/2 -translate-y-1/2 text-slate-300 group-focus-within:text-[#2563EB] transition-colors">
-                        <Tag size={20} />
-                      </div>
-                      <input 
-                        type="text" 
-                        className={`w-full h-16 rounded-[1.8rem] pl-14 pr-6 font-black text-sm outline-none border-2 border-transparent focus:border-[#2563EB]/20 transition-all placeholder:text-slate-300 ${isDark ? 'bg-slate-800 text-slate-100 focus:bg-slate-900' : 'bg-slate-50 text-[#1E293B] focus:bg-white'}`} 
-                        placeholder={lang === 'bn' ? "ক্যাটাগরি (যেমন: বেতন, বিদ্যুৎ)" : "Category (e.g. Salary, Electricity bill)"} 
-                        value={category} 
-                        onChange={(e) => setCategory(e.target.value)} 
-                      />
+              {showCategoryDropdown && (
+                <>
+                  <div
+                    className="fixed inset-0 z-30"
+                    onClick={() => setShowCategoryDropdown(false)}
+                  />
+                  <div className={`absolute left-0 right-0 top-full mt-2 z-40 rounded-2xl border shadow-xl overflow-hidden animate-in fade-in slide-in-from-top-1 duration-150 ${
+                    isDark ? 'bg-slate-900 border-slate-700' : 'bg-white border-slate-200'
+                  }`}>
+                    <div className="max-h-60 overflow-y-auto p-2 space-y-1">
+                      {activeCategoryList.length === 0 ? (
+                        <div className="py-5 text-center text-xs font-bold text-slate-400 font-noto">
+                          {lang === 'bn' ? 'কোনো খাত নেই। নতুন খাত যোগ করুন।' : 'No categories found. Add a new one.'}
+                        </div>
+                      ) : (
+                        activeCategoryList.map((catItem) => {
+                          const isSelected = selectedCategories.includes(catItem.name);
+                          return (
+                            <button
+                              key={catItem.name}
+                              type="button"
+                              onClick={() => toggleSelectCategory(catItem)}
+                              className={`w-full px-3 py-2.5 rounded-xl flex items-center justify-between gap-2 text-left transition-all ${
+                                isSelected
+                                  ? type === 'income'
+                                    ? (isDark ? 'bg-emerald-500/15 text-emerald-300' : 'bg-emerald-50 text-emerald-700')
+                                    : (isDark ? 'bg-rose-500/15 text-rose-300' : 'bg-rose-50 text-rose-700')
+                                  : (isDark ? 'text-slate-200 hover:bg-slate-800' : 'text-slate-700 hover:bg-slate-50')
+                              }`}
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                {isSelected ? (
+                                  <CheckCircle2
+                                    size={17}
+                                    className={type === 'income' ? 'text-emerald-500 shrink-0' : 'text-rose-500 shrink-0'}
+                                  />
+                                ) : (
+                                  <span className={`w-[17px] h-[17px] rounded-full border-2 shrink-0 ${isDark ? 'border-slate-600' : 'border-slate-300'}`} />
+                                )}
+                                <span className="text-xs sm:text-sm font-bold font-noto truncate">
+                                  {catItem.name}
+                                </span>
+                              </div>
+                              {catItem.defaultAmount && catItem.defaultAmount > 0 && (
+                                <span className={`text-[10px] font-mono font-black px-2 py-0.5 rounded-lg shrink-0 ${
+                                  isDark ? 'bg-slate-800 text-slate-300' : 'bg-slate-100 text-slate-600'
+                                }`}>
+                                  ৳{catItem.defaultAmount.toLocaleString(lang === 'bn' ? 'bn-BD' : 'en-US')}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+
+                    <div className={`p-2 border-t ${isDark ? 'border-slate-800 bg-slate-900/90' : 'border-slate-100 bg-slate-50/70'}`}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowCategoryDropdown(false);
+                          setSettingsCatType(type);
+                          setShowCategorySettingsModal(true);
+                        }}
+                        className={`w-full py-2 px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all ${
+                          isDark ? 'text-blue-400 hover:bg-blue-500/10' : 'text-[#2563EB] hover:bg-blue-50'
+                        }`}
+                      >
+                        <Plus size={14} />
+                        <span className="font-noto">{lang === 'bn' ? 'নতুন খাত যোগ করুন' : 'Add New Category'}</span>
+                      </button>
                     </div>
                   </div>
+                </>
+              )}
+            </div>
 
-                  <div className="flex-1">
-                    <SmartDatePicker
-                      label={lang === 'bn' ? 'লেনদেনের তারিখ' : 'Transaction Date'}
-                      value={transactionDate}
-                      onChange={setTransactionDate}
-                      lang={lang}
-                      isDark={isDark}
-                    />
-                  </div>
-                </div>
+            {/* 3. Selected Categories Amount & Note Cards (Only selected!) */}
+            {selectedCategories.length > 0 && (
+              <div className="space-y-3">
+                {selectedCategories.map((catName) => {
+                  const draftKey = `${type}::${catName}`;
+                  const draft = draftEntries[draftKey] || { amount: '', note: '' };
 
-                <div className="space-y-3">
-                  <div className="flex flex-wrap gap-2 px-1">
-                     {(() => {
-                        let conf = madrasah?.config_json as any;
-                        if (typeof conf === 'string') {
-                          try { conf = JSON.parse(conf); } catch { conf = {}; }
-                        }
-                        const configCats = (conf?.fee_categories || []).map((c: any) => c.name);
-                        const defaultIncomeCats = (madrasah?.institution_type === 'school' || madrasah?.institution_type === 'choching' || madrasah?.institution_type === 'kindergarten')
-                          ? (lang === 'bn' ? ['মাসিক বেতন', 'ভর্তি ফি', 'সেশন ফি', 'পরীক্ষার ফি'] : ['Monthly Fee', 'Admission Fee', 'Session Fee', 'Exam Fee'])
-                          : (lang === 'bn' ? ['সদকা সংগ্রহ', 'লিল্লাহ ফান্ড', 'যাকাত ফান্ড', 'মাসিক বেতন', 'ভর্তি ফি'] : ['Sadakah Collection', 'Lillah Fund', 'Zakat Fund', 'Monthly Fee', 'Admission Fee']);
-                        const expenseCats = (madrasah?.institution_type === 'school' || madrasah?.institution_type === 'choching' || madrasah?.institution_type === 'kindergarten')
-                          ? (lang === 'bn' ? ['অফিস খরচ', 'বিদ্যুৎ বিল', 'শিক্ষক বেতন', 'অন্যান্য খরচ'] : ['Office Expense', 'Electricity Bill', 'Teacher Salary', 'Other Expenses'])
-                          : (lang === 'bn' ? ['রান্না খরচ', 'খাদ্য খরচ', 'শিক্ষক বেতন', 'মাদরাসা maintenance'] : ['Kitchen Expense', 'Food Expense', 'Teacher Salary', 'Maintenance']);
-                        const suggestions = type === 'income'
-                          ? Array.from(new Set([...configCats, ...defaultIncomeCats]))
-                          : expenseCats;
-                        return suggestions.map((suggestion: string) => (
-                           <button 
-                              key={suggestion}
-                              type="button"
-                              onClick={() => setCategory(suggestion)}
-                              className={`px-4 py-2 rounded-xl text-[9px] font-black uppercase tracking-wider border transition-all ${category === suggestion ? (isDark ? 'bg-blue-500/10 text-blue-400 border-blue-500/20 shadow-sm' : 'bg-blue-50 text-[#2563EB] border-blue-200 shadow-sm') : (isDark ? 'bg-slate-800 text-slate-500 border-slate-700 hover:border-slate-600' : 'bg-white text-slate-400 border-slate-100 hover:border-slate-200')}`}
-                           >
-                              {suggestion}
-                           </button>
-                        ));
-                     })()}
-                  </div>
-                </div>
+                  return (
+                    <div
+                      key={draftKey}
+                      className={`p-3.5 sm:p-4 rounded-2xl border space-y-3 transition-all ${
+                        type === 'income'
+                          ? (isDark ? 'bg-emerald-500/5 border-emerald-500/25' : 'bg-emerald-50/40 border-emerald-200/80')
+                          : (isDark ? 'bg-rose-500/5 border-rose-500/25' : 'bg-rose-50/40 border-rose-200/80')
+                      }`}
+                    >
+                      {/* Top Row: Category Name + Remove Button */}
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={`text-xs sm:text-sm font-black font-noto leading-snug break-words ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>
+                          {catName}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedCategories(prev => prev.filter(c => c !== catName))}
+                          title={lang === 'bn' ? 'সরান' : 'Remove'}
+                          className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
+                            isDark ? 'text-slate-400 hover:text-rose-400 hover:bg-slate-800' : 'text-slate-400 hover:text-rose-600 hover:bg-white'
+                          }`}
+                        >
+                          <X size={15} />
+                        </button>
+                      </div>
 
-                <div className="relative group">
-                  <div className="absolute left-5 top-6 text-slate-300 group-focus-within:text-[#2563EB] transition-colors">
-                    <FileText size={20} />
-                  </div>
-                  <textarea 
-                    className={`w-full h-28 rounded-[1.8rem] pl-14 pr-6 py-5 font-bold text-sm outline-none border-2 border-transparent focus:border-[#2563EB]/20 transition-all resize-none placeholder:text-slate-300 ${isDark ? 'bg-slate-800 text-slate-100 focus:bg-slate-900' : 'bg-slate-50 text-[#1E293B] focus:bg-white'}`} 
-                    placeholder={lang === 'bn' ? "বিবরণ" : "Description"} 
-                    value={desc} 
-                    onChange={(e) => setDesc(e.target.value)} 
-                  />
-                </div>
+                      {/* Inputs Row: Full width stacked on mobile, 5/7 split on sm+ */}
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                        <div className="sm:col-span-5 relative">
+                          <span className={`absolute left-3.5 top-1/2 -translate-y-1/2 text-sm font-black ${
+                            type === 'income' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
+                          }`}>
+                            ৳
+                          </span>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            value={draft.amount}
+                            onChange={(e) => updateDraftEntry(type, catName, 'amount', e.target.value)}
+                            placeholder={lang === 'bn' ? 'টাকার পরিমাণ' : 'Amount'}
+                            className={`w-full h-11 sm:h-12 pl-8 pr-3.5 rounded-xl border font-black font-mono tabular-nums text-sm sm:text-base text-right outline-none transition-all ${
+                              isDark
+                                ? 'bg-slate-900 border-slate-700 text-slate-100 placeholder:text-slate-500 focus:border-blue-500'
+                                : 'bg-white border-slate-200 text-slate-800 placeholder:text-slate-400 focus:border-blue-400'
+                            }`}
+                          />
+                        </div>
 
-                <button 
-                  onClick={handleAddLedger} 
-                  disabled={isSaving} 
-                  className="w-full h-16 bg-[#2563EB] text-white font-black rounded-[1.8rem] shadow-premium flex items-center justify-center gap-3 active:scale-95 transition-all text-sm uppercase tracking-widest disabled:opacity-50 disabled:active:scale-100"
-                >
-                  {isSaving ? <Loader2 className="animate-spin" size={20} /> : <><Save size={20}/> {lang === 'bn' ? 'সংরক্ষণ করুন' : 'Save Transaction'}</>}
-                </button>
-             </div>
+                        <div className="sm:col-span-7">
+                          <input
+                            type="text"
+                            value={draft.note}
+                            onChange={(e) => updateDraftEntry(type, catName, 'note', e.target.value)}
+                            placeholder={lang === 'bn' ? 'বিবরণ লিখুন (ঐচ্ছিক)...' : 'Add a note (optional)...'}
+                            className={`w-full h-11 sm:h-12 px-3.5 rounded-xl border font-bold font-noto text-xs sm:text-sm outline-none transition-all ${
+                              isDark
+                                ? 'bg-slate-900 border-slate-700 text-slate-200 placeholder:text-slate-500 focus:border-blue-500'
+                                : 'bg-white border-slate-200 text-slate-700 placeholder:text-slate-400 focus:border-blue-400'
+                            }`}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* 4. Live Total Summary Bar & Save Button */}
+            <div className="space-y-3 pt-1">
+              <div className={`p-3.5 rounded-2xl border flex items-center justify-between gap-2 ${
+                isDark ? 'bg-slate-800/70 border-slate-700' : 'bg-slate-50 border-slate-200/80'
+              }`}>
+                <span className="text-xs font-bold text-slate-500 dark:text-slate-400 font-noto">
+                  {lang === 'bn'
+                    ? `নির্বাচিত খাত (${selectedCategories.length} টি) • সর্বমোট:`
+                    : `Selected (${selectedCategories.length}) • Total:`}
+                </span>
+                <span className={`text-base sm:text-lg font-black font-mono tabular-nums ${
+                  type === 'income' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
+                }`}>
+                  ৳ {totalSelectedAmount.toLocaleString(lang === 'bn' ? 'bn-BD' : 'en-US')}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleBatchSaveLedger}
+                disabled={isSaving || selectedCategories.length === 0 || totalSelectedAmount <= 0}
+                className="w-full h-13 rounded-2xl bg-[#2563EB] hover:bg-blue-700 text-white font-black flex items-center justify-center gap-2 shadow-lg active:scale-95 transition-all text-sm disabled:opacity-45 disabled:active:scale-100"
+              >
+                {isSaving ? (
+                  <Loader2 className="animate-spin" size={18} />
+                ) : (
+                  <>
+                    <Save size={17} />
+                    <span className="font-noto">{lang === 'bn' ? 'সংরক্ষণ করুন' : 'Save Transactions'}</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -1524,6 +2245,259 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
               </div>
             )}
 
+          </div>
+        </div>
+      )}
+
+      {/* Category Settings Popup Modal */}
+      {showCategorySettingsModal && (
+        <div
+          className="fixed inset-0 z-[135] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm animate-in fade-in"
+          onClick={() => {
+            cancelEditCategory();
+            setShowCategorySettingsModal(false);
+          }}
+        >
+          <div
+            className={`w-full max-w-md rounded-[2.2rem] p-6 shadow-2xl border animate-in zoom-in-95 space-y-5 ${
+              isDark ? 'bg-slate-900 border-slate-800 text-slate-100' : 'bg-white border-slate-100 text-slate-800'
+            }`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Modal Header */}
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h3 className={`text-base sm:text-lg font-black font-noto ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>
+                  {lang === 'bn' ? 'খাত সেটিংস' : 'Category Settings'}
+                </h3>
+                <p className="text-[10px] font-bold text-slate-400 font-noto">
+                  {lang === 'bn' ? 'আয় ও ব্যয়ের খাত যোগ, এডিট বা পরিচালনা করুন' : 'Add, edit, or manage income & expense categories'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  cancelEditCategory();
+                  setShowCategorySettingsModal(false);
+                }}
+                className={`w-9 h-9 rounded-xl flex items-center justify-center border transition-all ${
+                  isDark ? 'bg-slate-800 border-slate-700 text-slate-400 hover:text-slate-200' : 'bg-slate-50 border-slate-200 text-slate-500 hover:text-slate-700'
+                }`}
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {/* Income / Expense Categories Toggle */}
+            <div className={`flex p-1 rounded-2xl border ${isDark ? 'bg-slate-800 border-slate-700' : 'bg-slate-100 border-slate-200/70'}`}>
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsCatType('income');
+                  cancelEditCategory();
+                }}
+                className={`flex-1 py-2.5 px-3 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-2 ${
+                  settingsCatType === 'income'
+                    ? (isDark ? 'bg-slate-900 text-emerald-400 shadow-sm border border-emerald-500/30' : 'bg-white text-emerald-600 shadow-sm border border-emerald-200/70')
+                    : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
+                }`}
+              >
+                <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+                <span className="font-noto">{lang === 'bn' ? 'আয়ের খাতসমূহ' : 'Income Categories'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsCatType('expense');
+                  cancelEditCategory();
+                }}
+                className={`flex-1 py-2.5 px-3 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-2 ${
+                  settingsCatType === 'expense'
+                    ? (isDark ? 'bg-slate-900 text-rose-400 shadow-sm border border-rose-500/30' : 'bg-white text-rose-600 shadow-sm border border-rose-200/70')
+                    : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
+                }`}
+              >
+                <span className="w-2 h-2 rounded-full bg-rose-500 shrink-0" />
+                <span className="font-noto">{lang === 'bn' ? 'ব্যয়ের খাতসমূহ' : 'Expense Categories'}</span>
+              </button>
+            </div>
+
+            {/* Add / Edit Category Form */}
+            <div className={`p-3.5 rounded-2xl border space-y-2.5 transition-colors ${
+              editingCategoryName
+                ? (isDark ? 'bg-blue-500/10 border-blue-500/40' : 'bg-blue-50/70 border-blue-200')
+                : (isDark ? 'bg-slate-800/50 border-slate-700/80' : 'bg-slate-50 border-slate-200/80')
+            }`}>
+              {editingCategoryName && (
+                <div className="flex items-center justify-between gap-2 px-0.5">
+                  <span className={`text-[10px] font-black font-noto ${isDark ? 'text-blue-400' : 'text-[#2563EB]'}`}>
+                    {lang === 'bn' ? `খাত এডিট: ${editingCategoryName}` : `Editing: ${editingCategoryName}`}
+                  </span>
+                </div>
+              )}
+              <input
+                type="text"
+                value={newCatName}
+                onChange={(e) => setNewCatName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleAddCustomCategory();
+                  }
+                }}
+                placeholder={lang === 'bn' ? 'নতুন খাতের নাম লিখুন...' : 'Enter new category name...'}
+                className={`w-full h-10 px-3.5 rounded-xl text-xs font-bold font-noto outline-none border ${
+                  isDark ? 'bg-slate-900 border-slate-700 text-slate-100 placeholder:text-slate-500 focus:border-blue-500' : 'bg-white border-slate-200 text-slate-800 placeholder:text-slate-400 focus:border-blue-400'
+                }`}
+              />
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1">
+                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-black text-slate-400">৳</span>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={newCatDefaultAmount}
+                    onChange={(e) => setNewCatDefaultAmount(normalizeLedgerAmount(e.target.value))}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddCustomCategory();
+                      }
+                    }}
+                    placeholder={lang === 'bn' ? 'নির্ধারিত টাকা (ঐচ্ছিক)' : 'Default amount (optional)'}
+                    className={`w-full h-10 pl-7 pr-3 rounded-xl text-xs font-mono font-bold outline-none border ${
+                      isDark ? 'bg-slate-900 border-slate-700 text-slate-100 placeholder:text-slate-500 focus:border-blue-500' : 'bg-white border-slate-200 text-slate-800 placeholder:text-slate-400 focus:border-blue-400'
+                    }`}
+                  />
+                </div>
+                {editingCategoryName && (
+                  <button
+                    type="button"
+                    onClick={cancelEditCategory}
+                    disabled={isSavingCategory}
+                    className={`h-10 px-3 rounded-xl text-xs font-black border transition-all active:scale-95 shrink-0 ${
+                      isDark ? 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800' : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    <span className="font-noto">{lang === 'bn' ? 'বাতিল' : 'Cancel'}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleAddCustomCategory}
+                  disabled={isSavingCategory || !newCatName.trim()}
+                  className="h-10 px-4 rounded-xl bg-[#2563EB] hover:bg-blue-700 text-white text-xs font-black flex items-center justify-center gap-1.5 active:scale-95 transition-all disabled:opacity-50 shrink-0"
+                >
+                  {isSavingCategory ? (
+                    <Loader2 size={14} className="animate-spin" />
+                  ) : editingCategoryName ? (
+                    <Save size={14} />
+                  ) : (
+                    <Plus size={14} />
+                  )}
+                  <span className="font-noto">
+                    {editingCategoryName
+                      ? (lang === 'bn' ? 'আপডেট করুন' : 'Update')
+                      : (lang === 'bn' ? 'যুক্ত করুন' : 'Add')}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {/* Saved Categories List */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between px-1">
+                <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 font-noto">
+                  {lang === 'bn' ? 'সংরক্ষিত খাতসমূহ' : 'Saved Categories'}
+                </span>
+                <span className="text-[10px] font-mono font-black text-slate-400">
+                  {settingsCategoryList.length}
+                </span>
+              </div>
+
+              <div className="max-h-60 overflow-y-auto space-y-1.5 pr-1">
+                {settingsCategoryList.length === 0 ? (
+                  <div className="py-8 text-center text-xs font-bold text-slate-400 font-noto">
+                    {lang === 'bn' ? 'কোনো খাত নেই' : 'No categories available'}
+                  </div>
+                ) : (
+                  settingsCategoryList.map((catItem) => {
+                    const isBeingEdited = editingCategoryName === catItem.name;
+                    return (
+                      <div
+                        key={catItem.name}
+                        className={`px-3.5 py-2.5 rounded-xl border flex items-center justify-between gap-2 transition-colors ${
+                          isBeingEdited
+                            ? (isDark ? 'bg-blue-500/15 border-blue-500/40' : 'bg-blue-50 border-blue-200')
+                            : (isDark ? 'bg-slate-800/50 border-slate-800' : 'bg-slate-50/80 border-slate-200/70')
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className={`text-xs font-bold font-noto truncate ${isDark ? 'text-slate-200' : 'text-slate-700'}`}>
+                            {catItem.name}
+                          </span>
+                          {catItem.defaultAmount && catItem.defaultAmount > 0 && (
+                            <span className={`text-[10px] font-mono font-black px-2 py-0.5 rounded-md shrink-0 ${
+                              settingsCatType === 'income'
+                                ? (isDark ? 'bg-emerald-500/15 text-emerald-400' : 'bg-emerald-50 text-emerald-700')
+                                : (isDark ? 'bg-rose-500/15 text-rose-400' : 'bg-rose-50 text-rose-700')
+                            }`}>
+                              ৳{catItem.defaultAmount.toLocaleString(lang === 'bn' ? 'bn-BD' : 'en-US')}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => startEditCategory(catItem)}
+                            title={lang === 'bn' ? 'খাত এডিট করুন' : 'Edit category'}
+                            className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
+                              isBeingEdited
+                                ? (isDark ? 'bg-blue-500/20 text-blue-400' : 'bg-blue-100 text-[#2563EB]')
+                                : (isDark ? 'text-slate-400 hover:text-blue-400 hover:bg-blue-500/10' : 'text-slate-400 hover:text-[#2563EB] hover:bg-blue-50')
+                            }`}
+                          >
+                            <Edit2 size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveCustomCategory(settingsCatType, catItem.name)}
+                            title={lang === 'bn' ? 'খাত মুছুন' : 'Delete category'}
+                            className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
+                              isDark ? 'text-slate-500 hover:text-rose-400 hover:bg-rose-500/10' : 'text-slate-400 hover:text-rose-600 hover:bg-rose-50'
+                            }`}
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* In-App Toast Banner */}
+      {toast.show && (
+        <div className="fixed bottom-20 sm:bottom-6 right-4 left-4 sm:left-auto z-[150] flex justify-end pointer-events-none">
+          <div className={`pointer-events-auto px-4 py-3 rounded-2xl shadow-lg border flex items-center gap-2.5 max-w-sm animate-in slide-in-from-bottom-4 duration-200 ${
+            toast.type === 'success'
+              ? (isDark ? 'bg-emerald-950/95 border-emerald-500/40 text-emerald-300' : 'bg-emerald-600 border-emerald-500 text-white')
+              : (isDark ? 'bg-rose-950/95 border-rose-500/40 text-rose-300' : 'bg-rose-600 border-rose-500 text-white')
+          }`}>
+            {toast.type === 'success' ? <CheckCircle2 size={17} className="shrink-0" /> : <AlertCircle size={17} className="shrink-0" />}
+            <span className="text-xs font-bold font-noto leading-snug">{toast.message}</span>
+            <button
+              type="button"
+              onClick={() => setToast(prev => ({ ...prev, show: false }))}
+              className="ml-1 opacity-80 hover:opacity-100"
+            >
+              <X size={14} />
+            </button>
           </div>
         </div>
       )}

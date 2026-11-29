@@ -144,16 +144,25 @@ export const AccountingReportTemplate: React.FC<AccountingReportProps> = ({ madr
               </tr>
             </thead>
             <tbody>
-              {manualEntries.map((entry, index) => (
+              {manualEntries.map((entry, index) => {
+                const isDonationEntry = entry.category === 'donation' || entry.category === 'donations';
+                const displayCategory = isDonationEntry
+                  ? (isBangla ? 'দান ও অনুদান' : 'Donation')
+                  : entry.category;
+                const cleanDescription = entry.description
+                  ? String(entry.description).split(' {')[0].replace(/\s*\{[\s\S]*$/, '').trim()
+                  : '';
+
+                return (
                 <tr key={index} className={index % 2 === 0 ? 'bg-white' : 'bg-slate-50/50'}>
                   <td className="border-r border-slate-100 p-2 text-[10px] font-bold text-center text-slate-400">{index + 1}</td>
                   <td className="border-r border-slate-100 p-2 text-[10px] font-bold text-slate-600 whitespace-nowrap">
                     {new Date(entry.transaction_date).toLocaleDateString(isBangla ? 'bn-BD' : 'en-US', { day: 'numeric', month: 'short' })}
                   </td>
                   <td className="border-r border-slate-100 p-2">
-                    <div className="text-[11px] font-black text-slate-700 leading-tight">{entry.category}</div>
-                    {entry.description && (
-                      <div className="text-[9px] text-slate-400 font-bold mt-0.5 line-clamp-1">{entry.description}</div>
+                    <div className="text-[11px] font-black text-slate-700 leading-tight">{displayCategory}</div>
+                    {cleanDescription && (
+                      <div className="text-[9px] text-slate-400 font-bold mt-0.5 line-clamp-1">{cleanDescription}</div>
                     )}
                   </td>
                   <td className="border-r border-slate-100 p-2 text-center">
@@ -165,7 +174,8 @@ export const AccountingReportTemplate: React.FC<AccountingReportProps> = ({ madr
                     ৳{entry.amount?.toLocaleString(isBangla ? 'bn-BD' : 'en-US')}
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>

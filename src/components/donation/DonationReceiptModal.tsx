@@ -9,6 +9,7 @@ interface DonationReceiptModalProps {
   lang: Language;
   onClose: () => void;
   onSendSms?: (donation: Donation) => void;
+  initialPrintType?: 'a4' | 'pos';
 }
 
 const fundLabels: Record<string, { bn: string; en: string }> = {
@@ -38,8 +39,9 @@ export const DonationReceiptModal: React.FC<DonationReceiptModalProps> = ({
   lang,
   onClose,
   onSendSms,
+  initialPrintType = 'a4',
 }) => {
-  const [printType, setPrintType] = React.useState<'a4' | 'pos'>('a4');
+  const [printType, setPrintType] = React.useState<'a4' | 'pos'>(initialPrintType);
   const printRef = useRef<HTMLDivElement>(null);
 
   const fundName =

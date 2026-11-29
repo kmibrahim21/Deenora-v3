@@ -56,7 +56,6 @@ const AcademicCalendarPage = React.lazy(
   () => import("pages/AcademicCalendarPage"),
 );
 const AcademicDocuments = React.lazy(() => import("pages/AcademicDocuments"));
-const Donations = React.lazy(() => import("pages/Donations"));
 const Tutorials = React.lazy(() => import("pages/Tutorials"));
 const ClassRoutine = React.lazy(() => import("pages/ClassRoutine"));
 const Certificates = React.lazy(() => import("pages/Certificates"));
@@ -764,6 +763,10 @@ const AuthenticatedApp: React.FC = () => {
             }}
             onNavigateToMessages={() => setView("messages")}
             onNavigateToCertificates={() => setView("certificates")}
+            onNavigateToDonations={() => {
+              localStorage.setItem("open_donations_tab", "true");
+              setView("accounting");
+            }}
           />
         );
       case "classes":
@@ -1285,12 +1288,12 @@ const AuthenticatedApp: React.FC = () => {
           />
         );
       case "donations":
-        if (role !== "super_admin" && (madrasah?.config_json as any)?.modules?.donations !== true) {
+        if (role !== "super_admin" && (madrasah?.config_json as any)?.modules?.donations === false) {
           setView("home");
           return null;
         }
         return (
-          <Donations
+          <Accounting
             lang={lang}
             madrasah={madrasah}
             onBack={() => handleBack("home")}
@@ -1298,6 +1301,7 @@ const AuthenticatedApp: React.FC = () => {
             profile={profile}
             activeYear={selectedYear || activeYear}
             triggerRefresh={triggerRefresh}
+            initialTab="donations"
           />
         );
       case "attendance":
@@ -1496,7 +1500,10 @@ const AuthenticatedApp: React.FC = () => {
             }}
             onNavigateToMessages={() => setView("messages")}
             onNavigateToCertificates={() => setView("certificates")}
-            onNavigateToDonations={() => setView("donations")}
+            onNavigateToDonations={() => {
+              localStorage.setItem("open_donations_tab", "true");
+              setView("accounting");
+            }}
           />
         );
     }
@@ -1505,7 +1512,14 @@ const AuthenticatedApp: React.FC = () => {
   return (
     <Layout
       currentView={view}
-      setView={setView}
+      setView={(nextView: View) => {
+        if (nextView === "donations") {
+          localStorage.setItem("open_donations_tab", "true");
+          setView("accounting");
+          return;
+        }
+        setView(nextView);
+      }}
       lang={lang}
       madrasah={madrasah}
       profile={profile}
