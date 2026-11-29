@@ -1,5 +1,134 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { Buffer } from 'node:buffer';
+import crypto from 'node:crypto';
+import { getSupabaseAdmin } from '../lib/supabase-admin.js';
+import {
+  JATRABARI_19_BOOKS,
+  generateChaptersForBook,
+  generateQuestionsForBook,
+} from '../src/services/questionTemplateGenerator.js';
+
+function timingSafeCompare(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+async function verifySeedAdminAccess(req: VercelRequest, supabase: any): Promise<{ ok: boolean; status?: number; error?: string }> {
+  // Option 1: Server-side secret header (SEED_ADMIN_SECRET)
+  const configuredSecret = process.env.SEED_ADMIN_SECRET || '';
+  const providedSecret = typeof req.headers['x-admin-secret'] === 'string' ? req.headers['x-admin-secret'].trim() : '';
+  if (configuredSecret && providedSecret && timingSafeCompare(providedSecret, configuredSecret)) {
+    return { ok: true };
+  }
+
+  // Option 2: Verified Supabase super_admin Bearer JWT
+  const authHeader = req.headers.authorization;
+  const token =
+    typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
+      ? authHeader.slice(7).trim()
+      : '';
+
+  if (!token) {
+    return { ok: false, status: 401, error: 'Unauthorized: Super Admin authentication or valid admin secret is required.' };
+  }
+
+  try {
+    const { data: userData, error: userErr } = await supabase.auth.getUser(token);
+    if (userErr || !userData?.user?.id) {
+      return { ok: false, status: 401, error: 'Unauthorized: Invalid or expired authentication token.' };
+    }
+
+    const userId = userData.user.id;
+    const [{ data: profile }, { data: inst }] = await Promise.all([
+      supabase.from('profiles').select('role').eq('id', userId).maybeSingle(),
+      supabase.from('institutions').select('is_super_admin').eq('id', userId).maybeSingle(),
+    ]);
+
+    const isSuperAdmin = profile?.role === 'super_admin' || inst?.is_super_admin === true;
+    if (!isSuperAdmin) {
+      return { ok: false, status: 403, error: 'Forbidden: Only super administrators can seed the question bank.' };
+    }
+
+    return { ok: true };
+  } catch {
+    return { ok: false, status: 401, error: 'Unauthorized: Failed to verify administrator credentials.' };
+  }
+}
+
+async function upsertInChunks(supabase: any, table: string, rows: any[], chunkSize = 200) {
+  for (let i = 0; i < rows.length; i += chunkSize) {
+    const chunk = rows.slice(i, i + chunkSize);
+    const { error } = await supabase.from(table).upsert(chunk, { onConflict: 'id' });
+    if (error) {
+      throw new Error(`Upsert failed for ${table} (batch ${Math.floor(i / chunkSize) + 1}): ${error.message}`);
+    }
+  }
+}
+
+function sanitizeBookRow(raw: any) {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+  const board = typeof raw.board === 'string' ? raw.board.trim() : '';
+  const class_name = typeof raw.class_name === 'string' ? raw.class_name.trim() : '';
+  const title = typeof raw.title === 'string' ? raw.title.trim() : '';
+  if (!id || !board || !class_name || !title) return null;
+
+  const allowedSourceTypes = new Set(['easyqbd', 'nctb', 'qawmi']);
+  const source_type = allowedSourceTypes.has(raw.source_type) ? raw.source_type : 'qawmi';
+
+  return {
+    id,
+    board,
+    class_name,
+    title,
+    subject_code: typeof raw.subject_code === 'string' ? raw.subject_code.trim() : null,
+    cover_url: typeof raw.cover_url === 'string' ? raw.cover_url.trim() : null,
+    pdf_url: typeof raw.pdf_url === 'string' ? raw.pdf_url.trim() : null,
+    source_type,
+    total_chapters: Number.isFinite(Number(raw.total_chapters)) ? Math.max(0, Math.floor(Number(raw.total_chapters))) : 0,
+    total_questions: Number.isFinite(Number(raw.total_questions)) ? Math.max(0, Math.floor(Number(raw.total_questions))) : 0,
+  };
+}
+
+function sanitizeChapterRow(raw: any) {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+  const book_id = typeof raw.book_id === 'string' ? raw.book_id.trim() : '';
+  const title = typeof raw.title === 'string' ? raw.title.trim() : '';
+  if (!id || !book_id || !title) return null;
+
+  return {
+    id,
+    book_id,
+    chapter_no: Number.isFinite(Number(raw.chapter_no)) ? Math.max(1, Math.floor(Number(raw.chapter_no))) : 1,
+    title,
+  };
+}
+
+function sanitizeQuestionRow(raw: any) {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+  const book_id = typeof raw.book_id === 'string' ? raw.book_id.trim() : '';
+  const chapter_id = typeof raw.chapter_id === 'string' ? raw.chapter_id.trim() : '';
+  const category_type = typeof raw.category_type === 'string' ? raw.category_type.trim() : '';
+  const question_text = typeof raw.question_text === 'string' ? raw.question_text.trim() : '';
+  if (!id || !book_id || !chapter_id || !category_type || !question_text) return null;
+
+  return {
+    id,
+    book_id,
+    chapter_id,
+    category_type,
+    question_text,
+    options: Array.isArray(raw.options) ? raw.options.filter((x: any) => typeof x === 'string') : null,
+    answer_text: typeof raw.answer_text === 'string' ? raw.answer_text : null,
+    default_marks: Number.isFinite(Number(raw.default_marks)) ? Math.max(0, Number(raw.default_marks)) : 1,
+    left_items: Array.isArray(raw.left_items) ? raw.left_items.filter((x: any) => typeof x === 'string') : null,
+    right_items: Array.isArray(raw.right_items) ? raw.right_items.filter((x: any) => typeof x === 'string') : null,
+  };
+}
 
 function upsample8kTo16k(wavBuffer: Buffer): Buffer {
   if (wavBuffer.length < 44) return wavBuffer;
@@ -69,6 +198,85 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   
   // Basic routing within the system handler
   if (pathname.includes('/health')) {
+    const action = (req.query.action as string) || url.searchParams.get('action') || '';
+
+    if (action === 'seed_jatrabari') {
+      try {
+        const supabase = getSupabaseAdmin();
+        const authCheck = await verifySeedAdminAccess(req, supabase);
+        if (!authCheck.ok) {
+          return res.status(authCheck.status || 401).json({ error: authCheck.error });
+        }
+
+        const body = req.body && typeof req.body === 'object' ? req.body : {};
+        const hasCustomPayload =
+          Array.isArray(body.books) || Array.isArray(body.chapters) || Array.isArray(body.questions);
+
+        let booksToUpsert: any[] = [];
+        let chaptersToUpsert: any[] = [];
+        let questionsToUpsert: any[] = [];
+
+        if (hasCustomPayload) {
+          const rawBooks = Array.isArray(body.books) ? body.books : [];
+          const rawChapters = Array.isArray(body.chapters) ? body.chapters : [];
+          const rawQuestions = Array.isArray(body.questions) ? body.questions : [];
+
+          if (rawBooks.length > 500 || rawChapters.length > 3000 || rawQuestions.length > 10000) {
+            return res.status(400).json({ error: 'Payload exceeds maximum allowed batch limits.' });
+          }
+
+          booksToUpsert = rawBooks.map(sanitizeBookRow).filter(Boolean);
+          chaptersToUpsert = rawChapters.map(sanitizeChapterRow).filter(Boolean);
+          questionsToUpsert = rawQuestions.map(sanitizeQuestionRow).filter(Boolean);
+        } else {
+          for (const book of JATRABARI_19_BOOKS) {
+            const chs = generateChaptersForBook(book.id, book.title, book.total_chapters);
+            const qs = generateQuestionsForBook(book, chs);
+
+            const sanitizedBook = sanitizeBookRow({
+              ...book,
+              total_chapters: chs.length,
+              total_questions: qs.length,
+            });
+            if (sanitizedBook) booksToUpsert.push(sanitizedBook);
+
+            for (const ch of chs) {
+              const sanitizedCh = sanitizeChapterRow(ch);
+              if (sanitizedCh) chaptersToUpsert.push(sanitizedCh);
+            }
+            for (const q of qs) {
+              const sanitizedQ = sanitizeQuestionRow(q);
+              if (sanitizedQ) questionsToUpsert.push(sanitizedQ);
+            }
+          }
+        }
+
+        if (booksToUpsert.length > 0) {
+          await upsertInChunks(supabase, 'qb_books', booksToUpsert, 100);
+        }
+        if (chaptersToUpsert.length > 0) {
+          await upsertInChunks(supabase, 'qb_chapters', chaptersToUpsert, 200);
+        }
+        if (questionsToUpsert.length > 0) {
+          await upsertInChunks(supabase, 'qb_questions', questionsToUpsert, 200);
+        }
+
+        return res.status(200).json({
+          success: true,
+          mode: hasCustomPayload ? 'custom_bundle' : 'jatrabari_default_19',
+          seeded: {
+            books: booksToUpsert.length,
+            chapters: chaptersToUpsert.length,
+            questions: questionsToUpsert.length,
+          },
+          book_ids: booksToUpsert.map((b) => b.id),
+        });
+      } catch (seedErr: any) {
+        console.error('[Seed Jatrabari Error]:', seedErr);
+        return res.status(500).json({ error: seedErr?.message || 'Failed to seed Jatrabari question bank.' });
+      }
+    }
+
     const SUPABASE_URL = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
     const SUPABASE_KEY = process.env.VITE_SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY;
 

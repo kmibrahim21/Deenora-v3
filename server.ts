@@ -182,8 +182,8 @@ async function startServer() {
     await runHandler(path.join(__dirname, 'api', 'system.ts'), req, res);
   });
 
-  // Health check
-  app.get('/api/health', async (req, res) => {
+  // Health check & system admin actions
+  app.all('/api/health', async (req, res) => {
     await runHandler(path.join(__dirname, 'api', 'system.ts'), req, res);
   });
 

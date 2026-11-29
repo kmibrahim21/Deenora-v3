@@ -1,6 +1,6 @@
 import { supabase } from '../supabase';
 import { ALL_385_BOOKS } from './all385Books';
-import { generateChaptersForBook, generateQuestionsForBook } from './questionTemplateGenerator';
+import { JATRABARI_19_BOOKS, generateChaptersForBook, generateQuestionsForBook } from './questionTemplateGenerator';
 export * from './questionBankTypes';
 
 export interface QBBook {
@@ -513,77 +513,8 @@ export const SEED_BOOKS: QBBook[] = [
     total_questions: 50,
   },
 
-  // --- 2. NOORANI JATRABARI BOARD ---
-  {
-    id: 'b-jatrabari-play-deeni',
-    board: 'noorani_jatrabari',
-    class_name: 'প্লে (Play)',
-    title: "নূরানী তা'লিমী কায়দা ও দোয়া (প্লে)",
-    subject_code: 'J-001',
-    source_type: 'qawmi',
-    total_chapters: 3,
-    total_questions: 32,
-  },
-  {
-    id: 'b-jatrabari-nur-harf',
-    board: 'noorani_jatrabari',
-    class_name: 'নার্সারী (Nursery)',
-    title: 'নূরানী আমপারা ও বানান শিক্ষা (যাত্রাবাড়ী)',
-    subject_code: 'J-002',
-    source_type: 'qawmi',
-    total_chapters: 4,
-    total_questions: 40,
-  },
-  {
-    id: 'b-jatrabari-quran-1',
-    board: 'noorani_jatrabari',
-    class_name: 'প্রথম শ্রেণি (Class 1)',
-    title: 'নূরানী কুরআন শিক্ষা (যাত্রাবাড়ী বোর্ড)',
-    subject_code: 'J-101',
-    source_type: 'qawmi',
-    total_chapters: 5,
-    total_questions: 58,
-  },
-  {
-    id: 'b-jatrabari-bangla-1',
-    board: 'noorani_jatrabari',
-    class_name: 'প্রথম শ্রেণি (Class 1)',
-    title: 'নূরানী বাংলা শিক্ষা ১ম শ্রেণি',
-    subject_code: 'J-102',
-    source_type: 'qawmi',
-    total_chapters: 4,
-    total_questions: 45,
-  },
-  {
-    id: 'b-jatrabari-math-1',
-    board: 'noorani_jatrabari',
-    class_name: 'প্রথম শ্রেণি (Class 1)',
-    title: 'নূরানী সহজ অংক ১ম শ্রেণি',
-    subject_code: 'J-103',
-    source_type: 'qawmi',
-    total_chapters: 4,
-    total_questions: 42,
-  },
-  {
-    id: 'b-jatrabari-quran-2',
-    board: 'noorani_jatrabari',
-    class_name: 'দ্বিতীয় শ্রেণি (Class 2)',
-    title: 'নূরানী কুরআন ও মাসনূন দোয়া ২য়',
-    subject_code: 'J-201',
-    source_type: 'qawmi',
-    total_chapters: 5,
-    total_questions: 50,
-  },
-  {
-    id: 'b-jatrabari-quran-3',
-    board: 'noorani_jatrabari',
-    class_name: 'তৃতীয় শ্রেণি (Class 3)',
-    title: 'নূরানী তাজবীদুল কুরআন ৩য় শ্রেণি',
-    subject_code: 'J-301',
-    source_type: 'qawmi',
-    total_chapters: 5,
-    total_questions: 54,
-  },
+  // --- 2. NOORANI JATRABARI BOARD (19 Complete Books across Play to Class 3) ---
+  ...JATRABARI_19_BOOKS,
 
   // --- 3. BEFAQUL MADARISIL ARABIA (বেফাক) ---
   {
@@ -1882,7 +1813,11 @@ export const normalizeBoardId = (boardInput?: string): string => {
   if (str.includes('chattogram') || str.includes('ctg') || str.includes('চট্টগ্রাম')) {
     return 'noorani_ctg';
   }
-  if (str.includes('jatrabari') || str.includes('যাত্রাবাড়ী') || str.includes('যাত্রাবাড়ি')) {
+  if (
+    str.includes('jatrabari') ||
+    str.includes(normalizeBengaliText('যাত্রাবাড়ী')) ||
+    str.includes(normalizeBengaliText('যাত্রাবাড়ি'))
+  ) {
     return 'noorani_jatrabari';
   }
   if (str.includes('jamjam') || str.includes('জমজম')) {
@@ -1985,8 +1920,8 @@ export const doesClassMatch = (bookClass?: string, targetClass?: string): boolea
   ];
 
   for (const group of classKeywords) {
-    const targetHas = group.keys.some((k) => normTarget.includes(k));
-    const bookHas = group.keys.some((k) => normBook.includes(k));
+    const targetHas = group.keys.some((k) => normTarget.includes(normalizeBengaliText(k)));
+    const bookHas = group.keys.some((k) => normBook.includes(normalizeBengaliText(k)));
     if (targetHas && bookHas) {
       return true;
     }
@@ -2014,19 +1949,25 @@ export const questionBankService = {
       console.warn('qb_books table lookup fallback:', e);
     }
 
-    // Combine Supabase books with Seed Books and All 385 Books (avoid duplicate IDs)
+    // Combine Supabase books with Seed Books and All 385 Books
+    // Prioritize Supabase DB books first and deduplicate by both ID and normalized (Board, Class, Title)
     const combinedMap = new Map<string, QBBook>();
-    supabaseBooks.forEach((b) => combinedMap.set(b.id, b));
-    SEED_BOOKS.forEach((b) => {
-      if (!combinedMap.has(b.id)) {
+    const seenSignatureSet = new Set<string>();
+
+    const getBookSignature = (b: QBBook) =>
+      `${normalizeBoardId(b.board)}||${normalizeBengaliText(b.class_name)}||${normalizeBengaliText(b.title)}`;
+
+    const addBookIfUnique = (b: QBBook) => {
+      const sig = getBookSignature(b);
+      if (!combinedMap.has(b.id) && !seenSignatureSet.has(sig)) {
         combinedMap.set(b.id, b);
+        seenSignatureSet.add(sig);
       }
-    });
-    ALL_385_BOOKS.forEach((b) => {
-      if (!combinedMap.has(b.id)) {
-        combinedMap.set(b.id, b);
-      }
-    });
+    };
+
+    supabaseBooks.forEach(addBookIfUnique);
+    SEED_BOOKS.forEach(addBookIfUnique);
+    ALL_385_BOOKS.forEach(addBookIfUnique);
 
     const allBooks = Array.from(combinedMap.values());
 
@@ -2105,7 +2046,7 @@ export const questionBankService = {
       const hasChapters = Array.from(chapterMap.values()).some((c) => c.book_id === bId);
       if (!hasChapters) {
         const bookObj = ALL_385_BOOKS.find((b) => b.id === bId) || SEED_BOOKS.find((b) => b.id === bId);
-        const dynamicChapters = generateChaptersForBook(bId, bookObj?.title || '');
+        const dynamicChapters = generateChaptersForBook(bId, bookObj?.title || '', bookObj?.total_chapters);
         dynamicChapters.forEach((c) => chapterMap.set(c.id, c));
       }
     });
@@ -2194,7 +2135,7 @@ export const questionBankService = {
         total_questions: 32
       };
       const seedChs = SEED_CHAPTERS.filter((c) => c.book_id === bId);
-      const bookChapters = seedChs.length > 0 ? seedChs : generateChaptersForBook(bId, bookObj.title || '');
+      const bookChapters = seedChs.length > 0 ? seedChs : generateChaptersForBook(bId, bookObj.title || '', bookObj.total_chapters);
       const generated = generateQuestionsForBook(bookObj as QBBook, bookChapters);
       generated.forEach((q) => {
         if (filter.chapterId && filter.chapterId !== 'all' && q.chapter_id !== filter.chapterId) {
