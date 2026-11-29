@@ -45,10 +45,14 @@
       }
     </style>
     <script>
-      // Self-healing: Automatically clear stale PWA/ServiceWorker cache if assets fail to load
+      // Self-healing: Automatically clear stale PWA/ServiceWorker cache ONLY if local /assets/ bundles fail to load
       window.addEventListener('error', function (e) {
         if (e.target && (e.target.tagName === 'LINK' || e.target.tagName === 'SCRIPT')) {
-          console.warn('[Asset Error] Failed loading asset:', e.target.src || e.target.href);
+          const url = e.target.src || e.target.href || '';
+          console.warn('[Asset Error] Failed loading asset:', url);
+          if (!url.startsWith(window.location.origin) || !url.includes('/assets/')) {
+            return;
+          }
           if ('serviceWorker' in navigator && !sessionStorage.getItem('_sw_recovered')) {
             sessionStorage.setItem('_sw_recovered', 'true');
             navigator.serviceWorker.getRegistrations().then(function (registrations) {
