@@ -143,11 +143,12 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
   const isTeacher = role === 'teacher';
   const canViewReports = !isTeacher || !!profile?.permissions?.can_view_reports;
   const isMadrasah = !madrasah?.institution_type || madrasah.institution_type === 'madrasah';
+  const accountingModuleEnabled = parseInstitutionConfig(madrasah?.config_json)?.modules?.accounting !== false;
   const showDonationsTab =
     isMadrasah &&
     (role === 'super_admin' ||
-      ((madrasah?.config_json as any)?.modules?.donations !== false &&
-        (role === 'madrasah_admin' || role === 'accountant' || role === 'manager' || !isTeacher || !!profile?.permissions?.accounting)));
+      (accountingModuleEnabled &&
+        (role === 'madrasah_admin' || role === 'accountant' || role === 'manager' || !isTeacher || !!profile?.permissions?.accounting || !!profile?.permissions?.can_manage_accounting)));
 
   const [activeTab, setActiveTab] = useState<AccountingTab>(() => {
     const openDonationsFlag = localStorage.getItem('open_donations_tab') === 'true';
@@ -514,10 +515,50 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
       const oldLedger = [...ledger];
       setLedger(prev => prev.filter(item => !deleteConfirm.ids.includes(item.id)));
       
-      // First find if there are any associated fees by grabbing the descriptions
-      const { data: recordsToDelete } = await supabase.from('ledger').select('description, category').in('id', deleteConfirm.ids);
+      // First find if there are any associated fees/donations by grabbing the descriptions
+      const { data: recordsToDelete } = await supabase
+        .from('ledger')
+        .select('description, category')
+        .in('id', deleteConfirm.ids)
+        .eq('institution_id', madrasah.id);
 
-      const { error } = await supabase.from('ledger').delete().in('id', deleteConfirm.ids);
+      // Two-way delete sync: remove any linked rows in donations table before deleting ledger entries
+      const { error: dnDelErr } = await supabase
+        .from('donations')
+        .delete()
+        .in('ledger_id', deleteConfirm.ids)
+        .eq('institution_id', madrasah.id);
+      if (dnDelErr) console.warn("Donation deletion error by ledger_id:", dnDelErr);
+
+      if (recordsToDelete && recordsToDelete.length > 0) {
+        const receiptNosToDelete: string[] = [];
+        for (const record of recordsToDelete) {
+          const match = record.description?.match(/\[DONATION:([^\]]+)\]/);
+          if (match?.[1]) {
+            receiptNosToDelete.push(match[1].trim());
+          }
+        }
+        if (receiptNosToDelete.length > 0) {
+          const { error: dnFallbackErr } = await supabase
+            .from('donations')
+            .delete()
+            .in('receipt_no', receiptNosToDelete)
+            .eq('institution_id', madrasah.id);
+          if (dnFallbackErr) console.warn("Donation fallback deletion error:", dnFallbackErr);
+        }
+      }
+
+      try {
+        localStorage.removeItem('donations_' + madrasah.id);
+      } catch {
+        // ignore storage errors
+      }
+
+      const { error } = await supabase
+        .from('ledger')
+        .delete()
+        .in('id', deleteConfirm.ids)
+        .eq('institution_id', madrasah.id);
       if (error) throw error;
       
       // Attempt to clean up fees table based on descriptions

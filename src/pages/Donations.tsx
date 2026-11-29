@@ -733,13 +733,24 @@ const Donations: React.FC<DonationsProps> = ({
 
         // 2. Auto-sync linked ledger entry (by ledger_id or receipt_no fallback)
         if (editingDonation.ledger_id) {
+          const siblingDonations = donations.filter(
+            (d) => d.id !== editingDonation.id && d.ledger_id === editingDonation.ledger_id
+          );
+          const siblingSum = siblingDonations.reduce((s, d) => s + (Number(d.amount) || 0), 0);
+          const newLedgerTotal = Math.round((siblingSum + numAmount) * 100) / 100;
+
+          const ledgerUpdatePayload =
+            siblingDonations.length > 0
+              ? { amount: newLedgerTotal }
+              : {
+                  amount: newLedgerTotal,
+                  transaction_date: finalDate,
+                  description: updatedLedgerDesc,
+                };
+
           const { error: ledUpdErr } = await supabase
             .from('ledger')
-            .update({
-              amount: numAmount,
-              transaction_date: finalDate,
-              description: updatedLedgerDesc,
-            })
+            .update(ledgerUpdatePayload)
             .eq('id', editingDonation.ledger_id)
             .eq('institution_id', madrasah.id);
 

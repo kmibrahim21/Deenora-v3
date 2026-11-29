@@ -542,7 +542,6 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
     student_photo: false,
     id_cards: false,
     parent_portal: false,
-    donations: false,
     backup_restore: false,
     biometric_device_sync: false,
     live_chat: false,
@@ -667,7 +666,6 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
       id_cards: false,
       student_photo: false,
       parent_portal: false,
-      donations: false,
       backup_restore: false,
       biometric_device_sync: false,
       live_chat: false,
@@ -2346,30 +2344,30 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
     const hasExistingModules = userConfig?.modules && typeof userConfig.modules === 'object' && Object.keys(userConfig.modules).length > 0;
 
     if (hasExistingModules) {
+      const { donations: _ignoredDonations, ...cleanUserModules } = userModules;
       setEditModules({
-        attendance: userModules.attendance ?? false,
-        exam: userModules.exam ?? isExamActive,
-        accounting: userModules.accounting ?? false,
-        library: userModules.library ?? false,
-        academic_year_promotion: userModules.academic_year_promotion ?? false,
-        voice_broadcast: userModules.voice_broadcast ?? false,
-        sms: userModules.sms ?? false,
-        messages: userModules.messages ?? false,
-        class_routine: userModules.class_routine ?? false,
-        certificates: userModules.certificates ?? false,
-        id_cards: userModules.id_cards ?? false,
-        student_photo: userModules.student_photo ?? false,
-        parent_portal: userModules.parent_portal ?? false,
-        donations: userModules.donations ?? false,
-        backup_restore: userModules.backup_restore ?? false,
-        biometric_device_sync: userModules.biometric_device_sync ?? false,
-        live_chat: userModules.live_chat ?? false,
-        internet_voice_call: userModules.internet_voice_call ?? false,
-        question_bank: userModules.question_bank ?? false,
-        hifz_tracker: userModules.hifz_tracker ?? false,
-        hostel_management: userModules.hostel_management ?? false,
-        public_website: userModules.public_website ?? false,
-        ...userModules
+        attendance: cleanUserModules.attendance ?? false,
+        exam: cleanUserModules.exam ?? isExamActive,
+        accounting: cleanUserModules.accounting ?? false,
+        library: cleanUserModules.library ?? false,
+        academic_year_promotion: cleanUserModules.academic_year_promotion ?? false,
+        voice_broadcast: cleanUserModules.voice_broadcast ?? false,
+        sms: cleanUserModules.sms ?? false,
+        messages: cleanUserModules.messages ?? false,
+        class_routine: cleanUserModules.class_routine ?? false,
+        certificates: cleanUserModules.certificates ?? false,
+        id_cards: cleanUserModules.id_cards ?? false,
+        student_photo: cleanUserModules.student_photo ?? false,
+        parent_portal: cleanUserModules.parent_portal ?? false,
+        backup_restore: cleanUserModules.backup_restore ?? false,
+        biometric_device_sync: cleanUserModules.biometric_device_sync ?? false,
+        live_chat: cleanUserModules.live_chat ?? false,
+        internet_voice_call: cleanUserModules.internet_voice_call ?? false,
+        question_bank: cleanUserModules.question_bank ?? false,
+        hifz_tracker: cleanUserModules.hifz_tracker ?? false,
+        hostel_management: cleanUserModules.hostel_management ?? false,
+        public_website: cleanUserModules.public_website ?? false,
+        ...cleanUserModules
       });
     } else {
       setEditModules({
@@ -2386,7 +2384,6 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
         id_cards: false,
         student_photo: false,
         parent_portal: false,
-        donations: false,
         backup_restore: false,
         biometric_device_sync: false,
         live_chat: false,
@@ -2498,6 +2495,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
 
       const syncedModules = { ...editModules };
       delete syncedModules.sensitive;
+      delete syncedModules.donations;
       if (syncedModules.exam !== undefined) {
         syncedModules.results = syncedModules.exam;
         syncedModules.admit_card = syncedModules.exam;
@@ -5227,7 +5225,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                               </div>
                               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
                                 {Object.entries(editModules)
-                                  .filter(([key]) => key !== 'sensitive')
+                                  .filter(([key]) => key !== 'sensitive' && key !== 'donations')
                                   .map(([key, value]) => {
                                     const labels: { [key: string]: string } = {
                                       attendance: 'Attendance',
@@ -5245,7 +5243,6 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                                       id_cards: 'ID Cards',
                                       student_photo: 'Student Photo',
                                       parent_portal: 'Parent Portal',
-                                      donations: 'Donations',
                                       backup_restore: 'Backup & Restore',
                                       biometric_device_sync: 'Biometric Device',
                                       question_bank: 'Question Bank',

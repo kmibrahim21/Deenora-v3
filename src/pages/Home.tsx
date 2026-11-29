@@ -90,7 +90,6 @@ const Home: React.FC<HomeProps> = ({ onStudentClick, lang, dataVersion, triggerR
         sms: configObj.modules?.sms ?? true,
         messages: configObj.modules?.messages ?? true,
         class_routine: configObj.modules?.class_routine ?? false,
-        donations: configObj.modules?.donations === true,
       },
       result_engine: configObj.result_engine || 'school',
       result_system: configObj.result_system || 'grading',
@@ -417,7 +416,8 @@ const Home: React.FC<HomeProps> = ({ onStudentClick, lang, dataVersion, triggerR
     1 +
     (canSendSMS ? 1 : 0) +
     (canUseVoice && modules.modules.voice_broadcast ? 1 : 0);
-  const showDonationsCard = Boolean(canManageAccounting && onNavigateToDonations && modules.modules.donations);
+  const isMadrasah = !madrasah?.institution_type || madrasah.institution_type === 'madrasah';
+  const showDonationsCard = Boolean(canManageAccounting && onNavigateToDonations && modules.modules.accounting && isMadrasah);
 
   return (
     <div className="space-y-6 lg:space-y-8 animate-in fade-in duration-500 pb-20 lg:pb-8">
@@ -534,7 +534,7 @@ const Home: React.FC<HomeProps> = ({ onStudentClick, lang, dataVersion, triggerR
              <p className={`text-[10px] lg:text-[12px] font-black ${madrasah?.theme === 'dark' ? 'text-slate-300' : 'text-slate-400'} uppercase tracking-widest mt-1 lg:mt-2`}>{lang === 'bn' ? 'চলতি মাসের ব্যয়' : 'Current Month Expense'}</p>
           </button>
         )}
-        {canManageAccounting && onNavigateToDonations && modules.modules.donations && (
+        {showDonationsCard && (
           <button onClick={onNavigateToDonations} className={`${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 hover:bg-slate-700' : 'bg-white border-slate-100 hover:bg-slate-50'} p-5 lg:p-6 rounded-[2rem] shadow-bubble flex flex-col items-center text-center animate-in zoom-in duration-300 delay-275 active:scale-95 transition-all border`}>
              <div className="w-10 h-10 lg:w-12 lg:h-12 bg-emerald-50 text-emerald-600 rounded-2xl flex items-center justify-center mb-2 lg:mb-4 shadow-inner"><Heart size={20} className="lg:w-6 lg:h-6" /></div>
              <h4 className={`text-xl lg:text-3xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-emerald-700'}`}>দান</h4>

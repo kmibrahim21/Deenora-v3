@@ -1288,7 +1288,7 @@ const AuthenticatedApp: React.FC = () => {
           />
         );
       case "donations":
-        if (role !== "super_admin" && (madrasah?.config_json as any)?.modules?.donations === false) {
+        if (role !== "super_admin" && (madrasah?.config_json as any)?.modules?.accounting === false) {
           setView("home");
           return null;
         }

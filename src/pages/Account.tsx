@@ -1,7 +1,7 @@
 
 import React, { useState, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { LogOut, Camera, Loader2, User as UserIcon, ShieldCheck, Database, ChevronRight, Check, MessageSquare, Zap, Globe, Smartphone, Save, Users, Layers, Edit3, UserPlus, Languages, Mail, Key, Settings, Fingerprint, Copy, History, Server, CreditCard, Shield, Sliders, Activity, Bell, RefreshCw, AlertTriangle, GraduationCap, ChevronLeft, ArrowRight, LayoutDashboard, Settings2, X, Sparkles, Box, ShieldAlert, Award, CheckCircle2, Lock, Terminal, Cpu, Calendar as CalendarIcon, MapPin, Play, Moon, Sun, PhoneCall, UserCheck, MessageCircle, MessageSquareText, Headset, Phone, Package, ExternalLink, FileText, FileQuestion, Clock, Heart, Eye, EyeOff, Building2, Banknote, BookOpen, BedDouble } from 'lucide-react';
+import { LogOut, Camera, Loader2, User as UserIcon, ShieldCheck, Database, ChevronRight, Check, MessageSquare, Zap, Globe, Smartphone, Save, Users, Layers, Edit3, UserPlus, Languages, Mail, Key, Settings, Fingerprint, Copy, History, Server, CreditCard, Shield, Sliders, Activity, Bell, RefreshCw, AlertTriangle, GraduationCap, ChevronLeft, ArrowRight, LayoutDashboard, Settings2, X, Sparkles, Box, ShieldAlert, Award, CheckCircle2, Lock, Terminal, Cpu, Calendar as CalendarIcon, MapPin, Play, Moon, Sun, PhoneCall, UserCheck, MessageCircle, MessageSquareText, Headset, Phone, Package, ExternalLink, FileText, FileQuestion, Clock, Eye, EyeOff, Building2, Banknote, BookOpen, BedDouble } from 'lucide-react';
 import { supabase, smsApi } from 'supabase';
 import { requestManager, CACHE_TTLS } from 'services/RequestManager';
 import { Institution, Language, View, Profile } from 'types';
@@ -1920,18 +1920,6 @@ const Account: React.FC<AccountProps> = ({
               onClick={() => setView('academic-year')}
               dark={madrasah?.theme === 'dark'}
             />
-
-            {/* Donations Card */}
-            {((madrasah?.config_json as any)?.modules?.donations === true || isSuperAdmin) && (
-              <ActionCard
-                icon={Heart}
-                title={lang === 'bn' ? 'দান ও অনুদান' : 'Donations'}
-                subtitle={lang === 'bn' ? 'তহবিল ও রসিদ' : 'Funds & Receipts'}
-                colorClass="bg-rose-50 text-rose-600 dark:bg-rose-500/10 dark:text-rose-400"
-                onClick={() => setView('donations')}
-                dark={madrasah?.theme === 'dark'}
-              />
-            )}
 
             {/* Subscription Card */}
             <ActionCard

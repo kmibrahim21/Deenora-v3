@@ -1,6 +1,6 @@
 
 import React, { useState, useEffect } from 'react';
-import { Home, User, BookOpen, Wallet, ShieldCheck, BarChart3, CreditCard, RefreshCw, Smartphone, Bell, X, Info, AlertTriangle, CheckCircle2, Clock, Calculator, ClipboardList, GraduationCap, Banknote, MessageSquare, Users, Mic, Play, UserCheck, Building2, MessageCircle, MessageSquareText, Library, LayoutDashboard, FileText, Radio, Heart, FileQuestion, BedDouble } from 'lucide-react';
+import { Home, User, BookOpen, Wallet, ShieldCheck, BarChart3, CreditCard, RefreshCw, Smartphone, Bell, X, Info, AlertTriangle, CheckCircle2, Clock, Calculator, ClipboardList, GraduationCap, Banknote, MessageSquare, Users, Mic, Play, UserCheck, Building2, MessageCircle, MessageSquareText, Library, LayoutDashboard, FileText, Radio, FileQuestion, BedDouble } from 'lucide-react';
 import { View, Language, Institution, Transaction, Profile } from 'types';
 import { t } from 'translations';
 import { supabase } from 'supabase';
@@ -84,7 +84,6 @@ const Layout: React.FC<LayoutProps> = ({
         certificates: configObj.modules?.certificates ?? true,
         id_cards: configObj.modules?.id_cards ?? false,
         exam_routine: configObj.modules?.exam_routine ?? true,
-        donations: configObj.modules?.donations === true,
         live_chat: configObj.modules?.live_chat === true || isSuperAdmin,
         question_bank: configObj.modules?.question_bank === true || isSuperAdmin,
         hifz_tracker: configObj.modules?.hifz_tracker === true || isSuperAdmin,
@@ -128,7 +127,7 @@ const Layout: React.FC<LayoutProps> = ({
       'academic-year': true,
       'class-routine': modules.modules.class_routine,
       'certificates': modules.modules.certificates,
-      'donations': modules.modules.donations,
+      'donations': modules.modules.accounting,
       'hostel-management': modules.modules.hostel_management
     };
 
@@ -304,12 +303,6 @@ const Layout: React.FC<LayoutProps> = ({
                 <button onClick={() => setView('accounting')} className={`flex items-center gap-4 p-4 rounded-2xl transition-all w-full ${isTabActive('accounting') ? (madrasah?.theme === 'dark' ? 'bg-slate-800 text-blue-400' : 'bg-slate-50 text-blue-700') : (madrasah?.theme === 'dark' ? 'text-white hover:bg-slate-800 hover:text-slate-300' : 'text-slate-500 hover:bg-slate-50 hover:text-slate-700')}`}>
                   <Banknote size={22} strokeWidth={isTabActive('accounting') ? 2.5 : 2} />
                   <span className="text-sm font-bold font-noto">{t('menu_accounting', lang, madrasah?.institution_type)}</span>
-                </button>
-              )}
-              {(isSuperAdmin || role === 'madrasah_admin' || hasPermission('can_manage_accounting')) && modules.modules.donations && (
-                <button onClick={() => setView('donations')} className={`flex items-center gap-4 p-4 rounded-2xl transition-all w-full ${isTabActive('donations') ? (madrasah?.theme === 'dark' ? 'bg-slate-800 text-blue-400' : 'bg-slate-50 text-blue-700') : (madrasah?.theme === 'dark' ? 'text-white hover:bg-slate-800 hover:text-slate-300' : 'text-slate-500 hover:bg-slate-50 hover:text-slate-700')}`}>
-                  <Heart size={22} strokeWidth={isTabActive('donations') ? 2.5 : 2} />
-                  <span className="text-sm font-bold font-noto">{lang === 'bn' ? 'দান ও অনুদান' : 'Donations'}</span>
                 </button>
               )}
               {(isSuperAdmin || role === 'madrasah_admin') && modules.modules.library && (
