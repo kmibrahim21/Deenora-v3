@@ -191,7 +191,26 @@ export const getClassesForBoard = (boardId: string, lang: string = 'bn'): string
   const norm = normalizeBoardId(boardId);
   const isEn = lang === 'en';
 
-  if (norm === 'noorani_ctg' || norm === 'noorani_jatrabari' || norm === 'jamjam' || norm === 'salsabil_jamjam') {
+  if (norm === 'noorani_ctg') {
+    return isEn ? [
+      'Play',
+      'Nursery',
+      'Class 1',
+      'Class 2',
+      'Class 3',
+      'Class 4',
+      'Class 5'
+    ] : [
+      'প্লে',
+      'নার্সারি',
+      'প্রথম শ্রেণি',
+      'দ্বিতীয় শ্রেণি',
+      'তৃতীয় শ্রেণি',
+      'চতুর্থ শ্রেণি',
+      'পঞ্চম শ্রেণি'
+    ];
+  }
+  if (norm === 'noorani_jatrabari' || norm === 'jamjam' || norm === 'salsabil_jamjam') {
     return isEn ? [
       'Play',
       'Nursery',
@@ -213,7 +232,7 @@ export const getClassesForBoard = (boardId: string, lang: string = 'bn'): string
       'Ibtedaiyyah 2nd Year',
       'Ibtedaiyyah 3rd Year',
       'Ibtedaiyyah 4th Year',
-      'Ibtedaiyyah 5th Year (Final)',
+      'Taisir / Ibtedaiyyah 5th Year (Final)',
       'Marhalatul Mutawassitah',
       'Marhalatul Sanawiyyah Ammah',
       'Marhalatul Fazilat & Takmil'
@@ -223,7 +242,7 @@ export const getClassesForBoard = (boardId: string, lang: string = 'bn'): string
       'ইবতেদাইয়্যাহ ২য় শ্রেণি',
       'ইবতেদাইয়্যাহ ৩য় শ্রেণি',
       'ইবতেদাইয়্যাহ ৪র্থ শ্রেণি',
-      'ইবতেদাইয়্যাহ ৫ম শ্রেণি (সমাপনী)',
+      'তাইসীর / ইবতেদাইয়্যাহ ৫ম শ্রেণি (সমাপনী)',
       'মারহালাতুল মুতাওয়াসসিতাহ',
       'মারহালাতুল সানাবিয়্যাহ আম্মাহ',
       'মারহালাতুল ফযীলত ও তাকমীল'
@@ -1793,68 +1812,114 @@ export const normalizeBengaliText = (text?: string): string => {
     .toLowerCase();
 };
 
+export const normalizeCategoryType = (cat?: string): string => {
+  if (!cat) return 'short_question';
+  const str = normalizeBengaliText(cat);
+  if (!str) return 'short_question';
+  if (str === 'all' || str.includes(normalizeBengaliText('সকল'))) return 'all';
+
+  const matches = (...terms: string[]) =>
+    terms.some((t) => str.includes(normalizeBengaliText(t)));
+
+  if (
+    str === 'mcq' ||
+    matches('mcq', 'টিক', 'বহুনির্বাচ', 'সঠিক উত্তর', 'choose the correct', 'objective', 'multiple choice')
+  ) {
+    return 'mcq';
+  }
+  if (
+    str === 'fill_in_the_blanks' ||
+    matches('fill_in_the_blanks', 'fill-gap', 'fill in the', 'শূন্যস্থান', 'খালি ঘর', 'ফাঁকা ঘর')
+  ) {
+    return 'fill_in_the_blanks';
+  }
+  if (
+    str === 'word_meaning' ||
+    matches('word_meaning', 'শব্দার্থ', 'বিপরীত শব্দ', 'বাক্য রচনা', 'যুক্তবর্ণ', 'word meaning', 'make sentence', 'opposite')
+  ) {
+    return 'word_meaning';
+  }
+  if (
+    str === 'true_false' ||
+    matches('true_false', 'সত্য', 'মিথ্যা', 'true', 'false')
+  ) {
+    return 'true_false';
+  }
+  if (
+    str === 'matching' ||
+    matches('matching', 'মিল কর', 'মিলকরণ', 'ডান', 'বাম', 'match')
+  ) {
+    return 'matching';
+  }
+  if (
+    str === 'arabic_writing' ||
+    matches('arabic_writing', 'আরবি হস্তলিপি', 'হরকত', 'আরবি হরফ', 'ক্যালিগ্রাফি')
+  ) {
+    return 'arabic_writing';
+  }
+  if (
+    str === 'one_word' ||
+    matches('one_word', 'এক কথায়', 'এক কথায়', 'এক বাক্যে', 'কথায় লেখ', 'কথায় লেখ', 'সংখ্যায় লিখ', 'সংখ্যায় লিখ')
+  ) {
+    return 'one_word';
+  }
+  if (
+    str === 'broad_question' ||
+    matches('broad_question', 'রচনামুলক', 'রচনামূলক', 'বিস্তারিত', 'বর্ণনামূলক', 'প্রশ্নগুলোর উত্তর দাও', 'সমাধান কর', 'কবিতা', 'অনুচ্ছেদ', 'দরখাস্ত', 'রচনা')
+  ) {
+    return 'broad_question';
+  }
+  if (
+    str === 'short_question' ||
+    matches('short_question', 'সংক্ষিপ্ত', 'অল্প কথায়', 'অল্প কথায়', 'মৌখিক', 'সাধারণ প্রশ্ন')
+  ) {
+    return 'short_question';
+  }
+
+  return 'short_question';
+};
+
 export const normalizeBoardId = (boardInput?: string): string => {
   if (!boardInput) return 'all';
   const str = normalizeBengaliText(boardInput);
-  if (str === 'all' || str === 'সকল' || str.includes('সকল বোর্ড')) return 'all';
+  const hasAny = (...terms: string[]) => terms.some((t) => str.includes(normalizeBengaliText(t)));
 
-  if (str === 'hayatul_ulya' || str.includes('হাইআতুল') || str.includes('হাইয়াতুল') || str.includes('hayat')) {
+  if (str === 'all' || str === 'সকল' || hasAny('সকল বোর্ড')) return 'all';
+
+  if (str === 'hayatul_ulya' || hasAny('হাইআতুল', 'হাইয়াতুল', 'হাইয়াতুল', 'hayat')) {
     return 'hayatul_ulya';
   }
-  if (str === 'kawmi' || str.includes('দারুল উলুম') || str.includes('darse nizami')) {
+  if (str === 'kawmi' || hasAny('দারুল উলুম', 'darse nizami')) {
     return 'kawmi';
   }
-  if (str === 'hafizi' || str.includes('হাফিজি') || str.includes('হাফেজী') || str.includes('তাহফিজুল কুরআন শিক্ষা বোর্ড')) {
+  if (str === 'hafizi' || hasAny('হাফিজি', 'হাফেজী', 'তাহফিজুল কুরআন শিক্ষা বোর্ড')) {
     return 'hafizi';
   }
-  if (str === 'english_medium' || str.includes('ইংলিশ মিডিয়াম') || str.includes('ইংলিশ মিডিয়াম') || str.includes('english medium') || str.includes('ক্যাডেট')) {
+  if (str === 'english_medium' || hasAny('ইংলিশ মিডিয়াম', 'ইংলিশ মিডিয়াম', 'english medium', 'ক্যাডেট')) {
     return 'english_medium';
   }
-  if (str.includes('chattogram') || str.includes('ctg') || str.includes('চট্টগ্রাম')) {
+  if (hasAny('chattogram', 'ctg', 'চট্টগ্রাম')) {
     return 'noorani_ctg';
   }
-  if (
-    str.includes('jatrabari') ||
-    str.includes(normalizeBengaliText('যাত্রাবাড়ী')) ||
-    str.includes(normalizeBengaliText('যাত্রাবাড়ি'))
-  ) {
+  if (hasAny('jatrabari', 'যাত্রাবাড়ী', 'যাত্রাবাড়ি')) {
     return 'noorani_jatrabari';
   }
-  if (str.includes('jamjam') || str.includes('জমজম')) {
+  if (hasAny('jamjam', 'জমজম')) {
     return 'jamjam';
   }
-  if (
-    str.includes('salsabil') ||
-    str.includes('সালসাবিল') ||
-    str.includes('ইতমিনান') ||
-    str.includes('আন-নূর') ||
-    str.includes('আন নূর')
-  ) {
+  if (hasAny('salsabil', 'সালসাবিল', 'ইতমিনান', 'আন-নূর', 'আন নূর')) {
     return 'salsabil_jamjam';
   }
-  if (str.includes('noorani') || str.includes('নূরানী') || str.includes('নুরানী') || str.includes('তাঈলিমুল') || str.includes('তালিমুল')) {
+  if (hasAny('noorani', 'নূরানী', 'নুরানী', 'তাঈলিমুল', 'তালিমুল')) {
     return 'noorani_ctg';
   }
-  if (str.includes('befaq') || str.includes('বেফাক') || str.includes('কওমি') || str.includes('কওমী')) {
+  if (hasAny('befaq', 'বেফাক', 'কওমি', 'কওমী')) {
     return 'befaq';
   }
-  if (
-    str.includes('alia') ||
-    str.includes('আলিয়া') ||
-    str.includes('আলিয়া') ||
-    str.includes('ইবতেদায়ী') ||
-    str.includes('ইবতেদায়ি') ||
-    str.includes('দাখিল')
-  ) {
+  if (hasAny('alia', 'আলিয়া', 'আলিয়া', 'ইবতেদায়ী', 'ইবতেদায়ী', 'ইবতেদায়ি', 'ইবতেদায়ি', 'দাখিল')) {
     return 'alia';
   }
-  if (
-    str.includes('nctb') ||
-    str.includes('এনসিটিবি') ||
-    str.includes('স্কুল') ||
-    str.includes('সরকারি') ||
-    str.includes('প্রাথমিক শিক্ষা')
-  ) {
+  if (hasAny('nctb', 'এনসিটিবি', 'স্কুল', 'সরকারি', 'প্রাথমিক শিক্ষা')) {
     return 'nctb';
   }
 
@@ -1908,13 +1973,13 @@ export const doesClassMatch = (bookClass?: string, targetClass?: string): boolea
     { keys: ['দ্বিতীয়', 'দ্বিতিয়', 'class 2', 'grade 2', 'standard 2', '২য়', '২য়', 'ibte 2', '2nd year'], id: 'c2' },
     { keys: ['তৃতীয়', 'তৃতিয়', 'class 3', 'grade 3', 'standard 3', '৩য়', '৩য়', 'ibte 3', '3rd year'], id: 'c3' },
     { keys: ['চতুর্থ', 'class 4', 'grade 4', 'standard 4', '৪র্থ', 'ibte 4', '4th year'], id: 'c4' },
-    { keys: ['পঞ্চম', 'class 5', 'grade 5', 'standard 5', '৫ম', 'ibte 5', 'সমাপনী', '5th year'], id: 'c5' },
+    { keys: ['পঞ্চম', 'class 5', 'grade 5', 'standard 5', '৫ম', 'ibte 5', 'সমাপনী', '5th year', 'তাইসির', 'তাইসীর', 'taisir'], id: 'c5' },
     { keys: ['ষষ্ঠ', 'class 6', 'grade 6', '৬ষ্ঠ', 'দাখিল ৬'], id: 'c6' },
     { keys: ['সপ্তম', 'class 7', 'grade 7', '৭ম', 'দাখিল ৭'], id: 'c7' },
     { keys: ['অষ্টম', 'class 8', 'grade 8', '৮ম', 'দাখিল ৮'], id: 'c8' },
     { keys: ['নবম', 'দশম', '৯ম', '১০ম', 'class 9', 'class 10', 'দাখিল ৯', 'দাখিল ১০', 'ssc', 'o-level', 'igcse'], id: 'c910' },
     { keys: ['তাহফিজ', 'হিফজ', 'হাদিস ও হিফজ', 'tahfiz', 'হীফজ'], id: 'tahfiz' },
-    { keys: ['মুতাওয়াসসিতাহ', 'মুতাওয়াসসিতাহ', 'mutawassitah', 'মিযান', 'নাহবেমীর'], id: 'befaq_mut' },
+    { keys: ['মুতাওয়াসসিতাহ', 'মুতাওয়াসসিতাহ', 'mutawassitah', 'মিযান', 'নাহবেমীর', 'তাইসির', 'তাইসীর', 'taisir'], id: 'befaq_mut' },
     { keys: ['সানাবিয়্যাহ', 'সানাবিয়্যাহ', 'সানিয়াহ', 'sanawiyyah', 'কাফিয়া', 'কাফিয়া'], id: 'befaq_san' },
     { keys: ['ফযীলত', 'তাকমীল', 'তাকমিল', 'দাওরা', 'dawra', 'fazilat', 'জালালাইন'], id: 'befaq_tak' },
   ];
@@ -2067,6 +2132,11 @@ export const questionBankService = {
   }): Promise<QBQuestion[]> {
     let supabaseQuestions: QBQuestion[] = [];
 
+    const targetCategory =
+      filter.categoryType && filter.categoryType !== 'all'
+        ? normalizeCategoryType(filter.categoryType)
+        : null;
+
     try {
       let query = supabase.from('qb_questions').select('*');
       if (filter.bookId && filter.bookId !== 'all') {
@@ -2078,10 +2148,7 @@ export const questionBankService = {
       if (filter.chapterId && filter.chapterId !== 'all') {
         query = query.eq('chapter_id', filter.chapterId);
       }
-      if (filter.categoryType && filter.categoryType !== 'all') {
-        query = query.eq('category_type', filter.categoryType);
-      }
-      if (filter.limit) {
+      if (filter.limit && !targetCategory) {
         query = query.limit(filter.limit);
       }
 
@@ -2093,9 +2160,14 @@ export const questionBankService = {
       console.warn('qb_questions table lookup fallback to seed data:', e);
     }
 
-    // Merge with seed questions
+    // Merge with seed questions (apply normalized category filter so Bengali & English DB categories match)
     const qMap = new Map<string, QBQuestion>();
-    supabaseQuestions.forEach((q) => qMap.set(q.id, q));
+    supabaseQuestions.forEach((q) => {
+      if (targetCategory && normalizeCategoryType(q.category_type) !== targetCategory) {
+        return;
+      }
+      qMap.set(q.id, q);
+    });
 
     const targetBookIds = filter.bookId && filter.bookId !== 'all'
       ? [filter.bookId]
@@ -2110,7 +2182,7 @@ export const questionBankService = {
       if (filter.chapterId && filter.chapterId !== 'all' && q.chapter_id !== filter.chapterId) {
         return;
       }
-      if (filter.categoryType && filter.categoryType !== 'all' && q.category_type !== filter.categoryType) {
+      if (targetCategory && normalizeCategoryType(q.category_type) !== targetCategory) {
         return;
       }
       if (!qMap.has(q.id)) {
@@ -2141,7 +2213,7 @@ export const questionBankService = {
         if (filter.chapterId && filter.chapterId !== 'all' && q.chapter_id !== filter.chapterId) {
           return;
         }
-        if (filter.categoryType && filter.categoryType !== 'all' && q.category_type !== filter.categoryType) {
+        if (targetCategory && normalizeCategoryType(q.category_type) !== targetCategory) {
           return;
         }
         if (!qMap.has(q.id)) {
@@ -2160,6 +2232,10 @@ export const questionBankService = {
           q.answer_text?.toLowerCase().includes(s) ||
           q.options?.some((opt) => opt.toLowerCase().includes(s))
       );
+    }
+
+    if (filter.limit && results.length > filter.limit) {
+      results = results.slice(0, filter.limit);
     }
 
     return results;
@@ -2317,7 +2393,7 @@ export const questionBankService = {
 
     // Determine target marks & counts
     const target = criteria.targetMarks || 100;
-    const hasArabicQs = allQuestions.some(q => q.category_type === 'arabic_writing');
+    const hasArabicQs = allQuestions.some(q => normalizeCategoryType(q.category_type) === 'arabic_writing');
 
     let mcqTarget = criteria.mcqCount;
     let fbTarget = criteria.fillBlankCount;
@@ -2378,8 +2454,8 @@ export const questionBankService = {
 
     // 1. MCQ Section (ক-বিভাগ)
     if (mcqTarget > 0) {
-      const avail = chapterFiltered.filter((q) => q.category_type === 'mcq');
-      const pool = avail.length >= mcqTarget ? avail : allQuestions.filter((q) => q.category_type === 'mcq');
+      const avail = chapterFiltered.filter((q) => normalizeCategoryType(q.category_type) === 'mcq');
+      const pool = avail.length >= mcqTarget ? avail : allQuestions.filter((q) => normalizeCategoryType(q.category_type) === 'mcq');
       const mcqQs = pickRandom(pool, mcqTarget);
       if (mcqQs.length > 0) {
         const marks = mcqQs.reduce((acc, q) => acc + (q.default_marks || 1), 0);
@@ -2408,8 +2484,8 @@ export const questionBankService = {
 
     // 2. Fill in the blanks
     if (fbTarget > 0) {
-      const avail = chapterFiltered.filter((q) => q.category_type === 'fill_in_the_blanks');
-      const pool = avail.length >= fbTarget ? avail : allQuestions.filter((q) => q.category_type === 'fill_in_the_blanks');
+      const avail = chapterFiltered.filter((q) => normalizeCategoryType(q.category_type) === 'fill_in_the_blanks');
+      const pool = avail.length >= fbTarget ? avail : allQuestions.filter((q) => normalizeCategoryType(q.category_type) === 'fill_in_the_blanks');
       const fbQs = pickRandom(pool, fbTarget);
       if (fbQs.length > 0) {
         const marks = fbQs.reduce((acc, q) => acc + (q.default_marks || 1), 0);
@@ -2437,8 +2513,8 @@ export const questionBankService = {
 
     // 3. Matching Table
     if (matchTarget > 0) {
-      const avail = chapterFiltered.filter((q) => q.category_type === 'matching');
-      const pool = avail.length >= matchTarget ? avail : allQuestions.filter((q) => q.category_type === 'matching');
+      const avail = chapterFiltered.filter((q) => normalizeCategoryType(q.category_type) === 'matching');
+      const pool = avail.length >= matchTarget ? avail : allQuestions.filter((q) => normalizeCategoryType(q.category_type) === 'matching');
       const matchQs = pickRandom(pool, matchTarget);
       if (matchQs.length > 0) {
         const marks = matchQs.reduce((acc, q) => acc + (q.default_marks || 4), 0);
@@ -2467,8 +2543,12 @@ export const questionBankService = {
 
     // 4. Short Questions (খ-বিভাগ)
     if (sqTarget > 0) {
-      const avail = chapterFiltered.filter((q) => q.category_type === 'short_question' || q.category_type === 'one_word');
-      const pool = avail.length >= sqTarget ? avail : allQuestions.filter((q) => q.category_type === 'short_question' || q.category_type === 'one_word');
+      const isShortLike = (q: QBQuestion) => {
+        const norm = normalizeCategoryType(q.category_type);
+        return norm === 'short_question' || norm === 'one_word' || norm === 'word_meaning';
+      };
+      const avail = chapterFiltered.filter(isShortLike);
+      const pool = avail.length >= sqTarget ? avail : allQuestions.filter(isShortLike);
       const sqQs = pickRandom(pool, sqTarget);
       if (sqQs.length > 0) {
         const marks = sqQs.length * 2;
@@ -2496,8 +2576,8 @@ export const questionBankService = {
 
     // 5. Broad Questions
     if (bqTarget > 0) {
-      const avail = chapterFiltered.filter((q) => q.category_type === 'broad_question');
-      const pool = avail.length >= bqTarget ? avail : allQuestions.filter((q) => q.category_type === 'broad_question');
+      const avail = chapterFiltered.filter((q) => normalizeCategoryType(q.category_type) === 'broad_question');
+      const pool = avail.length >= bqTarget ? avail : allQuestions.filter((q) => normalizeCategoryType(q.category_type) === 'broad_question');
       const bqQs = pickRandom(pool, bqTarget);
       if (bqQs.length > 0) {
         const marks = bqQs.length * 5;
@@ -2525,8 +2605,8 @@ export const questionBankService = {
 
     // 6. Arabic Writing (if requested)
     if (arTarget > 0) {
-      const avail = chapterFiltered.filter((q) => q.category_type === 'arabic_writing');
-      const pool = avail.length >= arTarget ? avail : allQuestions.filter((q) => q.category_type === 'arabic_writing');
+      const avail = chapterFiltered.filter((q) => normalizeCategoryType(q.category_type) === 'arabic_writing');
+      const pool = avail.length >= arTarget ? avail : allQuestions.filter((q) => normalizeCategoryType(q.category_type) === 'arabic_writing');
       const arQs = pickRandom(pool, arTarget);
       if (arQs.length > 0) {
         const marks = arQs.length * 5;

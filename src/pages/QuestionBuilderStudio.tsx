@@ -72,7 +72,8 @@ import {
   toArabicNum,
   getNumberingLabel,
   doesBoardMatch,
-  doesClassMatch
+  doesClassMatch,
+  normalizeCategoryType
 } from '../services/questionBankService';
 
 interface QuestionBuilderStudioProps {
@@ -529,8 +530,8 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
       if (chFiltered.length > 0) list = chFiltered;
     }
     if (selectedCategory !== 'all') {
-      const catFiltered = list.filter(q => q.category_type === selectedCategory);
-      if (catFiltered.length > 0) list = catFiltered;
+      const targetCat = normalizeCategoryType(selectedCategory);
+      list = list.filter(q => normalizeCategoryType(q.category_type) === targetCat);
     }
     if (searchQuery.trim()) {
       const qLower = searchQuery.toLowerCase().trim();
@@ -608,7 +609,8 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
     setSections(prev => {
       let targetSec = targetSecId ? prev.find(s => s.id === targetSecId) : null;
       if (!targetSec) {
-        targetSec = prev.find(s => s.category_type === q.category_type) || prev[0];
+        const qNormCat = normalizeCategoryType(q.category_type);
+        targetSec = prev.find(s => normalizeCategoryType(s.category_type) === qNormCat) || prev[0];
       }
 
       const newQ: PaperQuestion = {
