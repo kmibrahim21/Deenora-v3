@@ -1,7 +1,12 @@
-import React, { createContext, useContext, useEffect, useState, useCallback, useRef, ReactNode } from 'react';
+import React, { createContext, useContext, useEffect, useState, useCallback, useRef, ReactNode, Suspense } from 'react';
 import { voiceCallService, CallPayload, CallStatus, CallStudentInfo, CallParticipantInfo } from '../services/callService';
-import { VoiceCallModal } from '../components/call/VoiceCallModal';
-import { VoiceCallPermissionModal } from '../components/call/VoiceCallPermissionModal';
+
+const VoiceCallModal = React.lazy(() =>
+  import('../components/call/VoiceCallModal').then((m) => ({ default: m.VoiceCallModal }))
+);
+const VoiceCallPermissionModal = React.lazy(() =>
+  import('../components/call/VoiceCallPermissionModal').then((m) => ({ default: m.VoiceCallPermissionModal }))
+);
 
 // Helper: safe caller to Android WebView bridge methods
 const native = (fn: string) => {
@@ -43,6 +48,11 @@ export const CallProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const autoAnswerRef = useRef<string | null>(null);
   const isFirstStatusRender = useRef<boolean>(true);
   const handledUrlRef = useRef<string>('');
+  const activeCallRef = useRef<CallPayload | null>(null);
+
+  useEffect(() => {
+    activeCallRef.current = activeCall;
+  }, [activeCall]);
 
   // Task 3b: Native Android bridge sync on callStatus transitions
   useEffect(() => {
@@ -148,7 +158,7 @@ export const CallProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       if (event.data.type === 'ACCEPT_CALL_FROM_NOTIFICATION') {
         console.log('[CallContext] Received ACCEPT_CALL_FROM_NOTIFICATION from SW');
         native('stopRinging');
-        const currentActive = activeCall || voiceCallService.getActiveCall();
+        const currentActive = activeCallRef.current || voiceCallService.getActiveCall();
         if (currentActive) {
           setActiveCall(currentActive);
           setCallStatus('connected');
@@ -165,7 +175,7 @@ export const CallProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     return () => {
       navigator.serviceWorker.removeEventListener('message', handleSwMessage);
     };
-  }, [activeCall]);
+  }, []);
 
   // Listen for Android Native Bridge (MainActivity.kt / CallService.kt -> window.handleNativeCallAction)
   useEffect(() => {
@@ -187,7 +197,7 @@ export const CallProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         native('stopRinging');
         setIsCaller(false);
         autoAnswerRef.current = null;
-        const currentActive = activeCall || voiceCallService.getActiveCall();
+        const currentActive = activeCallRef.current || voiceCallService.getActiveCall();
         if (currentActive && (!callId || currentActive.callId === callId)) {
           currentActive.role = 'callee';
           currentActive.isCaller = false;
@@ -225,7 +235,7 @@ export const CallProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       if (!token) return;
       try {
         localStorage.setItem('deenora_fcm_token', token);
-        const resolvedPhone = phone || (activeCall?.calleePhone) || (typeof window !== 'undefined' ? localStorage.getItem('parent_phone') : null);
+        const resolvedPhone = phone || (activeCallRef.current?.calleePhone) || (typeof window !== 'undefined' ? localStorage.getItem('parent_phone') : null);
         await fetch('/api/call', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -268,7 +278,7 @@ export const CallProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         };
       }
     };
-  }, [activeCall]);
+  }, []);
 
   // Auto-answer or open call screen if user unlocked phone / opened app directly from lock screen notification, FCM tap, or URL query (?answer=1&call_id=xxx)
   useEffect(() => {
@@ -555,27 +565,33 @@ export const CallProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       }}
     >
       {children}
-      {!suppressWebModal && (
-        <VoiceCallModal
-          status={callStatus}
-          callData={activeCall}
-          isCaller={isCaller}
-          duration={duration}
-          isMuted={isMuted}
-          isSpeakerOn={isSpeakerOn}
-          onAccept={acceptCall}
-          onReject={rejectCall}
-          onEnd={endCall}
-          onToggleMute={toggleMute}
-          onToggleSpeaker={toggleSpeaker}
-        />
+      {!suppressWebModal && callStatus !== 'idle' && activeCall && (
+        <Suspense fallback={null}>
+          <VoiceCallModal
+            status={callStatus}
+            callData={activeCall}
+            isCaller={isCaller}
+            duration={duration}
+            isMuted={isMuted}
+            isSpeakerOn={isSpeakerOn}
+            onAccept={acceptCall}
+            onReject={rejectCall}
+            onEnd={endCall}
+            onToggleMute={toggleMute}
+            onToggleSpeaker={toggleSpeaker}
+          />
+        </Suspense>
       )}
-      <VoiceCallPermissionModal
-        isOpen={!!pendingCallRequest}
-        calleeName={pendingCallRequest?.student?.guardian_name || pendingCallRequest?.student?.name}
-        onGrant={handlePermissionGranted}
-        onCancel={handlePermissionCancel}
-      />
+      {pendingCallRequest && (
+        <Suspense fallback={null}>
+          <VoiceCallPermissionModal
+            isOpen={!!pendingCallRequest}
+            calleeName={pendingCallRequest?.student?.guardian_name || pendingCallRequest?.student?.name}
+            onGrant={handlePermissionGranted}
+            onCancel={handlePermissionCancel}
+          />
+        </Suspense>
+      )}
     </CallContext.Provider>
   );
 };

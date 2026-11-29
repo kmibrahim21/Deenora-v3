@@ -6,7 +6,6 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import tsconfigPaths from 'vite-tsconfig-paths';
 import { VitePWA } from 'vite-plugin-pwa';
-import legacy from '@vitejs/plugin-legacy';
 
 // ESM environments do not have __dirname global variable. 
 // We define it manually for compatibility with path.resolve.
@@ -206,11 +205,37 @@ export default defineConfig(({ mode }) => {
         chunkSizeWarningLimit: 1000,
         rollupOptions: {
           output: {
-            manualChunks: {
-              'vendor-react': ['react', 'react-dom', 'react-router-dom'],
-              'vendor-supabase': ['@supabase/supabase-js'],
-              'vendor-icons': ['lucide-react'],
-              'vendor-utils': ['date-fns', 'clsx', 'tailwind-merge', 'uuid']
+            manualChunks(id) {
+              if (!id.includes('node_modules')) return undefined;
+              if (
+                id.includes('/node_modules/react/') ||
+                id.includes('/node_modules/react-dom/') ||
+                id.includes('/node_modules/scheduler/') ||
+                id.includes('/node_modules/react-router')
+              ) {
+                return 'vendor-react';
+              }
+              if (id.includes('/node_modules/@supabase/')) {
+                return 'vendor-supabase';
+              }
+              if (id.includes('/node_modules/lucide-react/')) {
+                return 'vendor-icons';
+              }
+              if (
+                id.includes('/node_modules/date-fns/') ||
+                id.includes('/node_modules/clsx/') ||
+                id.includes('/node_modules/tailwind-merge/') ||
+                id.includes('/node_modules/uuid/')
+              ) {
+                return 'vendor-utils';
+              }
+              if (id.includes('/node_modules/recharts/')) {
+                return 'vendor-charts';
+              }
+              if (id.includes('/node_modules/firebase/') || id.includes('/node_modules/@firebase/')) {
+                return 'vendor-firebase';
+              }
+              return undefined;
             }
           }
         }

@@ -1,5 +1,5 @@
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { supabase } from 'lib/supabase';
 import { OfflineService } from 'services/OfflineService';
 import { Profile, Institution, AcademicYear } from 'types';
@@ -11,6 +11,10 @@ export const useAuth = () => {
   const [session, setSession] = useState<any>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [madrasah, setMadrasah] = useState<Institution | null>(null);
+  const madrasahRef = useRef<Institution | null>(null);
+  useEffect(() => {
+    madrasahRef.current = madrasah;
+  }, [madrasah]);
   const [activeYear, setActiveYear] = useState<AcademicYear | null>(null);
   const [selectedYearState, setSelectedYearState] = useState<AcademicYear | null>(() => {
     try {
@@ -181,6 +185,7 @@ export const useAuth = () => {
         } else if (isValidUUID(finalProfile.institution_id)) {
           const activeBranchId = typeof window !== 'undefined' ? (sessionStorage.getItem('active_branch_id') || localStorage.getItem('active_branch_id')) : null;
           const targetInstId = (activeBranchId && isValidUUID(activeBranchId)) ? activeBranchId : finalProfile.institution_id;
+          const activeYearPromise = fetchActiveYear(targetInstId);
 
           const { data: institutionData, error: mError } = await requestManager.cachedFetch(
             'institutions',
@@ -337,7 +342,11 @@ export const useAuth = () => {
 
             setMadrasah(singleInstitution);
             OfflineService.setCache('profile', singleInstitution);
-            await fetchActiveYear(singleInstitution.id);
+            if (singleInstitution.id === targetInstId) {
+              await activeYearPromise;
+            } else {
+              await fetchActiveYear(singleInstitution.id);
+            }
           } else {
             setMadrasah(null);
           }
@@ -633,7 +642,9 @@ export const useAuth = () => {
 
   useEffect(() => {
     let channel: any;
+    let profileChannel: any;
     let pollInterval: any;
+    let isRealtimeSubscribed = false;
 
     if (profile?.institution_id && profile.institution_id !== 'super_admin') {
       try {
@@ -660,19 +671,20 @@ export const useAuth = () => {
                 // Notify the dashboard balance cache key used in Home.tsx
                 requestManager.setManualCache(`fetch:institutions:dashboard_balance:${instId}`, updatedInst);
                 
-                // Update local persistence securely
-                OfflineService.setCache('institution', updatedInst);
+                // Update local persistence securely (matches 'profile' cache key used for institution)
+                OfflineService.setCache('profile', updatedInst);
               }
             }
           )
           .subscribe((status, err) => {
+             isRealtimeSubscribed = status === 'SUBSCRIBED';
              if (err) {
                console.warn("Realtime subscription error:", err);
              }
           });
 
         if (session?.user?.id) {
-          supabase
+          profileChannel = supabase
             .channel('profile-changes')
             .on(
               'postgres_changes',
@@ -696,13 +708,14 @@ export const useAuth = () => {
         console.warn("Could not start realtime subscription:", e);
       }
 
-      // Fallback Polling (Every 6 Seconds) for Balance Updates
+      // Fallback Polling (Every 30 Seconds) only when Realtime is not subscribed
       // background-aware: only poll if tab is visible
       pollInterval = setInterval(async () => {
-         if (document.visibilityState !== 'visible') return;
+         if (isRealtimeSubscribed || document.visibilityState !== 'visible') return;
          
          try {
-           const billingTargetId = (madrasah?.config_json as any)?.parent_institution_id || madrasah?.id || profile.institution_id!;
+           const currentMadrasah = madrasahRef.current;
+           const billingTargetId = (currentMadrasah?.config_json as any)?.parent_institution_id || currentMadrasah?.id || profile.institution_id!;
            const { data } = await supabase.from('institutions').select('balance, sms_balance').eq('id', billingTargetId).single();
            if (data) {
              setMadrasah(prev => {
@@ -719,7 +732,7 @@ export const useAuth = () => {
              });
            }
          } catch (e) {}
-      }, 6000);
+      }, 30000);
     }
 
     return () => {
@@ -730,9 +743,16 @@ export const useAuth = () => {
           console.warn("Error removing channel:", e);
         }
       }
+      if (profileChannel) {
+        try {
+          supabase.removeChannel(profileChannel);
+        } catch (e) {
+          console.warn("Error removing profile channel:", e);
+        }
+      }
       if (pollInterval) clearInterval(pollInterval);
     };
-  }, [profile?.institution_id]);
+  }, [profile?.institution_id, session?.user?.id]);
 
   const switchBranch = async (branchId: string) => {
     if (!branchId) return;

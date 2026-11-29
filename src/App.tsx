@@ -1,11 +1,9 @@
 import React, { useState, useEffect, useRef, Suspense, lazy, useMemo, useCallback } from "react";
 import { createPortal } from "react-dom";
-import ReactMarkdown from "react-markdown";
 import { OfflineService } from "services/OfflineService";
 import { useSyncEngine } from "hooks/useOffline";
 import { useAndroidBackHandler } from "hooks/useAndroidBackHandler";
 import { useBackHandler } from "utils/backHandler";
-import { OfflineIndicator } from "components/OfflineIndicator";
 import { useAuth } from "hooks/useAuth";
 import { hardReload } from "utils/reloadUtils";
 import { hasAdmissionFormAccess } from "utils/packageUtils";
@@ -21,15 +19,20 @@ import {
   Globe,
   RefreshCw
 } from "lucide-react";
-import { AcademicYearSetupRequired } from "components/AcademicYearSetupRequired";
 import { useGlobalUpdate } from "hooks/useGlobalUpdate";
-import { linkifyMarkdown, getMarkdownComponents } from "utils/markdownUtils";
 import { useGlobalNotifications } from "hooks/useGlobalNotifications";
 import { requestManager } from "services/RequestManager";
 import { useVoiceCall } from "context/CallContext";
 import { registerNativePushToken } from "./lib/notifyParents";
 import { NotificationPermissionBanner } from "components/NotificationPermissionBanner";
 
+const OfflineIndicator = React.lazy(() =>
+  import("components/OfflineIndicator").then((m) => ({ default: m.OfflineIndicator }))
+);
+const AcademicYearSetupRequired = React.lazy(() =>
+  import("components/AcademicYearSetupRequired").then((m) => ({ default: m.AcademicYearSetupRequired }))
+);
+const GlobalUpdateMarkdown = React.lazy(() => import("components/GlobalUpdateMarkdown"));
 const Auth = React.lazy(() => import("pages/Auth"));
 const Home = React.lazy(() => import("pages/Home"));
 const Classes = React.lazy(() => import("pages/Classes"));
@@ -358,35 +361,15 @@ const AuthenticatedApp: React.FC = () => {
   });
 
   const { initSignaling: initVoiceSignaling } = useVoiceCall();
-
-  // Preload primary route bundles in background when idle to prevent navigation lag
-  useEffect(() => {
-    if (session && profile && profile.role !== 'marketer') {
-      const preloadCommonRoutes = () => {
-        import("pages/Home");
-        import("pages/Students");
-        import("pages/Classes");
-        import("pages/Accounting");
-        import("pages/Account");
-        import("pages/Attendance");
-        import("pages/Exams");
-      };
-      if ("requestIdleCallback" in window) {
-        (window as any).requestIdleCallback(preloadCommonRoutes);
-      } else {
-        setTimeout(preloadCommonRoutes, 1200);
-      }
-    }
-  }, [session, profile]);
+  const userPhone = (profile as any)?.phone || (profile as any)?.guardian_phone;
 
   // Initialize Voice Call signaling and native push token for admin/teacher
   useEffect(() => {
     if (madrasah?.id && profile?.id) {
-      const userPhone = (profile as any)?.phone || (profile as any)?.guardian_phone;
       initVoiceSignaling(madrasah.id, profile.id, userPhone);
       registerNativePushToken(undefined, userPhone, madrasah.id, profile.id);
     }
-  }, [madrasah?.id, profile?.id, profile, initVoiceSignaling]);
+  }, [madrasah?.id, profile?.id, userPhone, initVoiceSignaling]);
 
   const triggerRefresh = () => {
     // Instead of total invalidation, we increment dataVersion to trigger targeted effect hooks
@@ -1530,7 +1513,9 @@ const AuthenticatedApp: React.FC = () => {
       activeBranchId={activeBranchId}
       onSwitchBranch={switchBranch}
     >
-      <OfflineIndicator />
+      <Suspense fallback={null}>
+        <OfflineIndicator />
+      </Suspense>
       <NotificationPermissionBanner />
       <Suspense
         fallback={
@@ -1567,14 +1552,17 @@ const AuthenticatedApp: React.FC = () => {
                 : 'bg-slate-50 border-slate-200/80 text-slate-900 shadow-inner'
             }`}>
               <article className="font-noto font-black">
-                <ReactMarkdown
-                  components={getMarkdownComponents(madrasah?.theme === "dark")}
-                >
-                  {(() => {
-                    const rawMsg = globalUpdate.global_update_message || (lang === "bn" ? "সিস্টেমে নতুন কিছু পরিবর্তন করা হয়েছে। আরও ভালো অভিজ্ঞতার জন্য এখনই আপডেট করুন।" : "Some changes have been made to the system. Update now for a better experience.");
-                    return linkifyMarkdown(rawMsg);
-                  })()}
-                </ReactMarkdown>
+                <Suspense fallback={null}>
+                  <GlobalUpdateMarkdown
+                    isDark={madrasah?.theme === "dark"}
+                    message={
+                      globalUpdate.global_update_message ||
+                      (lang === "bn"
+                        ? "সিস্টেমে নতুন কিছু পরিবর্তন করা হয়েছে। আরও ভালো অভিজ্ঞতার জন্য এখনই আপডেট করুন।"
+                        : "Some changes have been made to the system. Update now for a better experience.")
+                    }
+                  />
+                </Suspense>
               </article>
             </div>
 

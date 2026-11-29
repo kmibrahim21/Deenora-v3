@@ -3,26 +3,6 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
-@font-face {
-  font-family: 'SolaimanLipi';
-  src: url('https://cdn.jsdelivr.net/gh/atik-ulla/bangla-web-fonts@main/fonts/SolaimanLipi.woff2') format('woff2'),
-       url('https://cdn.jsdelivr.net/gh/atik-ulla/bangla-web-fonts@main/fonts/SolaimanLipi.woff') format('woff'),
-       url('https://cdn.jsdelivr.net/gh/maateen/bangla-web-fonts@main/fonts/solaiman-lipi/solaimanlipi-normal-v1.0.ttf') format('truetype');
-  font-weight: normal;
-  font-style: normal;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: 'Kalpurush';
-  src: url('https://cdn.jsdelivr.net/gh/atik-ulla/bangla-web-fonts@main/fonts/Kalpurush.woff2') format('woff2'),
-       url('https://cdn.jsdelivr.net/gh/atik-ulla/bangla-web-fonts@main/fonts/Kalpurush.woff') format('woff'),
-       url('https://cdn.jsdelivr.net/gh/maateen/bangla-web-fonts@main/fonts/kalpurush/kalpurush-2.0.ttf') format('truetype');
-  font-weight: normal;
-  font-style: normal;
-  font-display: swap;
-}
-
 @theme {
   --color-brand-blue: #2563EB;
   --color-brand-light: #EFF6FF;
@@ -125,9 +105,32 @@ body {
   background-color: #0F172A;
 }
 
-/* Global Font Weight Adjustments for English & Bangla Fonts */
-b, strong, h1, h2, h3, h4, h5, h6 {
+/* Global Font Weight Adjustments for English & Bangla Fonts (excluding #paperSheet / .qb-print-sheet) */
+:where(b, strong, h1, h2, h3, h4, h5, h6):not(#paperSheet *):not(.qb-print-sheet *) {
   font-weight: 600 !important;
+}
+
+#paperSheet,
+.qb-print-sheet {
+  font-weight: 400;
+}
+
+#paperSheet h1,
+#paperSheet h2,
+#paperSheet h3,
+#paperSheet b,
+#paperSheet strong,
+.qb-print-sheet h1,
+.qb-print-sheet h2,
+.qb-print-sheet h3,
+.qb-print-sheet b,
+.qb-print-sheet strong {
+  font-weight: 700 !important;
+}
+
+#paperSheet .paper-body,
+.qb-print-sheet .paper-body {
+  font-weight: 400 !important;
 }
 
 .font-black {
@@ -142,6 +145,11 @@ b, strong, h1, h2, h3, h4, h5, h6 {
   font-weight: 600 !important;
 }
 
+#paperSheet .font-bold,
+.qb-print-sheet .font-bold {
+  font-weight: 700 !important;
+}
+
 .font-semibold {
   font-weight: 600 !important;
 }
@@ -152,6 +160,11 @@ b, strong, h1, h2, h3, h4, h5, h6 {
 
 .font-normal {
   font-weight: 500 !important;
+}
+
+#paperSheet .font-normal,
+.qb-print-sheet .font-normal {
+  font-weight: 400 !important;
 }
 
 .font-light {
@@ -371,4 +384,74 @@ html.public-site-scroll #root {
 html.public-site-scroll #root {
   display: block !important;
 }
+
+/* Question Builder Studio — 3 Traditional Bangladeshi Print Designs */
+.qb-two-col-body {
+  column-count: 2;
+  column-gap: 18px;
+  column-rule: 1px solid #000000;
+}
+
+.qb-two-col-body .qb-section-block {
+  break-inside: auto;
+}
+
+.qb-two-col-body .qb-part-banner {
+  column-span: all;
+}
+
+.qb-question-item {
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.qb-madrasah-outer {
+  border: 2px solid #000000;
+  padding: 3px;
+}
+
+.qb-madrasah-inner {
+  border: 1px solid #000000;
+  padding: 12px 15px;
+}
+
+@media print {
+  @page {
+    margin: 10mm;
+  }
+  html, body, #root {
+    position: static !important;
+    inset: auto !important;
+    width: auto !important;
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .qb-print-sheet {
+    width: 100% !important;
+    max-width: none !important;
+    min-height: auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+    border: none !important;
+    transform: none !important;
+  }
+  .qb-two-col-body {
+    column-count: 2 !important;
+    column-gap: 18px !important;
+    column-rule: 1px solid #000000 !important;
+  }
+  .qb-question-item {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
+
 

@@ -1,0 +1,240 @@
+You are upgrading Deenora's Question Bank & Exam Paper Builder (`QuestionBuilderStudio`) into a fast, ultra-clean, authentic **Bangladeshi Ready-Made Exam Paper Pattern & Layout System**.
+
+CORE PRODUCT PHILOSOPHY (READ CAREFULLY):
+Bangladeshi school, kindergarten, and madrasah teachers should NEVER start from a blank canvas or feel like they are using an unfamiliar AI/foreign template.
+1. **Already Built ("অলরেডি বিল্ড"):** The moment a user opens Question Studio or selects `Board -> Class -> Book`, a **complete, realistic, ready-to-print Bangladeshi exam paper** MUST automatically build from that book's REAL Supabase questions (`qb_questions`) following that class/board's real-world exam pattern—with authentic section headings, Bangladeshi numbering (`১।`, `২।`, `ক)`, `খ)`), right-aligned marks formulas (`১ × ৫ = ৫`, `২ × ৫ = ১০`), and proper instructions.
+2. **3 Familiar Bangladeshi Printed Paper Designs (Default = Design 1 `সাধারণ`):** Pure black ink on white paper—indistinguishable from real printed exam papers used regularly in Bangladeshi schools and madrasahs. Users can switch between all 3 designs in 1 click without losing their questions.
+3. **1-Click Exchange, Edit, Delete & Add Right on the Paper:** Users customize the ready-made paper directly in place—1-click instant question swap (`↻ বদলান`), pick-from-bank replacement drawer (`বাছাই`), inline edit, delete (`×`) with auto-renumbering & auto-marks recalculation, `+ প্রশ্নব্যাংক থেকে যোগ`, `+ নিজে লিখুন`, and `+ নতুন বিভাগ`.
+4. **Zero AI Slop / Minimal Editorial Workspace UI:** Clean neutral light workspace (`#F3F4F6` canvas, `#FFFFFF` panels, `#E5E7EB` 1px borders, `#111827` text, `#0F766E` single muted teal accent). NO emojis in UI buttons/headers, NO fake MS Word ribbon, NO fake Windows `— □ ✕` title bar, NO dead buttons, NO heavy gradients.
+
+Apply the following exact changes across these 7 files:
+
+====================================================================
+1. FIX BANGLA PRESS FONTS (SUTONNY-STYLE UNICODE) & PRINT CSS
+====================================================================
+### File A: `index.html`
+Keep the existing Google Fonts `<link>` (`Amiri`, `Noto Naskh Arabic`, `Scheherazade New`, `Lateef`, `Noto Nastaliq Urdu`, `Tiro Bangla`, `Noto Serif Bengali`, `Hind Siliguri`, `Inter`) AND immediately after it add these 4 live, CORS-enabled Bangla press font stylesheets from Maateen:
+```html
+<link rel="stylesheet" href="https://fonts.maateen.me/kalpurush/font.css" crossorigin="anonymous">
+<link rel="stylesheet" href="https://fonts.maateen.me/nikosh/font.css" crossorigin="anonymous">
+<link rel="stylesheet" href="https://fonts.maateen.me/solaiman-lipi/font.css" crossorigin="anonymous">
+<link rel="stylesheet" href="https://fonts.maateen.me/siyam-rupali/font.css" crossorigin="anonymous">
+```
+
+### File B: `src/index.css`
+1. REMOVE the two broken `@font-face` declarations at the top (lines 6–24) referencing dead 404 URLs (`cdn.jsdelivr.net/gh/atik-ulla/...` and `kalpurush-2.0.ttf`).
+2. Add clean print & paper typography rules at the bottom of `src/index.css`:
+   - Because `html` and `body` currently use `position: fixed; overflow: hidden; height: 100%;`, multi-page print gets clipped unless overridden!
+   - Add a complete `@media print` block:
+     ```css
+     @media print {
+       @page {
+         margin: 10mm;
+       }
+       html, body, #root {
+         position: static !important;
+         inset: auto !important;
+         width: auto !important;
+         height: auto !important;
+         overflow: visible !important;
+         background: #ffffff !important;
+         color: #000000 !important;
+         -webkit-print-color-adjust: exact;
+         print-color-adjust: exact;
+       }
+       .no-print {
+         display: none !important;
+       }
+       .qb-print-sheet {
+         width: 100% !important;
+         max-width: none !important;
+         min-height: auto !important;
+         margin: 0 !important;
+         padding: 0 !important;
+         box-shadow: none !important;
+         border: none !important;
+         transform: none !important;
+       }
+       .qb-question-item {
+         break-inside: avoid;
+         page-break-inside: avoid;
+       }
+     }
+     ```
+   - Add helper classes for the 3 paper layouts (including `.qb-two-col-body { column-count: 2; column-gap: 18px; column-rule: 1px solid #000000; }` with `@media (max-width: 639px)` keeping proper scaled preview, and always 2 columns in `@media print`).
+
+====================================================================
+2. FIX MOBILE LAYOUT COLLISION (`src/components/Layout.tsx`)
+====================================================================
+In `src/components/Layout.tsx`:
+- Hide the global mobile `<header>` when `currentView === 'question-builder'` (change `{role !== 'parent' && (` around line 362 to `{role !== 'parent' && currentView !== 'question-builder' && (`).
+- Hide the global floating mobile bottom navigation bar (`z-[200]`) when `currentView === 'question-builder'` (change `{role !== 'parent' && !(currentView === 'chat' && isMobileChatActive) && (` around line 462 to `{role !== 'parent' && currentView !== 'question-builder' && !(currentView === 'chat' && isMobileChatActive) && (`).
+- Also hide the global desktop top bar (`hidden md:flex`, around line 408) when `currentView === 'question-builder'` so Question Studio uses the full viewport cleanly with its own built-in Back button (`onBack`).
+
+====================================================================
+3. UPDATE TYPES & FIX ALL DATA / PERFORMANCE BUGS
+====================================================================
+### File C: `src/services/questionBankTypes.ts`
+Extend `PaperConfig` and `PaperSection` with backwards-compatible optional fields (do NOT remove or break any existing fields so existing `qb_saved_papers` rows keep loading):
+- On `PaperConfig`:
+  - `layout_design?: 'standard' | 'two_col_press' | 'madrasah_border';` (default: `'standard'`)
+  - `pattern_id?: string;`
+  - `exam_date?: string;`
+  - `notice_text?: string;`
+- On `PaperSection`:
+  - `instruction_note?: string;` (e.g., `"যেকোনো ৫টি প্রশ্নের উত্তর দাও"`)
+  - `part_label?: string;` (e.g., `"ক-বিভাগ"`, `"খ-বিভাগ"`)
+  - `raw_category_label?: string;`
+
+### File D: `src/services/questionBankService.ts`
+Sync the same optional fields on `PaperConfig` / `PaperSection` (or re-export directly from `./questionBankTypes` without duplicating). Fix ALL 6 real bugs in `questionBankService.ts`:
+
+1. **Fix `normalizeBoardId()`:**
+   - Normalize Bengali Unicode characters first (`normalizeBengaliText`), and check Alia/Madrasah Board (`str.includes('alia') || str.includes('আলি') || str.includes('ইবতেদা') || str.includes('দাখিল')`) BEFORE checking `nctb` / `সরকারি`, so `'NCTB ইবতেদায়ি বোর্ড (সরকারি)'` and `'NCTB দাখিল বোর্ড (সরকারি)'` always map to `'alia'`.
+2. **Fix `getClassesForBoard()` & `doesClassMatch()`:**
+   - For Noorani boards (`noorani_ctg`, `noorani_jatrabari`, `jamjam`, `salsabil_jamjam`), include `'চতুর্থ শ্রেণি'` / `'Class 4'` and `'পঞ্চম শ্রেণি'` / `'Class 5'` in addition to Play..Class 3.
+   - For `befaq`, include `'তাইসীর (Taisir)'` / `'Taisir'` and add `{ keys: ['তাইসির', 'তাইসীর', 'taisir'], id: 'befaq_taisir' }` in `doesClassMatch()`.
+3. **Add & export `normalizeCategoryType(raw?: string): string`:**
+   - Real Supabase `qb_questions.category_type` stores authentic Bengali/English/Arabic labels (e.g., `'সঠিক উত্তরে টিক (✔) চিহ্ন প্রদান কর।'`, `'শূন্যস্থান পূরণ কর।'`, `'সংক্ষিপ্ত প্রশ্ন গুলোর উত্তর দাও।'`, `'রচনামুলক প্রশ্নের উত্তর দাও।'`, `'বর্ণনামূলক প্রশ্ন গুলোর উত্তর দাও।'`, `'শব্দার্থ লিখঃ'`, `'বাক্য রচনা করঃ'`, `'সত্য মিথ্যা নির্ণয় কর।'`, `'শুদ্ধ / অশুদ্ধ যাচাই কর।'`, `'কথায় লেখ।'`, `'সংখ্যায় লিখঃ'`, `'আগের বর্ণটি লেখ।'`, `'১১ ভাগের বর্ণগুলো লেখো।'`, `'এলোমেলো বর্ণগুলো সাজিয়ে লেখো:'`, `'বচন পরিবর্তন কর...'`, `'উর্দুতে বাক্য রচনা করঃ'`, `'সমাধান করঃ'`, `'Write the meanings...'`, `'Make sentences...'`, etc.).
+   - Map them cleanly into normalized buckets (`'mcq'`, `'fill_in_the_blanks'`, `'word_meaning'`, `'sentence_making'`, `'true_false'`, `'matching'`, `'short_question'`, `'broad_question'`, `'math_solve'`, `'kids_letters_numbers'`, `'arabic_writing'`, `'grammar_translation'`, `'one_word'`, `'general'`) while ALWAYS preserving each question's original `category_type` text!
+4. **CRITICAL FIX in `getQuestions()` — Stop Fake Question Pollution & Eliminate Hangs:**
+   - Add an in-memory cache (`bookQuestionsCache = new Map<string, QBQuestion[]>()`) and `bookChaptersCache = new Map<string, QBChapter[]>()` so switching chapters/patterns or swapping questions is instant (0ms).
+   - When fetching a single `filter.bookId`: fetch from Supabase `qb_questions` with `.eq('book_id', filter.bookId)` (paginate `.range(0, 999)` and if 1000 rows returned fetch `.range(1000, 1999)` so large books aren't truncated).
+   - **NEVER fetch all 454 books at once** when `bookId === 'all'` without a book selected—return `[]` cleanly instead of hanging the browser!
+   - **CRITICAL:** ONLY synthesize fallback questions via `generateQuestionsForBook()` if `qMap.size === 0` (i.e. when a book genuinely has 0 real questions in Supabase & seed). NEVER mix generic synthetic template questions into books that already have real Supabase questions!
+   - When `filter.categoryType && filter.categoryType !== 'all'`, filter client-side using `q.category_type.trim() === filter.categoryType.trim() || normalizeCategoryType(q.category_type) === normalizeCategoryType(filter.categoryType)` (do NOT send `.eq('category_type', 'mcq')` directly to Supabase, because DB stores Bengali labels!).
+5. **Fix `getBooks()`:**
+   - Ensure Supabase `qb_books` records take strict priority over `ALL_385_BOOKS` / `SEED_BOOKS`, and sort books with `total_questions > 0` first so teachers immediately see fully populated real books.
+6. **Never block mount with `getAllChapters()`:**
+   - `QuestionBuilderStudio` must ONLY call `getChapters(selectedBookId)` for the currently selected book (cached in `bookChaptersCache`).
+
+====================================================================
+4. CREATE NEW AUTHENTIC BANGLADESHI PATTERN ENGINE
+====================================================================
+### File E (NEW): `src/services/examPatternEngine.ts`
+Create a dedicated, well-typed, rock-solid pattern engine that builds realistic Bangladeshi exam papers directly from a book's REAL Supabase questions!
+
+Export:
+1. **`LAYOUT_DESIGNS` (Exact 3 Familiar Bangladeshi Exam Paper Designs):**
+   - `'standard'` — Label: `সাধারণ` (Default! Plain 1-column standard Bangladeshi school/kindergarten/primary paper)
+   - `'two_col_press'` — Label: `২-কলাম প্রেস` (Traditional 2-column Bangladeshi press / board / high school paper with vertical center line & `[দ্রষ্টব্য: ডানপাশের সংখ্যা প্রশ্নের পূর্ণমান জ্ঞাপক।]`)
+   - `'madrasah_border'` — Label: `মাদরাসা বর্ডার` (Traditional black-and-white double-line outer frame for Noorani, Qawmi/Befaq & Alia Madrasah exams, with Arabic Bismillah and automatic RTL support for Arabic/Urdu books)
+
+2. **`EXAM_PATTERNS` (Auto-detected from `book.board` + `book.class_name` + `book.title`, also user-selectable):**
+   - `'auto'` (`অটো — শ্রেণি অনুযায়ী`)
+   - `'play_nursery'` (`প্লে / নার্সারি / কেজি`):
+     - Prioritizes real early-childhood categories from the book (`কথায় লেখ`, `সংখ্যায় লিখ`, `আগের বর্ণ`, `পরের বর্ণ`, `১১ ভাগের বর্ণ`, `জোড় সংখ্যা`, `বিজোড় সংখ্যা`, `এলোমেলো বর্ণ`, `শূন্যস্থান`, `সমাধান`, `ছড়া / সাধারণ প্রশ্ন`).
+     - Defaults: `font_size: 15`, `show_student_info_box: true`, `dotted_lines: 1` (writing line/box under kids' questions), `time_duration: '১ ঘণ্টা ৩০ মিনিট'` (for 50) or `'২ ঘণ্টা'` (for 100).
+   - `'primary_1_2'` (`প্রাথমিক — ১ম ও ২য় শ্রেণি`):
+     - Prioritizes `শব্দার্থ`, `শূন্যস্থান পূরণ`, `এলোমেলো বর্ণ / বর্ণ দিয়ে শব্দ গঠন`, `বাক্য তৈরি / রচনা`, `সত্য মিথ্যা`, `সংক্ষিপ্ত প্রশ্ন`, `কথায়/সংখ্যায় লেখ`, `সমাধান কর`.
+     - Defaults: `font_size: 14`, clean 1-column standard flow.
+   - `'primary_3_5'` (`প্রাথমিক — ৩য় থেকে ৫ম শ্রেণি`):
+     - Prioritizes `সঠিক উত্তরে টিক (✔)`, `শূন্যস্থান পূরণ`, `সত্য মিথ্যা / মিলকরণ`, `শব্দার্থ / বাক্য রচনা`, `সংক্ষিপ্ত / অল্প কথায় উত্তর`, `বর্ণনামূলক / রচনামূলক`.
+   - `'noorani_board'` (`নূরানী বোর্ড প্যাটার্ন`):
+     - Matches real Noorani Board (Jatrabari/Chattogram) structure: `বিসমিল্লাহ`, `শব্দার্থ / Write the meanings`, `শূন্যস্থান পূরণ`, `বাক্য রচনা / Make sentences`, `সংক্ষিপ্ত প্রশ্ন`, `রচনামূলক`, `সমাধান কর`. Auto-sets `direction: 'rtl'` & `arabic_number` for Arabic/Quran/Tajweed/Dua books.
+   - `'befaq_qawmi'` (`বেফাক / কওমি দারসে নিজামী`):
+     - Authentic Qawmi/Befaq structure: includes `instruction_note` like `"যেকোনো ৫টি প্রশ্নের উত্তর দাও"` on broad/descriptive sections (`৫ × ১০ = ৫০` or `৫ × ২০ = ১০০`), pulls authentic categories (`শব্দার্থ`, `বচন পরিবর্তন (واحد/جمع)`, `উর্দু/আরবি বাক্য রচনা`, `সংক্ষিপ্ত প্রশ্ন`, `বর্ণনামূলক / রচনামূলক`). Auto-enables RTL if book content is predominantly Arabic/Urdu.
+   - `'secondary_dakhil'` (`মাধ্যমিক ও দাখিল — ৬ষ্ঠ থেকে ১০ম`):
+     - Authentic 2-part Bangladeshi Board structure: `part_label: 'ক-বিভাগ'` (বহুনির্বাচনি প্রশ্ন / MCQ) + `part_label: 'খ-বিভাগ'` (সংক্ষিপ্ত ও সৃজনশীল / বর্ণনামূলক প্রশ্ন), with `notice_text: '[দ্রষ্টব্য: ডানপাশের সংখ্যা প্রশ্নের পূর্ণমান জ্ঞাপক।]'`.
+   - `'class_test'` (`সাপ্তাহিক / ক্লাস টেস্ট`):
+     - Compact 1-page test (`২০` or `৩০` marks, 2–3 sections, `সময়: ৪০ মিনিট`).
+
+3. **Smart Real-Data Paper Builder (`buildReadyPaperFromBook`):**
+   - Takes `(book: QBBook, bookQuestions: QBQuestion[], options: { chapterIds?: string[]; targetMarks: number; patternId?: string; shuffleSeed?: number })`.
+   - Filters by `chapterIds` (falling back smoothly to all book questions if selected chapters have too few).
+   - **Groups questions by their ACTUAL trimmed `category_type` from Supabase** (merging trivial punctuation variants like `শূন্যস্থান পূরণ কর।` and `শূন্যস্থান পূরণ করো।` cleanly).
+   - Sorts the book's actual categories by the detected pattern's priority order, selects `3 to 6` sections (depending on `targetMarks`: `20` -> 2–3 sections, `30` -> 3 sections, `50` -> 4–5 sections, `100` -> 5–6 sections), picks balanced question counts per section using realistic per-question marks (`1`, `2`, `4`, `5`, or `10`) so total marks closely matches `targetMarks` (`20`, `30`, `50`, `100`).
+   - Uses authentic Bangladeshi section titles (`১। শব্দার্থ লিখঃ`, `২। শূন্যস্থান পূরণ কর।`, `৩। সংক্ষিপ্ত প্রশ্ন গুলোর উত্তর দাও।`, etc. — directly preserving the real category title from the book's questions!) and clean right-aligned marks formulas (`১ × ৫ = ৫`, `২ × ৫ = ১০`, `৫ × ৩ = ১৫`).
+   - **Never switches `layout_design` forcefully away from `'standard'` by default** — keeps `'standard'` (সাধারণ) as the default familiar layout until the user clicks `২-কলাম প্রেস` or `মাদরাসা বর্ডার`!
+   - Auto-detects RTL text (`[\u0600-\u06FF]`) per section so Arabic/Urdu questions automatically render right-to-left in `Amiri` / `Noto Naskh Arabic` / `Noto Nastaliq Urdu` while Bangla renders in `Kalpurush`!
+
+4. **Helper Utilities:**
+   - `recalculatePaper(sections: PaperSection[])`: automatically updates section numbers (`১।`, `২।`, `৩।`... while keeping the section text clean without duplicating numbers!), updates each section's `marks_formula` & `total_marks`, and returns `{ sections, totalMarks }`.
+   - `findReplacementQuestions(section, currentQuestion, allBookQuestions, usedOriginalIds, chapterIds?)`: prioritizes unused questions from the SAME `category_type` (or normalized category) in the selected chapters, then the rest of the book, so 1-click **`↻ বদলান`** ALWAYS gives a fresh, relevant replacement question immediately!
+
+====================================================================
+5. REBUILD `src/pages/QuestionBuilderStudio.tsx`
+====================================================================
+Rebuild `QuestionBuilderStudio.tsx` cleanly (keep the EXACT exported component name `QuestionBuilderStudio` and `QuestionBuilderStudioProps` interface: `{ madrasah, lang, onBack, role, profile, onUpgradeClick }`, plus preserve the existing `hasActiveSubscription` / `isSuperAdmin` / `showProModal` / `onUpgradeClick` Pro gating on Print/PDF/Export/Save).
+
+### A. Zero-Effort First Load (Instant Ready Paper!)
+- On mount: fetch books (`QuestionBankService.getBooks('all')`) and saved papers (`getSavedPapers(madrasah?.id)`). Do NOT call `getAllChapters()`.
+- Immediately auto-select a default populated book (preferring a book matching the institution's `institution_type` if available, else the first populated book with `total_questions > 0`), fetch ONLY that book's chapters + questions, and **immediately auto-build a complete ready-made exam paper** using `buildReadyPaperFromBook()` with default layout `'standard'` (`সাধারণ`)!
+- Whenever the user changes **Board -> Class -> Book**, or clicks a **Marks preset (`১০০` / `৫০` / `৩০` / `২০`)**, or changes the **Pattern** or **Chapter selection**, immediately build/update the ready paper cleanly (with a fast skeleton indicator while loading a new book, never freezing the UI).
+- Auto-populate `madrasah_name` and `madrasah_address` from `madrasah?.name` and `madrasah?.address` (fallback: `'আদর্শ বিদ্যাপীঠ / মাদরাসা'`).
+
+### B. Minimal, Authentic, Zero-AI-Feel UI Architecture
+- **Workspace Palette:** `#F3F4F6` background, `#FFFFFF` top bar & side panel, `#E5E7EB` borders, `#111827` primary text, `#4B5563` secondary text, `#0F766E` accent (hover `#115E59`). ZERO emojis anywhere in UI chrome!
+- **Top Bar (`h-13`, `.no-print`):**
+  - Left: Back button (`ArrowLeft` calling `onBack`) + crisp title (`প্রশ্নপত্র স্টুডিও`).
+  - Center (Desktop): **3-Design Instant Segmented Control** — `[ সাধারণ ] [ ২-কলাম প্রেস ] [ মাদরাসা বর্ডার ]`. Active button has clean dark `#111827` or `#0F766E` fill; switching NEVER erases/rebuilds questions, only switches the visual layout instantaneously!
+  - Right: Real working `Undo` / `Redo` buttons (25-step state history stack), `নতুন সেট` (`RefreshCw` — reshuffles questions within the exact same pattern), `উত্তরপত্র` toggle (`Eye` — toggles subtle answer key display), `সেভ` (`Save`), `Word` (`.doc` export), and primary **`প্রিন্ট / PDF`** (`Printer` calling `window.print()`).
+- **Left Panel (`310px` on desktop `lg:flex`, tab pane on mobile, `.no-print`) — 2 Clean Tabs:**
+  1. **`বই ও প্যাটার্ন` Tab:**
+     - Board selector (`getSupportedBoards(lang)`)
+     - Class selector (`getClassesForBoard(selectedBoardId, lang)`)
+     - Book selector (shows only matching books, with question count badge e.g. `বাংলা ১ম (৪১২)`)
+     - Chapter filter: `"সকল অধ্যায়"` pill + clean scrollable chapter checkbox list (max height `150px`)
+     - Exam Marks quick pills: `১০০` | `৫০` | `৩০` | `২০`
+     - Pattern selector dropdown (`অটো (শ্রেণি অনুযায়ী)` + the 7 authentic patterns)
+     - Compact summary strip (`মোট বিভাগ: ৫ • মোট প্রশ্ন: ২৮ • পূর্ণমান: ১০০`) + `"সংরক্ষিত প্রশ্নপত্র"` button (opens clean Saved Papers modal to load/delete previous papers)
+  2. **`পেপার সেটিংস` Tab:**
+     - Institution Name, Address, Exam Title (`১ম সাময়িক পরীক্ষা – ২০২৬`, `বার্ষিক পরীক্ষা – ২০২৬`, etc.), Class Name, Subject Name, Subject Code, Time Duration, Exam Date, Notice Line (`[দ্রষ্টব্য: ডানপাশের সংখ্যা প্রশ্নের পূর্ণমান জ্ঞাপক।]`)
+     - Bismillah selector (`আরবি` | `বাংলা` | `নেই`), Student Info Box toggle (`নাম / রোল / শাখা`)
+     - Bangla Font selector: `Kalpurush` (`Kalpurush — সুতনী স্টাইল (ডিফল্ট)`), `Nikosh` (`Nikosh — বোর্ড অফিশিয়াল`), `SolaimanLipi`, `Siyam Rupali`, `Tiro Bangla`
+     - Arabic Font selector: `Amiri`, `Noto Naskh Arabic`, `Scheherazade New`
+     - Paper Size (`A4` | `Legal`), Font Size slider (`11–18px`), Line Height slider (`1.2–1.9`), Question Gap slider (`2–14px`)
+
+### C. Authentic 3-Design Printable Paper Sheet (`.qb-print-sheet`)
+Render the live paper inside the center workspace on pure `#FFFFFF` with subtle outer elevation on screen (`shadow-sm border border-gray-200`) and ZERO shadow/chrome on print. Use `fontFamily: "'Kalpurush', 'Nikosh', 'SolaimanLipi', 'Tiro Bangla', serif"` by default (switched dynamically by `config.bangla_font`), and pure `#000000` ink!
+
+Implement the **3 genuinely distinct traditional Bangladeshi print designs**:
+1. **`standard` (সাধারণ — Default):**
+   - Clean open A4/Legal white sheet (`padding: 14mm 15mm`), no outer decorative frame.
+   - Centered header: optional Bismillah (`13px` / `16px` Arabic), Institution Name (`20px–22px` bold), Address (`12px`), Exam Title (`15px` bold).
+   - 2-column metadata row directly above a crisp `1.5px solid #000` horizontal line: Left shows `শ্রেণি: ...` and `বিষয়: ...` (plus `তারিখ` if set); Right shows `সময়: ...` and `পূর্ণমান: ...`.
+   - Optional plain bordered student strip (`নাম: ..................  রোল: ........  শাখা: ........`) when `show_student_info_box` is true (auto-on for Play/Nursery/KG).
+   - Clean single-column sections: bold section header on left (`১। ...`) + optional italic/plain instruction note (`যেকোনো ৫টি প্রশ্নের উত্তর দাও`), exact marks right-aligned (`১ × ৫ = ৫`), sub-questions (`ক)`, `খ)`, `গ)`...) with clean MCQ options `(ক) ... (খ) ... (গ) ... (ঘ) ...`, clean matching tables (2-column bordered B&W table), and clean writing lines (`border-b border-dotted border-black h-6`) when `dotted_lines > 0` (e.g., Play/Nursery!).
+2. **`two_col_press` (২-কলাম প্রেস — Board / High School / Paper-Saver):**
+   - Full-width formal Board/School header at top: centered Institution Name (`19px` bold), Exam Title (`14px` bold), 3-column info line (`শ্রেণি: ...` | `বিষয়: ... (কোড: ...)` | `সময়: ... • পূর্ণমান: ...`), followed by a crisp double-ruled notice bar (`border-t border-b border-black py-1 text-center text-[12px]`): `[দ্রষ্টব্য: ডানপাশের সংখ্যা প্রশ্নের পূর্ণমান জ্ঞাপক।]`.
+   - Below header: `.qb-two-col-body` (`column-count: 2; column-gap: 18px; column-rule: 1px solid #000;`) with slightly denser authentic press typography (`font_size - 1px`), clear `ক-বিভাগ` / `খ-বিভাগ` centered bold sub-headers when present, and `break-inside: avoid` per question so nothing splits across columns.
+3. **`madrasah_border` (মাদরাসা বর্ডার — Traditional Noorani / Qawmi / Alia Press Frame):**
+   - Pure black-and-white traditional double-line outer frame wrapping the full page content: outer `border: 2px solid #000; padding: 3px;`, inner `border: 1px solid #000; padding: 12px 15px;`.
+   - Centered top Arabic Bismillah (`بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ` in `'Amiri', serif`, `18px`), bold Madrasah Name (`20px`), address, framed/underlined Exam Title (`বার্ষিক পরীক্ষা – ২০২৬`), clean bordered metadata table row (`জামাত / শ্রেণি` | `কিতাব / বিষয়` | `সময়` | `পূর্ণমান`), and centered instruction line (`সকল প্রশ্নের উত্তর দেওয়া আবশ্যক` বা `যেকোনো ৫টি প্রশ্নের উত্তর দাও`).
+   - Full RTL (`dir="rtl"`, `font-family: 'Amiri', 'Noto Naskh Arabic', serif`) automatically on sections containing Arabic/Urdu text, and clean `Kalpurush` LTR on Bangla/Math/English sections!
+
+### D. Direct On-Paper Question Controls (All `.no-print`)
+Every question row and section header stays visually pure black-and-white paper—interactive controls ONLY appear cleanly on hover (desktop) or gentle tap selection (mobile), and NEVER print:
+- **On each Question (`.no-print` subtle floating pill bar):**
+  - `↻ বদলান` — **1-click instant exchange** with the next unused question from the same book/category! (Push previous state to Undo stack and show brief toast `"প্রশ্ন পরিবর্তন করা হয়েছে"`).
+  - `বাছাই` — Opens the **Question Bank Exchange Drawer** (slide-over drawer on right on desktop, full bottom sheet on mobile) pre-filtered to that book & category (with toggle `"সব ধরন দেখুন"`, live search input, and **25-item pagination** `আরও দেখুন` — NEVER rendering 2,000 DOM nodes at once!). Clicking any question immediately replaces the target question and closes the drawer!
+  - `✎ এডিট` — Toggles clean inline textarea/inputs right in place to edit question text, MCQ options (if MCQ), and question marks (auto-recalculates section & paper total marks on save).
+  - `↑` / `↓` — Move question up/down within the section.
+  - `×` — Delete question (auto-renumbers remaining questions and recalculates marks!).
+- **On each Section (`.no-print` subtle action bar):**
+  - Clickable inline edit for Section Title, Instruction Note (e.g., `যেকোনো ৫টির উত্তর দাও`), and Marks Formula.
+  - Compact toggles: Writing Lines (`০` / `১` / `২` লাইন — super useful for Nursery/Class 1!), `RTL` toggle, Move Section `↑ / ↓`, Delete Section `×`.
+  - Subtle bottom buttons below each section: **`+ প্রশ্নব্যাংক থেকে যোগ`** (opens the paginated Picker Drawer in "Add to Section" mode — multi-select checkboxes or 1-click add!) and **`+ নিজে লিখুন`** (inserts a new editable custom question directly in that section).
+- **At the bottom of the paper (`.no-print`):**
+  - **`+ নতুন বিভাগ যোগ করুন`** button — opens a tiny clean popover listing remaining available categories from the current book (1 click adds a pre-populated section!) OR `"কাস্টম বিভাগ তৈরি করুন"`.
+
+### E. 100% Mobile Responsive Experience (`< 768px`)
+- Full `h-[100dvh] flex flex-col overflow-hidden` container (since `Layout.tsx` hides the global mobile header/bottom nav on `question-builder`).
+- Mobile Top Bar (`h-12 px-3 bg-white border-b border-gray-200 flex items-center justify-between md:hidden`):
+  - Back button (`onBack`), current Book/Class truncated subtitle, quick `প্রিন্ট` button.
+- Mobile 3-Design Strip directly below mobile top bar (`সাধারণ` | `২-কলাম প্রেস` | `মাদরাসা বর্ডার`) when on the Paper tab, so switching designs is always 1 tap away!
+- Mobile Paper Viewport: cleanly renders the paper scaled to fit the mobile screen width (with a simple `ফিট` / `১০০%` zoom toggle) without horizontal page breakage, and tapping any question reveals its compact action bar (`বদলান | বাছাই | এডিট | মুছুন`).
+- Mobile Bottom Navigation Bar (`h-14 pb-[env(safe-area-inset-bottom)] bg-white border-t border-gray-200 grid grid-cols-3 md:hidden`):
+  1. `প্রশ্নপত্র` (Paper canvas & 1-click editing)
+  2. `বই ও প্যাটার্ন` (Board/Class/Book/Chapter/Marks/Pattern selector + Saved Papers)
+  3. `সেটিংস ও সেভ` (Institution header, fonts, paper size, Undo/Redo, New Set, Save, Word export)
+
+====================================================================
+6. VERIFICATION CHECKLIST BEFORE FINISHING
+====================================================================
+- Verify `npm run build` succeeds with zero TypeScript or bundling errors.
+- Verify default opening state immediately displays a **complete, pre-built Bangladeshi exam paper** in Design 1 (`সাধারণ`) using real Supabase questions (ZERO fake synthetic pollution on books that have DB questions).
+- Verify all 3 designs (`সাধারণ`, `২-কলাম প্রেস`, `মাদরাসা বর্ডার`) are visually distinct, pure B&W printing-press authentic, and switch instantaneously without losing any questions.
+- Verify `Kalpurush` (default) and `Nikosh` load from `fonts.maateen.me` with zero 404 font errors in Network tab.
+- Verify 1-click `↻ বদলান`, `বাছাই` drawer exchange (paginated), inline edit, delete (auto-renumber + marks update), `+ প্রশ্নব্যাংক থেকে যোগ`, `+ নিজে লিখুন`, and Undo/Redo all work smoothly with zero UI lag/freeze.
+- Verify mobile viewport (`375px–414px`) shows zero overlapping global nav bars, all fields/buttons are cleanly accessible, and Print/PDF produces clean multi-page black-and-white output with zero `.no-print` artifacts.

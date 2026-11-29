@@ -1,106 +1,21 @@
 import { supabase } from '../supabase';
 import { ALL_385_BOOKS } from './all385Books';
 import { JATRABARI_19_BOOKS, generateChaptersForBook, generateQuestionsForBook } from './questionTemplateGenerator';
+import type {
+  QBBook,
+  QBChapter,
+  QBQuestion,
+  PaperQuestion,
+  PaperSection,
+  PaperConfig,
+  QBSavedPaper,
+} from './questionBankTypes';
 export * from './questionBankTypes';
 
-export interface QBBook {
-  id: string;
-  board: string;
-  class_name: string;
-  title: string;
-  subject_code?: string;
-  cover_url?: string;
-  pdf_url?: string;
-  source_type: 'easyqbd' | 'nctb' | 'qawmi';
-  total_chapters: number;
-  total_questions: number;
-}
-
-export interface QBChapter {
-  id: string;
-  book_id: string;
-  chapter_no: number;
-  title: string;
-}
-
-export interface QBQuestion {
-  id: string;
-  book_id: string;
-  chapter_id: string;
-  category_type: string;
-  question_text: string;
-  options?: string[];
-  answer_text?: string;
-  default_marks: number;
-  left_items?: string[];
-  right_items?: string[];
-}
-
-export interface PaperQuestion {
-  id: string;
-  original_id?: string;
-  question_text: string;
-  category_type: string;
-  options?: string[];
-  answer_text?: string;
-  marks?: number;
-  left_items?: string[];
-  right_items?: string[];
-}
-
-export interface PaperSection {
-  id: string;
-  category_type: string;
-  title: string;
-  layout: '1_col' | '2_col' | '3_col' | '4_col' | 'word_box';
-  numbering_style: 'bangla_letter' | 'bangla_number' | 'english_number' | 'english_letter' | 'arabic_number' | 'bullet' | 'none';
-  direction: 'ltr' | 'rtl';
-  dotted_lines: number; // 0 to 4 lines
-  marks_formula: string; // e.g. "১ × ১০ = ১০"
-  total_marks: number;
-  word_box_options?: string[];
-  questions: PaperQuestion[];
-}
-
-export interface PaperConfig {
-  bismillah_type: 'arabic' | 'bangla' | 'none';
-  madrasah_name: string;
-  madrasah_address: string;
-  exam_title: string;
-  class_name: string;
-  subject_name: string;
-  subject_code: string;
-  time_duration: string;
-  target_marks: number;
-  show_student_info_box: boolean;
-  show_instructions: boolean;
-  instructions_text: string;
-  font_size: number; // 11 to 20
-  line_height: number; // 1.1 to 2.0
-  question_gap: number; // 2 to 18
-  border_style: 'none' | 'single' | 'double';
-  style_preset: 'noorani' | 'befaq' | 'worksheet' | 'compact' | 'custom';
-  bangla_font?: string;
-  arabic_font?: string;
-  english_font?: string;
-  paper_size?: 'A4' | 'Legal';
-}
-
-export interface QBSavedPaper {
-  id: string;
-  madrasa_id?: string;
-  user_id?: string;
-  title: string;
-  exam_name: string;
-  class_name: string;
-  subject_name: string;
-  total_marks: number;
-  time_duration: string;
-  paper_config: PaperConfig;
-  sections_data: PaperSection[];
-  created_at: string;
-  updated_at?: string;
-}
+const bookQuestionsCache = new Map<string, QBQuestion[]>();
+const bookChaptersCache = new Map<string, QBChapter[]>();
+let cachedAllBooksList: QBBook[] | null = null;
+let cachedSupabaseBookIds = new Set<string>();
 
 // ----------------------------------------------------
 // BOARDS & PRESETS
@@ -191,7 +106,7 @@ export const getClassesForBoard = (boardId: string, lang: string = 'bn'): string
   const norm = normalizeBoardId(boardId);
   const isEn = lang === 'en';
 
-  if (norm === 'noorani_ctg') {
+  if (norm === 'noorani_ctg' || norm === 'noorani_jatrabari' || norm === 'jamjam' || norm === 'salsabil_jamjam') {
     return isEn ? [
       'Play',
       'Nursery',
@@ -210,39 +125,26 @@ export const getClassesForBoard = (boardId: string, lang: string = 'bn'): string
       'পঞ্চম শ্রেণি'
     ];
   }
-  if (norm === 'noorani_jatrabari' || norm === 'jamjam' || norm === 'salsabil_jamjam') {
-    return isEn ? [
-      'Play',
-      'Nursery',
-      'Class 1',
-      'Class 2',
-      'Class 3'
-    ] : [
-      'প্লে',
-      'নার্সারি',
-      'প্রথম শ্রেণি',
-      'দ্বিতীয় শ্রেণি',
-      'তৃতীয় শ্রেণি'
-    ];
-  }
   if (norm === 'befaq') {
     return isEn ? [
       'Tahfizul Quran',
+      'Taisir',
       'Ibtedaiyyah 1st Year',
       'Ibtedaiyyah 2nd Year',
       'Ibtedaiyyah 3rd Year',
       'Ibtedaiyyah 4th Year',
-      'Taisir / Ibtedaiyyah 5th Year (Final)',
+      'Ibtedaiyyah 5th Year (Final)',
       'Marhalatul Mutawassitah',
       'Marhalatul Sanawiyyah Ammah',
       'Marhalatul Fazilat & Takmil'
     ] : [
       'তাহফিজুল কুরআন',
+      'তাইসীর (Taisir)',
       'ইবতেদাইয়্যাহ ১ম শ্রেণি',
       'ইবতেদাইয়্যাহ ২য় শ্রেণি',
       'ইবতেদাইয়্যাহ ৩য় শ্রেণি',
       'ইবতেদাইয়্যাহ ৪র্থ শ্রেণি',
-      'তাইসীর / ইবতেদাইয়্যাহ ৫ম শ্রেণি (সমাপনী)',
+      'ইবতেদাইয়্যাহ ৫ম শ্রেণি (সমাপনী)',
       'মারহালাতুল মুতাওয়াসসিতাহ',
       'মারহালাতুল সানাবিয়্যাহ আম্মাহ',
       'মারহালাতুল ফযীলত ও তাকমীল'
@@ -1812,10 +1714,10 @@ export const normalizeBengaliText = (text?: string): string => {
     .toLowerCase();
 };
 
-export const normalizeCategoryType = (cat?: string): string => {
-  if (!cat) return 'short_question';
-  const str = normalizeBengaliText(cat);
-  if (!str) return 'short_question';
+export const normalizeCategoryType = (raw?: string): string => {
+  if (!raw) return 'general';
+  const str = normalizeBengaliText(raw);
+  if (!str) return 'general';
   if (str === 'all' || str.includes(normalizeBengaliText('সকল'))) return 'all';
 
   const matches = (...terms: string[]) =>
@@ -1823,60 +1725,121 @@ export const normalizeCategoryType = (cat?: string): string => {
 
   if (
     str === 'mcq' ||
-    matches('mcq', 'টিক', 'বহুনির্বাচ', 'সঠিক উত্তর', 'choose the correct', 'objective', 'multiple choice')
+    matches('mcq', 'সঠিক উত্তর', 'টিক', 'বহুনির্বাচনি', 'বহুনির্বাচ', 'multiple choice', 'choose the correct', 'objective', 'সঠিকটির পাশে')
   ) {
     return 'mcq';
   }
   if (
     str === 'fill_in_the_blanks' ||
-    matches('fill_in_the_blanks', 'fill-gap', 'fill in the', 'শূন্যস্থান', 'খালি ঘর', 'ফাঁকা ঘর')
+    matches('fill_in_the_blanks', 'শূন্যস্থান', 'fill in', 'blank', 'fill-gap', 'খালি ঘর', 'ফাঁকা ঘর', 'ঘর পূরণ')
   ) {
     return 'fill_in_the_blanks';
   }
   if (
-    str === 'word_meaning' ||
-    matches('word_meaning', 'শব্দার্থ', 'বিপরীত শব্দ', 'বাক্য রচনা', 'যুক্তবর্ণ', 'word meaning', 'make sentence', 'opposite')
-  ) {
-    return 'word_meaning';
-  }
-  if (
     str === 'true_false' ||
-    matches('true_false', 'সত্য', 'মিথ্যা', 'true', 'false')
+    matches('true_false', 'সত্য', 'মিথ্যা', 'শুদ্ধ', 'অশুদ্ধ', 'true', 'false')
   ) {
     return 'true_false';
   }
   if (
     str === 'matching' ||
-    matches('matching', 'মিল কর', 'মিলকরণ', 'ডান', 'বাম', 'match')
+    matches('matching', 'মিলকরণ', 'মিল কর', 'ডান-বাম', 'বাম পাশের', 'match')
   ) {
     return 'matching';
   }
   if (
+    str === 'sentence_making' ||
+    matches('sentence_making', 'বাক্য রচনা', 'বাক্য তৈরি', 'বাক্য গঠন', 'make sentence', 'make sentences', 'sentences with')
+  ) {
+    return 'sentence_making';
+  }
+  if (
+    str === 'word_meaning' ||
+    matches('word_meaning', 'শব্দার্থ', 'শব্দের অর্থ', 'বিপরীত শব্দ', 'সমার্থক', 'word meaning', 'write the meaning', 'meaning', 'opposite', 'antonym', 'synonym')
+  ) {
+    return 'word_meaning';
+  }
+  if (
+    str === 'kids_letters_numbers' ||
+    matches(
+      'kids_letters_numbers',
+      'কথায় লেখ',
+      'কথায় লেখ',
+      'সংখ্যায় লিখ',
+      'সংখ্যায় লিখ',
+      'আগের বর্ণ',
+      'পরের বর্ণ',
+      '১১ ভাগের বর্ণ',
+      'জোড় সংখ্যা',
+      'জোড় সংখ্যা',
+      'বিজোড় সংখ্যা',
+      'বিজোড় সংখ্যা',
+      'এলোমেলো বর্ণ',
+      'বর্ণ সাজিয়ে',
+      'বর্ণ দিয়ে শব্দ',
+      'স্বরবর্ণ',
+      'ব্যঞ্জনবর্ণ',
+      'alphabet',
+      'missing letter'
+    )
+  ) {
+    return 'kids_letters_numbers';
+  }
+  if (
+    str === 'math_solve' ||
+    matches('math_solve', 'সমাধান কর', 'সমাধান:', 'সমাধানঃ', 'যোগ কর', 'বিয়োগ কর', 'বিয়োগ কর', 'গুণ কর', 'ভাগ কর', 'নামতা', 'অঙ্ক', 'solve', 'calculate')
+  ) {
+    return 'math_solve';
+  }
+  if (
+    str === 'grammar_translation' ||
+    matches(
+      'grammar_translation',
+      'বচন পরিবর্তন',
+      'লিঙ্গ পরিবর্তন',
+      'সন্ধি',
+      'যুক্তবর্ণ',
+      'ব্যাকরণ',
+      'অনুবাদ',
+      'তরজমা',
+      'translate',
+      'translation',
+      'grammar',
+      'তাহকীক',
+      'তারকীব',
+      'সীগাহ',
+      'واحد',
+      'جمع'
+    )
+  ) {
+    return 'grammar_translation';
+  }
+  if (
     str === 'arabic_writing' ||
-    matches('arabic_writing', 'আরবি হস্তলিপি', 'হরকত', 'আরবি হরফ', 'ক্যালিগ্রাফি')
+    matches('arabic_writing', 'আরবি হরফ', 'হরফ', 'ইবারত', 'arabic', 'হরকত', 'ক্যালিগ্রাফি', 'আয়াত', 'সূরা')
   ) {
     return 'arabic_writing';
   }
   if (
     str === 'one_word' ||
-    matches('one_word', 'এক কথায়', 'এক কথায়', 'এক বাক্যে', 'কথায় লেখ', 'কথায় লেখ', 'সংখ্যায় লিখ', 'সংখ্যায় লিখ')
+    matches('one_word', 'এক কথায়', 'এক কথায়', 'এক বাক্যে', 'one word', 'অল্প কথায়', 'অল্প কথায়')
   ) {
     return 'one_word';
   }
   if (
     str === 'broad_question' ||
-    matches('broad_question', 'রচনামুলক', 'রচনামূলক', 'বিস্তারিত', 'বর্ণনামূলক', 'প্রশ্নগুলোর উত্তর দাও', 'সমাধান কর', 'কবিতা', 'অনুচ্ছেদ', 'দরখাস্ত', 'রচনা')
+    matches('broad_question', 'রচনামুলক', 'রচনামূলক', 'বর্ণনামূলক', 'বিস্তারিত', 'সৃজনশীল', 'broad', 'essay', 'creative', 'কবিতা', 'অনুচ্ছেদ', 'দরখাস্ত', 'রচনা', 'ভাবসম্প্রসারণ', 'সারাংশ', 'পত্র')
   ) {
     return 'broad_question';
   }
   if (
     str === 'short_question' ||
-    matches('short_question', 'সংক্ষিপ্ত', 'অল্প কথায়', 'অল্প কথায়', 'মৌখিক', 'সাধারণ প্রশ্ন')
+    matches('short_question', 'সংক্ষিপ্ত', 'প্রশ্নগুলোর উত্তর', 'প্রশ্ন গুলোর উত্তর', 'প্রশ্নের উত্তর', 'short', 'মৌখিক', 'সাধারণ প্রশ্ন', 'answer the question', 'answer the following')
   ) {
     return 'short_question';
   }
 
-  return 'short_question';
+  return 'general';
 };
 
 export const normalizeBoardId = (boardInput?: string): string => {
@@ -1916,7 +1879,8 @@ export const normalizeBoardId = (boardInput?: string): string => {
   if (hasAny('befaq', 'বেফাক', 'কওমি', 'কওমী')) {
     return 'befaq';
   }
-  if (hasAny('alia', 'আলিয়া', 'আলিয়া', 'ইবতেদায়ী', 'ইবতেদায়ী', 'ইবতেদায়ি', 'ইবতেদায়ি', 'দাখিল')) {
+  // Alia / Madrasah Education Board MUST be checked BEFORE nctb / সরকারি
+  if (hasAny('alia', 'আলি', 'ইবতেদা', 'দাখিল', 'মাদ্রাসা শিক্ষা বোর্ড')) {
     return 'alia';
   }
   if (hasAny('nctb', 'এনসিটিবি', 'স্কুল', 'সরকারি', 'প্রাথমিক শিক্ষা')) {
@@ -1973,13 +1937,14 @@ export const doesClassMatch = (bookClass?: string, targetClass?: string): boolea
     { keys: ['দ্বিতীয়', 'দ্বিতিয়', 'class 2', 'grade 2', 'standard 2', '২য়', '২য়', 'ibte 2', '2nd year'], id: 'c2' },
     { keys: ['তৃতীয়', 'তৃতিয়', 'class 3', 'grade 3', 'standard 3', '৩য়', '৩য়', 'ibte 3', '3rd year'], id: 'c3' },
     { keys: ['চতুর্থ', 'class 4', 'grade 4', 'standard 4', '৪র্থ', 'ibte 4', '4th year'], id: 'c4' },
-    { keys: ['পঞ্চম', 'class 5', 'grade 5', 'standard 5', '৫ম', 'ibte 5', 'সমাপনী', '5th year', 'তাইসির', 'তাইসীর', 'taisir'], id: 'c5' },
+    { keys: ['পঞ্চম', 'class 5', 'grade 5', 'standard 5', '৫ম', 'ibte 5', 'সমাপনী', '5th year'], id: 'c5' },
+    { keys: ['তাইসির', 'তাইসীর', 'taisir'], id: 'befaq_taisir' },
     { keys: ['ষষ্ঠ', 'class 6', 'grade 6', '৬ষ্ঠ', 'দাখিল ৬'], id: 'c6' },
     { keys: ['সপ্তম', 'class 7', 'grade 7', '৭ম', 'দাখিল ৭'], id: 'c7' },
     { keys: ['অষ্টম', 'class 8', 'grade 8', '৮ম', 'দাখিল ৮'], id: 'c8' },
     { keys: ['নবম', 'দশম', '৯ম', '১০ম', 'class 9', 'class 10', 'দাখিল ৯', 'দাখিল ১০', 'ssc', 'o-level', 'igcse'], id: 'c910' },
     { keys: ['তাহফিজ', 'হিফজ', 'হাদিস ও হিফজ', 'tahfiz', 'হীফজ'], id: 'tahfiz' },
-    { keys: ['মুতাওয়াসসিতাহ', 'মুতাওয়াসসিতাহ', 'mutawassitah', 'মিযান', 'নাহবেমীর', 'তাইসির', 'তাইসীর', 'taisir'], id: 'befaq_mut' },
+    { keys: ['মুতাওয়াসসিতাহ', 'মুতাওয়াসসিতাহ', 'mutawassitah', 'মিযান', 'নাহবেমীর'], id: 'befaq_mut' },
     { keys: ['সানাবিয়্যাহ', 'সানাবিয়্যাহ', 'সানিয়াহ', 'sanawiyyah', 'কাফিয়া', 'কাফিয়া'], id: 'befaq_san' },
     { keys: ['ফযীলত', 'তাকমীল', 'তাকমিল', 'দাওরা', 'dawra', 'fazilat', 'জালালাইন'], id: 'befaq_tak' },
   ];
@@ -2000,44 +1965,62 @@ export const doesClassMatch = (bookClass?: string, targetClass?: string): boolea
 // ----------------------------------------------------
 export const questionBankService = {
   /**
-   * Fetch books by Board and Class with smart normalization
+   * Fetch books by Board and Class with smart normalization.
+   * Supabase qb_books strictly take priority and populated books (total_questions > 0) sort first.
    */
   async getBooks(board = 'all', className?: string): Promise<QBBook[]> {
-    let supabaseBooks: QBBook[] = [];
+    if (!cachedAllBooksList) {
+      let supabaseBooks: QBBook[] = [];
 
-    try {
-      const { data, error } = await supabase.from('qb_books').select('*').order('title', { ascending: true });
-      if (!error && data && data.length > 0) {
-        supabaseBooks = data as QBBook[];
+      try {
+        const { data, error } = await supabase
+          .from('qb_books')
+          .select('*')
+          .order('total_questions', { ascending: false })
+          .order('title', { ascending: true });
+        if (!error && data && data.length > 0) {
+          supabaseBooks = data as QBBook[];
+        }
+      } catch (e) {
+        console.warn('qb_books table lookup fallback:', e);
       }
-    } catch (e) {
-      console.warn('qb_books table lookup fallback:', e);
+
+      cachedSupabaseBookIds = new Set(supabaseBooks.map((b) => b.id));
+
+      const combinedMap = new Map<string, QBBook>();
+      const seenSignatureSet = new Set<string>();
+
+      const getBookSignature = (b: QBBook) =>
+        `${normalizeBoardId(b.board)}||${normalizeBengaliText(b.class_name)}||${normalizeBengaliText(b.title)}`;
+
+      const addBookIfUnique = (b: QBBook) => {
+        const sig = getBookSignature(b);
+        if (!combinedMap.has(b.id) && !seenSignatureSet.has(sig)) {
+          combinedMap.set(b.id, b);
+          seenSignatureSet.add(sig);
+        }
+      };
+
+      // Strict priority: Supabase qb_books first, then SEED_BOOKS, then ALL_385_BOOKS
+      supabaseBooks.forEach(addBookIfUnique);
+      SEED_BOOKS.forEach(addBookIfUnique);
+      ALL_385_BOOKS.forEach(addBookIfUnique);
+
+      // Sort populated real books first (Supabase + total_questions > 0 first)
+      cachedAllBooksList = Array.from(combinedMap.values()).sort((a, b) => {
+        const aPop = (a.total_questions || 0) > 0 ? 1 : 0;
+        const bPop = (b.total_questions || 0) > 0 ? 1 : 0;
+        if (aPop !== bPop) return bPop - aPop;
+
+        const aSup = cachedSupabaseBookIds.has(a.id) ? 1 : 0;
+        const bSup = cachedSupabaseBookIds.has(b.id) ? 1 : 0;
+        if (aSup !== bSup) return bSup - aSup;
+
+        return (b.total_questions || 0) - (a.total_questions || 0);
+      });
     }
 
-    // Combine Supabase books with Seed Books and All 385 Books
-    // Prioritize Supabase DB books first and deduplicate by both ID and normalized (Board, Class, Title)
-    const combinedMap = new Map<string, QBBook>();
-    const seenSignatureSet = new Set<string>();
-
-    const getBookSignature = (b: QBBook) =>
-      `${normalizeBoardId(b.board)}||${normalizeBengaliText(b.class_name)}||${normalizeBengaliText(b.title)}`;
-
-    const addBookIfUnique = (b: QBBook) => {
-      const sig = getBookSignature(b);
-      if (!combinedMap.has(b.id) && !seenSignatureSet.has(sig)) {
-        combinedMap.set(b.id, b);
-        seenSignatureSet.add(sig);
-      }
-    };
-
-    supabaseBooks.forEach(addBookIfUnique);
-    SEED_BOOKS.forEach(addBookIfUnique);
-    ALL_385_BOOKS.forEach(addBookIfUnique);
-
-    const allBooks = Array.from(combinedMap.values());
-
-    // Filter books using robust board and class matching
-    return allBooks.filter((b) => {
+    return cachedAllBooksList.filter((b) => {
       const matchBoard = doesBoardMatch(b.board, board);
       const matchClass = doesClassMatch(b.class_name, className);
       return matchBoard && matchClass;
@@ -2045,7 +2028,7 @@ export const questionBankService = {
   },
 
   /**
-   * Fetch all chapters across the entire library
+   * Fetch all chapters across the entire library (rarely needed; prefer getChapters(bookId))
    */
   async getAllChapters(): Promise<QBChapter[]> {
     let supabaseChapters: QBChapter[] = [];
@@ -2071,11 +2054,15 @@ export const questionBankService = {
   },
 
   /**
-   * Fetch chapters of a specific book or list of books
+   * Fetch chapters of a specific book or list of books (cached per bookId)
    */
   async getChapters(bookIdOrIds?: string | string[]): Promise<QBChapter[]> {
     if (!bookIdOrIds || bookIdOrIds === 'all') {
-      return this.getAllChapters();
+      return [];
+    }
+
+    if (typeof bookIdOrIds === 'string' && bookChaptersCache.has(bookIdOrIds)) {
+      return bookChaptersCache.get(bookIdOrIds)!;
     }
 
     const targetIds = Array.isArray(bookIdOrIds) ? bookIdOrIds : [bookIdOrIds];
@@ -2106,21 +2093,29 @@ export const questionBankService = {
       }
     });
 
-    // For any 385 books without custom database chapters, auto-generate standard chapters
+    // For books without DB/seed chapters, auto-generate standard chapters
     targetIds.forEach((bId) => {
       const hasChapters = Array.from(chapterMap.values()).some((c) => c.book_id === bId);
       if (!hasChapters) {
-        const bookObj = ALL_385_BOOKS.find((b) => b.id === bId) || SEED_BOOKS.find((b) => b.id === bId);
+        const bookObj =
+          cachedAllBooksList?.find((b) => b.id === bId) ||
+          ALL_385_BOOKS.find((b) => b.id === bId) ||
+          SEED_BOOKS.find((b) => b.id === bId);
         const dynamicChapters = generateChaptersForBook(bId, bookObj?.title || '', bookObj?.total_chapters);
         dynamicChapters.forEach((c) => chapterMap.set(c.id, c));
       }
     });
 
-    return Array.from(chapterMap.values());
+    const result = Array.from(chapterMap.values());
+    if (typeof bookIdOrIds === 'string') {
+      bookChaptersCache.set(bookIdOrIds, result);
+    }
+    return result;
   },
 
   /**
-   * Fetch questions with cascading filters (supports bookId or multiple bookIds)
+   * Fetch questions for a single book (cached, paginated up to 2000 rows, zero synthetic pollution).
+   * Never fetches all 454 books at once when bookId === 'all' without bookIds.
    */
   async getQuestions(filter: {
     bookId?: string;
@@ -2130,99 +2125,126 @@ export const questionBankService = {
     search?: string;
     limit?: number;
   }): Promise<QBQuestion[]> {
-    let supabaseQuestions: QBQuestion[] = [];
-
-    const targetCategory =
-      filter.categoryType && filter.categoryType !== 'all'
-        ? normalizeCategoryType(filter.categoryType)
-        : null;
-
-    try {
-      let query = supabase.from('qb_questions').select('*');
-      if (filter.bookId && filter.bookId !== 'all') {
-        query = query.eq('book_id', filter.bookId);
-      } else if (filter.bookIds && filter.bookIds.length > 0) {
-        query = query.in('book_id', filter.bookIds);
-      }
-
-      if (filter.chapterId && filter.chapterId !== 'all') {
-        query = query.eq('chapter_id', filter.chapterId);
-      }
-      if (filter.limit && !targetCategory) {
-        query = query.limit(filter.limit);
-      }
-
-      const { data, error } = await query;
-      if (!error && data && data.length > 0) {
-        supabaseQuestions = data as QBQuestion[];
-      }
-    } catch (e) {
-      console.warn('qb_questions table lookup fallback to seed data:', e);
-    }
-
-    // Merge with seed questions (apply normalized category filter so Bengali & English DB categories match)
-    const qMap = new Map<string, QBQuestion>();
-    supabaseQuestions.forEach((q) => {
-      if (targetCategory && normalizeCategoryType(q.category_type) !== targetCategory) {
-        return;
-      }
-      qMap.set(q.id, q);
-    });
-
-    const targetBookIds = filter.bookId && filter.bookId !== 'all'
-      ? [filter.bookId]
+    const hasSingleBook = Boolean(filter.bookId && filter.bookId !== 'all');
+    const targetBookIds = hasSingleBook
+      ? [filter.bookId!]
       : filter.bookIds && filter.bookIds.length > 0
-      ? filter.bookIds
+      ? filter.bookIds.slice(0, 6)
       : null;
 
-    SEED_QUESTIONS.forEach((q) => {
-      if (targetBookIds && !targetBookIds.includes(q.book_id)) {
-        return;
-      }
-      if (filter.chapterId && filter.chapterId !== 'all' && q.chapter_id !== filter.chapterId) {
-        return;
-      }
-      if (targetCategory && normalizeCategoryType(q.category_type) !== targetCategory) {
-        return;
-      }
-      if (!qMap.has(q.id)) {
-        qMap.set(q.id, q);
-      }
-    });
+    // Never hang browser by fetching all 454 books at once
+    if (!targetBookIds || targetBookIds.length === 0) {
+      return [];
+    }
 
-    // Auto-generate rich question templates for any book in the library using its actual chapters so no chapter/category is ever empty
-    const booksToSynthesize =
-      targetBookIds && targetBookIds.length > 0
-        ? targetBookIds
-        : SEED_BOOKS.slice(0, 8).map((b) => b.id);
+    let pool: QBQuestion[] = [];
 
-    booksToSynthesize.forEach((bId) => {
-      const bookObj = ALL_385_BOOKS.find((b) => b.id === bId) || SEED_BOOKS.find((b) => b.id === bId) || {
-        id: bId,
-        board: '',
-        class_name: '',
-        title: 'পাঠ্যবই',
-        source_type: 'easyqbd',
-        total_chapters: 4,
-        total_questions: 32
-      };
-      const seedChs = SEED_CHAPTERS.filter((c) => c.book_id === bId);
-      const bookChapters = seedChs.length > 0 ? seedChs : generateChaptersForBook(bId, bookObj.title || '', bookObj.total_chapters);
-      const generated = generateQuestionsForBook(bookObj as QBBook, bookChapters);
-      generated.forEach((q) => {
-        if (filter.chapterId && filter.chapterId !== 'all' && q.chapter_id !== filter.chapterId) {
-          return;
-        }
-        if (targetCategory && normalizeCategoryType(q.category_type) !== targetCategory) {
-          return;
-        }
-        if (!qMap.has(q.id)) {
-          qMap.set(q.id, q);
-        }
-      });
-    });
+    if (hasSingleBook) {
+      const bId = filter.bookId!;
+      if (bookQuestionsCache.has(bId)) {
+        pool = bookQuestionsCache.get(bId)!;
+      } else {
+        const qMap = new Map<string, QBQuestion>();
 
-    let results = Array.from(qMap.values());
+        try {
+          const { data: page1, error: err1 } = await supabase
+            .from('qb_questions')
+            .select('*')
+            .eq('book_id', bId)
+            .range(0, 999);
+
+          if (!err1 && page1 && page1.length > 0) {
+            (page1 as QBQuestion[]).forEach((q) => qMap.set(q.id, q));
+
+            // Paginate second batch if book has >= 1000 questions
+            if (page1.length === 1000) {
+              const { data: page2, error: err2 } = await supabase
+                .from('qb_questions')
+                .select('*')
+                .eq('book_id', bId)
+                .range(1000, 1999);
+              if (!err2 && page2 && page2.length > 0) {
+                (page2 as QBQuestion[]).forEach((q) => qMap.set(q.id, q));
+              }
+            }
+          }
+        } catch (e) {
+          console.warn('qb_questions table lookup fallback to seed data:', e);
+        }
+
+        // Only consult seed when Supabase returned 0 rows for this book
+        if (qMap.size === 0) {
+          SEED_QUESTIONS.forEach((q) => {
+            if (q.book_id === bId && !qMap.has(q.id)) {
+              qMap.set(q.id, q);
+            }
+          });
+        }
+
+        // CRITICAL: Only synthesize fallback questions when qMap.size === 0 (never pollute real Supabase books!)
+        if (qMap.size === 0) {
+          const bookObj =
+            cachedAllBooksList?.find((b) => b.id === bId) ||
+            ALL_385_BOOKS.find((b) => b.id === bId) ||
+            SEED_BOOKS.find((b) => b.id === bId) || {
+              id: bId,
+              board: '',
+              class_name: '',
+              title: 'পাঠ্যবই',
+              source_type: 'easyqbd' as const,
+              total_chapters: 4,
+              total_questions: 32,
+            };
+          const bookChapters = await this.getChapters(bId);
+          const generated = generateQuestionsForBook(bookObj as QBBook, bookChapters);
+          generated.forEach((q) => {
+            if (!qMap.has(q.id)) qMap.set(q.id, q);
+          });
+        }
+
+        pool = Array.from(qMap.values());
+        bookQuestionsCache.set(bId, pool);
+      }
+    } else {
+      // Multi-book bounded fetch
+      const qMap = new Map<string, QBQuestion>();
+      try {
+        const { data, error } = await supabase
+          .from('qb_questions')
+          .select('*')
+          .in('book_id', targetBookIds)
+          .limit(filter.limit || 120);
+        if (!error && data && data.length > 0) {
+          (data as QBQuestion[]).forEach((q) => qMap.set(q.id, q));
+        }
+      } catch (e) {
+        console.warn('qb_questions multi-book fallback:', e);
+      }
+      if (qMap.size === 0) {
+        SEED_QUESTIONS.forEach((q) => {
+          if (targetBookIds.includes(q.book_id) && !qMap.has(q.id)) {
+            qMap.set(q.id, q);
+          }
+        });
+      }
+      pool = Array.from(qMap.values());
+    }
+
+    let results = pool;
+
+    if (filter.chapterId && filter.chapterId !== 'all') {
+      results = results.filter((q) => q.chapter_id === filter.chapterId);
+    }
+
+    if (filter.categoryType && filter.categoryType !== 'all') {
+      const rawTarget = filter.categoryType.trim();
+      const normTarget = normalizeCategoryType(rawTarget);
+      results = results.filter(
+        (q) =>
+          (q.category_type || '').trim() === rawTarget ||
+          normalizeCategoryType(q.category_type) === normTarget
+      );
+    }
 
     if (filter.search && filter.search.trim()) {
       const s = filter.search.toLowerCase().trim();
@@ -2230,6 +2252,7 @@ export const questionBankService = {
         (q) =>
           q.question_text?.toLowerCase().includes(s) ||
           q.answer_text?.toLowerCase().includes(s) ||
+          q.category_type?.toLowerCase().includes(s) ||
           q.options?.some((opt) => opt.toLowerCase().includes(s))
       );
     }
@@ -2374,26 +2397,34 @@ export const questionBankService = {
   }): Promise<PaperSection[]> {
     const allQuestions = await this.getQuestions({ bookId: criteria.bookId });
 
-    const filterByChapter = (qs: QBQuestion[]) => {
-      if (!criteria.chapterIds || criteria.chapterIds.length === 0 || criteria.chapterIds.includes('all')) {
-        return qs;
-      }
-      return qs.filter((q) => criteria.chapterIds!.includes(q.chapter_id));
-    };
+    const hasExplicitChapters = !!(
+      criteria.chapterIds &&
+      criteria.chapterIds.length > 0 &&
+      !criteria.chapterIds.includes('all')
+    );
 
-    let chapterFiltered = filterByChapter(allQuestions);
-    if (chapterFiltered.length === 0) {
-      chapterFiltered = allQuestions; // fallback to whole book if selected chapter has no qs
-    }
+    const chapterFiltered = hasExplicitChapters
+      ? allQuestions.filter((q) => criteria.chapterIds!.includes(q.chapter_id))
+      : allQuestions;
+
+    const activePool = chapterFiltered.length > 0 ? chapterFiltered : allQuestions;
 
     const pickRandom = (qs: QBQuestion[], count: number) => {
       const shuffled = [...qs].sort(() => 0.5 - Math.random());
       return shuffled.slice(0, count);
     };
 
+    const getPoolForPredicate = (predicate: (q: QBQuestion) => boolean, count: number) => {
+      const primary = activePool.filter(predicate);
+      if (hasExplicitChapters || primary.length >= count) {
+        return primary;
+      }
+      return allQuestions.filter(predicate);
+    };
+
     // Determine target marks & counts
     const target = criteria.targetMarks || 100;
-    const hasArabicQs = allQuestions.some(q => normalizeCategoryType(q.category_type) === 'arabic_writing');
+    const hasArabicQs = activePool.some(q => normalizeCategoryType(q.category_type) === 'arabic_writing');
 
     let mcqTarget = criteria.mcqCount;
     let fbTarget = criteria.fillBlankCount;
@@ -2441,12 +2472,12 @@ export const questionBankService = {
         arTarget = hasArabicQs ? 3 : 0;
       }
     } else {
-      mcqTarget = mcqTarget ?? 10;
-      fbTarget = fbTarget ?? 5;
-      sqTarget = sqTarget ?? 5;
-      bqTarget = bqTarget ?? 4;
-      matchTarget = matchTarget ?? 1;
-      arTarget = arTarget ?? (hasArabicQs ? 2 : 0);
+      mcqTarget = mcqTarget ?? 0;
+      fbTarget = fbTarget ?? 0;
+      sqTarget = sqTarget ?? 0;
+      bqTarget = bqTarget ?? 0;
+      matchTarget = matchTarget ?? 0;
+      arTarget = arTarget ?? 0;
     }
 
     const sections: PaperSection[] = [];
@@ -2454,8 +2485,7 @@ export const questionBankService = {
 
     // 1. MCQ Section (ক-বিভাগ)
     if (mcqTarget > 0) {
-      const avail = chapterFiltered.filter((q) => normalizeCategoryType(q.category_type) === 'mcq');
-      const pool = avail.length >= mcqTarget ? avail : allQuestions.filter((q) => normalizeCategoryType(q.category_type) === 'mcq');
+      const pool = getPoolForPredicate((q) => normalizeCategoryType(q.category_type) === 'mcq', mcqTarget);
       const mcqQs = pickRandom(pool, mcqTarget);
       if (mcqQs.length > 0) {
         const marks = mcqQs.reduce((acc, q) => acc + (q.default_marks || 1), 0);
@@ -2484,8 +2514,7 @@ export const questionBankService = {
 
     // 2. Fill in the blanks
     if (fbTarget > 0) {
-      const avail = chapterFiltered.filter((q) => normalizeCategoryType(q.category_type) === 'fill_in_the_blanks');
-      const pool = avail.length >= fbTarget ? avail : allQuestions.filter((q) => normalizeCategoryType(q.category_type) === 'fill_in_the_blanks');
+      const pool = getPoolForPredicate((q) => normalizeCategoryType(q.category_type) === 'fill_in_the_blanks', fbTarget);
       const fbQs = pickRandom(pool, fbTarget);
       if (fbQs.length > 0) {
         const marks = fbQs.reduce((acc, q) => acc + (q.default_marks || 1), 0);
@@ -2513,8 +2542,7 @@ export const questionBankService = {
 
     // 3. Matching Table
     if (matchTarget > 0) {
-      const avail = chapterFiltered.filter((q) => normalizeCategoryType(q.category_type) === 'matching');
-      const pool = avail.length >= matchTarget ? avail : allQuestions.filter((q) => normalizeCategoryType(q.category_type) === 'matching');
+      const pool = getPoolForPredicate((q) => normalizeCategoryType(q.category_type) === 'matching', matchTarget);
       const matchQs = pickRandom(pool, matchTarget);
       if (matchQs.length > 0) {
         const marks = matchQs.reduce((acc, q) => acc + (q.default_marks || 4), 0);
@@ -2545,10 +2573,9 @@ export const questionBankService = {
     if (sqTarget > 0) {
       const isShortLike = (q: QBQuestion) => {
         const norm = normalizeCategoryType(q.category_type);
-        return norm === 'short_question' || norm === 'one_word' || norm === 'word_meaning';
+        return norm === 'short_question' || norm === 'one_word' || norm === 'word_meaning' || norm === 'true_false';
       };
-      const avail = chapterFiltered.filter(isShortLike);
-      const pool = avail.length >= sqTarget ? avail : allQuestions.filter(isShortLike);
+      const pool = getPoolForPredicate(isShortLike, sqTarget);
       const sqQs = pickRandom(pool, sqTarget);
       if (sqQs.length > 0) {
         const marks = sqQs.length * 2;
@@ -2576,8 +2603,7 @@ export const questionBankService = {
 
     // 5. Broad Questions
     if (bqTarget > 0) {
-      const avail = chapterFiltered.filter((q) => normalizeCategoryType(q.category_type) === 'broad_question');
-      const pool = avail.length >= bqTarget ? avail : allQuestions.filter((q) => normalizeCategoryType(q.category_type) === 'broad_question');
+      const pool = getPoolForPredicate((q) => normalizeCategoryType(q.category_type) === 'broad_question', bqTarget);
       const bqQs = pickRandom(pool, bqTarget);
       if (bqQs.length > 0) {
         const marks = bqQs.length * 5;
@@ -2605,8 +2631,7 @@ export const questionBankService = {
 
     // 6. Arabic Writing (if requested)
     if (arTarget > 0) {
-      const avail = chapterFiltered.filter((q) => normalizeCategoryType(q.category_type) === 'arabic_writing');
-      const pool = avail.length >= arTarget ? avail : allQuestions.filter((q) => normalizeCategoryType(q.category_type) === 'arabic_writing');
+      const pool = getPoolForPredicate((q) => normalizeCategoryType(q.category_type) === 'arabic_writing', arTarget);
       const arQs = pickRandom(pool, arTarget);
       if (arQs.length > 0) {
         const marks = arQs.length * 5;

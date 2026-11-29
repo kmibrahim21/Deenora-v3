@@ -54,6 +54,9 @@ export interface PaperSection {
   marks_formula: string; // e.g. "১ × ১০ = ১০"
   total_marks: number;
   word_box_options?: string[];
+  instruction_note?: string; // e.g., "যেকোনো ৫টি প্রশ্নের উত্তর দাও"
+  part_label?: string; // e.g., "ক-বিভাগ", "খ-বিভাগ"
+  raw_category_label?: string;
   questions: PaperQuestion[];
 }
 
@@ -75,6 +78,10 @@ export interface PaperConfig {
   question_gap: number; // 2 to 18
   border_style: 'none' | 'single' | 'double';
   style_preset: 'noorani' | 'befaq' | 'worksheet' | 'compact' | 'custom';
+  layout_design?: 'standard' | 'two_col_press' | 'madrasah_border';
+  pattern_id?: string;
+  exam_date?: string;
+  notice_text?: string;
   bangla_font?: string;
   arabic_font?: string;
   english_font?: string;

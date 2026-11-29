@@ -4,7 +4,6 @@ import App from './App';
 import './index.css';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { CallProvider } from './context/CallContext';
-import { checkOAuthRedirectToken } from './services/googleDriveBackup';
 import { voiceCallService } from './services/callService';
 
 // Bridge for Android native Answer/Decline actions
@@ -38,19 +37,23 @@ if (typeof window !== 'undefined') {
 }
 
 // Instantly capture Google OAuth redirect token from hash if returning from redirect safely
-if (typeof window !== 'undefined') {
-  if (window.location.hash && window.location.hash.includes('access_token=')) {
-    try {
-      if (!(window as any).AndroidInterface) {
-        window.location.href = 'deenora://oauth' + window.location.hash;
-      }
-    } catch(e) {}
-  }
+if (typeof window !== 'undefined' && window.location.hash && window.location.hash.includes('access_token=')) {
   try {
-    checkOAuthRedirectToken();
-  } catch (err) {
-    console.warn('[Init] checkOAuthRedirectToken notice:', err);
-  }
+    if (!(window as any).AndroidInterface) {
+      window.location.href = 'deenora://oauth' + window.location.hash;
+    }
+  } catch(e) {}
+  import('./services/googleDriveBackup')
+    .then(({ checkOAuthRedirectToken }) => {
+      try {
+        checkOAuthRedirectToken();
+      } catch (err) {
+        console.warn('[Init] checkOAuthRedirectToken notice:', err);
+      }
+    })
+    .catch((err) => {
+      console.warn('[Init] googleDriveBackup load notice:', err);
+    });
 }
 
 const rootElement = document.getElementById('root');
@@ -114,8 +117,16 @@ const registerServiceWorker = () => {
   }
 };
 
-if (document.readyState === 'complete' || document.readyState === 'interactive') {
-  registerServiceWorker();
+const scheduleServiceWorker = () => {
+  if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+    (window as any).requestIdleCallback(registerServiceWorker, { timeout: 3000 });
+  } else {
+    setTimeout(registerServiceWorker, 1500);
+  }
+};
+
+if (document.readyState === 'complete') {
+  scheduleServiceWorker();
 } else {
-  window.addEventListener('load', registerServiceWorker);
+  window.addEventListener('load', scheduleServiceWorker, { once: true });
 }

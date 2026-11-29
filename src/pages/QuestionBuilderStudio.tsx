@@ -1,80 +1,63 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
+  ArrowLeft,
   BookOpen,
-  Sparkles,
-  Printer,
-  Save,
-  Plus,
-  Trash2,
+  Check,
   ChevronDown,
   ChevronUp,
-  Search,
-  Sliders,
+  Crown,
   Eye,
   EyeOff,
-  MoveUp,
-  MoveDown,
-  FileText,
-  AlertCircle,
-  FileCode,
-  Crown,
-  RefreshCw,
-  ArrowLeft,
-  Columns,
-  CheckCircle2,
-  FolderOpen,
-  GripVertical,
-  Check,
-  X,
-  Type,
-  AlignLeft,
-  AlignCenter,
-  AlignRight,
-  AlignJustify,
-  Bold,
-  Italic,
-  Underline,
-  Download,
-  Grid,
-  Table,
   FileDown,
-  Undo,
-  Redo,
-  Clipboard,
-  Scissors,
-  Copy,
-  Highlighter,
-  List,
-  ListOrdered,
-  Indent,
-  Outdent,
-  ArrowUpDown,
-  Pilcrow,
-  PaintBucket,
-  Square
+  FileText,
+  FolderOpen,
+  ListFilter,
+  Loader2,
+  Pencil,
+  Plus,
+  Printer,
+  Redo2,
+  RefreshCw,
+  Save,
+  Search,
+  SlidersHorizontal,
+  Trash2,
+  Undo2,
+  X,
 } from 'lucide-react';
-import { Institution, Language, Profile } from '../types';
+import type { Institution, Language, Profile } from '../types';
 import {
   QBBook,
   QBChapter,
   QBQuestion,
+  PaperConfig,
   PaperSection,
   PaperQuestion,
-  PaperConfig,
   QBSavedPaper,
-  SUPPORTED_BOARDS,
-  SUPPORTED_CLASSES,
+  QuestionBankService,
   getSupportedBoards,
   getClassesForBoard,
-  getQuestionCategories,
-  QuestionBankService,
+  doesBoardMatch,
+  doesClassMatch,
+  normalizeBoardId,
+  normalizeCategoryType,
   toBnNum,
   toArabicNum,
   getNumberingLabel,
-  doesBoardMatch,
-  doesClassMatch,
-  normalizeCategoryType
 } from '../services/questionBankService';
+import {
+  LAYOUT_DESIGNS,
+  EXAM_PATTERNS,
+  LayoutDesignId,
+  ExamPatternId,
+  buildReadyPaperFromBook,
+  recalculatePaper,
+  findReplacementQuestions,
+  groupBookCategories,
+  mergeCategoryKey,
+  stripSectionNumberPrefix,
+  hasArabicOrUrdu,
+} from '../services/examPatternEngine';
 
 interface QuestionBuilderStudioProps {
   madrasah: Institution | null;
@@ -85,22 +68,97 @@ interface QuestionBuilderStudioProps {
   onUpgradeClick?: () => void;
 }
 
+const BANGLA_PRESS_FONTS = [
+  { id: 'Kalpurush', labelBn: 'Kalpurush — সুতনী স্টাইল (ডিফল্ট)', labelEn: 'Kalpurush (Sutonny Press Default)' },
+  { id: 'Nikosh', labelBn: 'Nikosh — বোর্ড অফিশিয়াল', labelEn: 'Nikosh (Board Official)' },
+  { id: 'SolaimanLipi', labelBn: 'SolaimanLipi — ছাপাখানা', labelEn: 'SolaimanLipi' },
+  { id: 'Siyam Rupali', labelBn: 'Siyam Rupali — আধুনিক প্রেস', labelEn: 'Siyam Rupali' },
+  { id: 'Tiro Bangla', labelBn: 'Tiro Bangla — সাহিত্য সেরিফ', labelEn: 'Tiro Bangla (Editorial Serif)' },
+];
+
+const ARABIC_FONTS = [
+  { id: 'Amiri', labelBn: 'Amiri — কুরআনিক (ডিফল্ট)', labelEn: 'Amiri (Quranic)' },
+  { id: 'Noto Naskh Arabic', labelBn: 'Noto Naskh Arabic', labelEn: 'Noto Naskh Arabic' },
+  { id: 'Scheherazade New', labelBn: 'Scheherazade New', labelEn: 'Scheherazade New' },
+];
+
+const MARKS_PRESETS = [100, 50, 30, 20];
+const DRAWER_PAGE_SIZE = 25;
+const MAX_HISTORY_STEPS = 25;
+
+interface HistorySnapshot {
+  sections: PaperSection[];
+  config: PaperConfig;
+}
+
+interface PickerDrawerState {
+  open: boolean;
+  mode: 'replace' | 'add';
+  sectionId: string;
+  questionId?: string;
+  categoryLabel: string;
+  categoryNorm: string;
+}
+
+function getDefaultPaperConfig(madrasah: Institution | null): PaperConfig {
+  const isSchool =
+    madrasah?.institution_type === 'school' ||
+    madrasah?.institution_type === 'kindergarten' ||
+    madrasah?.institution_type === 'choching';
+  return {
+    bismillah_type: isSchool ? 'none' : 'arabic',
+    madrasah_name: madrasah?.name || 'আদর্শ বিদ্যাপীঠ / মাদরাসা',
+    madrasah_address: madrasah?.address || 'ঢাকা, বাংলাদেশ',
+    exam_title: '১ম সাময়িক পরীক্ষা – ২০২৬',
+    class_name: 'প্রথম শ্রেণি',
+    subject_name: 'বাংলা',
+    subject_code: '',
+    time_duration: '২ ঘণ্টা ৩০ মিনিট',
+    target_marks: 100,
+    show_student_info_box: false,
+    show_instructions: true,
+    instructions_text: 'সকল প্রশ্নের উত্তর দেওয়া আবশ্যক।',
+    notice_text: '[দ্রষ্টব্য: ডানপাশের সংখ্যা প্রশ্নের পূর্ণমান জ্ঞাপক।]',
+    exam_date: '',
+    font_size: 14,
+    line_height: 1.5,
+    question_gap: 6,
+    border_style: 'none',
+    style_preset: 'custom',
+    layout_design: 'standard',
+    pattern_id: 'auto',
+    bangla_font: 'Kalpurush',
+    arabic_font: 'Amiri',
+    english_font: 'Times New Roman',
+    paper_size: 'A4',
+  };
+}
+
+function formatMcqIndex(idx: number, isEnglish: boolean, isRtl: boolean): string {
+  if (isRtl) return `(${toArabicNum(idx + 1)})`;
+  if (isEnglish) return `(${['a', 'b', 'c', 'd', 'e', 'f'][idx] || idx + 1})`;
+  return `(${['ক', 'খ', 'গ', 'ঘ', 'ঙ', 'চ'][idx] || toBnNum(idx + 1)})`;
+}
+
+function escapeHtml(text?: string): string {
+  return String(text || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
 export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
   madrasah,
   lang,
   onBack,
   role = 'madrasah_admin',
-  profile,
-  onUpgradeClick
+  onUpgradeClick,
 }) => {
   const isBn = lang === 'bn';
+  const locNum = useCallback((n: number | string) => (isBn ? toBnNum(n) : String(n)), [isBn]);
 
-  // Number localization helper
-  const locNum = (n: number | string): string => {
-    return isBn ? toBnNum(n) : String(n);
-  };
-
-  // Pro / Subscription Status Check
+  // Pro / Subscription gating (preserved intact)
   const isSuperAdmin = role === 'super_admin';
   const hasActiveSubscription = useMemo(() => {
     if (isSuperAdmin) return true;
@@ -116,3225 +174,2991 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
   }, [madrasah, isSuperAdmin]);
 
   const [showProModal, setShowProModal] = useState(false);
-  const [proModalReason, setProModalReason] = useState<string>('');
+  const [proModalReason, setProModalReason] = useState('');
 
-  // Mobile navigation pane
-  const [mobilePane, setMobilePane] = useState<'paper' | 'library' | 'settings' | 'actions'>('paper');
+  // Navigation / Panel Tabs
+  const [leftTab, setLeftTab] = useState<'book' | 'settings'>('book');
+  const [mobileTab, setMobileTab] = useState<'paper' | 'book' | 'settings'>('paper');
+  const [mobileZoomFit, setMobileZoomFit] = useState<boolean>(true);
+  const [viewportWidth, setViewportWidth] = useState<number>(
+    typeof window !== 'undefined' ? window.innerWidth : 1024
+  );
 
-  // Microsoft Word Menu Tab (ফাইল / হোম / ইনসার্ট / লেআউট / ভিউ)
-  const [activeMenuTab, setActiveMenuTab] = useState<'file' | 'home' | 'insert' | 'layout' | 'view'>('home');
-
-  // --- FILTERS STATE (Left Library Pane) ---
-  const [selectedBoardId, setSelectedBoardId] = useState<string>('all');
-  const [selectedClass, setSelectedClass] = useState<string>('all');
-  const [selectedBookId, setSelectedBookId] = useState<string>('all');
-  const [selectedChapterId, setSelectedChapterId] = useState<string>('all');
-  const [selectedCategory, setSelectedCategory] = useState<string>('all');
-  const [searchQuery, setSearchQuery] = useState<string>('');
-
-  // Loaded DB Library
+  // Library Data
   const [books, setBooks] = useState<QBBook[]>([]);
   const [chapters, setChapters] = useState<QBChapter[]>([]);
-  const [allQuestions, setAllQuestions] = useState<QBQuestion[]>([]);
+  const [bookQuestions, setBookQuestions] = useState<QBQuestion[]>([]);
   const [savedPapers, setSavedPapers] = useState<QBSavedPaper[]>([]);
-  const [isLoadingLibrary, setIsLoadingLibrary] = useState<boolean>(true);
-  const [openAccordionCats, setOpenAccordionCats] = useState<Record<string, boolean>>({});
+  const [isLoadingBooks, setIsLoadingBooks] = useState(true);
+  const [isLoadingBookContent, setIsLoadingBookContent] = useState(false);
 
-  // --- PAPER SHEET STATE (Center Canvas) ---
-  const [bismillahText, setBismillahText] = useState<string>('بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ');
-  const [instNameText, setInstNameText] = useState<string>(
-    madrasah?.name || (isBn ? 'দারুল উলূম মডেল মাদ্রাসা' : 'Darul Uloom Model Madrasah')
-  );
-  const [instAddressText, setInstAddressText] = useState<string>(
-    madrasah?.address || (isBn ? 'ঢাকা, বাংলাদেশ' : 'Dhaka, Bangladesh')
-  );
-  const [examTitleText, setExamTitleText] = useState<string>(
-    isBn ? 'বার্ষিক পরীক্ষা - ২০২৬' : 'Annual Examination - 2026'
-  );
-  const [classSubLineText, setClassSubLineText] = useState<string>(
-    isBn
-      ? 'বিষয়: ইসলাম ও নৈতিক শিক্ষা'
-      : 'Subject: Islam & Moral Education'
-  );
-  const [examTimeText, setExamTimeText] = useState<string>(
-    isBn ? '২ ঘণ্টা ৩০ মিনিট' : '2 Hours 30 Minutes'
-  );
-  const [examMarksText, setExamMarksText] = useState<string>(isBn ? '১০০' : '100');
+  // Selection Controls
+  const [selectedBoardId, setSelectedBoardId] = useState<string>('all');
+  const [selectedClass, setSelectedClass] = useState<string>('all');
+  const [selectedBookId, setSelectedBookId] = useState<string>('');
+  const [selectedChapterIds, setSelectedChapterIds] = useState<string[]>([]); // empty = All Chapters
+  const [selectedMarks, setSelectedMarks] = useState<number>(100);
+  const [selectedPattern, setSelectedPattern] = useState<ExamPatternId>('auto');
+  const [shuffleSeed, setShuffleSeed] = useState<number>(1);
 
-  // Config toggles & formatting states
-  const [showBismillah, setShowBismillah] = useState<boolean>(true);
-  const [showStudentInfo, setShowStudentInfo] = useState<boolean>(false);
-  const [showAnswerSheet, setShowAnswerSheet] = useState<boolean>(false);
-  const [paperSize, setPaperSize] = useState<'A4' | 'Legal'>('A4');
-  const [borderStyle, setBorderStyle] = useState<'none' | 'single' | 'double'>('double');
-  const [paperMargin, setPaperMargin] = useState<'normal' | 'narrow' | 'wide'>('normal');
-  const [paperColumns, setPaperColumns] = useState<'1_col' | '2_col'>('2_col');
-
-  // Typography formatting
-  const [fontSize, setFontSize] = useState<number>(14);
-  const [lineHeight, setLineHeight] = useState<number>(1.5);
-  const [questionGap, setQuestionGap] = useState<number>(6);
-  const [banglaFont, setBanglaFont] = useState<string>('SolaimanLipi');
-  const [arabicFont, setArabicFont] = useState<string>('Amiri');
-  const [englishFont, setEnglishFont] = useState<string>('Times New Roman');
-
-  // Word Editor Formatting toggles
-  const [isBold, setIsBold] = useState<boolean>(false);
-  const [isItalic, setIsItalic] = useState<boolean>(false);
-  const [isUnderline, setIsUnderline] = useState<boolean>(false);
-  const [textAlign, setTextAlign] = useState<'left' | 'center' | 'right' | 'justify'>('left');
-
-  // Initial Sections (Madrasah & School Exam Paper Default)
-  const defaultExamSections: PaperSection[] = useMemo(() => [
-    {
-      id: 'sec-1',
-      category_type: 'mcq',
-      title: isBn ? 'ক-বিভাগ: ১। সঠিক উত্তরটি বেছে নিয়ে লেখো' : 'Section A: 1. Choose the Correct Answer',
-      layout: '2_col',
-      numbering_style: 'bangla_letter',
-      direction: 'ltr',
-      dotted_lines: 0,
-      marks_formula: isBn ? '১ × ৬ = ৬' : '1 × 6 = 6',
-      total_marks: 6,
-      questions: [
-        {
-          id: 'q-1-1',
-          category_type: 'mcq',
-          question_text: isBn ? 'আরবি হরফ মোট কয়টি?' : 'How many Arabic letters are there?',
-          marks: 1,
-          options: isBn ? ['২৭ টি', '২৮ টি', '২৯ টি', '৩০ টি'] : ['27', '28', '29', '30'],
-          answer_text: isBn ? '২৯ টি' : '29'
-        },
-        {
-          id: 'q-1-2',
-          category_type: 'mcq',
-          question_text: isBn ? 'মাখরাজ মোট কয়টি?' : 'How many Makhraj are there in Tajweed?',
-          marks: 1,
-          options: isBn ? ['১৫ টি', '১৬ টি', '১৭ টি', '১৮ টি'] : ['15', '16', '17', '18'],
-          answer_text: isBn ? '১৭ টি' : '17'
-        },
-        {
-          id: 'q-1-3',
-          category_type: 'mcq',
-          question_text: isBn ? 'নুন সাকিন ও তানভীনের হুকুম কয়টি?' : 'How many rules of Noon Sakinah and Tanween?',
-          marks: 1,
-          options: isBn ? ['৩ টি', '৪ টি', '৫ টি', '৬ টি'] : ['3', '4', '5', '6'],
-          answer_text: isBn ? '৪ টি' : '4'
-        },
-        {
-          id: 'q-1-4',
-          category_type: 'mcq',
-          question_text: isBn ? 'কলক্বলাহর হরফ কয়টি?' : 'How many letters of Qalqalah?',
-          marks: 1,
-          options: isBn ? ['৩ টি', '৪ টি', '৫ টি', '৬ টি'] : ['3', '4', '5', '6'],
-          answer_text: isBn ? '৫ টি' : '5'
-        },
-        {
-          id: 'q-1-5',
-          category_type: 'mcq',
-          question_text: isBn ? 'কুরআন মাজীদে মোট পারা কয়টি?' : 'How many Paras are in the Holy Quran?',
-          marks: 1,
-          options: isBn ? ['২৫ টি', '২৮ টি', '৩০ টি', '৩২ টি'] : ['25', '28', '30', '32'],
-          answer_text: isBn ? '৩০ টি' : '30'
-        },
-        {
-          id: 'q-1-6',
-          category_type: 'mcq',
-          question_text: isBn ? 'উত্তম চরিত্রের প্রধান লক্ষণ কোনটি?' : 'What is the main sign of good character?',
-          marks: 1,
-          options: isBn ? ['সততা ও সত্যবাদিতা', 'অহংকার', 'আলস্য', 'রাগ'] : ['Honesty & Truthfulness', 'Pride', 'Laziness', 'Anger'],
-          answer_text: isBn ? 'সততা ও সত্যবাদিতা' : 'Honesty & Truthfulness'
-        }
-      ]
-    },
-    {
-      id: 'sec-2',
-      category_type: 'fill_in_the_blanks',
-      title: isBn ? '২। উপযুক্ত শব্দ বসিয়ে শূন্যস্থান পূরণ করো' : '2. Fill in the Blanks with Suitable Words',
-      layout: '1_col',
-      numbering_style: 'bangla_letter',
-      direction: 'ltr',
-      dotted_lines: 0,
-      marks_formula: isBn ? '১ × ৪ = ৪' : '1 × 4 = 4',
-      total_marks: 4,
-      questions: [
-        {
-          id: 'q-2-1',
-          category_type: 'fill_in_the_blanks',
-          question_text: isBn ? 'হরকত বলা হয় এক জবর, এক যের, এক ____________ কে।' : 'Harakat refers to one Fatha, one Kasra, and one ____________.',
-          marks: 1,
-          answer_text: isBn ? 'পেশ' : 'Dammah'
-        },
-        {
-          id: 'q-2-2',
-          category_type: 'fill_in_the_blanks',
-          question_text: isBn ? 'তানভীন বলা হয় দুই জবর, দুই যের, দুই ____________ কে।' : 'Tanween refers to double Fatha, double Kasra, and double ____________.',
-          marks: 1,
-          answer_text: isBn ? 'পেশ' : 'Dammah'
-        },
-        {
-          id: 'q-2-3',
-          category_type: 'fill_in_the_blanks',
-          question_text: isBn ? 'আমাদের সকলের উচিত বড়দের সম্মান করা এবং ছোটদের ____________ করা।' : 'We should respect elders and ____________ the younger ones.',
-          marks: 1,
-          answer_text: isBn ? 'স্নেহ' : 'love'
-        },
-        {
-          id: 'q-2-4',
-          category_type: 'fill_in_the_blanks',
-          question_text: isBn ? 'সততা মানুষের জীবনে সবচেয়ে বড় ____________।' : 'Honesty is the greatest ____________ in human life.',
-          marks: 1,
-          answer_text: isBn ? 'সম্পদ' : 'asset'
-        }
-      ]
-    },
-    {
-      id: 'sec-3',
-      category_type: 'short_question',
-      title: isBn ? 'খ-বিভাগ: ৩। সংক্ষেপে উত্তর দাও' : 'Section B: 3. Answer Briefly',
-      layout: '1_col',
-      numbering_style: 'bangla_letter',
-      direction: 'ltr',
-      dotted_lines: 0,
-      marks_formula: isBn ? '২ × ৫ = ১০' : '2 × 5 = 10',
-      total_marks: 10,
-      questions: [
-        {
-          id: 'q-3-1',
-          category_type: 'short_question',
-          question_text: isBn ? 'মাখরাজ কাকে বলে? হরফ উচ্চারণের স্থান কয়টি?' : 'What is Makhraj? How many points of articulation are there?',
-          marks: 2,
-          answer_text: isBn ? 'হরফ উচ্চারণের স্থানকে মাখরাজ বলে। মাখরাজ মোট ১৭টি।' : '17 points of articulation.'
-        },
-        {
-          id: 'q-3-2',
-          category_type: 'short_question',
-          question_text: isBn ? 'ইযহার ও ইখফা শব্দের অর্থ কী?' : 'What is the meaning of Izhar and Ikhfa?',
-          marks: 2,
-          answer_text: isBn ? 'ইযহার অর্থ স্পষ্ট করে পড়া এবং ইখফা অর্থ গোপন বা গুন্নাহসহ পড়া।' : 'Izhar means clear pronunciation; Ikhfa means nasalized hiding.'
-        },
-        {
-          id: 'q-3-3',
-          category_type: 'short_question',
-          question_text: isBn ? 'কলক্বলাহর পাঁচটি হরফ কী কী?' : 'What are the five letters of Qalqalah?',
-          marks: 2,
-          answer_text: isBn ? 'ক্বাফ (ق), ত্বা (ط), বা (ب), জীম (ج), দাল (د)।' : 'Qaf, Ta, Ba, Jeem, Dal.'
-        },
-        {
-          id: 'q-3-4',
-          category_type: 'short_question',
-          question_text: isBn ? 'তিলাওয়াতের ৪টি আদব লেখো।' : 'Write 4 manners of reciting the Holy Quran.',
-          marks: 2
-        },
-        {
-          id: 'q-3-5',
-          category_type: 'short_question',
-          question_text: isBn ? 'পিতামাতা ও শিক্ষকের প্রতি আমাদের ৪টি কর্তব্য লেখো।' : 'Write 4 duties towards parents and teachers.',
-          marks: 2
-        }
-      ]
-    }
-  ], [isBn]);
-
-  // Sections
-  const [sections, setSections] = useState<PaperSection[]>(defaultExamSections);
+  // Live Paper State
+  const [currentPaperId, setCurrentPaperId] = useState<string>(() => `paper-${Date.now()}`);
+  const [paperConfig, setPaperConfig] = useState<PaperConfig>(() => getDefaultPaperConfig(madrasah));
+  const [sections, setSections] = useState<PaperSection[]>([]);
+  const [showAnswerKey, setShowAnswerKey] = useState<boolean>(false);
   const [isSaving, setIsSaving] = useState<boolean>(false);
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const [toastAction, setToastAction] = useState<{ label: string; onClick: () => void } | null>(null);
 
-  // Responsive Zoom & Viewport tracking (compact by default on mobile to avoid CSS zoom distortion)
-  const [paperZoom, setPaperZoom] = useState<'fit' | 'compact' | '100'>('compact');
-  const [viewportWidth, setViewportWidth] = useState<number>(typeof window !== 'undefined' ? window.innerWidth : 1280);
-  const [showLeftPanel, setShowLeftPanel] = useState<boolean>(() => (typeof window === 'undefined' ? true : window.innerWidth >= 1024));
-  const [showRightPanel, setShowRightPanel] = useState<boolean>(() => (typeof window === 'undefined' ? false : window.innerWidth >= 1536));
-  const canvasRef = useRef<HTMLElement | null>(null);
-  const paperRef = useRef<HTMLDivElement | null>(null);
-  const [canvasWidth, setCanvasWidth] = useState<number>(0);
-  const [paperNaturalHeight, setPaperNaturalHeight] = useState<number>(0);
+  // Undo / Redo History (25-step stack)
+  const [historyPast, setHistoryPast] = useState<HistorySnapshot[]>([]);
+  const [historyFuture, setHistoryFuture] = useState<HistorySnapshot[]>([]);
 
+  // On-Paper Direct Interaction States
+  const [activeTapQuestionId, setActiveTapQuestionId] = useState<string | null>(null);
+  const [editingQuestion, setEditingQuestion] = useState<{
+    sectionId: string;
+    questionId: string;
+    text: string;
+    options: string[];
+    answer: string;
+    marks: number;
+  } | null>(null);
+  const [editingSectionId, setEditingSectionId] = useState<string | null>(null);
+  const [editingSectionDraft, setEditingSectionDraft] = useState<{
+    title: string;
+    instruction_note: string;
+    marks_formula: string;
+  } | null>(null);
+
+  // Modals & Drawers
+  const [pickerDrawer, setPickerDrawer] = useState<PickerDrawerState>({
+    open: false,
+    mode: 'replace',
+    sectionId: '',
+    categoryLabel: '',
+    categoryNorm: '',
+  });
+  const [pickerShowAllCategories, setPickerShowAllCategories] = useState(false);
+  const [pickerSearch, setPickerSearch] = useState('');
+  const [pickerLimit, setPickerLimit] = useState(DRAWER_PAGE_SIZE);
+  const [pickerSelectedIds, setPickerSelectedIds] = useState<Set<string>>(new Set());
+
+  const [showAddSectionMenu, setShowAddSectionMenu] = useState(false);
+  const [showSavedModal, setShowSavedModal] = useState(false);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+
+  // Refs for race-condition safety & stable layout_design access
+  const fetchSeqRef = useRef(0);
+  const toastTimerRef = useRef<number | null>(null);
+  const layoutDesignRef = useRef<LayoutDesignId>(paperConfig.layout_design || 'standard');
+  const skipNextAutoBuildRef = useRef(false);
+
+  useEffect(() => {
+    layoutDesignRef.current = paperConfig.layout_design || 'standard';
+  }, [paperConfig.layout_design]);
+
+  // Track viewport width for clean mobile paper scaling
   useEffect(() => {
     const handleResize = () => setViewportWidth(window.innerWidth);
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
+  const showToast = useCallback((msg: string) => {
+    setToastMsg(msg);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToastMsg(null), 2400);
+  }, []);
+
+  // Push snapshot to Undo history before mutating paper
+  const pushHistory = useCallback(
+    (prevSections: PaperSection[], prevConfig: PaperConfig) => {
+      setHistoryPast((prev) => [
+        ...prev.slice(-(MAX_HISTORY_STEPS - 1)),
+        { sections: prevSections, config: prevConfig },
+      ]);
+      setHistoryFuture([]);
+    },
+    []
+  );
+
+  const handleUndo = useCallback(() => {
+    setHistoryPast((past) => {
+      if (past.length === 0) return past;
+      const last = past[past.length - 1];
+      setHistoryFuture((fut) => [{ sections, config: paperConfig }, ...fut].slice(0, MAX_HISTORY_STEPS));
+      setSections(last.sections);
+      setPaperConfig(last.config);
+      showToast(isBn ? 'পূর্ববর্তী অবস্থায় ফেরা হয়েছে' : 'Undone');
+      return past.slice(0, -1);
+    });
+  }, [sections, paperConfig, showToast, isBn]);
+
+  const handleRedo = useCallback(() => {
+    setHistoryFuture((fut) => {
+      if (fut.length === 0) return fut;
+      const next = fut[0];
+      setHistoryPast((past) => [...past.slice(-(MAX_HISTORY_STEPS - 1)), { sections, config: paperConfig }]);
+      setSections(next.sections);
+      setPaperConfig(next.config);
+      showToast(isBn ? 'পুনরায় প্রয়োগ করা হয়েছে' : 'Redone');
+      return fut.slice(1);
+    });
+  }, [sections, paperConfig, showToast, isBn]);
+
+  // Keyboard shortcuts for Undo / Redo
   useEffect(() => {
-    if (typeof ResizeObserver === 'undefined') return;
-    const observers: ResizeObserver[] = [];
-    if (canvasRef.current) {
-      const ro = new ResizeObserver((entries) => {
-        const w = entries[0]?.contentRect?.width;
-        if (w) setCanvasWidth(w);
-      });
-      ro.observe(canvasRef.current);
-      observers.push(ro);
-    }
-    if (paperRef.current) {
-      const ro2 = new ResizeObserver((entries) => {
-        const h = entries[0]?.borderBoxSize?.[0]?.blockSize || entries[0]?.contentRect?.height;
-        if (h) setPaperNaturalHeight(h);
-      });
-      ro2.observe(paperRef.current);
-      observers.push(ro2);
-    }
-    return () => observers.forEach((o) => o.disconnect());
-  }, [mobilePane, showLeftPanel, showRightPanel, paperSize]);
-
-  const paperNaturalPx = paperSize === 'Legal' ? 816 : 794;
-  const desktopPaperScale =
-    viewportWidth >= 768 && canvasWidth > 0
-      ? Math.min(1, Math.max(0.45, (canvasWidth - 32) / paperNaturalPx))
-      : 1;
-
-  // Localized lists
-  const supportedBoardsList = useMemo(() => getSupportedBoards(lang), [lang]);
-  const supportedCategoriesList = useMemo(() => getQuestionCategories(lang), [lang]);
-  const availableClasses = useMemo(() => getClassesForBoard(selectedBoardId, lang), [selectedBoardId, lang]);
-
-  // Drag and drop tracking
-  const dragItem = useRef<{ type: 'section' | 'question'; secIdx: number; qIdx?: number; data?: any } | null>(null);
-
-  // Auto Generator Modal State
-  const [showAutoModal, setShowAutoModal] = useState<boolean>(false);
-  const [autoTargetMarks, setAutoTargetMarks] = useState<number>(100);
-  const [autoMcqCount, setAutoMcqCount] = useState<number>(15);
-  const [autoFillBlankCount, setAutoFillBlankCount] = useState<number>(10);
-  const [autoShortCount, setAutoShortCount] = useState<number>(10);
-  const [autoBroadCount, setAutoBroadCount] = useState<number>(7);
-  const [autoMatchingCount, setAutoMatchingCount] = useState<number>(1);
-  const [autoArabicCount, setAutoArabicCount] = useState<number>(3);
-
-  // Load initial books, chapters & saved drafts
-  useEffect(() => {
-    let isMounted = true;
-    setIsLoadingLibrary(true);
-    Promise.all([
-      QuestionBankService.getBooks('all'),
-      QuestionBankService.getAllChapters(),
-      QuestionBankService.getSavedPapers(madrasah?.id)
-    ]).then(([loadedBooks, allChs, drafts]) => {
-      if (!isMounted) return;
-      setBooks(loadedBooks);
-      setChapters(allChs);
-      setSavedPapers(drafts);
-      if (loadedBooks.length > 0) {
-        setSelectedBookId(loadedBooks[0].id);
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
+        return;
       }
-      setIsLoadingLibrary(false);
-    });
-    return () => { isMounted = false; };
-  }, [madrasah?.id]);
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        handleUndo();
+      } else if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'y' || (e.shiftKey && e.key.toLowerCase() === 'z'))) {
+        e.preventDefault();
+        handleRedo();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleUndo, handleRedo]);
 
-  // Filter books cascading with robust board & class matching (with automatic resilience fallback if class has 0 books for selected board)
+  // Keep institution header synced if madrasah prop arrives asynchronously
+  useEffect(() => {
+    if (!madrasah) return;
+    setPaperConfig((prev) => ({
+      ...prev,
+      madrasah_name:
+        prev.madrasah_name === 'আদর্শ বিদ্যাপীঠ / মাদরাসা' && madrasah.name
+          ? madrasah.name
+          : prev.madrasah_name,
+      madrasah_address:
+        prev.madrasah_address === 'ঢাকা, বাংলাদেশ' && madrasah.address
+          ? madrasah.address
+          : prev.madrasah_address,
+    }));
+  }, [madrasah?.name, madrasah?.address]);
+
+  // ------------------------------------------------------------------
+  // 1. ZERO-EFFORT FIRST LOAD (Books + Saved Papers; NEVER getAllChapters!)
+  // ------------------------------------------------------------------
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      setIsLoadingBooks(true);
+      try {
+        const [allBooks, saved] = await Promise.all([
+          QuestionBankService.getBooks('all'),
+          QuestionBankService.getSavedPapers(madrasah?.id),
+        ]);
+        if (!active) return;
+        setBooks(allBooks);
+        setSavedPapers(saved);
+
+        if (allBooks.length > 0) {
+          const isSchoolInst =
+            madrasah?.institution_type === 'school' ||
+            madrasah?.institution_type === 'kindergarten' ||
+            madrasah?.institution_type === 'choching';
+
+          const populated = allBooks.filter((b) => (b.total_questions || 0) > 0);
+          const pool = populated.length > 0 ? populated : allBooks;
+
+          let defaultBook = pool.find((b) => {
+            const bn = normalizeBoardId(b.board);
+            return isSchoolInst
+              ? bn === 'nctb' || bn === 'english_medium'
+              : bn === 'noorani_ctg' || bn === 'noorani_jatrabari' || bn === 'befaq' || bn === 'alia';
+          });
+          if (!defaultBook) defaultBook = pool[0];
+
+          const defaultBoard = normalizeBoardId(defaultBook.board);
+          setSelectedBoardId(defaultBoard || 'all');
+          setSelectedClass('all');
+          setSelectedBookId(defaultBook.id);
+        }
+      } catch (err) {
+        console.error('Failed loading books:', err);
+      } finally {
+        if (active) setIsLoadingBooks(false);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [madrasah?.id, madrasah?.institution_type]);
+
+  // Derived Board / Class / Book lists
+  const boardOptions = useMemo(() => getSupportedBoards(lang), [lang]);
+  const classOptions = useMemo(
+    () => getClassesForBoard(selectedBoardId, lang),
+    [selectedBoardId, lang]
+  );
+
   const filteredBooks = useMemo(() => {
-    const byBoardAndClass = books.filter(b => {
-      const matchBoard = doesBoardMatch(b.board, selectedBoardId);
-      const matchClass = doesClassMatch(b.class_name, selectedClass);
-      return matchBoard && matchClass;
-    });
-    if (byBoardAndClass.length > 0) return byBoardAndClass;
-    // Resilience fallback: if current class filter has no books under the new board, show all books for that board
-    const byBoardOnly = books.filter(b => doesBoardMatch(b.board, selectedBoardId));
-    return byBoardOnly.length > 0 ? byBoardOnly : books;
+    return books.filter(
+      (b) => doesBoardMatch(b.board, selectedBoardId) && doesClassMatch(b.class_name, selectedClass)
+    );
   }, [books, selectedBoardId, selectedClass]);
 
-  // Ensure selectedBookId is always valid within filteredBooks
+  const currentBook = useMemo(
+    () => books.find((b) => b.id === selectedBookId) || filteredBooks[0] || null,
+    [books, filteredBooks, selectedBookId]
+  );
+
+  // When Board or Class changes and current book is no longer in filteredBooks, auto-select first matching book
   useEffect(() => {
-    if (filteredBooks.length > 0 && selectedBookId !== 'all' && !filteredBooks.some(b => b.id === selectedBookId)) {
+    if (isLoadingBooks || filteredBooks.length === 0) return;
+    const stillValid = filteredBooks.some((b) => b.id === selectedBookId);
+    if (!stillValid) {
       setSelectedBookId(filteredBooks[0].id);
+      setSelectedChapterIds([]);
     }
-  }, [filteredBooks, selectedBookId]);
+  }, [filteredBooks, selectedBookId, isLoadingBooks]);
 
-  // When selected book or filtered books change, fetch chapters & questions
+  // ------------------------------------------------------------------
+  // 2. LOAD SINGLE BOOK CHAPTERS + QUESTIONS (Cached & Race-Safe)
+  // ------------------------------------------------------------------
   useEffect(() => {
-    let isCancelled = false;
+    if (!selectedBookId) return;
+    const seq = ++fetchSeqRef.current;
+    let cancelled = false;
 
-    const targetBookIds = selectedBookId !== 'all'
-      ? [selectedBookId]
-      : filteredBooks.map(b => b.id);
+    setIsLoadingBookContent(true);
+    setSelectedChapterIds([]);
+    setEditingQuestion(null);
+    setEditingSectionId(null);
 
-    if (targetBookIds.length === 0) {
-      setChapters([]);
-      setAllQuestions([]);
+    (async () => {
+      try {
+        const [chs, qs] = await Promise.all([
+          QuestionBankService.getChapters(selectedBookId),
+          QuestionBankService.getQuestions({ bookId: selectedBookId }),
+        ]);
+        if (cancelled || seq !== fetchSeqRef.current) return;
+        setChapters(chs);
+        setBookQuestions(qs);
+      } catch (err) {
+        console.error('Failed loading book content:', err);
+      } finally {
+        if (!cancelled && seq === fetchSeqRef.current) {
+          setIsLoadingBookContent(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedBookId]);
+
+  // ------------------------------------------------------------------
+  // 3. AUTO-BUILD COMPLETE READY BANGLADESHI PAPER WHENEVER BOOK / MARKS / PATTERN / CHAPTERS / SEED CHANGES
+  // ------------------------------------------------------------------
+  useEffect(() => {
+    if (!currentBook || bookQuestions.length === 0) return;
+    if (skipNextAutoBuildRef.current) {
+      skipNextAutoBuildRef.current = false;
       return;
     }
 
-    Promise.all([
-      QuestionBankService.getChapters(targetBookIds),
-      QuestionBankService.getQuestions({ bookIds: targetBookIds })
-    ]).then(([chs, qs]) => {
-      if (isCancelled) return;
-      setChapters(chs);
-      setAllQuestions(qs);
-      initDefaultAccordions(qs);
-
-      // Auto set initial exam paper if blank and a specific book is selected
-      if (sections.length === 0 && qs.length > 0 && selectedBookId !== 'all') {
-        QuestionBankService.autoGenerateExam({
-          bookId: selectedBookId,
-          targetMarks: 100
-        }).then(defaultSecs => {
-          if (!isCancelled) setSections(defaultSecs);
-        });
-      }
-
-      // Update paper header subject info
-      const currBook = books.find(b => b.id === selectedBookId) || filteredBooks[0];
-      if (currBook) {
-        if (isBn) {
-          setClassSubLineText(`শ্রেণি: ${currBook.class_name}  |  বিষয়: ${currBook.title}`);
-        } else {
-          setClassSubLineText(`Class: ${currBook.class_name}  |  Subject: ${currBook.title}`);
-        }
-      }
+    const built = buildReadyPaperFromBook(currentBook, bookQuestions, {
+      chapterIds: selectedChapterIds,
+      targetMarks: selectedMarks,
+      patternId: selectedPattern,
+      shuffleSeed,
+      currentLayoutDesign: layoutDesignRef.current,
     });
 
-    return () => { isCancelled = true; };
-  }, [selectedBookId, filteredBooks, books, isBn]);
+    setSections(built.sections);
+    setPaperConfig((prev) => ({
+      ...prev,
+      ...built.configPatch,
+      // Preserve institution name, address, exam title, exam date, and user-chosen layout design & fonts
+      madrasah_name: prev.madrasah_name,
+      madrasah_address: prev.madrasah_address,
+      exam_title: prev.exam_title,
+      exam_date: prev.exam_date,
+      layout_design: prev.layout_design || 'standard',
+      bangla_font: prev.bangla_font || 'Kalpurush',
+      arabic_font: prev.arabic_font || 'Amiri',
+      paper_size: prev.paper_size || 'A4',
+    }));
+    setHistoryPast([]);
+    setHistoryFuture([]);
+  }, [currentBook?.id, bookQuestions, selectedChapterIds, selectedMarks, selectedPattern, shuffleSeed]);
 
-  // Filter chapters - strictly isolated to books in filteredBooks
-  const filteredChapters = useMemo(() => {
-    const validBookIds = new Set(filteredBooks.map(b => b.id));
-    let chs = chapters.filter(c => validBookIds.has(c.book_id));
-    if (selectedBookId && selectedBookId !== 'all') {
-      chs = chs.filter(c => c.book_id === selectedBookId);
-    }
-    return chs;
-  }, [chapters, filteredBooks, selectedBookId]);
-
-  // Ensure selected chapter remains valid when filteredChapters changes
-  useEffect(() => {
-    if (selectedChapterId !== 'all' && !filteredChapters.some(c => c.id === selectedChapterId)) {
-      setSelectedChapterId('all');
-    }
-  }, [filteredChapters, selectedChapterId]);
-
-  // Helper to expand all categories by default
-  const initDefaultAccordions = (qs: QBQuestion[]) => {
-    const acc: Record<string, boolean> = {};
-    qs.forEach(q => { acc[q.category_type] = true; });
-    setOpenAccordionCats(acc);
-  };
-
-  // Filter questions for Left Pane (Guaranteed non-empty when books are available)
-  const filteredQuestions = useMemo(() => {
-    const validBookIds = new Set(filteredBooks.map(b => b.id));
-    let list = allQuestions.filter(q => validBookIds.has(q.book_id));
-
-    if (selectedBookId !== 'all') {
-      const bookFiltered = list.filter(q => q.book_id === selectedBookId);
-      if (bookFiltered.length > 0) list = bookFiltered;
-    }
-    if (selectedChapterId !== 'all') {
-      const chFiltered = list.filter(q => q.chapter_id === selectedChapterId);
-      if (chFiltered.length > 0) list = chFiltered;
-    }
-    if (selectedCategory !== 'all') {
-      const targetCat = normalizeCategoryType(selectedCategory);
-      list = list.filter(q => normalizeCategoryType(q.category_type) === targetCat);
-    }
-    if (searchQuery.trim()) {
-      const qLower = searchQuery.toLowerCase().trim();
-      list = list.filter(q =>
-        q.question_text?.toLowerCase().includes(qLower) ||
-        (q.answer_text && q.answer_text.toLowerCase().includes(qLower)) ||
-        (q.options && q.options.some(opt => opt.toLowerCase().includes(qLower)))
-      );
-    }
-
-    // Free preview limitation: max 5 questions per chapter
-    if (!hasActiveSubscription) {
-      const countMap: Record<string, number> = {};
-      const capped: QBQuestion[] = [];
-      for (const item of list) {
-        const count = countMap[item.chapter_id] || 0;
-        if (count < 5) {
-          countMap[item.chapter_id] = count + 1;
-          capped.push(item);
-        }
-      }
-      return capped;
-    }
-
-    return list;
-  }, [allQuestions, filteredBooks, selectedBookId, selectedChapterId, selectedCategory, searchQuery, hasActiveSubscription]);
-
-  // Group filtered questions by category for Accordions
-  const questionsByCategory = useMemo(() => {
-    const map: Record<string, QBQuestion[]> = {};
-    filteredQuestions.forEach(q => {
-      const cat = q.category_type || (isBn ? 'অন্যান্য প্রশ্ন' : 'Other Questions');
-      if (!map[cat]) map[cat] = [];
-      map[cat].push(q);
-    });
-    return map;
-  }, [filteredQuestions, isBn]);
-
-  // Check if a question is already on paper
-  const questionOnPaperMap = useMemo(() => {
+  // Derived Totals & Used Question IDs
+  const totalPaperMarks = useMemo(
+    () => sections.reduce((sum, s) => sum + (Number(s.total_marks) || 0), 0),
+    [sections]
+  );
+  const totalQuestionsCount = useMemo(
+    () => sections.reduce((sum, s) => sum + s.questions.length, 0),
+    [sections]
+  );
+  const usedOriginalIds = useMemo(() => {
     const set = new Set<string>();
-    sections.forEach(s => {
-      s.questions.forEach(q => {
+    sections.forEach((sec) =>
+      sec.questions.forEach((q) => {
         if (q.original_id) set.add(q.original_id);
-      });
-    });
+      })
+    );
     return set;
   }, [sections]);
 
-  // Real-time marks sum
-  const totalCalculatedMarks = useMemo(() => {
-    return sections.reduce((sum, sec) => {
-      const secMarks = sec.questions.reduce((qSum, q) => qSum + (Number(q.marks) || 0), 0);
-      return sum + secMarks;
-    }, 0);
-  }, [sections]);
+  // Available book categories for "+ নতুন বিভাগ যোগ করুন"
+  const availableBookCategories = useMemo(
+    () => groupBookCategories(bookQuestions, selectedChapterIds),
+    [bookQuestions, selectedChapterIds]
+  );
 
-  // Real-time total questions count
-  const totalQuestionsCount = useMemo(() => {
-    return sections.reduce((sum, sec) => sum + sec.questions.length, 0);
-  }, [sections]);
+  const remainingCategoriesToAdd = useMemo(() => {
+    const usedKeys = new Set(
+      sections.map((s) => mergeCategoryKey(s.raw_category_label || s.title))
+    );
+    return availableBookCategories.filter((g) => !usedKeys.has(g.key));
+  }, [availableBookCategories, sections]);
 
-  // Toast feedback helper
-  const triggerToast = (msg: string, action?: { label: string; onClick: () => void }) => {
-    setToastMessage(msg);
-    setToastAction(action || null);
-    setTimeout(() => {
-      setToastMessage(null);
-      setToastAction(null);
-    }, 3200);
-  };
+  // ------------------------------------------------------------------
+  // 4. DIRECT ON-PAPER MUTATION HANDLERS (ALL AUTO-RECALCULATE + UNDOABLE)
+  // ------------------------------------------------------------------
+  const applySectionUpdate = useCallback(
+    (updater: (prev: PaperSection[]) => PaperSection[], toastText?: string) => {
+      setSections((prev) => {
+        pushHistory(prev, paperConfig);
+        const nextRaw = updater(prev);
+        const { sections: recalc, totalMarks } = recalculatePaper(nextRaw);
+        setPaperConfig((cfg) => ({ ...cfg, target_marks: totalMarks }));
+        return recalc;
+      });
+      if (toastText) showToast(toastText);
+    },
+    [paperConfig, pushHistory, showToast]
+  );
 
-  // Add question to paper
-  const addQuestionToPaper = (q: QBQuestion, targetSecId?: string) => {
-    setSections(prev => {
-      let targetSec = targetSecId ? prev.find(s => s.id === targetSecId) : null;
-      if (!targetSec) {
-        const qNormCat = normalizeCategoryType(q.category_type);
-        targetSec = prev.find(s => normalizeCategoryType(s.category_type) === qNormCat) || prev[0];
+  // Instant 1-Click Swap ("↻ বদলান")
+  const handleInstantSwapQuestion = useCallback(
+    (sectionId: string, questionId: string) => {
+      const targetSec = sections.find((s) => s.id === sectionId);
+      if (!targetSec) return;
+      const targetQ = targetSec.questions.find((q) => q.id === questionId);
+      if (!targetQ) return;
+
+      const candidates = findReplacementQuestions(
+        targetSec,
+        targetQ,
+        bookQuestions,
+        usedOriginalIds,
+        selectedChapterIds
+      );
+
+      if (candidates.length === 0) {
+        showToast(isBn ? 'এই বইয়ে আর নতুন অব্যবহৃত প্রশ্ন পাওয়া যায়নি' : 'No more unused questions available in this book');
+        return;
       }
 
-      const newQ: PaperQuestion = {
-        id: `pq-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      const replacement = candidates[0];
+      applySectionUpdate(
+        (prev) =>
+          prev.map((sec) => {
+            if (sec.id !== sectionId) return sec;
+            return {
+              ...sec,
+              questions: sec.questions.map((q) =>
+                q.id === questionId
+                  ? {
+                      id: `pq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                      original_id: replacement.id,
+                      question_text: replacement.question_text,
+                      category_type: replacement.category_type,
+                      options: replacement.options,
+                      answer_text: replacement.answer_text,
+                      marks: q.marks || replacement.default_marks || 1,
+                      left_items: replacement.left_items,
+                      right_items: replacement.right_items,
+                    }
+                  : q
+              ),
+            };
+          }),
+        isBn ? 'প্রশ্ন পরিবর্তন করা হয়েছে' : 'Question replaced'
+      );
+    },
+    [sections, bookQuestions, usedOriginalIds, selectedChapterIds, applySectionUpdate, showToast, isBn]
+  );
+
+  // Open Paginated Question Bank Picker Drawer ("বাছাই" or "+ প্রশ্নব্যাংক থেকে যোগ")
+  const openPickerDrawer = useCallback(
+    (mode: 'replace' | 'add', section: PaperSection, questionId?: string) => {
+      setPickerDrawer({
+        open: true,
+        mode,
+        sectionId: section.id,
+        questionId,
+        categoryLabel: section.raw_category_label || stripSectionNumberPrefix(section.title),
+        categoryNorm: normalizeCategoryType(section.category_type),
+      });
+      setPickerShowAllCategories(false);
+      setPickerSearch('');
+      setPickerLimit(DRAWER_PAGE_SIZE);
+      setPickerSelectedIds(new Set());
+    },
+    []
+  );
+
+  // Filtered Drawer Pool (Paginated at 25 items!)
+  const pickerFilteredQuestions = useMemo(() => {
+    if (!pickerDrawer.open) return [];
+    const targetSec = sections.find((s) => s.id === pickerDrawer.sectionId);
+    const hasCh = selectedChapterIds.length > 0;
+    const chSet = hasCh ? new Set(selectedChapterIds) : null;
+
+    let pool = bookQuestions.filter((q) => !chSet || chSet.has(q.chapter_id));
+    if (pool.length === 0) pool = bookQuestions;
+
+    if (!pickerShowAllCategories && targetSec) {
+      const targetRawKey = mergeCategoryKey(pickerDrawer.categoryLabel);
+      const targetNorm = pickerDrawer.categoryNorm;
+      const matched = pool.filter(
+        (q) =>
+          mergeCategoryKey(q.category_type) === targetRawKey ||
+          normalizeCategoryType(q.category_type) === targetNorm
+      );
+      if (matched.length > 0) pool = matched;
+    }
+
+    if (pickerSearch.trim()) {
+      const s = pickerSearch.trim().toLowerCase();
+      pool = pool.filter(
+        (q) =>
+          q.question_text?.toLowerCase().includes(s) ||
+          q.category_type?.toLowerCase().includes(s) ||
+          q.answer_text?.toLowerCase().includes(s)
+      );
+    }
+
+    // Sort unused questions first
+    return [...pool].sort((a, b) => {
+      const aUsed = usedOriginalIds.has(a.id) ? 1 : 0;
+      const bUsed = usedOriginalIds.has(b.id) ? 1 : 0;
+      return aUsed - bUsed;
+    });
+  }, [
+    pickerDrawer,
+    sections,
+    bookQuestions,
+    selectedChapterIds,
+    pickerShowAllCategories,
+    pickerSearch,
+    usedOriginalIds,
+  ]);
+
+  const handlePickerSelectSingle = useCallback(
+    (qbQ: QBQuestion) => {
+      if (pickerDrawer.mode === 'replace' && pickerDrawer.questionId) {
+        applySectionUpdate(
+          (prev) =>
+            prev.map((sec) => {
+              if (sec.id !== pickerDrawer.sectionId) return sec;
+              return {
+                ...sec,
+                questions: sec.questions.map((q) =>
+                  q.id === pickerDrawer.questionId
+                    ? {
+                        id: `pq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                        original_id: qbQ.id,
+                        question_text: qbQ.question_text,
+                        category_type: qbQ.category_type,
+                        options: qbQ.options,
+                        answer_text: qbQ.answer_text,
+                        marks: q.marks || qbQ.default_marks || 1,
+                        left_items: qbQ.left_items,
+                        right_items: qbQ.right_items,
+                      }
+                    : q
+                ),
+              };
+            }),
+          isBn ? 'প্রশ্ন প্রতিস্থাপন করা হয়েছে' : 'Question replaced'
+        );
+        setPickerDrawer((p) => ({ ...p, open: false }));
+      } else {
+        // 1-click add in Add mode
+        applySectionUpdate(
+          (prev) =>
+            prev.map((sec) => {
+              if (sec.id !== pickerDrawer.sectionId) return sec;
+              const defaultUnit = sec.questions[0]?.marks || qbQ.default_marks || 1;
+              return {
+                ...sec,
+                questions: [
+                  ...sec.questions,
+                  {
+                    id: `pq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                    original_id: qbQ.id,
+                    question_text: qbQ.question_text,
+                    category_type: qbQ.category_type,
+                    options: qbQ.options,
+                    answer_text: qbQ.answer_text,
+                    marks: defaultUnit,
+                    left_items: qbQ.left_items,
+                    right_items: qbQ.right_items,
+                  },
+                ],
+              };
+            }),
+          isBn ? 'নতুন প্রশ্ন যোগ করা হয়েছে' : 'Question added'
+        );
+      }
+    },
+    [pickerDrawer, applySectionUpdate, isBn]
+  );
+
+  const handlePickerAddSelectedBatch = useCallback(() => {
+    if (pickerSelectedIds.size === 0) return;
+    const toAdd = bookQuestions.filter((q) => pickerSelectedIds.has(q.id));
+    if (toAdd.length === 0) return;
+
+    applySectionUpdate(
+      (prev) =>
+        prev.map((sec) => {
+          if (sec.id !== pickerDrawer.sectionId) return sec;
+          const defaultUnit = sec.questions[0]?.marks || 1;
+          const newItems: PaperQuestion[] = toAdd.map((qbQ, idx) => ({
+            id: `pq-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+            original_id: qbQ.id,
+            question_text: qbQ.question_text,
+            category_type: qbQ.category_type,
+            options: qbQ.options,
+            answer_text: qbQ.answer_text,
+            marks: defaultUnit,
+            left_items: qbQ.left_items,
+            right_items: qbQ.right_items,
+          }));
+          return {
+            ...sec,
+            questions: [...sec.questions, ...newItems],
+          };
+        }),
+      isBn ? `${toBnNum(toAdd.length)}টি প্রশ্ন যোগ করা হয়েছে` : `Added ${toAdd.length} questions`
+    );
+    setPickerSelectedIds(new Set());
+    setPickerDrawer((p) => ({ ...p, open: false }));
+  }, [pickerSelectedIds, bookQuestions, pickerDrawer.sectionId, applySectionUpdate, isBn]);
+
+  // Inline Edit Question
+  const startEditQuestion = (sectionId: string, q: PaperQuestion) => {
+    setEditingQuestion({
+      sectionId,
+      questionId: q.id,
+      text: q.question_text || '',
+      options: q.options ? [...q.options] : [],
+      answer: q.answer_text || '',
+      marks: Number(q.marks) || 1,
+    });
+  };
+
+  const saveEditQuestion = () => {
+    if (!editingQuestion) return;
+    const { sectionId, questionId, text, options, answer, marks } = editingQuestion;
+    applySectionUpdate(
+      (prev) =>
+        prev.map((sec) => {
+          if (sec.id !== sectionId) return sec;
+          return {
+            ...sec,
+            questions: sec.questions.map((q) =>
+              q.id === questionId
+                ? {
+                    ...q,
+                    question_text: text.trim() || q.question_text,
+                    options: options.length > 0 ? options : q.options,
+                    answer_text: answer,
+                    marks: Math.max(0, Number(marks) || 1),
+                  }
+                : q
+            ),
+          };
+        }),
+      isBn ? 'প্রশ্ন আপডেট করা হয়েছে' : 'Question updated'
+    );
+    setEditingQuestion(null);
+  };
+
+  // Delete Question
+  const handleDeleteQuestion = (sectionId: string, questionId: string) => {
+    applySectionUpdate(
+      (prev) =>
+        prev.map((sec) =>
+          sec.id === sectionId
+            ? { ...sec, questions: sec.questions.filter((q) => q.id !== questionId) }
+            : sec
+        ),
+      isBn ? 'প্রশ্ন মুছে ফেলা হয়েছে' : 'Question removed'
+    );
+  };
+
+  // Move Question Up / Down
+  const handleMoveQuestion = (sectionId: string, qIdx: number, dir: -1 | 1) => {
+    applySectionUpdate((prev) =>
+      prev.map((sec) => {
+        if (sec.id !== sectionId) return sec;
+        const target = qIdx + dir;
+        if (target < 0 || target >= sec.questions.length) return sec;
+        const copy = [...sec.questions];
+        [copy[qIdx], copy[target]] = [copy[target], copy[qIdx]];
+        return { ...sec, questions: copy };
+      })
+    );
+  };
+
+  // Add Custom Question Directly ("+ নিজে লিখুন")
+  const handleAddCustomQuestion = (sectionId: string) => {
+    const sec = sections.find((s) => s.id === sectionId);
+    if (!sec) return;
+    const newId = `pq-custom-${Date.now()}`;
+    const isMcq = normalizeCategoryType(sec.category_type) === 'mcq';
+    const unitMark = sec.questions[0]?.marks || (isMcq ? 1 : 2);
+    const newQ: PaperQuestion = {
+      id: newId,
+      question_text: isBn ? 'নতুন প্রশ্ন এখানে লিখুন...' : 'Type your question here...',
+      category_type: sec.category_type,
+      options: isMcq ? ['অপশন ১', 'অপশন ২', 'অপশন ৩', 'অপশন ৪'] : undefined,
+      answer_text: '',
+      marks: unitMark,
+    };
+
+    applySectionUpdate((prev) =>
+      prev.map((s) => (s.id === sectionId ? { ...s, questions: [...s.questions, newQ] } : s))
+    );
+    startEditQuestion(sectionId, newQ);
+  };
+
+  // Section-level inline actions
+  const startEditSection = (sec: PaperSection) => {
+    setEditingSectionId(sec.id);
+    setEditingSectionDraft({
+      title: stripSectionNumberPrefix(sec.title),
+      instruction_note: sec.instruction_note || '',
+      marks_formula: sec.marks_formula || '',
+    });
+  };
+
+  const saveEditSection = (sectionId: string) => {
+    if (!editingSectionDraft) return;
+    setSections((prev) => {
+      pushHistory(prev, paperConfig);
+      const updated = prev.map((s) =>
+        s.id === sectionId
+          ? {
+              ...s,
+              title: editingSectionDraft.title.trim() || s.title,
+              instruction_note: editingSectionDraft.instruction_note.trim() || undefined,
+            }
+          : s
+      );
+      const { sections: recalc, totalMarks } = recalculatePaper(updated);
+      // Allow manual formula override if user explicitly changed marks_formula
+      const withCustomFormula = recalc.map((s) =>
+        s.id === sectionId && editingSectionDraft.marks_formula.trim()
+          ? { ...s, marks_formula: editingSectionDraft.marks_formula.trim() }
+          : s
+      );
+      setPaperConfig((cfg) => ({ ...cfg, target_marks: totalMarks }));
+      return withCustomFormula;
+    });
+    setEditingSectionId(null);
+    setEditingSectionDraft(null);
+  };
+
+  const handleToggleSectionDottedLines = (sectionId: string) => {
+    applySectionUpdate((prev) =>
+      prev.map((s) =>
+        s.id === sectionId ? { ...s, dotted_lines: ((s.dotted_lines || 0) + 1) % 3 } : s
+      )
+    );
+  };
+
+  const handleToggleSectionRtl = (sectionId: string) => {
+    applySectionUpdate((prev) =>
+      prev.map((s) =>
+        s.id === sectionId
+          ? {
+              ...s,
+              direction: s.direction === 'rtl' ? 'ltr' : 'rtl',
+              numbering_style:
+                s.direction === 'rtl' ? 'bangla_letter' : 'arabic_number',
+            }
+          : s
+      )
+    );
+  };
+
+  const handleMoveSection = (sIdx: number, dir: -1 | 1) => {
+    const target = sIdx + dir;
+    if (target < 0 || target >= sections.length) return;
+    applySectionUpdate((prev) => {
+      const copy = [...prev];
+      [copy[sIdx], copy[target]] = [copy[target], copy[sIdx]];
+      return copy;
+    });
+  };
+
+  const handleDeleteSection = (sectionId: string) => {
+    applySectionUpdate(
+      (prev) => prev.filter((s) => s.id !== sectionId),
+      isBn ? 'বিভাগ মুছে ফেলা হয়েছে' : 'Section removed'
+    );
+  };
+
+  // Add New Section from Remaining Book Category or Custom
+  const handleAddSectionFromGroup = (groupKey: string | 'custom') => {
+    setShowAddSectionMenu(false);
+    if (groupKey === 'custom') {
+      const newSec: PaperSection = {
+        id: `sec-custom-${Date.now()}`,
+        category_type: 'short_question',
+        raw_category_label: 'সংক্ষিপ্ত প্রশ্নগুলোর উত্তর দাও।',
+        title: 'সংক্ষিপ্ত প্রশ্নগুলোর উত্তর দাও।',
+        layout: '1_col',
+        numbering_style: 'bangla_letter',
+        direction: 'ltr',
+        dotted_lines: 0,
+        marks_formula: '২ × ১ = ২',
+        total_marks: 2,
+        questions: [
+          {
+            id: `pq-${Date.now()}-1`,
+            question_text: isBn ? 'নতুন প্রশ্ন এখানে লিখুন...' : 'Enter your question here...',
+            category_type: 'short_question',
+            marks: 2,
+          },
+        ],
+      };
+      applySectionUpdate(
+        (prev) => [...prev, newSec],
+        isBn ? 'নতুন কাস্টম বিভাগ যোগ করা হয়েছে' : 'Custom section added'
+      );
+      return;
+    }
+
+    const group = availableBookCategories.find((g) => g.key === groupKey);
+    if (!group) return;
+
+    const unused = group.questions.filter((q) => !usedOriginalIds.has(q.id));
+    const pickPool = unused.length > 0 ? unused : group.questions;
+    const picked = pickPool.slice(0, Math.min(5, pickPool.length));
+    const unitMark =
+      group.normalizedType === 'mcq' ||
+      group.normalizedType === 'fill_in_the_blanks' ||
+      group.normalizedType === 'true_false'
+        ? 1
+        : group.normalizedType === 'broad_question'
+        ? 5
+        : 2;
+
+    const newSec: PaperSection = {
+      id: `sec-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      category_type: group.normalizedType,
+      raw_category_label: group.displayTitle,
+      title: group.displayTitle,
+      layout: group.normalizedType === 'word_meaning' && picked.length >= 4 ? '2_col' : '1_col',
+      numbering_style: group.isRtl ? 'arabic_number' : 'bangla_letter',
+      direction: group.isRtl ? 'rtl' : 'ltr',
+      dotted_lines: 0,
+      marks_formula: '',
+      total_marks: 0,
+      questions: picked.map((q, idx) => ({
+        id: `pq-${Date.now()}-${idx}`,
         original_id: q.id,
         question_text: q.question_text,
         category_type: q.category_type,
-        options: q.options ? [...q.options] : undefined,
+        options: q.options,
         answer_text: q.answer_text,
-        marks: q.default_marks || 1,
+        marks: unitMark,
         left_items: q.left_items,
-        right_items: q.right_items
-      };
-
-      if (!targetSec) {
-        const newSec: PaperSection = {
-          id: `sec-${Date.now()}`,
-          category_type: q.category_type,
-          title: isBn ? `${toBnNum(prev.length + 1)}। ${q.category_type}:` : `${prev.length + 1}. ${q.category_type}:`,
-          layout: q.options && q.options.length > 0 ? '2_col' : '1_col',
-          numbering_style: isBn ? 'bangla_letter' : 'english_number',
-          direction: q.category_type.includes('আরবি') || q.category_type.includes('Arabic') ? 'rtl' : 'ltr',
-          dotted_lines: 0,
-          marks_formula: isBn ? `১ × ১ = ১` : `1 × 1 = 1`,
-          total_marks: 1,
-          questions: [newQ]
-        };
-        return [...prev, newSec];
-      }
-
-      return prev.map(s => {
-        if (s.id === targetSec?.id) {
-          const updatedQs = [...s.questions, newQ];
-          const newTotal = updatedQs.reduce((acc, curr) => acc + (curr.marks || 1), 0);
-          return {
-            ...s,
-            questions: updatedQs,
-            total_marks: newTotal,
-            marks_formula: isBn
-              ? `${toBnNum(q.default_marks || 1)} × ${toBnNum(updatedQs.length)} = ${toBnNum(newTotal)}`
-              : `${q.default_marks || 1} × ${updatedQs.length} = ${newTotal}`
-          };
-        }
-        return s;
-      });
-    });
-
-    triggerToast(isBn ? '✓ প্রশ্নপত্রটিতে যোগ হয়েছে' : '✓ Added to question paper', {
-      label: isBn ? 'প্রশ্নপত্রে দেখুন ➔' : 'View on Paper ➔',
-      onClick: () => setMobilePane('paper')
-    });
-  };
-
-  // Bulk add from category
-  const addRandomFromCategory = (catName: string, count: number) => {
-    const list = questionsByCategory[catName] || [];
-    if (list.length === 0) return;
-    const shuffled = [...list].sort(() => 0.5 - Math.random());
-    const picked = shuffled.slice(0, count);
-    picked.forEach(q => addQuestionToPaper(q));
-    triggerToast(isBn ? `${toBnNum(picked.length)}টি প্রশ্ন যোগ করা হয়েছে` : `Added ${picked.length} questions`);
-  };
-
-  // Fast preset quick-section adding
-  const addQuickSection = (type: 'short' | 'fill' | 'mcq' | 'matching' | 'broad' | 'arabic') => {
-    let title = '';
-    let category = '';
-    let layout: PaperSection['layout'] = '1_col';
-    let direction: 'ltr' | 'rtl' = 'ltr';
-    let numbering: PaperSection['numbering_style'] = isBn ? 'bangla_letter' : 'english_number';
-    let dotted = 0;
-
-    const secNum = sections.length + 1;
-
-    switch (type) {
-      case 'short':
-        title = isBn ? `${toBnNum(secNum)}। সংক্ষেপে উত্তর দাও:` : `${secNum}. Answer the following short questions:`;
-        category = 'short_question';
-        layout = '1_col';
-        break;
-      case 'fill':
-        title = isBn ? `${toBnNum(secNum)}। উপযুক্ত শব্দ দিয়ে শূন্যস্থান পূরণ করো:` : `${secNum}. Fill in the blanks with appropriate words:`;
-        category = 'fill_in_the_blanks';
-        layout = '1_col';
-        break;
-      case 'mcq':
-        title = isBn ? `${toBnNum(secNum)}। সঠিক উত্তরটির পাশে টিক (✔) চিহ্ন দাও:` : `${secNum}. Choose the correct answer:`;
-        category = 'mcq';
-        layout = '2_col';
-        break;
-      case 'matching':
-        title = isBn ? `${toBnNum(secNum)}। ডান পাশের সাথে বাম পাশ মিল করো:` : `${secNum}. Match the items from left to right:`;
-        category = 'matching';
-        layout = '1_col';
-        break;
-      case 'broad':
-        title = isBn ? `${toBnNum(secNum)}। নিচের প্রশ্নগুলোর বিস্তারিত উত্তর লেখো:` : `${secNum}. Answer the following broad questions in detail:`;
-        category = 'broad_question';
-        layout = '1_col';
-        numbering = isBn ? 'bangla_number' : 'english_number';
-        break;
-      case 'arabic':
-        title = isBn ? `${toBnNum(secNum)}। আরবি হরফ ও আয়াত সুন্দর হস্তাক্ষরে লেখো:` : `${secNum}. Write the following Arabic verses in clear calligraphy:`;
-        category = 'arabic_writing';
-        layout = '1_col';
-        direction = 'rtl';
-        numbering = 'arabic_number';
-        dotted = 2;
-        break;
-    }
-
-    const defaultQs: PaperQuestion[] =
-      type === 'matching'
-        ? [
-            {
-              id: `match-${Date.now()}`,
-              category_type: category,
-              question_text: isBn ? 'বাম পাশের সাথে ডান পাশ মিলকরণ টেবিল:' : 'Match the items in Column A with Column B:',
-              left_items: isBn
-                ? ['১. সূর্য পূর্ব দিকে', '২. শিক্ষাই জাতির', '৩. আমাদের মাতৃভাষা', '৪. সততা সর্বোৎকৃষ্ট']
-                : ['1. The sun rises in', '2. Education is the backbone of', '3. Our mother language is', '4. Honesty is the best'],
-              right_items: isBn
-                ? ['মেরুদণ্ড।', 'উঠে থাকে।', 'পন্থা।', 'বাংলা।']
-                : ['the east.', 'a nation.', 'Bengali.', 'policy.'],
-              marks: 4
-            }
-          ]
-        : type === 'arabic'
-        ? [
-            {
-              id: `ar-${Date.now()}`,
-              category_type: category,
-              question_text: 'بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ ۝ الْحَمْدُ لِلَّهِ رَبِّ الْعَالَمِينَ',
-              marks: 5
-            }
-          ]
-        : type === 'broad'
-        ? [
-            {
-              id: `bq-${Date.now()}`,
-              category_type: category,
-              question_text: isBn
-                ? 'নুন সাকিন ও তানভীনের চারটি হুকুম উদাহরণসহ বিস্তারিত আলোচনা করো।'
-                : 'Discuss the four rules of Noon Sakinah and Tanween with examples.',
-              marks: 5
-            }
-          ]
-        : [];
-
-    const newSec: PaperSection = {
-      id: `sec-${Date.now()}`,
-      category_type: category,
-      title,
-      layout,
-      numbering_style: numbering,
-      direction,
-      dotted_lines: dotted,
-      marks_formula: isBn
-        ? type === 'matching'
-          ? '১ × ৪ = ৪'
-          : '১ × ৫ = ৫'
-        : type === 'matching'
-        ? '1 × 4 = 4'
-        : '1 × 5 = 5',
-      total_marks: type === 'matching' ? 4 : 5,
-      questions: defaultQs
+        right_items: q.right_items,
+      })),
     };
 
-    setSections(prev => [...prev, newSec]);
-    triggerToast(isBn ? '✓ নতুন বিভাগ প্রশ্নপত্রে যুক্ত হয়েছে' : '✓ New section added to paper');
+    applySectionUpdate(
+      (prev) => [...prev, newSec],
+      isBn ? 'নতুন বিভাগ যোগ করা হয়েছে' : 'Section added'
+    );
   };
 
-  // Section manipulation
-  const moveSection = (idx: number, dir: 'up' | 'down') => {
-    setSections(prev => {
-      const copy = [...prev];
-      const target = dir === 'up' ? idx - 1 : idx + 1;
-      if (target < 0 || target >= copy.length) return prev;
-      const temp = copy[idx];
-      copy[idx] = copy[target];
-      copy[target] = temp;
-      return copy;
-    });
-  };
+  // ------------------------------------------------------------------
+  // 5. PRO-GATED EXPORT / PRINT / SAVE ACTIONS
+  // ------------------------------------------------------------------
+  const guardProAction = useCallback(
+    (reasonBn: string): boolean => {
+      if (hasActiveSubscription) return true;
+      setProModalReason(reasonBn);
+      setShowProModal(true);
+      return false;
+    },
+    [hasActiveSubscription]
+  );
 
-  const deleteSection = (secId: string) => {
-    setSections(prev => prev.filter(s => s.id !== secId));
-    triggerToast(isBn ? 'বিভাগ মুছে ফেলা হয়েছে' : 'Section deleted');
-  };
+  const handlePrintPaper = useCallback(() => {
+    if (!guardProAction('প্রশ্নপত্র প্রিন্ট ও PDF ডাউনলোড')) return;
+    setEditingQuestion(null);
+    setEditingSectionId(null);
+    setActiveTapQuestionId(null);
+    window.setTimeout(() => {
+      window.print();
+    }, 60);
+  }, [guardProAction]);
 
-  // Question manipulation
-  const moveQuestion = (secIdx: number, qIdx: number, dir: 'up' | 'down') => {
-    setSections(prev => {
-      const copy = [...prev];
-      const sec = copy[secIdx];
-      if (!sec) return prev;
-      const qCopy = [...sec.questions];
-      const target = dir === 'up' ? qIdx - 1 : qIdx + 1;
-      if (target < 0 || target >= qCopy.length) return prev;
-      const temp = qCopy[qIdx];
-      qCopy[qIdx] = qCopy[target];
-      qCopy[target] = temp;
-      copy[secIdx] = { ...sec, questions: qCopy };
-      return copy;
-    });
-  };
-
-  const deleteQuestion = (secId: string, qId: string) => {
-    setSections(prev => {
-      return prev.map(s => {
-        if (s.id !== secId) return s;
-        const remaining = s.questions.filter(q => q.id !== qId);
-        const newTotal = remaining.reduce((sum, curr) => sum + (curr.marks || 1), 0);
-        return {
-          ...s,
-          questions: remaining,
-          total_marks: newTotal
-        };
-      });
-    });
-  };
-
-  const addCustomQuestion = (secId: string) => {
-    const customQ: PaperQuestion = {
-      id: `custom-${Date.now()}`,
-      category_type: isBn ? 'কাস্টম' : 'Custom',
-      question_text: isBn ? 'নতুন প্রশ্নের বিবরণ এখানে ক্লিক করে লিখুন...' : 'Click here to write question text...',
-      marks: 1
-    };
-    setSections(prev => {
-      return prev.map(s => {
-        if (s.id === secId) {
-          const updated = [...s.questions, customQ];
-          return {
-            ...s,
-            questions: updated,
-            total_marks: updated.reduce((sum, curr) => sum + (curr.marks || 1), 0)
-          };
-        }
-        return s;
-      });
-    });
-  };
-
-  // Save current paper draft
-  const saveCurrentDraft = async () => {
+  const handleSavePaper = useCallback(async () => {
+    if (!guardProAction('প্রশ্নপত্র সংরক্ষণ (Save)')) return;
     setIsSaving(true);
-    const paperObj: QBSavedPaper = {
-      id: `paper-${Date.now()}`,
-      madrasa_id: madrasah?.id,
-      title: `${examTitleText} - ${classSubLineText}`,
-      exam_name: examTitleText,
-      class_name: classSubLineText,
-      subject_name: classSubLineText,
-      total_marks: totalCalculatedMarks,
-      time_duration: examTimeText,
-      paper_config: {
-        bismillah_type: showBismillah ? 'arabic' : 'none',
-        madrasah_name: instNameText,
-        madrasah_address: instAddressText,
-        exam_title: examTitleText,
-        class_name: classSubLineText,
-        subject_name: classSubLineText,
-        subject_code: '',
-        time_duration: examTimeText,
-        target_marks: totalCalculatedMarks,
-        show_student_info_box: showStudentInfo,
-        show_instructions: false,
-        instructions_text: '',
-        font_size: fontSize,
-        line_height: lineHeight,
-        question_gap: questionGap,
-        border_style: borderStyle,
-        style_preset: 'custom',
-        bangla_font: banglaFont,
-        arabic_font: arabicFont,
-        english_font: englishFont,
-        paper_size: paperSize
-      },
-      sections_data: sections,
-      created_at: new Date().toISOString()
-    };
-
-    const res = await QuestionBankService.savePaper(paperObj, madrasah?.id);
-    setIsSaving(false);
-    if (res.success) {
-      setSavedPapers(prev => [paperObj, ...prev.filter(p => p.id !== paperObj.id)]);
-      triggerToast(isBn ? '✓ প্রশ্নপত্র ক্লাউডে সংরক্ষিত হয়েছে!' : '✓ Question paper saved to cloud!');
+    try {
+      const payload: QBSavedPaper = {
+        id: currentPaperId,
+        madrasa_id: madrasah?.id,
+        title: `${paperConfig.class_name} - ${paperConfig.subject_name} (${paperConfig.exam_title})`,
+        exam_name: paperConfig.exam_title,
+        class_name: paperConfig.class_name,
+        subject_name: paperConfig.subject_name,
+        total_marks: totalPaperMarks,
+        time_duration: paperConfig.time_duration,
+        paper_config: { ...paperConfig, target_marks: totalPaperMarks },
+        sections_data: sections,
+        created_at: new Date().toISOString(),
+      };
+      const res = await QuestionBankService.savePaper(payload, madrasah?.id);
+      if (res.success) {
+        setCurrentPaperId(res.id);
+        const refreshed = await QuestionBankService.getSavedPapers(madrasah?.id);
+        setSavedPapers(refreshed);
+        showToast(isBn ? 'প্রশ্নপত্র সফলভাবে সংরক্ষিত হয়েছে' : 'Paper saved successfully');
+      }
+    } catch (e) {
+      showToast(isBn ? 'সংরক্ষণে সমস্যা হয়েছে' : 'Failed to save');
+    } finally {
+      setIsSaving(false);
     }
-  };
+  }, [guardProAction, currentPaperId, madrasah?.id, paperConfig, totalPaperMarks, sections, showToast, isBn]);
 
-  // Print / PDF Export
-  const printPaper = () => {
-    if (!hasActiveSubscription) {
-      setProModalReason(isBn ? 'প্রিন্ট ও PDF ডাউনলোডের জন্য প্রিমিয়াম প্ল্যানে আপগ্রেড করুন' : 'Upgrade to premium plan for Print and PDF download');
-      setShowProModal(true);
-      return;
-    }
-    window.print();
-  };
-
-  // Export to Microsoft Word (.doc) Logic with Full Styling & UTF-8 Encoding
-  const exportToWordDoc = () => {
-    if (!hasActiveSubscription) {
-      setProModalReason(isBn ? 'MS Word (.doc) ফরম্যাটে ডাউনলোডের জন্য প্রিমিয়াম প্ল্যানে আপগ্রেড করুন' : 'Upgrade to premium plan for MS Word (.doc) export');
-      setShowProModal(true);
-      return;
-    }
-
-    const paperElement = document.getElementById('paperSheet');
-    if (!paperElement) {
-      triggerToast(isBn ? 'প্রশ্নপত্রের কনটেন্ট পাওয়া যায়নি' : 'Question paper content not found');
-      return;
-    }
-
-    const contentHtml = paperElement.innerHTML;
-    const wordDocumentHtml = `
-      <!DOCTYPE html>
-      <html xmlns:o='urn:schemas-microsoft-com:office:office' 
-            xmlns:w='urn:schemas-microsoft-com:office:word' 
-            xmlns='http://www.w3.org/TR/REC-html40'>
-      <head>
-        <meta charset='utf-8'>
-        <title>${examTitleText || (isBn ? 'প্রশ্নপত্র' : 'Question Paper')}</title>
-        <style>
-          @page {
-            size: ${paperSize === 'Legal' ? '8.5in 14in' : '8.27in 11.69in'};
-            margin: ${paperMargin === 'narrow' ? '0.35in 0.35in 0.35in 0.35in' : paperMargin === 'wide' ? '0.85in 0.85in 0.85in 0.85in' : '0.6in 0.6in 0.6in 0.6in'};
-          }
-          body {
-            font-family: '${banglaFont}', 'SolaimanLipi', 'Kalpurush', 'Times New Roman', serif;
-            font-size: ${fontSize}px;
-            line-height: ${lineHeight};
-            color: #000;
-          }
-          .header-center { text-align: center; }
-          .border-box { border: ${borderStyle === 'double' ? '3px double #000' : borderStyle === 'single' ? '1px solid #000' : 'none'}; padding: 15px; }
-          table { width: 100%; border-collapse: collapse; }
-          td, th { padding: 4px; }
-          .write-line { border-bottom: 1px dotted #888; height: 16px; margin: 4px 0; }
-          .no-print { display: none !important; }
-        </style>
-      </head>
-      <body>
-        <div class="border-box">
-          ${contentHtml}
-        </div>
-      </body>
-      </html>
-    `;
-
-    const blob = new Blob(['\ufeff' + wordDocumentHtml], {
-      type: 'application/msword;charset=utf-8'
+  const handleLoadSavedPaper = (saved: QBSavedPaper) => {
+    skipNextAutoBuildRef.current = true;
+    setCurrentPaperId(saved.id);
+    setPaperConfig({
+      ...getDefaultPaperConfig(madrasah),
+      ...saved.paper_config,
+      layout_design: saved.paper_config?.layout_design || 'standard',
+      bangla_font: saved.paper_config?.bangla_font || 'Kalpurush',
     });
+    setSections(saved.sections_data || []);
+    setShowSavedModal(false);
+    setMobileTab('paper');
+    showToast(isBn ? 'সংরক্ষিত প্রশ্নপত্র লোড করা হয়েছে' : 'Saved paper loaded');
+  };
+
+  const handleDeleteSavedPaper = async (paperId: string) => {
+    await QuestionBankService.deleteSavedPaper(paperId);
+    setSavedPapers((prev) => prev.filter((p) => p.id !== paperId));
+    showToast(isBn ? 'সংরক্ষিত প্রশ্নপত্র মুছে ফেলা হয়েছে' : 'Deleted saved paper');
+  };
+
+  const handleExportWord = useCallback(() => {
+    if (!guardProAction('MS Word (.doc) ফাইল ডাউনলোড')) return;
+    const bnFont = paperConfig.bangla_font || 'Kalpurush';
+    const arFont = paperConfig.arabic_font || 'Amiri';
+    const design = paperConfig.layout_design || 'standard';
+
+    const sectionsHtml = sections
+      .map((sec) => {
+        const isRtl = sec.direction === 'rtl';
+        const qsHtml = sec.questions
+          .map((q, idx) => {
+            const numLabel = getNumberingLabel(idx, sec.numbering_style);
+            const isEng = /^[A-Za-z0-9\s.,?!:;'""()-]+$/.test(q.question_text || '');
+            let optsHtml = '';
+            if (q.options && q.options.length > 0) {
+              optsHtml = `<div style="margin-top:3px;padding-left:14px;">${q.options
+                .map((opt, oi) => `<span style="margin-right:14px;">${formatMcqIndex(oi, isEng, isRtl)} ${escapeHtml(opt)}</span>`)
+                .join(' ')}</div>`;
+            }
+            let matchHtml = '';
+            if (q.left_items && q.right_items && q.left_items.length > 0) {
+              matchHtml = `<table style="width:100%;border-collapse:collapse;margin-top:6px;" border="1">
+                <tr><th style="padding:4px 8px;text-align:left;">বাম অংশ</th><th style="padding:4px 8px;text-align:left;">ডান অংশ</th></tr>
+                ${q.left_items
+                  .map(
+                    (l, li) =>
+                      `<tr><td style="padding:4px 8px;">${escapeHtml(l)}</td><td style="padding:4px 8px;">${escapeHtml(q.right_items?.[li] || '')}</td></tr>`
+                  )
+                  .join('')}
+              </table>`;
+            }
+            const linesHtml =
+              sec.dotted_lines > 0
+                ? Array.from({ length: sec.dotted_lines })
+                    .map(() => `<div style="border-bottom:1px dotted #000;height:20px;"></div>`)
+                    .join('')
+                : '';
+            const ansHtml =
+              showAnswerKey && q.answer_text
+                ? `<div style="font-size:11px;color:#333;margin-top:2px;">উত্তর: ${escapeHtml(q.answer_text)}</div>`
+                : '';
+
+            return `<div style="margin-bottom:${paperConfig.question_gap}px;${isRtl ? `direction:rtl;text-align:right;font-family:'${arFont}',serif;` : ''}">
+              <span>${escapeHtml(numLabel)} ${escapeHtml(q.question_text)}</span>
+              ${optsHtml}${matchHtml}${linesHtml}${ansHtml}
+            </div>`;
+          })
+          .join('');
+
+        return `<div style="margin-bottom:12px;">
+          ${sec.part_label ? `<div style="text-align:center;font-weight:bold;margin:8px 0 4px;border-bottom:1px solid #000;">${escapeHtml(sec.part_label)}</div>` : ''}
+          <table style="width:100%;border-collapse:collapse;margin-bottom:4px;">
+            <tr>
+              <td style="font-weight:bold;${isRtl ? 'text-align:right;' : 'text-align:left;'}">${escapeHtml(sec.title)}${sec.instruction_note ? ` <span style="font-weight:normal;font-style:italic;">(${escapeHtml(sec.instruction_note)})</span>` : ''}</td>
+              <td style="font-weight:bold;text-align:right;white-space:nowrap;width:90px;">${escapeHtml(sec.marks_formula)}</td>
+            </tr>
+          </table>
+          ${qsHtml}
+        </div>`;
+      })
+      .join('');
+
+    const bismillahHtml =
+      paperConfig.bismillah_type === 'arabic'
+        ? `<div style="text-align:center;font-family:'${arFont}',serif;font-size:17px;margin-bottom:4px;">بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ</div>`
+        : paperConfig.bismillah_type === 'bangla'
+        ? `<div style="text-align:center;font-size:13px;margin-bottom:4px;">বিসমিল্লাহির রাহমানির রাহীম</div>`
+        : '';
+
+    const frameStart =
+      design === 'madrasah_border'
+        ? `<div style="border:2px solid #000;padding:3px;"><div style="border:1px solid #000;padding:12px 15px;">`
+        : `<div>`;
+    const frameEnd = design === 'madrasah_border' ? `</div></div>` : `</div>`;
+
+    const htmlDoc = `<!DOCTYPE html><html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" lang="bn"><head><meta charset="utf-8"><title>${escapeHtml(paperConfig.subject_name)}</title><style>
+      @page { size: ${paperConfig.paper_size === 'Legal' ? '8.5in 14in' : 'A4'}; margin: 12mm; }
+      body { font-family: '${bnFont}', 'Kalpurush', 'Nikosh', serif; font-size: ${paperConfig.font_size}px; line-height: ${paperConfig.line_height}; color: #000; }
+    </style></head><body>${frameStart}
+      ${bismillahHtml}
+      <div style="text-align:center;font-size:20px;font-weight:bold;">${escapeHtml(paperConfig.madrasah_name)}</div>
+      ${paperConfig.madrasah_address ? `<div style="text-align:center;font-size:12px;">${escapeHtml(paperConfig.madrasah_address)}</div>` : ''}
+      <div style="text-align:center;font-size:15px;font-weight:bold;margin:4px 0 8px;">${escapeHtml(paperConfig.exam_title)}</div>
+      <table style="width:100%;border-collapse:collapse;border-bottom:1.5px solid #000;margin-bottom:10px;font-size:13px;">
+        <tr>
+          <td style="padding-bottom:4px;"><strong>শ্রেণি:</strong> ${escapeHtml(paperConfig.class_name)} &nbsp; <strong>বিষয়:</strong> ${escapeHtml(paperConfig.subject_name)}${paperConfig.subject_code ? ` (${escapeHtml(paperConfig.subject_code)})` : ''}</td>
+          <td style="padding-bottom:4px;text-align:right;"><strong>সময়:</strong> ${escapeHtml(paperConfig.time_duration)} &nbsp; <strong>পূর্ণমান:</strong> ${toBnNum(totalPaperMarks)}</td>
+        </tr>
+      </table>
+      ${sectionsHtml}
+    ${frameEnd}</body></html>`;
+
+    const blob = new Blob(['\ufeff', htmlDoc], { type: 'application/msword;charset=utf-8' });
     const url = URL.createObjectURL(blob);
-    const downloadLink = document.createElement('a');
-    downloadLink.href = url;
-    downloadLink.download = `${(examTitleText || 'Question_Paper').replace(/\s+/g, '_')}.doc`;
-    document.body.appendChild(downloadLink);
-    downloadLink.click();
-    document.body.removeChild(downloadLink);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${(paperConfig.subject_name || 'exam-paper').replace(/[^\w\u0980-\u09FF-]+/g, '_')}.doc`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
     URL.revokeObjectURL(url);
-    triggerToast(isBn ? 'Microsoft Word (.doc) ফাইল সফলভাবে প্রস্তুত হয়েছে!' : 'Microsoft Word (.doc) file successfully generated!');
+    showToast(isBn ? 'Word (.doc) ডাউনলোড শুরু হয়েছে' : 'Word file downloaded');
+  }, [guardProAction, paperConfig, sections, totalPaperMarks, showAnswerKey, showToast, isBn]);
+
+  // Layout Design Switcher (NEVER erases or rebuilds questions!)
+  const activeDesign: LayoutDesignId = paperConfig.layout_design || 'standard';
+  const handleSwitchDesign = (design: LayoutDesignId) => {
+    setPaperConfig((prev) => ({
+      ...prev,
+      layout_design: design,
+      bismillah_type:
+        design === 'madrasah_border' && prev.bismillah_type === 'none'
+          ? 'arabic'
+          : prev.bismillah_type,
+    }));
   };
 
-  // Run Auto Generator
-  const executeAutoGenerator = async () => {
-    const targetBook =
-      selectedBookId && selectedBookId !== 'all'
-        ? selectedBookId
-        : filteredBooks[0]?.id || books[0]?.id;
+  // Paper Font Stack
+  const paperFontFamily = useMemo(() => {
+    const primary = paperConfig.bangla_font || 'Kalpurush';
+    return `'${primary}', 'Kalpurush', 'Nikosh', 'SolaimanLipi', 'Tiro Bangla', serif`;
+  }, [paperConfig.bangla_font]);
 
-    if (!targetBook) {
-      triggerToast(isBn ? 'অনুগ্রহ করে প্রথমে একটি পাঠ্যবই নির্বাচন করুন' : 'Please select a book first');
-      return;
-    }
+  const arabicFontFamily = useMemo(() => {
+    const ar = paperConfig.arabic_font || 'Amiri';
+    return `'${ar}', 'Amiri', 'Noto Naskh Arabic', serif`;
+  }, [paperConfig.arabic_font]);
 
-    if (selectedBookId === 'all') {
-      setSelectedBookId(targetBook);
-    }
+  // Mobile responsive paper scaling (fits 794px A4 sheet cleanly inside 320px-767px screens when mobileZoomFit is true)
+  const isMobile = viewportWidth < 768;
+  const paperBasePx = 794;
+  const mobileScale = useMemo(() => {
+    if (!isMobile || !mobileZoomFit) return 1;
+    const available = Math.max(290, viewportWidth - 20);
+    return Math.min(1, available / paperBasePx);
+  }, [isMobile, mobileZoomFit, viewportWidth]);
 
-    const generated = await QuestionBankService.autoGenerateExam({
-      bookId: targetBook,
-      chapterIds: selectedChapterId === 'all' ? undefined : [selectedChapterId],
-      mcqCount: autoMcqCount,
-      fillBlankCount: autoFillBlankCount,
-      shortCount: autoShortCount,
-      broadCount: autoBroadCount,
-      matchingCount: autoMatchingCount,
-      arabicCount: autoArabicCount,
-      targetMarks: autoTargetMarks
-    });
+  // ------------------------------------------------------------------
+  // RENDER HELPERS: SECTIONS & QUESTIONS ON PAPER
+  // ------------------------------------------------------------------
+  const renderSectionsList = (isTwoColPress: boolean) => {
+    const effectiveFontSize = isTwoColPress
+      ? Math.max(11, (paperConfig.font_size || 14) - 1)
+      : paperConfig.font_size || 14;
 
-    setSections(generated);
-    const calcTotal = generated.reduce((acc, s) => acc + (s.total_marks || 0), 0);
-    setExamMarksText(locNum(calcTotal || autoTargetMarks));
-    setShowAutoModal(false);
-    setMobilePane('paper');
-    triggerToast(isBn ? 'সম্পূর্ণ প্রশ্নপত্র স্বয়ংক্রিয়ভাবে তৈরি হয়েছে!' : 'Complete question paper generated automatically!');
-  };
+    return (
+      <div
+        className={isTwoColPress ? 'qb-two-col-body' : 'space-y-4'}
+        style={{
+          fontSize: `${effectiveFontSize}px`,
+          lineHeight: paperConfig.line_height || 1.5,
+        }}
+      >
+        {sections.map((sec, sIdx) => {
+          const isRtl = sec.direction === 'rtl';
+          const isEditingThisSec = editingSectionId === sec.id && editingSectionDraft;
+          const isWordMeaningGrid = sec.layout === '2_col' && !isTwoColPress;
 
-  // Load a saved draft
-  const loadDraft = (paper: QBSavedPaper) => {
-    setSections(paper.sections_data);
-    setInstNameText(paper.paper_config.madrasah_name || instNameText);
-    setInstAddressText(paper.paper_config.madrasah_address || instAddressText);
-    setExamTitleText(paper.exam_name || examTitleText);
-    setClassSubLineText(paper.paper_config.class_name || classSubLineText);
-    setExamTimeText(paper.time_duration || examTimeText);
-    setExamMarksText(locNum(paper.total_marks || 100));
-    if (paper.paper_config.font_size) setFontSize(paper.paper_config.font_size);
-    if (paper.paper_config.line_height) setLineHeight(paper.paper_config.line_height);
-    if (paper.paper_config.bangla_font) setBanglaFont(paper.paper_config.bangla_font);
-    if (paper.paper_config.arabic_font) setArabicFont(paper.paper_config.arabic_font);
-    if (paper.paper_config.border_style) setBorderStyle(paper.paper_config.border_style);
-    triggerToast(isBn ? `"${paper.title}" লোড করা হয়েছে` : `"${paper.title}" loaded`);
-    setMobilePane('paper');
-  };
-
-  return (
-    <div className="flex flex-col h-full w-full bg-[#f1f5f9] dark:bg-[#090d16] font-noto overflow-hidden select-none">
-
-      {/* ================= MOBILE SLEEK TOUCH HEADER (< 768px) ================= */}
-      <div className="md:hidden no-print bg-[#2b579a] text-white px-2.5 py-2 flex items-center justify-between gap-2 border-b border-blue-900 shadow-sm shrink-0 z-30">
-        <div className="flex items-center gap-2 min-w-0">
-          <button
-            type="button"
-            onClick={onBack}
-            className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg bg-white/15 hover:bg-white/25 active:scale-95 touch-manipulation transition shrink-0"
-            title={isBn ? 'ফিরে যান' : 'Back'}
-          >
-            <ArrowLeft size={18} />
-          </button>
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
-              <span className="text-xs font-black tracking-tight truncate">
-                {isBn ? 'প্রশ্ন মেকার স্টুডিও' : 'Question Studio'}
-              </span>
-              <span className="px-1.5 py-0.5 bg-blue-900/80 border border-blue-400/30 rounded text-[10px] font-bold whitespace-nowrap">
-                {isBn ? `প্রশ্ন: ${locNum(totalQuestionsCount)} | মান: ${locNum(totalCalculatedMarks)}` : `Qs: ${totalQuestionsCount} | Marks: ${totalCalculatedMarks}`}
-              </span>
-            </div>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => setShowAutoModal(true)}
-            className="min-h-[34px] px-2.5 py-1 bg-[#107c41] hover:bg-[#0e6b37] text-white rounded-lg text-[11px] font-black shadow-xs flex items-center gap-1 active:scale-95 touch-manipulation border border-emerald-400/40"
-          >
-            <span>🪄</span>
-            <span>{isBn ? 'অটো প্রশ্ন' : 'Auto'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={printPaper}
-            className="min-h-[34px] px-2.5 py-1 bg-white/15 hover:bg-white/25 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 active:scale-95 touch-manipulation border border-white/20"
-          >
-            <span>🖨️</span>
-            <span>{isBn ? 'প্রিন্ট' : 'Print'}</span>
-          </button>
-        </div>
-      </div>
-
-      {/* ================= DESKTOP: CLASSIC MADRASAH MS WORD UI - 2-ROW RIBBON (>= 768px) ================= */}
-      <header className="hidden md:block no-print bg-white dark:bg-[#111827] border-b border-slate-300 dark:border-slate-800 z-30 shrink-0 shadow-xs">
-        
-        {/* ================= TOP TITLE BAR: WINDOWS & WORD QUICK ACCESS ================= */}
-        <div className="h-8 bg-[#2b579a] text-white flex items-center justify-between px-3 text-xs select-none border-b border-[#1f4277]">
-          {/* Left: Word Icon, Save, Undo, Redo, Customize */}
-          <div className="flex items-center gap-1.5">
-            <div className="w-5 h-5 rounded bg-[#1e3e6f] flex items-center justify-center font-black text-white text-[11px] shadow-xs select-none">
-              W
-            </div>
-            <button
-              type="button"
-              onClick={saveCurrentDraft}
-              title={isBn ? 'সংরক্ষণ (Ctrl+S)' : 'Save (Ctrl+S)'}
-              className="p-1 hover:bg-white/20 rounded transition text-white/90"
-            >
-              <Save size={13} />
-            </button>
-            <button
-              type="button"
-              onClick={() => triggerToast(isBn ? 'পূর্বাবস্থায় ফিরে যাওয়া হয়েছে' : 'Undo applied')}
-              title={isBn ? 'পূর্বাবস্থায় ফিরুন (Ctrl+Z)' : 'Undo (Ctrl+Z)'}
-              className="p-1 hover:bg-white/20 rounded transition text-white/90"
-            >
-              <Undo size={13} />
-            </button>
-            <button
-              type="button"
-              onClick={() => triggerToast(isBn ? 'পুনরায় করা হয়েছে' : 'Redo applied')}
-              title={isBn ? 'পুনরায় করুন (Ctrl+Y)' : 'Redo (Ctrl+Y)'}
-              className="p-1 hover:bg-white/20 rounded transition text-white/90"
-            >
-              <Redo size={13} />
-            </button>
-            <div className="h-3.5 w-[1px] bg-white/25 mx-0.5" />
-            <button
-              type="button"
-              title={isBn ? 'কুইক অ্যাক্সেস কাস্টমাইজ' : 'Customize Quick Access'}
-              className="p-0.5 hover:bg-white/20 rounded transition text-white/80"
-            >
-              <ChevronDown size={11} />
-            </button>
-          </div>
-
-          {/* Center: Title */}
-          <div className="font-semibold text-xs tracking-wide text-white/95 truncate">
-            Deenora Question Maker
-          </div>
-
-          {/* Right: Window Controls */}
-          <div className="flex items-center">
-            <button
-              type="button"
-              title={isBn ? 'মিনিমাইজ' : 'Minimize'}
-              className="w-8 h-6 flex items-center justify-center hover:bg-white/20 text-xs transition text-white/80"
-            >
-              —
-            </button>
-            <button
-              type="button"
-              title={isBn ? 'ম্যাক্সিমাইজ' : 'Maximize'}
-              className="w-8 h-6 flex items-center justify-center hover:bg-white/20 text-xs transition text-white/80"
-            >
-              □
-            </button>
-            <button
-              type="button"
-              onClick={onBack}
-              title={isBn ? 'বন্ধ করুন ও ফিরে যান' : 'Close and Exit'}
-              className="w-8 h-6 flex items-center justify-center hover:bg-red-600 text-xs font-bold transition text-white"
-            >
-              ✕
-            </button>
-          </div>
-        </div>
-
-        {/* ================= ROW 1: শীর্ষ মেনু ও প্রধান অ্যাকশন বাটন ================= */}
-        <div className="min-h-[38px] px-2.5 bg-[#2b579a] flex items-center justify-between gap-2 border-t border-blue-400/20 overflow-x-auto no-scrollbar">
-          
-          {/* Menu Tabs: [ফাইল] [হোম] [ইনসার্ট] [পেজ লেআউট] [ভিউ] */}
-          <div className="flex items-end gap-0.5 h-full pt-1 shrink-0">
-            <button
-              type="button"
-              onClick={() => setActiveMenuTab('file')}
-              className={`px-2.5 py-1.5 text-xs font-bold rounded-t-md transition whitespace-nowrap shrink-0 ${
-                activeMenuTab === 'file'
-                  ? 'bg-[#f3f2f1] dark:bg-slate-800 text-[#2b579a] dark:text-blue-400 shadow-xs'
-                  : 'text-white hover:bg-white/15'
-              }`}
-            >
-              {isBn ? 'ফাইল' : 'File'}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveMenuTab('home')}
-              className={`px-2.5 py-1.5 text-xs font-bold rounded-t-md transition whitespace-nowrap shrink-0 ${
-                activeMenuTab === 'home'
-                  ? 'bg-[#f3f2f1] dark:bg-slate-800 text-[#2b579a] dark:text-blue-400 shadow-xs'
-                  : 'text-white hover:bg-white/15'
-              }`}
-            >
-              {isBn ? 'হোম' : 'Home'}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setActiveMenuTab('insert');
-                setMobilePane('library');
-                setShowLeftPanel(true);
+          return (
+            <div
+              key={sec.id}
+              className="qb-section-block group/sec relative mb-3.5"
+              style={{
+                direction: isRtl ? 'rtl' : 'ltr',
+                fontFamily: isRtl ? arabicFontFamily : paperFontFamily,
               }}
-              className={`px-2.5 py-1.5 text-xs font-bold rounded-t-md transition whitespace-nowrap shrink-0 ${
-                activeMenuTab === 'insert'
-                  ? 'bg-[#f3f2f1] dark:bg-slate-800 text-[#2b579a] dark:text-blue-400 shadow-xs'
-                  : 'text-white hover:bg-white/15'
-              }`}
             >
-              {isBn ? 'ইনসার্ট' : 'Insert'}
-            </button>
+              {/* Optional Board Part Banner (ক-বিভাগ / খ-বিভাগ) */}
+              {sec.part_label && (
+                <div className="qb-part-banner text-center font-bold my-2 pb-0.5 border-b border-black text-black">
+                  {sec.part_label}
+                </div>
+              )}
 
-            <button
-              type="button"
-              onClick={() => {
-                setActiveMenuTab('layout');
-                setShowRightPanel(true);
-              }}
-              className={`px-2.5 py-1.5 text-xs font-bold rounded-t-md transition whitespace-nowrap shrink-0 ${
-                activeMenuTab === 'layout'
-                  ? 'bg-[#f3f2f1] dark:bg-slate-800 text-[#2b579a] dark:text-blue-400 shadow-xs'
-                  : 'text-white hover:bg-white/15'
-              }`}
-            >
-              {isBn ? 'পেজ লেআউট' : 'Page Layout'}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveMenuTab('view')}
-              className={`px-2.5 py-1.5 text-xs font-bold rounded-t-md transition whitespace-nowrap shrink-0 ${
-                activeMenuTab === 'view'
-                  ? 'bg-[#f3f2f1] dark:bg-slate-800 text-[#2b579a] dark:text-blue-400 shadow-xs'
-                  : 'text-white hover:bg-white/15'
-              }`}
-            >
-              {isBn ? 'ভিউ' : 'View'}
-            </button>
-          </div>
-
-          {/* Right Side: Panel Toggles & Primary Action Buttons */}
-          <div className="flex items-center gap-1.5 shrink-0">
-            {/* Desktop Panel Toggles */}
-            <button
-              type="button"
-              onClick={() => setShowLeftPanel((v) => !v)}
-              className={`flex items-center gap-1 px-2 py-1 rounded text-xs font-bold border transition active:scale-95 whitespace-nowrap shrink-0 ${
-                showLeftPanel
-                  ? 'bg-white text-[#2b579a] border-white'
-                  : 'bg-white/10 hover:bg-white/20 text-white border-white/20'
-              }`}
-              title={isBn ? 'প্রশ্ন সম্ভার প্যানেল দেখুন/লুকান' : 'Toggle Question Bank Panel'}
-            >
-              <BookOpen size={13} className="shrink-0" />
-              <span className="hidden lg:inline">{isBn ? 'প্রশ্ন সম্ভার' : 'Bank'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShowRightPanel((v) => !v)}
-              className={`flex items-center gap-1 px-2 py-1 rounded text-xs font-bold border transition active:scale-95 whitespace-nowrap shrink-0 ${
-                showRightPanel
-                  ? 'bg-white text-[#2b579a] border-white'
-                  : 'bg-white/10 hover:bg-white/20 text-white border-white/20'
-              }`}
-              title={isBn ? 'ফরম্যাটিং ও সেটিংস প্যানেল দেখুন/লুকান' : 'Toggle Settings Panel'}
-            >
-              <Sliders size={13} className="shrink-0" />
-              <span className="hidden lg:inline">{isBn ? 'সেটিংস' : 'Settings'}</span>
-            </button>
-
-            <div className="h-4 w-[1px] bg-white/25 mx-0.5 shrink-0" />
-
-            {/* 1. 💾 ড্রাফট সংরক্ষণ / Save Draft */}
-            <button
-              type="button"
-              onClick={saveCurrentDraft}
-              disabled={isSaving}
-              className="flex items-center gap-1 px-2 py-1 bg-white/15 hover:bg-white/25 text-white rounded text-xs font-bold border border-white/20 transition active:scale-95 whitespace-nowrap shrink-0"
-              title={isBn ? 'ড্রাফট ক্লাউডে সংরক্ষণ করুন' : 'Save draft to cloud'}
-            >
-              <Save size={13} className="shrink-0" />
-              <span className="hidden xl:inline">{isBn ? 'ড্রাফট সংরক্ষণ' : 'Save Draft'}</span>
-            </button>
-
-            {/* 2. 📥 ওয়ার্ড ডাউনলোড (.doc) / Download Word (.doc) */}
-            <button
-              type="button"
-              onClick={exportToWordDoc}
-              className="flex items-center gap-1 px-2 py-1 bg-white/15 hover:bg-white/25 text-white rounded text-xs font-bold border border-white/20 transition active:scale-95 whitespace-nowrap shrink-0"
-              title={isBn ? 'Microsoft Word (.doc) ফাইল ডাউনলোড' : 'Download Microsoft Word (.doc) file'}
-            >
-              <FileDown size={13} className="shrink-0" />
-              <span className="hidden xl:inline">{isBn ? 'ওয়ার্ড (.doc)' : 'Word (.doc)'}</span>
-              <span className="xl:hidden">Word</span>
-            </button>
-
-            {/* 3. 🖨️ প্রিন্ট করুন / Print */}
-            <button
-              type="button"
-              onClick={printPaper}
-              className="flex items-center gap-1 px-2 py-1 bg-white/15 hover:bg-white/25 text-white rounded text-xs font-bold border border-white/20 transition active:scale-95 whitespace-nowrap shrink-0"
-              title={isBn ? 'প্রিন্ট অথবা PDF হিসেবে সংরক্ষণ' : 'Print or save as PDF'}
-            >
-              <Printer size={13} className="shrink-0" />
-              <span className="hidden lg:inline">{isBn ? 'প্রিন্ট' : 'Print'}</span>
-            </button>
-
-            {/* 4. 🪄 ১-ক্লিক প্রশ্ন তৈরি / 1-Click Auto Paper (Distinct Emerald Button) */}
-            <button
-              type="button"
-              onClick={() => setShowAutoModal(true)}
-              className="flex items-center gap-1.5 px-2.5 py-1 bg-[#107c41] hover:bg-[#0e6b37] text-white rounded text-xs font-black shadow-md transition active:scale-95 border border-emerald-400/40 whitespace-nowrap shrink-0"
-              title={isBn ? '১-ক্লিকে ৫০ বা ১০০ নম্বরের অটো প্রশ্নপত্র তৈরি' : '1-Click auto generate full 50 or 100 mark paper'}
-            >
-              <Sparkles size={13} className="shrink-0 text-amber-300" />
-              <span>{isBn ? '১-ক্লিক প্রশ্ন তৈরি' : '1-Click Auto Paper'}</span>
-            </button>
-          </div>
-        </div>
-
-        {/* ================= ROW 2: টুলবার ও ফরম্যাটিং রিবন (5 Distinct Word Groups with Bottom Labels) ================= */}
-        <div className="h-[80px] px-2.5 py-1 bg-[#f3f2f1] dark:bg-slate-800 border-b border-slate-300 dark:border-slate-700 flex items-stretch gap-0.5 overflow-x-auto no-scrollbar text-xs select-none">
-          
-          {/* গ্রুপ ১: ক্লিপবোর্ড (Clipboard Group) */}
-          <div className="flex flex-col justify-between px-2 py-0.5 border-r border-slate-300 dark:border-slate-700 shrink-0">
-            <div className="flex items-center gap-2">
-              {/* Big Paste Button */}
-              <button
-                type="button"
-                onClick={() => triggerToast(isBn ? 'টেক্সট পেস্ট করতে কার্সর রেখে Ctrl+V চাপুন' : 'Click in text and press Ctrl+V to paste')}
-                className="flex flex-col items-center justify-center px-2 py-0.5 rounded hover:bg-white dark:hover:bg-slate-700 border border-transparent hover:border-slate-300 transition group"
-                title={isBn ? 'পেস্ট' : 'Paste'}
-              >
-                <Clipboard size={18} className="text-[#2b579a] dark:text-blue-400 group-hover:scale-105 transition" />
-                <span className="text-[10px] font-bold mt-0.5 text-slate-700 dark:text-slate-300">
-                  {isBn ? 'পেস্ট' : 'Paste'}
-                </span>
-              </button>
-
-              {/* Stacked Cut & Copy */}
-              <div className="flex flex-col gap-0.5">
-                <button
-                  type="button"
-                  onClick={() => triggerToast(isBn ? 'কাট করতে লেখা সিলেক্ট করে Ctrl+X চাপুন' : 'Select text and press Ctrl+X to cut')}
-                  className="p-1 rounded hover:bg-white dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 flex items-center gap-1 text-[10px]"
-                  title={isBn ? 'কাট (Ctrl+X)' : 'Cut (Ctrl+X)'}
-                >
-                  <Scissors size={11} />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => triggerToast(isBn ? 'কপি করতে লেখা সিলেক্ট করে Ctrl+C চাপুন' : 'Select text and press Ctrl+C to copy')}
-                  className="p-1 rounded hover:bg-white dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 flex items-center gap-1 text-[10px]"
-                  title={isBn ? 'কপি (Ctrl+C)' : 'Copy (Ctrl+C)'}
-                >
-                  <Copy size={11} />
-                </button>
-              </div>
-            </div>
-            <div className="text-[10px] text-center text-slate-500 font-bold tracking-tight">
-              {isBn ? 'ক্লিপবোর্ড' : 'Clipboard'}
-            </div>
-          </div>
-
-          {/* গ্রুপ ২: ফন্ট (Font Group) */}
-          <div className="flex flex-col justify-between px-2 py-0.5 border-r border-slate-300 dark:border-slate-700 shrink-0">
-            {/* Line 1: Bangla Font, Arabic Font, Size dropdown, A^, Av */}
-            <div className="flex items-center gap-1">
-              <select
-                value={banglaFont}
-                onChange={e => setBanglaFont(e.target.value)}
-                className="bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded px-1.5 py-0.5 text-xs font-medium text-slate-800 dark:text-slate-200 h-6 max-w-[140px]"
-                title={isBn ? 'বাংলা ফন্ট নির্বাচন' : 'Bangla Font'}
-              >
-                <option value="SolaimanLipi">{isBn ? 'বাংলা: সোলায়মান লিপি' : 'Bangla: SolaimanLipi'}</option>
-                <option value="Kalpurush">{isBn ? 'বাংলা: কালপুরুষ' : 'Bangla: Kalpurush'}</option>
-                <option value="Noto Serif Bengali">{isBn ? 'বাংলা: নোটো সেরিফ' : 'Bangla: Noto Serif'}</option>
-                <option value="Times New Roman">Times New Roman</option>
-              </select>
-
-              <select
-                value={arabicFont}
-                onChange={e => setArabicFont(e.target.value)}
-                className="bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded px-1.5 py-0.5 text-xs font-medium text-slate-800 dark:text-slate-200 h-6 max-w-[130px]"
-                title={isBn ? 'আরবি ক্যালিগ্রাফি ফন্ট নির্বাচন' : 'Arabic Calligraphy Font'}
-              >
-                <option value="Amiri">{isBn ? 'আরবি: আমিরি (Amiri)' : 'Arabic: Amiri'}</option>
-                <option value="Scheherazade New">{isBn ? 'আরবি: শেহেরজাদ (Scheherazade)' : 'Arabic: Scheherazade'}</option>
-                <option value="Lateef">{isBn ? 'আরবি: লতিফ (Lateef)' : 'Arabic: Lateef'}</option>
-              </select>
-
-              <select
-                value={Math.round(fontSize)}
-                onChange={e => setFontSize(parseInt(e.target.value) || 14)}
-                className="bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded px-1.5 py-0.5 text-xs font-bold text-slate-800 dark:text-slate-200 h-6"
-                title={isBn ? 'সাইজ নির্বাচন' : 'Font Size'}
-              >
-                {[11, 12, 13, 14, 15, 16, 18, 20, 22, 24].map(sz => (
-                  <option key={sz} value={sz}>{isBn ? `সাইজ: ${locNum(sz)}` : `Size: ${sz}`}</option>
-                ))}
-              </select>
-
-              <button
-                type="button"
-                onClick={() => setFontSize(prev => Math.min(26, prev + 1))}
-                className="h-6 px-1 rounded border border-slate-300 dark:border-slate-600 hover:bg-white dark:hover:bg-slate-700 font-bold text-[11px] flex items-center"
-                title={isBn ? 'ফন্ট বড় করুন' : 'Increase Font'}
-              >
-                <span className="text-xs">A</span>
-                <ChevronUp size={10} className="-ml-0.5" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setFontSize(prev => Math.max(10, prev - 1))}
-                className="h-6 px-1 rounded border border-slate-300 dark:border-slate-600 hover:bg-white dark:hover:bg-slate-700 font-bold text-[11px] flex items-center"
-                title={isBn ? 'ফন্ট ছোট করুন' : 'Decrease Font'}
-              >
-                <span className="text-xs">A</span>
-                <ChevronDown size={10} className="-ml-0.5" />
-              </button>
-            </div>
-
-            {/* Line 2: Bold, Italic, Underline, Strikethrough, Subscript, Superscript, Highlight, Font Color */}
-            <div className="flex items-center gap-0.5">
-              <button
-                type="button"
-                onClick={() => setIsBold(!isBold)}
-                className={`w-6 h-5 flex items-center justify-center rounded text-xs font-black transition ${
-                  isBold ? 'bg-[#2b579a] text-white shadow-xs' : 'text-slate-700 dark:text-slate-300 hover:bg-white'
-                }`}
-                title={isBn ? 'বোল্ড (Ctrl+B)' : 'Bold (Ctrl+B)'}
-              >
-                B
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setIsItalic(!isItalic)}
-                className={`w-6 h-5 flex items-center justify-center rounded text-xs italic font-serif transition ${
-                  isItalic ? 'bg-[#2b579a] text-white shadow-xs' : 'text-slate-700 dark:text-slate-300 hover:bg-white'
-                }`}
-                title={isBn ? 'ইটালিক (Ctrl+I)' : 'Italic (Ctrl+I)'}
-              >
-                I
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setIsUnderline(!isUnderline)}
-                className={`w-6 h-5 flex items-center justify-center rounded text-xs underline transition ${
-                  isUnderline ? 'bg-[#2b579a] text-white shadow-xs' : 'text-slate-700 dark:text-slate-300 hover:bg-white'
-                }`}
-                title={isBn ? 'আন্ডারলাইন (Ctrl+U)' : 'Underline (Ctrl+U)'}
-              >
-                U
-              </button>
-
-              <button
-                type="button"
-                onClick={() => triggerToast(isBn ? 'স্ট্রাইকথ্রু মোড' : 'Strikethrough')}
-                className="w-6 h-5 flex items-center justify-center rounded text-xs line-through text-slate-700 dark:text-slate-300 hover:bg-white"
-                title={isBn ? 'স্ট্রাইকথ্রু' : 'Strikethrough'}
-              >
-                abc
-              </button>
-
-              <button
-                type="button"
-                onClick={() => triggerToast(isBn ? 'সাবস্ক্রিপ্ট' : 'Subscript')}
-                className="w-6 h-5 flex items-center justify-center rounded text-[10px] text-slate-700 dark:text-slate-300 hover:bg-white"
-                title={isBn ? 'সাবস্ক্রিপ্ট' : 'Subscript'}
-              >
-                x₂
-              </button>
-
-              <button
-                type="button"
-                onClick={() => triggerToast(isBn ? 'সুপারস্ক্রিপ্ট' : 'Superscript')}
-                className="w-6 h-5 flex items-center justify-center rounded text-[10px] text-slate-700 dark:text-slate-300 hover:bg-white"
-                title={isBn ? 'সুপারস্ক্রিপ্ট' : 'Superscript'}
-              >
-                x²
-              </button>
-
-              <div className="h-4 w-[1px] bg-slate-300 dark:bg-slate-700 mx-0.5" />
-
-              {/* Highlighter Icon */}
-              <button
-                type="button"
-                onClick={() => triggerToast(isBn ? 'হাইলাইটার' : 'Highlighter')}
-                className="w-6 h-5 flex items-center justify-center rounded text-amber-500 hover:bg-white"
-                title={isBn ? 'হাইলাইট কালার' : 'Highlight Color'}
-              >
-                <Highlighter size={12} />
-              </button>
-
-              {/* Font Color Icon with Red Bar */}
-              <button
-                type="button"
-                onClick={() => triggerToast(isBn ? 'ফন্ট কালার' : 'Font Color')}
-                className="w-6 h-5 flex flex-col items-center justify-center rounded hover:bg-white"
-                title={isBn ? 'ফন্ট কালার' : 'Font Color'}
-              >
-                <span className="text-[11px] font-black leading-none">A</span>
-                <div className="w-3.5 h-[2px] bg-red-600 rounded-full mt-0.5" />
-              </button>
-            </div>
-
-            <div className="text-[10px] text-center text-slate-500 font-bold tracking-tight">
-              {isBn ? 'ফন্ট' : 'Font'}
-            </div>
-          </div>
-
-          {/* গ্রুপ ৩: প্যারাগ্রাফ (Paragraph Group) */}
-          <div className="flex flex-col justify-between px-2.5 py-0.5 border-r border-slate-300 dark:border-slate-700 shrink-0">
-            {/* Line 1: Bullets, Numbering, Indent, Paragraph Symbol */}
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => triggerToast(isBn ? 'বুলেট তালিকা' : 'Bullet List')}
-                className="p-1 rounded hover:bg-white text-slate-700 dark:text-slate-300"
-                title={isBn ? 'বুলেট লিস্ট' : 'Bullet List'}
-              >
-                <List size={12} />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => triggerToast(isBn ? 'সংখ্যা ক্রম তালিকা' : 'Numbered List')}
-                className="p-1 rounded hover:bg-white text-slate-700 dark:text-slate-300"
-                title={isBn ? 'নম্বর লিস্ট' : 'Number List'}
-              >
-                <ListOrdered size={12} />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => triggerToast(isBn ? 'ইন্ডেন্ট কমানো হয়েছে' : 'Decreased Indent')}
-                className="p-1 rounded hover:bg-white text-slate-700 dark:text-slate-300"
-                title={isBn ? 'ইন্ডেন্ট কমান' : 'Decrease Indent'}
-              >
-                <Outdent size={12} />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => triggerToast(isBn ? 'ইন্ডেন্ট বাড়ানো হয়েছে' : 'Increased Indent')}
-                className="p-1 rounded hover:bg-white text-slate-700 dark:text-slate-300"
-                title={isBn ? 'ইন্ডেন্ট বাড়ান' : 'Increase Indent'}
-              >
-                <Indent size={12} />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => triggerToast(isBn ? 'সর্টিং মোড' : 'Sort')}
-                className="p-1 rounded hover:bg-white text-slate-700 dark:text-slate-300"
-                title={isBn ? 'সর্ট করুন' : 'Sort'}
-              >
-                <ArrowUpDown size={12} />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => triggerToast(isBn ? 'প্যারাগ্রাফ চিহ্ন টগল' : 'Paragraph Marks')}
-                className="p-1 rounded hover:bg-white text-slate-700 dark:text-slate-300"
-                title={isBn ? 'প্যারাগ্রাফ মার্কস' : 'Paragraph Marks'}
-              >
-                <Pilcrow size={12} />
-              </button>
-            </div>
-
-            {/* Line 2: Align Left, Center, Right, Justify, Spacing, Shading, Borders */}
-            <div className="flex items-center gap-0.5">
-              <button
-                type="button"
-                onClick={() => setTextAlign('left')}
-                className={`w-6 h-5 flex items-center justify-center rounded transition ${
-                  textAlign === 'left' ? 'bg-[#2b579a] text-white shadow-xs' : 'text-slate-700 dark:text-slate-300 hover:bg-white'
-                }`}
-                title={isBn ? 'বাম প্রান্ত সমান' : 'Align Left'}
-              >
-                <AlignLeft size={12} />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setTextAlign('center')}
-                className={`w-6 h-5 flex items-center justify-center rounded transition ${
-                  textAlign === 'center' ? 'bg-[#2b579a] text-white shadow-xs' : 'text-slate-700 dark:text-slate-300 hover:bg-white'
-                }`}
-                title={isBn ? 'মাঝখানে সাজান' : 'Center'}
-              >
-                <AlignCenter size={12} />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setTextAlign('right')}
-                className={`w-6 h-5 flex items-center justify-center rounded transition ${
-                  textAlign === 'right' ? 'bg-[#2b579a] text-white shadow-xs' : 'text-slate-700 dark:text-slate-300 hover:bg-white'
-                }`}
-                title={isBn ? 'ডান প্রান্ত সমান' : 'Align Right'}
-              >
-                <AlignRight size={12} />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setTextAlign('justify')}
-                className={`w-6 h-5 flex items-center justify-center rounded transition ${
-                  textAlign === 'justify' ? 'bg-[#2b579a] text-white shadow-xs' : 'text-slate-700 dark:text-slate-300 hover:bg-white'
-                }`}
-                title={isBn ? 'উভয়পাশ সমান (জাস্টিফাই)' : 'Justify'}
-              >
-                <AlignJustify size={12} />
-              </button>
-
-              {/* Line Spacing */}
-              <select
-                value={lineHeight}
-                onChange={e => setLineHeight(parseFloat(e.target.value) || 1.5)}
-                className="bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded px-1 text-[11px] font-bold text-slate-800 dark:text-slate-200 h-5 ml-1"
-                title={isBn ? 'লাইন স্পেসিং' : 'Line Spacing'}
-              >
-                <option value="1.15">{locNum('1.15')}</option>
-                <option value="1.25">{locNum('1.25')}</option>
-                <option value="1.5">{locNum('1.50')}</option>
-                <option value="2.0">{locNum('2.00')}</option>
-              </select>
-
-              {/* Shading Bucket */}
-              <button
-                type="button"
-                onClick={() => triggerToast(isBn ? 'শেডিং কালার' : 'Shading')}
-                className="p-1 rounded hover:bg-white text-slate-700 dark:text-slate-300"
-                title={isBn ? 'শেডিং কালার' : 'Shading'}
-              >
-                <PaintBucket size={12} />
-              </button>
-
-              {/* Border Square */}
-              <button
-                type="button"
-                onClick={() => setBorderStyle(prev => prev === 'double' ? 'single' : prev === 'single' ? 'none' : 'double')}
-                className="p-1 rounded hover:bg-white text-slate-700 dark:text-slate-300"
-                title={isBn ? 'বর্ডারস টগল' : 'Borders Toggle'}
-              >
-                <Square size={12} />
-              </button>
-            </div>
-
-            <div className="text-[10px] text-center text-slate-500 font-bold tracking-tight">
-              {isBn ? 'প্যারাগ্রাফ' : 'Paragraph'}
-            </div>
-          </div>
-
-          {/* গ্রুপ ৪: লেআউট (Layout Group) */}
-          <div className="flex flex-col justify-between px-2.5 py-0.5 border-r border-slate-300 dark:border-slate-700 shrink-0">
-            {/* Line 1: Columns Toggle, Page Size */}
-            <div className="flex items-center gap-1.5">
-              {/* 1-Col vs 2-Col Button */}
-              <button
-                type="button"
-                onClick={() => setPaperColumns(paperColumns === '1_col' ? '2_col' : '1_col')}
-                className={`flex items-center gap-1 px-2 py-0.5 rounded border text-xs font-bold transition h-6 ${
-                  paperColumns === '2_col'
-                    ? 'bg-[#2b579a] text-white border-[#2b579a]'
-                    : 'bg-white dark:bg-slate-700 text-slate-800 dark:text-slate-200 border-slate-300 dark:border-slate-600'
-                }`}
-                title={isBn ? '১-কলাম বা ২-কলাম টগল করুন' : 'Toggle 1-Column or 2-Columns'}
-              >
-                <Columns size={12} />
-                <span>{paperColumns === '2_col' ? (isBn ? '২-কলাম' : '2-Col') : (isBn ? '১-কলাম' : '1-Col')}</span>
-              </button>
-
-              {/* Page Size Select */}
-              <select
-                value={paperSize}
-                onChange={e => setPaperSize(e.target.value as 'A4' | 'Legal')}
-                className="bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded px-1.5 text-xs font-bold text-slate-800 dark:text-slate-200 h-6"
-                title={isBn ? 'কাগজের সাইজ নির্বাচন' : 'Paper Size'}
-              >
-                <option value="A4">{isBn ? 'সাইজ: A4' : 'Size: A4'}</option>
-                <option value="Legal">{isBn ? 'সাইজ: Legal' : 'Size: Legal'}</option>
-              </select>
-            </div>
-
-            {/* Line 2: Frame Border Dropdown */}
-            <div className="flex items-center gap-1">
-              <select
-                value={borderStyle}
-                onChange={e => setBorderStyle(e.target.value as any)}
-                className="bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded px-1.5 py-0.5 text-xs font-bold text-slate-800 dark:text-slate-200 h-6"
-                title={isBn ? 'বর্ডার ফ্রেম নির্বাচন' : 'Border Frame'}
-              >
-                <option value="double">{isBn ? 'বর্ডার: ডাবল ফ্রেম' : 'Border: Double Frame'}</option>
-                <option value="single">{isBn ? 'বর্ডার: সিঙ্গেল বর্ডার' : 'Border: Single Solid'}</option>
-                <option value="none">{isBn ? 'বর্ডার: বর্ডার নেই' : 'Border: No Border'}</option>
-              </select>
-            </div>
-
-            <div className="text-[10px] text-center text-slate-500 font-bold tracking-tight">
-              {isBn ? 'লেআউট' : 'Layout'}
-            </div>
-          </div>
-
-          {/* গ্রুপ ৫: ইনসার্ট (Insert Group) */}
-          <div className="flex flex-col justify-between px-2.5 py-0.5 shrink-0">
-            {/* Line 1: Question Bank (385 Books) Button */}
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setMobilePane('library');
-                  setShowLeftPanel(true);
-                }}
-                className="flex items-center gap-1.5 px-2.5 py-0.5 bg-blue-50 dark:bg-blue-950 text-[#2b579a] dark:text-blue-300 border border-blue-300 dark:border-blue-700 rounded text-xs font-black hover:bg-blue-100 transition h-6 whitespace-nowrap"
-                title={isBn ? '৩৮৫টি বইয়ের প্রশ্ন সম্ভার ওপেন করুন' : 'Open Question Bank Library'}
-              >
-                <BookOpen size={13} className="text-[#2b579a] dark:text-blue-400" />
-                <span>{isBn ? 'প্রশ্নব্যাংক থেকে যোগ (৩৮৫ বই)' : 'Add from Question Bank (385 Books)'}</span>
-              </button>
-            </div>
-
-            {/* Line 2: New Section & Matching Table */}
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => addQuickSection('short')}
-                className="flex items-center gap-1 px-2 py-0.5 bg-white dark:bg-slate-700 hover:bg-slate-50 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-600 rounded text-[11px] font-bold h-6"
-                title={isBn ? 'নতুন ক-বিভাগ বা সেকশন তৈরি' : 'Add New Section'}
-              >
-                <Plus size={12} className="text-emerald-600" />
-                <span>{isBn ? 'ক-বিভাগ / নতুন বিভাগ' : 'New Section'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => addQuickSection('matching')}
-                className="flex items-center gap-1 px-2 py-0.5 bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 rounded text-[11px] font-bold h-6 hover:bg-indigo-100"
-                title={isBn ? 'মিলকরণ টেবিল ইনসার্ট করুন' : 'Insert Matching Table'}
-              >
-                <Table size={12} />
-                <span>{isBn ? 'মিলকরণ টেবিল' : 'Matching Table'}</span>
-              </button>
-            </div>
-
-            <div className="text-[10px] text-center text-slate-500 font-bold tracking-tight">
-              {isBn ? 'ইনসার্ট' : 'Insert'}
-            </div>
-          </div>
-
-        </div>
-      </header>
-
-      {/* ================= 3-PANE WORKSPACE ================= */}
-      <div className="flex-1 flex overflow-hidden relative pb-14 md:pb-0">
-
-        {/* ================= LEFT PANE: 385 BOOKS QUESTION BANK ================= */}
-        <aside
-          className={`w-full md:w-[275px] xl:w-[300px] 2xl:w-[330px] bg-white dark:bg-[#111827] border-r border-slate-300 dark:border-slate-800 flex flex-col shrink-0 z-20 ${
-            mobilePane === 'library'
-              ? 'flex'
-              : showLeftPanel
-                ? 'hidden md:flex'
-                : 'hidden'
-          }`}
-        >
-          {/* Header */}
-          <div className="p-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="text-base shrink-0">📚</span>
-              <h3 className="text-xs font-black text-slate-800 dark:text-slate-100 truncate">
-                {isBn ? '৩৮৫টি বইয়ের প্রশ্ন সম্ভার' : '385 Books Question Bank'}
-              </h3>
-            </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              <span className="text-[10px] font-bold text-blue-600 bg-blue-50 dark:bg-blue-950 px-2 py-0.5 rounded-full border border-blue-200 dark:border-blue-800 whitespace-nowrap">
-                {locNum(filteredQuestions.length)} {isBn ? 'টি প্রশ্ন' : 'Questions'}
-              </span>
-              <button
-                type="button"
-                onClick={() => setShowLeftPanel(false)}
-                title={isBn ? 'প্যানেল বন্ধ করুন' : 'Hide panel'}
-                className="hidden md:flex w-6 h-6 items-center justify-center rounded-md text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition"
-              >
-                <X size={14} />
-              </button>
-            </div>
-          </div>
-
-          {/* Cascading Filter Dropdowns */}
-          <div className="p-3 border-b border-slate-200 dark:border-slate-800 space-y-2 bg-white dark:bg-[#111827]">
-            {/* 1. Board Selector */}
-            <div>
-              <label className="text-[10.5px] font-bold text-slate-500 dark:text-slate-400 block mb-0.5">
-                {isBn ? '১. বোর্ড নির্বাচন করুন:' : '1. Select Board:'}
-              </label>
-              <select
-                value={selectedBoardId}
-                onChange={e => {
-                  const newBoard = e.target.value;
-                  setSelectedBoardId(newBoard);
-                  setSelectedChapterId('all');
-                  const validBoardClasses = getClassesForBoard(newBoard, lang);
-                  const booksWithOldClass = books.filter(
-                    b => doesBoardMatch(b.board, newBoard) && doesClassMatch(b.class_name, selectedClass)
-                  );
-                  const isClassStillValid =
-                    selectedClass === 'all' ||
-                    (validBoardClasses.includes(selectedClass) && booksWithOldClass.length > 0);
-                  const nextClass = isClassStillValid ? selectedClass : 'all';
-                  if (!isClassStillValid) {
-                    setSelectedClass('all');
-                  }
-                  const newFiltered = books.filter(
-                    b => doesBoardMatch(b.board, newBoard) && doesClassMatch(b.class_name, nextClass)
-                  );
-                  if (newFiltered.length > 0) {
-                    setSelectedBookId(newFiltered[0].id);
-                  } else {
-                    const boardOnly = books.filter(b => doesBoardMatch(b.board, newBoard));
-                    setSelectedBookId(boardOnly[0]?.id || 'all');
-                  }
-                }}
-                className="w-full text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md p-1.5 text-slate-800 dark:text-slate-100"
-              >
-                {supportedBoardsList.map(b => (
-                  <option key={b.id} value={b.id}>{b.name}</option>
-                ))}
-              </select>
-            </div>
-
-            {/* 2. Class Selector */}
-            <div>
-              <label className="text-[10.5px] font-bold text-slate-500 dark:text-slate-400 block mb-0.5">
-                {isBn ? '২. শ্রেণি নির্বাচন করুন:' : '2. Select Class:'}
-              </label>
-              <select
-                value={selectedClass}
-                onChange={e => {
-                  const newClass = e.target.value;
-                  setSelectedClass(newClass);
-                  setSelectedChapterId('all');
-                  const newFiltered = books.filter(
-                    b => doesBoardMatch(b.board, selectedBoardId) && doesClassMatch(b.class_name, newClass)
-                  );
-                  if (newFiltered.length > 0) {
-                    setSelectedBookId(newFiltered[0].id);
-                  } else {
-                    const boardOnly = books.filter(b => doesBoardMatch(b.board, selectedBoardId));
-                    setSelectedBookId(boardOnly[0]?.id || 'all');
-                  }
-                }}
-                className="w-full text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md p-1.5 text-slate-800 dark:text-slate-100"
-              >
-                <option value="all">{isBn ? 'সকল শ্রেণি' : 'All Classes'}</option>
-                {availableClasses.map(c => (
-                  <option key={c} value={c}>{c}</option>
-                ))}
-              </select>
-            </div>
-
-            {/* 3. Book Selector */}
-            <div>
-              <label className="text-[10.5px] font-bold text-slate-500 dark:text-slate-400 block mb-0.5">
-                {isBn ? `৩. বিষয় / পাঠ্যবই (${locNum(filteredBooks.length)}টি):` : `3. Subject / Book (${filteredBooks.length}):`}
-              </label>
-              <select
-                value={selectedBookId}
-                onChange={e => {
-                  setSelectedBookId(e.target.value);
-                  setSelectedChapterId('all');
-                }}
-                className="w-full text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md p-1.5 text-slate-800 dark:text-slate-100 truncate"
-              >
-                <option value="all">{isBn ? `সকল বই (${locNum(filteredBooks.length)})` : `All Books (${filteredBooks.length})`}</option>
-                {filteredBooks.map(b => (
-                  <option key={b.id} value={b.id}>{b.title} ({b.class_name})</option>
-                ))}
-              </select>
-            </div>
-
-            {/* 4. Chapter & 5. Category */}
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="text-[10px] font-bold text-slate-500 dark:text-slate-400 block mb-0.5">
-                  {isBn ? '৪. অধ্যায়:' : '4. Chapter:'}
-                </label>
-                <select
-                  value={selectedChapterId}
-                  onChange={e => setSelectedChapterId(e.target.value)}
-                  className="w-full text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md p-1.5 text-slate-800 dark:text-slate-100 truncate"
-                >
-                  <option value="all">{isBn ? `সকল অধ্যায় (${locNum(filteredChapters.length)})` : `All Chapters (${filteredChapters.length})`}</option>
-                  {filteredChapters.map(ch => (
-                    <option key={ch.id} value={ch.id}>{ch.title}</option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="text-[10px] font-bold text-slate-500 dark:text-slate-400 block mb-0.5">
-                  {isBn ? '৫. প্রশ্নের ধরন:' : '5. Type:'}
-                </label>
-                <select
-                  value={selectedCategory}
-                  onChange={e => setSelectedCategory(e.target.value)}
-                  className="w-full text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md p-1.5 text-slate-800 dark:text-slate-100 truncate"
-                >
-                  {supportedCategoriesList.map(cat => (
-                    <option key={cat.id} value={cat.id}>{cat.label}</option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            {/* Search Box */}
-            <div className="relative pt-1">
-              <Search className="absolute left-2.5 top-3.5 text-slate-400" size={13} />
-              <input
-                type="text"
-                placeholder={isBn ? 'প্রশ্ন বা উত্তর খুঁজুন...' : 'Search questions or answers...'}
-                value={searchQuery}
-                onChange={e => setSearchQuery(e.target.value)}
-                className="w-full text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md pl-7 pr-3 py-1.5 text-slate-800 dark:text-slate-100 placeholder-slate-400"
-              />
-            </div>
-          </div>
-
-          {/* Question Category Accordions */}
-          <div className="flex-1 overflow-y-auto p-3 space-y-3 custom-scrollbar">
-            {isLoadingLibrary ? (
-              <div className="flex flex-col items-center justify-center py-16 text-slate-400">
-                <RefreshCw size={24} className="animate-spin text-blue-500 mb-2" />
-                <span className="text-xs">{isBn ? '৩৮৫টি বইয়ের প্রশ্ন সম্ভার লোড হচ্ছে...' : 'Loading 385 books question bank...'}</span>
-              </div>
-            ) : Object.keys(questionsByCategory).length === 0 ? (
-              <div className="text-center py-16 text-slate-400">
-                <AlertCircle size={28} className="mx-auto text-slate-300 dark:text-slate-600 mb-2" />
-                <p className="text-xs font-bold">{isBn ? 'কোনো প্রশ্ন পাওয়া যায়নি' : 'No questions found'}</p>
-                <p className="text-[11px] text-slate-400 mt-1">{isBn ? 'ফিল্টার পরিবর্তন করে অনুসন্ধান করুন' : 'Change filters and search again'}</p>
-              </div>
-            ) : (
-              Object.entries(questionsByCategory).map(([catName, qList]) => {
-                const isOpen = openAccordionCats[catName] !== false;
-                return (
-                  <div
-                    key={catName}
-                    className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden bg-white dark:bg-slate-900 shadow-xs"
-                  >
-                    {/* Accordion Header with Bulk Action Buttons */}
-                    <div className="p-2.5 bg-slate-50 dark:bg-slate-850 flex items-center justify-between border-b border-slate-200 dark:border-slate-800">
-                      <button
-                        onClick={() => setOpenAccordionCats(prev => ({ ...prev, [catName]: !isOpen }))}
-                        className="flex items-center gap-1.5 text-left flex-1"
-                      >
-                        {isOpen ? <ChevronDown size={14} className="text-slate-500" /> : <ChevronUp size={14} className="text-slate-500" />}
-                        <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                          {catName}
-                        </span>
-                        <span className="text-[10px] font-semibold text-slate-500 bg-slate-200 dark:bg-slate-700 px-1.5 py-0.2 rounded-full">
-                          {locNum(qList.length)}
-                        </span>
-                      </button>
-
-                      {/* Bulk Buttons */}
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          onClick={() => addRandomFromCategory(catName, 5)}
-                          className="px-2 py-0.5 text-[10.5px] font-bold bg-blue-50 dark:bg-blue-950 text-blue-600 dark:text-blue-300 rounded border border-blue-200 dark:border-blue-800 hover:bg-blue-100 transition"
-                          title={isBn ? 'এই ক্যাটাগরি থেকে ৫টি র্যান্ডম প্রশ্ন যোগ করুন' : 'Add 5 questions from this category'}
-                        >
-                          {isBn ? '+৫টি' : '+5 Qs'}
-                        </button>
-                        <button
-                          onClick={() => addRandomFromCategory(catName, 999)}
-                          className="px-2 py-0.5 text-[10.5px] font-bold bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-300 rounded border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100 transition"
-                          title={isBn ? 'এই ক্যাটাগরির সবগুলো প্রশ্ন যোগ করুন' : 'Add all questions from this category'}
-                        >
-                          {isBn ? '+সব' : '+All'}
-                        </button>
-                      </div>
+              {/* Section Header Row */}
+              {isEditingThisSec ? (
+                <div className="no-print bg-gray-50 border border-gray-300 rounded-md p-2.5 mb-2 space-y-2 text-left" dir="ltr" style={{ fontFamily: "'Hind Siliguri', sans-serif" }}>
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                    <div className="sm:col-span-6">
+                      <label className="block text-[11px] font-medium text-gray-600 mb-0.5">
+                        {isBn ? 'বিভাগের শিরোনাম' : 'Section Title'}
+                      </label>
+                      <input
+                        type="text"
+                        value={editingSectionDraft.title}
+                        onChange={(e) =>
+                          setEditingSectionDraft((d) => (d ? { ...d, title: e.target.value } : d))
+                        }
+                        className="w-full px-2.5 py-1.5 text-xs bg-white border border-gray-300 rounded text-gray-900 focus:outline-none focus:border-[#0F766E]"
+                      />
                     </div>
-
-                    {/* Accordion Question Cards */}
-                    {isOpen && (
-                      <div className="p-2 space-y-2">
-                        {qList.map(q => {
-                          const isAdded = questionOnPaperMap.has(q.id);
-                          return (
-                            <div
-                              key={q.id}
-                              draggable="true"
-                              onDragStart={() => {
-                                dragItem.current = { type: 'question', secIdx: -1, data: q };
-                              }}
-                              className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 hover:border-blue-400 bg-white dark:bg-slate-850 transition relative group cursor-grab active:cursor-grabbing"
-                            >
-                              <div className="flex items-start justify-between gap-1 mb-1">
-                                <span className="text-[10px] font-bold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950 px-1.5 py-0.2 rounded">
-                                  {locNum(q.default_marks)} {isBn ? 'নম্বর' : 'Marks'}
-                                </span>
-                                <button
-                                  onClick={() => addQuestionToPaper(q)}
-                                  className={`flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold rounded transition active:scale-95 ${
-                                    isAdded
-                                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-300 hover:bg-emerald-100'
-                                      : 'bg-blue-600 hover:bg-blue-700 text-white shadow-xs'
-                                  }`}
-                                >
-                                  {isAdded ? (
-                                    <>
-                                      <Check size={11} />
-                                      <span>{isBn ? 'যুক্ত' : 'Added'}</span>
-                                    </>
-                                  ) : (
-                                    <>
-                                      <Plus size={11} />
-                                      <span>{isBn ? 'যোগ' : 'Add'}</span>
-                                    </>
-                                  )}
-                                </button>
-                              </div>
-
-                              <p className="text-xs text-slate-800 dark:text-slate-200 font-medium leading-relaxed">
-                                {q.question_text}
-                              </p>
-
-                              {/* Options grid preview if MCQ */}
-                              {q.options && q.options.length > 0 && (
-                                <div className="grid grid-cols-2 gap-1 mt-1.5 text-[10.5px] text-slate-600 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/60 p-1.5 rounded">
-                                  {q.options.map((opt, i) => (
-                                    <div key={i} className="truncate">
-                                      {getNumberingLabel(i, isBn ? 'bangla_letter' : 'english_letter')} {opt}
-                                    </div>
-                                  ))}
-                                </div>
-                              )}
-
-                              {/* Matching table preview */}
-                              {q.left_items && q.right_items && (
-                                <div className="mt-1.5 p-1.5 bg-slate-50 dark:bg-slate-800/60 rounded text-[10.5px] space-y-0.5">
-                                  <div className="font-bold text-slate-700 dark:text-slate-300 border-b pb-0.5">
-                                    {isBn ? 'মিলকরণ টেবিল:' : 'Matching Table:'}
-                                  </div>
-                                  {q.left_items.slice(0, 3).map((item, idx) => (
-                                    <div key={idx} className="flex justify-between text-slate-600 dark:text-slate-400">
-                                      <span>{item}</span>
-                                      <span>➔ {q.right_items?.[idx]}</span>
-                                    </div>
-                                  ))}
-                                </div>
-                              )}
-
-                              {/* Answer preview */}
-                              {q.answer_text && (
-                                <p className="text-[10px] text-emerald-700 dark:text-emerald-400 italic mt-1 font-medium truncate">
-                                  {isBn ? 'উত্তর:' : 'Answer:'} {q.answer_text}
-                                </p>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
+                    <div className="sm:col-span-4">
+                      <label className="block text-[11px] font-medium text-gray-600 mb-0.5">
+                        {isBn ? 'নির্দেশনা (যেমন: যেকোনো ৫টির উত্তর দাও)' : 'Instruction Note'}
+                      </label>
+                      <input
+                        type="text"
+                        value={editingSectionDraft.instruction_note}
+                        onChange={(e) =>
+                          setEditingSectionDraft((d) =>
+                            d ? { ...d, instruction_note: e.target.value } : d
+                          )
+                        }
+                        placeholder="যেকোনো ৫টি প্রশ্নের উত্তর দাও"
+                        className="w-full px-2.5 py-1.5 text-xs bg-white border border-gray-300 rounded text-gray-900 focus:outline-none focus:border-[#0F766E]"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block text-[11px] font-medium text-gray-600 mb-0.5">
+                        {isBn ? 'নম্বর' : 'Marks'}
+                      </label>
+                      <input
+                        type="text"
+                        value={editingSectionDraft.marks_formula}
+                        onChange={(e) =>
+                          setEditingSectionDraft((d) =>
+                            d ? { ...d, marks_formula: e.target.value } : d
+                          )
+                        }
+                        className="w-full px-2.5 py-1.5 text-xs bg-white border border-gray-300 rounded text-gray-900 focus:outline-none focus:border-[#0F766E]"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-end gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingSectionId(null);
+                        setEditingSectionDraft(null);
+                      }}
+                      className="px-2.5 py-1 text-xs text-gray-600 hover:bg-gray-200 rounded"
+                    >
+                      {isBn ? 'বাতিল' : 'Cancel'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => saveEditSection(sec.id)}
+                      className="px-3 py-1 text-xs font-medium bg-[#0F766E] text-white rounded hover:bg-[#115E59]"
+                    >
+                      {isBn ? 'সংরক্ষণ' : 'Save'}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex items-baseline justify-between gap-2 mb-1.5 relative group/sechead">
+                  <div
+                    onClick={() => startEditSection(sec)}
+                    title={isBn ? 'শিরোনাম এডিট করতে ক্লিক করুন' : 'Click to edit section'}
+                    className="font-bold text-black cursor-pointer hover:underline decoration-gray-400 underline-offset-2"
+                  >
+                    <span>{sec.title}</span>
+                    {sec.instruction_note && (
+                      <span className="font-normal italic text-black/90 mx-1.5">
+                        ({sec.instruction_note})
+                      </span>
                     )}
                   </div>
-                );
-              })
-            )}
-
-            {/* Free preview notice */}
-            {!hasActiveSubscription && (
-              <div className="p-3 bg-gradient-to-r from-amber-50 to-orange-50 dark:from-amber-950/40 dark:to-orange-950/40 border border-amber-200 dark:border-amber-800/60 rounded-xl text-center">
-                <Crown size={20} className="mx-auto text-amber-600 mb-1" />
-                <h5 className="text-xs font-bold text-amber-900 dark:text-amber-200">
-                  {isBn ? 'ফ্রি প্রিভিউ মোড' : 'Free Preview Mode'}
-                </h5>
-                <p className="text-[10px] text-amber-700 dark:text-amber-300 mt-0.5">
-                  {isBn
-                    ? 'অধ্যায় প্রতি প্রথম ৫টি প্রশ্ন প্রদর্শিত হচ্ছে। ৩৮৫টি বইয়ের পূর্ণ প্রশ্ন সম্ভার আনলক করতে আপগ্রেড করুন।'
-                    : 'Showing first 5 questions per chapter. Upgrade to unlock full 385 books catalog.'}
-                </p>
-                <button
-                  onClick={() => {
-                    setProModalReason(isBn ? '৩৮৫টি বইয়ের পূর্ণ প্রশ্ন সম্ভার আনলক করতে আপগ্রেড করুন' : 'Upgrade to unlock full 385 books catalog');
-                    setShowProModal(true);
-                  }}
-                  className="mt-2 w-full py-1.5 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-lg shadow-sm"
-                >
-                  {isBn ? 'আপগ্রেড করুন' : 'Upgrade Now'}
-                </button>
-              </div>
-            )}
-          </div>
-        </aside>
-
-        {/* ================= CENTER CANVAS: WORD A4 / LEGAL DOCUMENT CANVAS ================= */}
-        <main
-          ref={canvasRef}
-          className={`flex-1 min-w-0 overflow-y-auto overflow-x-hidden p-2 sm:p-4 md:p-5 flex flex-col items-center bg-slate-200 dark:bg-slate-900 custom-scrollbar ${
-            mobilePane === 'paper' ? 'flex' : 'hidden md:flex'
-          }`}
-          onDragOver={e => e.preventDefault()}
-        >
-          {/* Mobile Quick Section Bar (Zero CSS Zoom Distortion) */}
-          <div className="md:hidden w-full mb-2 flex items-center justify-between gap-1.5 no-print overflow-x-auto pb-0.5">
-            <div className="flex items-center gap-1 shrink-0">
-              <button
-                type="button"
-                onClick={() => addQuickSection('mcq')}
-                className="min-h-[32px] px-2.5 py-1 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700 rounded-lg text-[11px] font-bold shadow-xs active:scale-95 touch-manipulation"
-              >
-                {isBn ? '+ এমসিকিউ' : '+ MCQ'}
-              </button>
-              <button
-                type="button"
-                onClick={() => addQuickSection('short')}
-                className="min-h-[32px] px-2.5 py-1 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700 rounded-lg text-[11px] font-bold shadow-xs active:scale-95 touch-manipulation"
-              >
-                {isBn ? '+ সংক্ষিপ্ত' : '+ Short'}
-              </button>
-              <button
-                type="button"
-                onClick={() => addQuickSection('broad')}
-                className="min-h-[32px] px-2.5 py-1 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700 rounded-lg text-[11px] font-bold shadow-xs active:scale-95 touch-manipulation"
-              >
-                {isBn ? '+ রচনামূলক' : '+ Broad'}
-              </button>
-              <button
-                type="button"
-                onClick={() => addQuickSection('matching')}
-                className="min-h-[32px] px-2.5 py-1 bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 rounded-lg text-[11px] font-bold shadow-xs active:scale-95 touch-manipulation"
-              >
-                {isBn ? '+ মিলকরণ' : '+ Match'}
-              </button>
-              <button
-                type="button"
-                onClick={() => addQuickSection('arabic')}
-                className="min-h-[32px] px-2.5 py-1 bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 rounded-lg text-[11px] font-bold shadow-xs active:scale-95 touch-manipulation"
-              >
-                {isBn ? '+ আরবি' : '+ Arabic'}
-              </button>
-            </div>
-          </div>
-
-          {/* Responsive Paper Viewport Container (Auto-Fits A4/Legal cleanly on Desktop, Zero Distortion on Mobile) */}
-          <div className="paper-viewport-wrapper w-full flex justify-center">
-            <div
-              className="paper-scale-container shrink-0 transition-all duration-150"
-              style={
-                viewportWidth >= 768
-                  ? {
-                      width: `${Math.round(paperNaturalPx * desktopPaperScale)}px`,
-                      height:
-                        desktopPaperScale < 1 && paperNaturalHeight > 0
-                          ? `${Math.ceil(paperNaturalHeight * desktopPaperScale)}px`
-                          : undefined,
-                    }
-                  : { width: '100%' }
-              }
-            >
-              {/* White A4 / Legal Canvas Sheet (#paperSheet) */}
-              <div
-                ref={paperRef}
-                id="paperSheet"
-                style={{
-                  width: viewportWidth < 768 ? '100%' : `${paperNaturalPx}px`,
-                  minHeight: viewportWidth < 768 ? 'auto' : (paperSize === 'Legal' ? '356mm' : '297mm'),
-                  transform:
-                    viewportWidth >= 768 && desktopPaperScale < 1
-                      ? `scale(${desktopPaperScale})`
-                      : undefined,
-                  transformOrigin: 'top left',
-                  padding: viewportWidth < 768
-                    ? '14px 14px'
-                    : paperMargin === 'narrow'
-                    ? '10mm 12mm'
-                    : paperMargin === 'wide'
-                    ? '22mm 22mm'
-                    : '16mm 16mm',
-                  fontFamily: `'${banglaFont}', '${englishFont}', serif`,
-                  fontSize: viewportWidth < 768 ? `${Math.max(13, fontSize - 1)}px` : `${fontSize}px`,
-                  lineHeight: lineHeight,
-                  textAlign: textAlign,
-                  fontWeight: isBold ? 'bold' : 'normal',
-                  fontStyle: isItalic ? 'italic' : 'normal',
-                  textDecoration: isUnderline ? 'underline' : 'none',
-                  ['--paper-q-gap' as any]: `${questionGap}px`
-                }}
-                className={`bg-white text-black shadow-2xl relative transition-all ${
-                  borderStyle === 'double'
-                    ? 'border-4 border-double border-black'
-                    : borderStyle === 'single'
-                    ? 'border border-black'
-                    : 'border-0'
-                }`}
-              >
-                {/* ================= EDITABLE EXAM HEADER ================= */}
-                <header className="text-center pb-3 mb-3 border-b-2 border-black">
-                  {/* #bismillahBox */}
-                  {showBismillah && (
-                    <div
-                      id="bismillahBox"
-                      contentEditable
-                      suppressContentEditableWarning
-                      onBlur={e => setBismillahText(e.currentTarget.textContent || '')}
-                      style={{ fontFamily: `'${arabicFont}', serif` }}
-                      className="text-lg md:text-xl font-bold mb-1 tracking-wide outline-none focus:bg-blue-50/60 rounded px-2"
-                    >
-                      {bismillahText}
-                    </div>
-                  )}
-
-                  {/* #instName & Address */}
-                  <h1
-                    id="instName"
-                    contentEditable
-                    suppressContentEditableWarning
-                    onBlur={e => setInstNameText(e.currentTarget.textContent || '')}
-                    className="text-xl md:text-2xl font-black tracking-tight leading-tight outline-none focus:bg-blue-50/60 rounded px-1"
-                  >
-                    {instNameText}
-                  </h1>
-                  <p
-                    contentEditable
-                    suppressContentEditableWarning
-                    onBlur={e => setInstAddressText(e.currentTarget.textContent || '')}
-                    className="text-xs text-slate-700 outline-none focus:bg-blue-50/60 rounded px-1 mt-0.5"
-                  >
-                    {instAddressText}
-                  </p>
-
-                  {/* #examTitle Pill */}
-                  <div className="inline-block mt-1">
-                    <span
-                      id="examTitle"
-                      contentEditable
-                      suppressContentEditableWarning
-                      onBlur={e => setExamTitleText(e.currentTarget.textContent || '')}
-                      className="inline-block text-sm md:text-base font-bold px-4 py-0.5 border border-black rounded-full outline-none focus:bg-blue-50/60"
-                    >
-                      {examTitleText}
-                    </span>
-                  </div>
-
-                  {/* #classSubLine */}
                   <div
-                    id="classSubLine"
-                    contentEditable
-                    suppressContentEditableWarning
-                    onBlur={e => setClassSubLineText(e.currentTarget.textContent || '')}
-                    className="mt-2 text-xs md:text-sm font-bold text-slate-900 border-t border-black/40 pt-1 outline-none focus:bg-blue-50/60"
+                    onClick={() => startEditSection(sec)}
+                    className="font-bold text-black shrink-0 whitespace-nowrap tabular-nums cursor-pointer"
                   >
-                    {classSubLineText}
+                    {sec.marks_formula}
                   </div>
 
-                  {/* Time & Marks Row */}
-                  <div className="mt-1 flex items-center justify-between text-xs md:text-sm font-bold border-t border-dotted border-black/40 pt-1">
-                    <div>
-                      <span>{isBn ? 'সময়: ' : 'Time: '}</span>
-                      <span
-                        id="examTime"
-                        contentEditable
-                        suppressContentEditableWarning
-                        onBlur={e => setExamTimeText(e.currentTarget.textContent || '')}
-                        className="outline-none focus:bg-blue-50/60 px-1 border-b border-dashed border-slate-400"
-                      >
-                        {examTimeText}
-                      </span>
-                    </div>
-
-                    <div>
-                      <span>{isBn ? 'পূর্ণমান: ' : 'Total Marks: '}</span>
-                      <span
-                        id="examMarks"
-                        contentEditable
-                        suppressContentEditableWarning
-                        onBlur={e => setExamMarksText(e.currentTarget.textContent || '')}
-                        className="outline-none focus:bg-blue-50/60 px-1 border-b border-dashed border-slate-400"
-                      >
-                        {locNum(totalCalculatedMarks)}
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Toggleable Student Info Box (#studentInfoBar) */}
-                  {showStudentInfo && (
-                    <div
-                      id="studentInfoBar"
-                      className="mt-2 p-1.5 border border-black text-xs flex justify-between font-bold"
+                  {/* Subtle Section Action Bar (no-print, appears on hover) */}
+                  <div
+                    dir="ltr"
+                    style={{ fontFamily: "'Hind Siliguri', sans-serif" }}
+                    className="no-print opacity-0 group-hover/sec:opacity-100 focus-within:opacity-100 transition-opacity absolute -top-7 right-0 z-10 flex items-center gap-0.5 bg-white border border-gray-200 shadow-sm rounded px-1 py-0.5 text-[11px] text-gray-700"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => startEditSection(sec)}
+                      className="px-1.5 py-0.5 hover:bg-gray-100 rounded flex items-center gap-1 whitespace-nowrap"
+                      title={isBn ? 'শিরোনাম ও নির্দেশনা এডিট' : 'Edit Section'}
                     >
-                      <span>{isBn ? 'শিক্ষার্থীর নাম: _____________________________' : 'Student Name: _____________________________'}</span>
-                      <span>{isBn ? 'রোল: ________' : 'Roll: ________'}</span>
-                      <span>{isBn ? 'শাখা: _____' : 'Sec: _____'}</span>
-                      <span>{isBn ? 'তারিখ: _________' : 'Date: _________'}</span>
-                    </div>
-                  )}
-                </header>
+                      <Pencil size={11} />
+                      <span>{isBn ? 'এডিট' : 'Edit'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleSectionDottedLines(sec.id)}
+                      className="px-1.5 py-0.5 hover:bg-gray-100 rounded whitespace-nowrap"
+                      title={isBn ? 'লেখার লাইন (০ / ১ / ২)' : 'Writing lines'}
+                    >
+                      {isBn ? `লাইন: ${toBnNum(sec.dotted_lines || 0)}` : `Lines: ${sec.dotted_lines || 0}`}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleSectionRtl(sec.id)}
+                      className={`px-1.5 py-0.5 rounded whitespace-nowrap ${
+                        isRtl ? 'bg-gray-900 text-white' : 'hover:bg-gray-100'
+                      }`}
+                      title="RTL / LTR"
+                    >
+                      RTL
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleMoveSection(sIdx, -1)}
+                      disabled={sIdx === 0}
+                      className="p-0.5 hover:bg-gray-100 rounded disabled:opacity-30"
+                      title={isBn ? 'উপরে নিন' : 'Move up'}
+                    >
+                      <ChevronUp size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleMoveSection(sIdx, 1)}
+                      disabled={sIdx === sections.length - 1}
+                      className="p-0.5 hover:bg-gray-100 rounded disabled:opacity-30"
+                      title={isBn ? 'নিচে নিন' : 'Move down'}
+                    >
+                      <ChevronDown size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteSection(sec.id)}
+                      className="p-0.5 text-red-600 hover:bg-red-50 rounded"
+                      title={isBn ? 'বিভাগ মুছুন' : 'Delete section'}
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                </div>
+              )}
 
-                {/* ================= SECTIONS & QUESTIONS ================= */}
-                <div className="space-y-4">
-                  {sections.length === 0 ? (
-                    <div className="text-center py-20 border-2 border-dashed border-slate-300 rounded-xl my-6">
-                      <FileText size={36} className="mx-auto text-slate-400 mb-2" />
-                      <p className="text-sm font-bold text-slate-700">
-                        {isBn ? 'প্রশ্নপত্রটি বর্তমানে খালি রয়েছে' : 'The question paper is currently empty'}
-                      </p>
-                      <p className="text-xs text-slate-500 mt-1 max-w-sm mx-auto">
-                        {isBn
-                          ? 'বামের প্রশ্ন সম্ভার থেকে প্রশ্ন যোগ করুন অথবা "১-ক্লিক প্রশ্ন তৈরি" বাটনে ক্লিক করে স্বয়ংক্রিয় প্রশ্নপত্র সাজান।'
-                          : 'Add questions from the Question Bank on the left or click "1-Click Auto Paper".'}
-                      </p>
-                      <button
-                        onClick={() => setShowAutoModal(true)}
-                        className="mt-4 px-4 py-2 bg-[#2b579a] text-white text-xs font-bold rounded-lg shadow-sm hover:bg-[#20447c]"
-                      >
-                        {isBn ? '🪄 ১-ক্লিক প্রশ্ন তৈরি' : '🪄 1-Click Auto Paper'}
-                      </button>
-                    </div>
-                  ) : (
-                    sections.map((section, sIdx) => (
-                      <div
-                        key={section.id}
-                        draggable="true"
-                        onDragStart={() => {
-                          dragItem.current = { type: 'section', secIdx: sIdx };
-                        }}
-                        onDragOver={e => e.preventDefault()}
-                        onDrop={() => {
-                          if (!dragItem.current) return;
-                          if (dragItem.current.type === 'section') {
-                            const fromIdx = dragItem.current.secIdx;
-                            if (fromIdx !== sIdx) {
-                              setSections(prev => {
-                                const copy = [...prev];
-                                const [moved] = copy.splice(fromIdx, 1);
-                                copy.splice(sIdx, 0, moved);
-                                return copy;
-                              });
-                            }
-                          } else if (dragItem.current.type === 'question') {
-                            const qData = dragItem.current.data;
-                            if (qData) {
-                              addQuestionToPaper(qData, section.id);
-                            }
-                          }
-                          dragItem.current = null;
-                        }}
-                        className="q-section relative group/sec pb-2 border-b border-slate-200 last:border-b-0 break-inside-avoid"
-                      >
-                        {/* Per-Section Floating Controls (Hidden on Print, Touch-Friendly min 32px targets) */}
-                        <div className="sec-toolbar no-print flex md:hidden group-hover/sec:flex items-center gap-1 bg-slate-900 text-white px-2 py-1 rounded-md shadow-lg z-20 text-[11px] mb-1.5 md:mb-0 md:absolute md:-top-4 md:right-0 flex-wrap">
-                          {/* Layout */}
-                          <select
-                            value={section.layout}
-                            onChange={e => {
-                              const val = e.target.value as PaperSection['layout'];
-                              setSections(prev => prev.map(s => s.id === section.id ? { ...s, layout: val } : s));
-                            }}
-                            className="min-h-[32px] bg-slate-800 text-white text-[10.5px] rounded px-1.5 py-0.5 border border-slate-700 font-medium touch-manipulation"
-                          >
-                            <option value="1_col">{isBn ? '১ কলাম' : '1 Column'}</option>
-                            <option value="2_col">{isBn ? '২ কলাম' : '2 Columns'}</option>
-                            <option value="3_col">{isBn ? '৩ কলাম' : '3 Columns'}</option>
-                            <option value="4_col">{isBn ? '৪ কলাম' : '4 Columns'}</option>
-                          </select>
+              {/* Questions Inside Section */}
+              <div
+                className={isWordMeaningGrid ? 'grid grid-cols-2 gap-x-6' : 'space-y-0'}
+                style={{
+                  rowGap: isWordMeaningGrid ? `${paperConfig.question_gap}px` : undefined,
+                }}
+              >
+                {sec.questions.map((q, qIdx) => {
+                  const isEditingThisQ =
+                    editingQuestion?.sectionId === sec.id && editingQuestion?.questionId === q.id;
+                  const isTapped = activeTapQuestionId === q.id;
+                  const numLabel = getNumberingLabel(qIdx, sec.numbering_style);
+                  const qIsRtl = isRtl || hasArabicOrUrdu(q.question_text);
+                  const qIsEng = /^[A-Za-z0-9\s.,?!:;'""()-]+$/.test(q.question_text || '');
 
-                          {/* Numbering Format */}
-                          <select
-                            value={section.numbering_style}
-                            onChange={e => {
-                              const val = e.target.value as PaperSection['numbering_style'];
-                              setSections(prev => prev.map(s => s.id === section.id ? { ...s, numbering_style: val } : s));
-                            }}
-                            className="min-h-[32px] bg-slate-800 text-white text-[10.5px] rounded px-1.5 py-0.5 border border-slate-700 font-medium touch-manipulation"
-                          >
-                            <option value="bangla_letter">ক, খ, গ...</option>
-                            <option value="bangla_number">১, ২, ৩...</option>
-                            <option value="english_number">1, 2, 3...</option>
-                            <option value="english_letter">a, b, c...</option>
-                            <option value="arabic_number">١, ٢, ٣</option>
-                            <option value="none">{isBn ? 'নাম্বার ছাড়া' : 'None'}</option>
-                          </select>
-
-                          {/* Dotted Lines Toggle */}
-                          <select
-                            value={section.dotted_lines || 0}
-                            onChange={e => {
-                              const val = parseInt(e.target.value) || 0;
-                              setSections(prev => prev.map(s => s.id === section.id ? { ...s, dotted_lines: val } : s));
-                            }}
-                            className="min-h-[32px] bg-slate-800 text-white text-[10.5px] rounded px-1.5 py-0.5 border border-slate-700 font-medium touch-manipulation"
-                            title={isBn ? 'হাতের লেখার ডটেড লাইন' : 'Dotted writing lines'}
-                          >
-                            <option value={0}>{isBn ? 'লাইন: ০' : 'Lines: 0'}</option>
-                            <option value={1}>{isBn ? 'ডটেড: ১ লাইন' : 'Dotted: 1'}</option>
-                            <option value={2}>{isBn ? 'ডটেড: ২ লাইন' : 'Dotted: 2'}</option>
-                            <option value={3}>{isBn ? 'ডটেড: ৩ লাইন' : 'Dotted: 3'}</option>
-                          </select>
-
-                          {/* Move Up/Down */}
-                          <button
-                            type="button"
-                            disabled={sIdx === 0}
-                            onClick={() => moveSection(sIdx, 'up')}
-                            className="min-w-[32px] min-h-[32px] flex items-center justify-center hover:bg-slate-800 rounded disabled:opacity-30 active:scale-95 touch-manipulation"
-                            title={isBn ? 'বিভাগ উপরে নিন' : 'Move Up'}
-                          >
-                            ▲
-                          </button>
-                          <button
-                            type="button"
-                            disabled={sIdx === sections.length - 1}
-                            onClick={() => moveSection(sIdx, 'down')}
-                            className="min-w-[32px] min-h-[32px] flex items-center justify-center hover:bg-slate-800 rounded disabled:opacity-30 active:scale-95 touch-manipulation"
-                            title={isBn ? 'বিভাগ নিচে নিন' : 'Move Down'}
-                          >
-                            ▼
-                          </button>
-
-                          {/* Add Custom Question */}
-                          <button
-                            type="button"
-                            onClick={() => addCustomQuestion(section.id)}
-                            className="min-h-[32px] px-2.5 py-1 bg-blue-700 hover:bg-blue-600 rounded text-[10.5px] font-bold active:scale-95 touch-manipulation"
-                          >
-                            {isBn ? '+ প্রশ্ন' : '+ Question'}
-                          </button>
-
-                          {/* Delete Section */}
-                          <button
-                            type="button"
-                            onClick={() => deleteSection(section.id)}
-                            className="min-w-[32px] min-h-[32px] flex items-center justify-center hover:bg-red-700 text-red-300 hover:text-white rounded active:scale-95 touch-manipulation"
-                            title={isBn ? 'বিভাগ মুছুন' : 'Delete Section'}
-                          >
-                            🗑
-                          </button>
-                        </div>
-
-                        {/* Section Header */}
-                        <div className="flex items-baseline justify-between gap-2 mb-1.5">
-                          <div className="flex items-baseline gap-1.5 flex-1">
-                            <span className="font-bold text-sm md:text-base">{locNum(sIdx + 1)}।</span>
-                            <h3
-                              contentEditable
-                              suppressContentEditableWarning
-                              onBlur={e => {
-                                const newT = e.currentTarget.textContent || '';
-                                setSections(prev => prev.map(s => s.id === section.id ? { ...s, title: newT } : s));
-                              }}
-                              className="font-bold text-sm md:text-base outline-none focus:bg-blue-50/60 rounded px-1 flex-1"
-                            >
-                              {section.title.replace(/^[০-৯\d]+[।.]\s*/, '')}
-                            </h3>
-                          </div>
-
-                          {/* Marks Formula */}
-                          <div
-                            contentEditable
-                            suppressContentEditableWarning
-                            onBlur={e => {
-                              const newF = e.currentTarget.textContent || '';
-                              setSections(prev => prev.map(s => s.id === section.id ? { ...s, marks_formula: newF } : s));
-                            }}
-                            className="text-xs md:text-sm font-bold shrink-0 outline-none focus:bg-blue-50/60 rounded px-1"
-                          >
-                            {section.marks_formula}
-                          </div>
-                        </div>
-
-                        {/* Questions List/Grid */}
+                  return (
+                    <div
+                      key={q.id}
+                      onClick={() => {
+                        if (isMobile) {
+                          setActiveTapQuestionId((prev) => (prev === q.id ? null : q.id));
+                        }
+                      }}
+                      className={`qb-question-item group/q relative rounded transition-colors ${
+                        isTapped ? 'bg-teal-50/40' : 'hover:bg-gray-50/80'
+                      }`}
+                      style={{
+                        marginBottom: isWordMeaningGrid ? 0 : `${paperConfig.question_gap}px`,
+                        paddingLeft: isRtl ? '0px' : '12px',
+                        paddingRight: isRtl ? '12px' : '0px',
+                        direction: qIsRtl ? 'rtl' : 'ltr',
+                        fontFamily: qIsRtl ? arabicFontFamily : paperFontFamily,
+                      }}
+                    >
+                      {isEditingThisQ ? (
                         <div
-                          dir={section.direction}
-                          style={{
-                            fontFamily: section.direction === 'rtl' ? `'${arabicFont}', serif` : undefined,
-                            fontSize: section.direction === 'rtl' ? `${fontSize + 1.5}px` : undefined,
-                            gap: `${questionGap}px`
-                          }}
-                          className={`grid ${
-                            section.layout === '3_col'
-                              ? 'grid-cols-1 md:grid-cols-3 gap-x-4'
-                              : section.layout === '4_col'
-                              ? 'grid-cols-2 md:grid-cols-4 gap-x-3'
-                              : section.layout === '1_col'
-                              ? 'grid-cols-1'
-                              : (paperColumns === '2_col' || section.layout === '2_col')
-                              ? 'grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-1.5'
-                              : 'grid-cols-1'
-                          } ${section.direction === 'rtl' ? 'direction-rtl text-right font-arabic' : ''}`}
+                          dir="ltr"
+                          style={{ fontFamily: "'Hind Siliguri', sans-serif" }}
+                          className="no-print bg-white border border-[#0F766E] rounded-md p-2.5 my-1 space-y-2 shadow-sm text-left"
+                          onClick={(e) => e.stopPropagation()}
                         >
-                          {section.questions.map((question, qIdx) => (
-                            <div
-                              key={question.id}
-                              draggable="true"
-                              onDragStart={() => {
-                                dragItem.current = { type: 'question', secIdx: sIdx, qIdx };
-                              }}
-                              onDragOver={e => e.preventDefault()}
-                              onDrop={() => {
-                                if (!dragItem.current) return;
-                                if (dragItem.current.type === 'question') {
-                                  const fromSec = dragItem.current.secIdx;
-                                  const fromQ = dragItem.current.qIdx;
-                                  if (fromSec === sIdx && fromQ !== undefined && fromQ !== qIdx) {
-                                    moveQuestion(sIdx, fromQ, fromQ < qIdx ? 'down' : 'up');
-                                  }
-                                }
-                                dragItem.current = null;
-                              }}
-                              className="relative group/q py-1 px-1.5 rounded hover:bg-slate-50 transition flex flex-col"
-                            >
-                              <div className="flex items-start justify-between gap-1.5">
-                                <div className="flex items-start gap-1.5 flex-1">
-                                  {/* Numbering */}
-                                  {section.numbering_style !== 'none' && (
-                                    <span className="font-bold text-xs select-none shrink-0 pt-0.5">
-                                      {getNumberingLabel(qIdx, section.numbering_style)}
-                                    </span>
-                                  )}
-
-                                  {/* Editable Question Text */}
-                                  <p
-                                    contentEditable
-                                    suppressContentEditableWarning
-                                    onBlur={e => {
-                                      const newText = e.currentTarget.textContent || '';
-                                      setSections(prev => prev.map(s => s.id === section.id ? {
-                                        ...s,
-                                        questions: s.questions.map(q => q.id === question.id ? { ...q, question_text: newText } : q)
-                                      } : s));
-                                    }}
-                                    className="text-xs md:text-sm leading-relaxed outline-none focus:bg-blue-50/70 rounded px-0.5 flex-1"
-                                  >
-                                    {question.question_text}
-                                  </p>
-                                </div>
-
-                                {/* Marks */}
-                                <span
-                                  contentEditable
-                                  suppressContentEditableWarning
-                                  onBlur={e => {
-                                    const val = parseFloat(e.currentTarget.textContent?.replace(/[^\d.]/g, '') || '1');
-                                    setSections(prev => prev.map(s => {
-                                      if (s.id !== section.id) return s;
-                                      const updated = s.questions.map(q => q.id === question.id ? { ...q, marks: val } : q);
-                                      return {
-                                        ...s,
-                                        questions: updated,
-                                        total_marks: updated.reduce((acc, curr) => acc + (curr.marks || 1), 0)
-                                      };
-                                    }));
+                          <textarea
+                            rows={2}
+                            value={editingQuestion.text}
+                            onChange={(e) =>
+                              setEditingQuestion((eq) => (eq ? { ...eq, text: e.target.value } : eq))
+                            }
+                            className="w-full px-2.5 py-1.5 text-xs bg-white border border-gray-300 rounded text-gray-900 focus:outline-none focus:border-[#0F766E]"
+                          />
+                          {editingQuestion.options.length > 0 && (
+                            <div className="grid grid-cols-2 gap-1.5">
+                              {editingQuestion.options.map((opt, oi) => (
+                                <input
+                                  key={oi}
+                                  type="text"
+                                  value={opt}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setEditingQuestion((eq) => {
+                                      if (!eq) return eq;
+                                      const nextOpts = [...eq.options];
+                                      nextOpts[oi] = val;
+                                      return { ...eq, options: nextOpts };
+                                    });
                                   }}
-                                  className="text-xs font-bold text-slate-900 shrink-0 select-none outline-none"
-                                  title={isBn ? 'নম্বর এডিট করুন' : 'Edit marks'}
-                                >
-                                  [{locNum(question.marks || 1)}]
-                                </span>
+                                  placeholder={`অপশন ${toBnNum(oi + 1)}`}
+                                  className="px-2 py-1 text-xs bg-white border border-gray-300 rounded text-gray-900"
+                                />
+                              ))}
+                            </div>
+                          )}
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <label className="text-[11px] text-gray-600">
+                                {isBn ? 'নম্বর:' : 'Marks:'}
+                              </label>
+                              <input
+                                type="number"
+                                min={0}
+                                max={50}
+                                value={editingQuestion.marks}
+                                onChange={(e) =>
+                                  setEditingQuestion((eq) =>
+                                    eq ? { ...eq, marks: Number(e.target.value) } : eq
+                                  )
+                                }
+                                className="w-16 px-2 py-1 text-xs border border-gray-300 rounded text-gray-900"
+                              />
+                              <input
+                                type="text"
+                                value={editingQuestion.answer}
+                                onChange={(e) =>
+                                  setEditingQuestion((eq) =>
+                                    eq ? { ...eq, answer: e.target.value } : eq
+                                  )
+                                }
+                                placeholder={isBn ? 'সঠিক উত্তর (ঐচ্ছিক)' : 'Answer (optional)'}
+                                className="w-40 px-2 py-1 text-xs border border-gray-300 rounded text-gray-900"
+                              />
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setEditingQuestion(null)}
+                                className="px-2.5 py-1 text-xs text-gray-600 hover:bg-gray-100 rounded"
+                              >
+                                {isBn ? 'বাতিল' : 'Cancel'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={saveEditQuestion}
+                                className="px-3 py-1 text-xs font-medium bg-[#0F766E] text-white rounded hover:bg-[#115E59]"
+                              >
+                                {isBn ? 'সেভ' : 'Save'}
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="flex items-start gap-1.5 text-black paper-body">
+                            {numLabel && (
+                              <span className="shrink-0 font-normal">{numLabel}</span>
+                            )}
+                            <div className="flex-1 min-w-0">
+                              <div className="whitespace-pre-wrap break-words">
+                                {q.question_text}
                               </div>
 
                               {/* MCQ Options */}
-                              {question.options && question.options.length > 0 && (
-                                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-0.5 pl-4 text-xs">
-                                  {question.options.map((opt, oIdx) => (
-                                    <div key={oIdx} className="flex items-center gap-1">
-                                      <span className="font-semibold">{getNumberingLabel(oIdx, isBn ? 'bangla_letter' : 'english_letter')}</span>
+                              {q.options && q.options.length > 0 && (
+                                <div
+                                  className={`mt-1 grid ${
+                                    isTwoColPress ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-4'
+                                  } gap-x-3 gap-y-0.5 text-[0.95em]`}
+                                >
+                                  {q.options.map((opt, oi) => (
+                                    <div key={oi} className="break-words">
+                                      <span>{formatMcqIndex(oi, qIsEng, qIsRtl)} </span>
                                       <span>{opt}</span>
                                     </div>
                                   ))}
                                 </div>
                               )}
 
-                              {/* Matching Table */}
-                              {question.left_items && question.right_items && (
-                                <div className="mt-2 w-full overflow-x-auto">
-                                  <table className="w-full border-collapse border border-black text-xs md:text-sm">
-                                    <thead>
-                                      <tr className="bg-slate-100 border-b border-black">
-                                        <th className="border-r border-black p-1 text-left font-bold w-1/2">
-                                          {isBn ? 'বাম পাশ (কলাম ক)' : 'Left Column (Column A)'}
-                                        </th>
-                                        <th className="p-1 text-left font-bold w-1/2">
-                                          {isBn ? 'ডান পাশ (কলাম খ)' : 'Right Column (Column B)'}
-                                        </th>
+                              {/* Matching Table (Pure B&W) */}
+                              {q.left_items && q.right_items && q.left_items.length > 0 && (
+                                <table className="w-full border-collapse border border-black mt-1.5 text-[0.92em]">
+                                  <thead>
+                                    <tr>
+                                      <th className="border border-black px-2 py-1 text-left font-bold">
+                                        {isBn ? 'বাম অংশ' : 'Column A'}
+                                      </th>
+                                      <th className="border border-black px-2 py-1 text-left font-bold">
+                                        {isBn ? 'ডান অংশ' : 'Column B'}
+                                      </th>
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    {q.left_items.map((leftItem, li) => (
+                                      <tr key={li}>
+                                        <td className="border border-black px-2 py-1 align-top">
+                                          {leftItem}
+                                        </td>
+                                        <td className="border border-black px-2 py-1 align-top">
+                                          {q.right_items?.[li] || ''}
+                                        </td>
                                       </tr>
-                                    </thead>
-                                    <tbody>
-                                      {question.left_items.map((left, idx) => (
-                                        <tr key={idx} className="border-b border-black/30 last:border-b-0">
-                                          <td className="border-r border-black p-1 font-medium">{left}</td>
-                                          <td className="p-1 font-medium">{question.right_items?.[idx] || ''}</td>
-                                        </tr>
-                                      ))}
-                                    </tbody>
-                                  </table>
-                                </div>
+                                    ))}
+                                  </tbody>
+                                </table>
                               )}
 
-                              {/* Dotted Lines for Handwriting */}
-                              {section.dotted_lines && section.dotted_lines > 0 ? (
-                                <div className="mt-1.5 space-y-2">
-                                  {Array.from({ length: section.dotted_lines }).map((_, lIdx) => (
-                                    <div key={lIdx} className="write-line w-full border-b border-dotted border-slate-500 h-3.5" />
+                              {/* Dotted Writing Lines (Play / Nursery / Worksheet) */}
+                              {sec.dotted_lines > 0 && (
+                                <div className="mt-1 space-y-1">
+                                  {Array.from({ length: sec.dotted_lines }).map((_, li) => (
+                                    <div
+                                      key={li}
+                                      className="border-b border-dotted border-black h-6 w-full"
+                                    />
                                   ))}
                                 </div>
-                              ) : null}
-
-                              {/* Answer Sheet Display */}
-                              {showAnswerSheet && question.answer_text && (
-                                <div className="paper-ans mt-1 text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-300 px-2 py-0.5 rounded inline-block self-start">
-                                  [{isBn ? 'উত্তর:' : 'Answer:'} {question.answer_text}]
-                                </div>
                               )}
 
-                              {/* Touch-Friendly Up, Down, Delete Actions (min 32px targets) */}
-                              <div className="no-print mt-1 md:mt-0 md:absolute md:top-0.5 md:right-0.5 flex md:hidden group-hover/q:flex items-center justify-end gap-1 bg-white/95 border border-slate-300 rounded-lg shadow-xs text-xs p-0.5 z-10 self-end">
-                                <button
-                                  type="button"
-                                  disabled={qIdx === 0}
-                                  onClick={(e) => { e.stopPropagation(); moveQuestion(sIdx, qIdx, 'up'); }}
-                                  className="min-w-[32px] min-h-[32px] flex items-center justify-center hover:bg-slate-100 rounded-md disabled:opacity-25 text-slate-700 font-bold active:scale-95 touch-manipulation"
-                                  title={isBn ? 'উপরে নিন' : 'Move Up'}
-                                >
-                                  ↑
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={qIdx === section.questions.length - 1}
-                                  onClick={(e) => { e.stopPropagation(); moveQuestion(sIdx, qIdx, 'down'); }}
-                                  className="min-w-[32px] min-h-[32px] flex items-center justify-center hover:bg-slate-100 rounded-md disabled:opacity-25 text-slate-700 font-bold active:scale-95 touch-manipulation"
-                                  title={isBn ? 'নিচে নিন' : 'Move Down'}
-                                >
-                                  ↓
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={(e) => { e.stopPropagation(); deleteQuestion(section.id, question.id); }}
-                                  className="min-w-[32px] min-h-[32px] flex items-center justify-center hover:bg-red-50 rounded-md text-red-600 font-bold active:scale-95 touch-manipulation"
-                                  title={isBn ? 'প্রশ্ন মুছুন' : 'Delete Question'}
-                                >
-                                  ×
-                                </button>
-                              </div>
+                              {/* Optional Subtle Answer Key */}
+                              {showAnswerKey && q.answer_text && (
+                                <div className="mt-1 text-[0.85em] text-gray-700 border-t border-dashed border-gray-300 pt-0.5">
+                                  <span className="font-bold">
+                                    {isBn ? 'উত্তর: ' : 'Ans: '}
+                                  </span>
+                                  <span>{q.answer_text}</span>
+                                </div>
+                              )}
                             </div>
-                          ))}
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </div>
-            </div>
-          </div>
-        </main>
+                          </div>
 
-        {/* ================= RIGHT PANE: SETTINGS & TOOLS ================= */}
-        <aside
-          className={`w-full md:w-[275px] 2xl:w-[295px] bg-white dark:bg-[#111827] border-l border-slate-300 dark:border-slate-800 flex flex-col shrink-0 z-30 md:absolute md:right-0 md:top-0 md:bottom-0 md:shadow-2xl 2xl:static 2xl:shadow-none ${
-            mobilePane === 'settings' || mobilePane === 'actions'
-              ? 'flex'
-              : showRightPanel
-                ? 'hidden md:flex'
-                : 'hidden'
-          }`}
-        >
-          {/* Header */}
-          <div className="p-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <Sliders size={16} className="text-[#2b579a] shrink-0" />
-              <h3 className="text-xs font-black text-slate-800 dark:text-slate-100 truncate">
-                {mobilePane === 'actions' ? (isBn ? 'ডাউনলোড ও অ্যাকশন' : 'Download & Actions') : (isBn ? 'ডকুমেন্ট ফরম্যাটিং ও সেটিংস' : 'Document Formatting & Settings')}
-              </h3>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowRightPanel(false)}
-              title={isBn ? 'প্যানেল বন্ধ করুন' : 'Hide panel'}
-              className="hidden md:flex w-6 h-6 items-center justify-center rounded-md text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition shrink-0"
-            >
-              <X size={14} />
-            </button>
-          </div>
-
-          <div className="flex-1 overflow-y-auto p-3.5 space-y-4 custom-scrollbar text-xs">
-            
-            {/* Quick Action Buttons on Mobile Actions Tab */}
-            {mobilePane === 'actions' && (
-              <div className="space-y-2">
-                <button
-                  type="button"
-                  onClick={exportToWordDoc}
-                  className="w-full py-2.5 bg-[#2b579a] text-white font-bold rounded-lg flex items-center justify-center gap-2 shadow-sm"
-                >
-                  <FileDown size={16} />
-                  <span>{isBn ? 'ওয়ার্ড ডাউনলোড (.doc)' : 'Download Word (.doc)'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={printPaper}
-                  className="w-full py-2.5 bg-emerald-600 text-white font-bold rounded-lg flex items-center justify-center gap-2 shadow-sm"
-                >
-                  <Printer size={16} />
-                  <span>{isBn ? 'প্রিন্ট করুন' : 'Print'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowAutoModal(true)}
-                  className="w-full py-2.5 bg-amber-500 text-slate-950 font-black rounded-lg flex items-center justify-center gap-2 shadow-sm"
-                >
-                  <Sparkles size={16} />
-                  <span>{isBn ? '🪄 ১-ক্লিক প্রশ্ন তৈরি' : '🪄 1-Click Auto Paper'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={saveCurrentDraft}
-                  className="w-full py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold rounded-lg flex items-center justify-center gap-2 border border-slate-300"
-                >
-                  <Save size={16} />
-                  <span>{isBn ? 'ড্রাফট সংরক্ষণ' : 'Save Draft'}</span>
-                </button>
-              </div>
-            )}
-
-            {/* Typography & Layout Controls in Right Pane */}
-            <div className="space-y-3">
-              <h4 className="font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-                <Type size={14} className="text-[#2b579a]" />
-                <span>{isBn ? 'ফন্ট ও লেআউট সেটিংস:' : 'Font & Layout Settings:'}</span>
-              </h4>
-
-              {/* Bangla Font Selector */}
-              <div>
-                <label className="text-[11px] font-bold text-slate-600 dark:text-slate-400 block mb-1">
-                  {isBn ? 'বাংলা ফন্ট:' : 'Bangla Font:'}
-                </label>
-                <select
-                  value={banglaFont}
-                  onChange={e => setBanglaFont(e.target.value)}
-                  className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg p-2 text-xs font-bold text-slate-800 dark:text-slate-200"
-                >
-                  <option value="SolaimanLipi">{isBn ? 'সোলায়মান লিপি (SolaimanLipi)' : 'SolaimanLipi'}</option>
-                  <option value="Kalpurush">{isBn ? 'কালপুরুষ (Kalpurush)' : 'Kalpurush'}</option>
-                  <option value="Noto Serif Bengali">{isBn ? 'নোটো সেরিফ বাংলা' : 'Noto Serif Bengali'}</option>
-                </select>
-              </div>
-
-              {/* Arabic Calligraphy Font Selector */}
-              <div>
-                <label className="text-[11px] font-bold text-slate-600 dark:text-slate-400 block mb-1">
-                  {isBn ? 'আরবি ক্যালিগ্রাফি ফন্ট:' : 'Arabic Calligraphy Font:'}
-                </label>
-                <select
-                  value={arabicFont}
-                  onChange={e => setArabicFont(e.target.value)}
-                  className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg p-2 text-xs font-bold text-slate-800 dark:text-slate-200"
-                >
-                  <option value="Amiri">{isBn ? 'আমিরি কুরআনিক (Amiri)' : 'Amiri (Quranic)'}</option>
-                  <option value="Scheherazade New">{isBn ? 'শেহেরজাদ নাসখ (Scheherazade)' : 'Scheherazade New'}</option>
-                  <option value="Lateef">{isBn ? 'লতিফ ক্যালিগ্রাফি (Lateef)' : 'Lateef'}</option>
-                </select>
-              </div>
-
-              {/* Columns & Border Style */}
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="text-[11px] font-bold text-slate-600 dark:text-slate-400 block mb-1">
-                    {isBn ? 'পেজ কলাম:' : 'Columns:'}
-                  </label>
-                  <select
-                    value={paperColumns}
-                    onChange={e => setPaperColumns(e.target.value as '1_col' | '2_col')}
-                    className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg p-2 text-xs font-bold"
-                  >
-                    <option value="1_col">{isBn ? '১ কলাম' : '1 Column'}</option>
-                    <option value="2_col">{isBn ? '২ কলাম' : '2 Columns'}</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="text-[11px] font-bold text-slate-600 dark:text-slate-400 block mb-1">
-                    {isBn ? 'পেজ বর্ডার:' : 'Border:'}
-                  </label>
-                  <select
-                    value={borderStyle}
-                    onChange={e => setBorderStyle(e.target.value as 'none' | 'single' | 'double')}
-                    className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg p-2 text-xs font-bold"
-                  >
-                    <option value="double">{isBn ? 'ডাবল বর্ডার' : 'Double'}</option>
-                    <option value="single">{isBn ? 'সিঙ্গেল বর্ডার' : 'Single'}</option>
-                    <option value="none">{isBn ? 'বর্ডার ছাড়া' : 'None'}</option>
-                  </select>
-                </div>
-              </div>
-
-              {/* Header Toggles */}
-              <div className="space-y-1.5 pt-1">
-                <label className="flex items-center justify-between p-2 rounded-lg bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 cursor-pointer">
-                  <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                    {isBn ? 'বিসমিল্লাহির রাহমানির রাহিম' : 'Show Bismillah'}
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={showBismillah}
-                    onChange={e => setShowBismillah(e.target.checked)}
-                    className="rounded accent-[#2b579a] w-4 h-4"
-                  />
-                </label>
-
-                <label className="flex items-center justify-between p-2 rounded-lg bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 cursor-pointer">
-                  <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                    {isBn ? 'পরীক্ষার্থীর নাম ও রোল বক্স' : 'Student Name & Roll Box'}
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={showStudentInfo}
-                    onChange={e => setShowStudentInfo(e.target.checked)}
-                    className="rounded accent-[#2b579a] w-4 h-4"
-                  />
-                </label>
-
-                <label className="flex items-center justify-between p-2 rounded-lg bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 cursor-pointer">
-                  <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                    {isBn ? 'উত্তরমালা (Answer Sheet) প্রদর্শন' : 'Show Answer Key'}
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={showAnswerSheet}
-                    onChange={e => setShowAnswerSheet(e.target.checked)}
-                    className="rounded accent-[#2b579a] w-4 h-4"
-                  />
-                </label>
-              </div>
-
-              {/* Font Size Slider */}
-              <div>
-                <div className="flex justify-between text-[11px] text-slate-500 mb-0.5">
-                  <span>{isBn ? 'ফন্টের আকার' : 'Font Size'}</span>
-                  <span className="font-bold text-slate-800 dark:text-slate-200">{locNum(fontSize)} pt</span>
-                </div>
-                <input
-                  type="range"
-                  min="12"
-                  max="22"
-                  step="0.5"
-                  value={fontSize}
-                  onChange={e => setFontSize(parseFloat(e.target.value))}
-                  className="w-full h-1.5 bg-slate-200 dark:bg-slate-700 rounded-lg appearance-none cursor-pointer accent-[#2b579a]"
-                />
-              </div>
-
-              {/* Line Height Slider */}
-              <div>
-                <div className="flex justify-between text-[11px] text-slate-500 mb-0.5">
-                  <span>{isBn ? 'লাইনের দূরত্ব' : 'Line Spacing'}</span>
-                  <span className="font-bold text-slate-800 dark:text-slate-200">{locNum(lineHeight)}</span>
-                </div>
-                <input
-                  type="range"
-                  min="1.2"
-                  max="2.2"
-                  step="0.05"
-                  value={lineHeight}
-                  onChange={e => setLineHeight(parseFloat(e.target.value))}
-                  className="w-full h-1.5 bg-slate-200 dark:bg-slate-700 rounded-lg appearance-none cursor-pointer accent-[#2b579a]"
-                />
-              </div>
-
-              {/* Question Gap Slider */}
-              <div>
-                <div className="flex justify-between text-[11px] text-slate-500 mb-0.5">
-                  <span>{isBn ? 'প্রশ্নের ফাঁকা' : 'Question Gap'}</span>
-                  <span className="font-bold text-slate-800 dark:text-slate-200">{locNum(questionGap)} pt</span>
-                </div>
-                <input
-                  type="range"
-                  min="2"
-                  max="18"
-                  step="1"
-                  value={questionGap}
-                  onChange={e => setQuestionGap(parseInt(e.target.value) || 6)}
-                  className="w-full h-1.5 bg-slate-200 dark:bg-slate-700 rounded-lg appearance-none cursor-pointer accent-[#2b579a]"
-                />
-              </div>
-            </div>
-
-            {/* Saved Drafts List */}
-            {savedPapers.length > 0 && (
-              <div className="pt-3 border-t border-slate-200 dark:border-slate-800">
-                <h4 className="font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5 mb-2">
-                  <FolderOpen size={14} className="text-[#2b579a]" />
-                  <span>{isBn ? `সংরক্ষিত প্রশ্নপত্রসমূহ (${locNum(savedPapers.length)}):` : `Saved Papers (${savedPapers.length}):`}</span>
-                </h4>
-                <div className="space-y-1.5 max-h-48 overflow-y-auto custom-scrollbar">
-                  {savedPapers.map(p => (
-                    <div
-                      key={p.id}
-                      onClick={() => loadDraft(p)}
-                      className="p-2 rounded-lg border border-slate-200 dark:border-slate-800 hover:border-blue-400 bg-slate-50 dark:bg-slate-850 cursor-pointer transition text-left"
-                    >
-                      <div className="font-bold text-slate-800 dark:text-slate-200 truncate">{p.title}</div>
-                      <div className="text-[10px] text-slate-500 flex justify-between mt-0.5">
-                        <span>{isBn ? 'মোট:' : 'Total:'} {locNum(p.total_marks)}</span>
-                        <span>{new Date(p.created_at).toLocaleDateString(isBn ? 'bn-BD' : 'en-US')}</span>
-                      </div>
+                          {/* Subtle Floating Per-Question Control Bar (no-print, hover on desktop / tap on mobile) */}
+                          <div
+                            dir="ltr"
+                            style={{ fontFamily: "'Hind Siliguri', sans-serif" }}
+                            onClick={(e) => e.stopPropagation()}
+                            className={`no-print ${
+                              isTapped
+                                ? 'opacity-100 pointer-events-auto'
+                                : 'opacity-0 pointer-events-none group-hover/q:opacity-100 group-hover/q:pointer-events-auto'
+                            } transition-opacity absolute -top-7 right-0 z-20 flex items-center gap-0.5 bg-white border border-gray-200 shadow-sm rounded px-1 py-0.5 text-[11px] text-gray-700`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => handleInstantSwapQuestion(sec.id, q.id)}
+                              className="px-1.5 py-0.5 hover:bg-teal-50 hover:text-[#0F766E] rounded flex items-center gap-1 whitespace-nowrap font-medium"
+                              title={isBn ? '১-ক্লিকে নতুন প্রশ্ন বসান' : 'Instant swap'}
+                            >
+                              <RefreshCw size={11} />
+                              <span>{isBn ? 'বদলান' : 'Swap'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openPickerDrawer('replace', sec, q.id)}
+                              className="px-1.5 py-0.5 hover:bg-gray-100 rounded flex items-center gap-1 whitespace-nowrap"
+                              title={isBn ? 'প্রশ্নব্যাংক থেকে বেছে নিন' : 'Pick from bank'}
+                            >
+                              <ListFilter size={11} />
+                              <span>{isBn ? 'বাছাই' : 'Pick'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => startEditQuestion(sec.id, q)}
+                              className="px-1.5 py-0.5 hover:bg-gray-100 rounded flex items-center gap-1 whitespace-nowrap"
+                              title={isBn ? 'এডিট করুন' : 'Edit'}
+                            >
+                              <Pencil size={11} />
+                              <span>{isBn ? 'এডিট' : 'Edit'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleMoveQuestion(sec.id, qIdx, -1)}
+                              disabled={qIdx === 0}
+                              className="p-0.5 hover:bg-gray-100 rounded disabled:opacity-30"
+                              title={isBn ? 'উপরে' : 'Up'}
+                            >
+                              <ChevronUp size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleMoveQuestion(sec.id, qIdx, 1)}
+                              disabled={qIdx === sec.questions.length - 1}
+                              className="p-0.5 hover:bg-gray-100 rounded disabled:opacity-30"
+                              title={isBn ? 'নিচে' : 'Down'}
+                            >
+                              <ChevronDown size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteQuestion(sec.id, q.id)}
+                              className="p-0.5 text-red-600 hover:bg-red-50 rounded"
+                              title={isBn ? 'মুছুন' : 'Delete'}
+                            >
+                              <X size={12} />
+                            </button>
+                          </div>
+                        </>
+                      )}
                     </div>
-                  ))}
+                  );
+                })}
+              </div>
+
+              {/* Subtle Per-Section Add Controls (no-print) */}
+              <div
+                dir="ltr"
+                style={{ fontFamily: "'Hind Siliguri', sans-serif" }}
+                className="no-print mt-1.5 flex items-center gap-2 opacity-80 sm:opacity-0 sm:group-hover/sec:opacity-100 focus-within:opacity-100 transition-opacity"
+              >
+                <button
+                  type="button"
+                  onClick={() => openPickerDrawer('add', sec)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-[#0F766E] bg-teal-50/70 hover:bg-teal-50 border border-teal-200/80 rounded whitespace-nowrap"
+                >
+                  <Plus size={11} />
+                  <span>{isBn ? 'প্রশ্নব্যাংক থেকে যোগ' : 'Add from Bank'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAddCustomQuestion(sec.id)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-gray-700 bg-gray-50 hover:bg-gray-100 border border-gray-200 rounded whitespace-nowrap"
+                >
+                  <Pencil size={11} />
+                  <span>{isBn ? 'নিজে লিখুন' : 'Write Custom'}</span>
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
+  // ------------------------------------------------------------------
+  // RENDER THE 3 AUTHENTIC BANGLADESHI PRINTABLE DESIGNS
+  // ------------------------------------------------------------------
+  const renderPaperSheetContent = () => {
+    const bismillahBlock =
+      paperConfig.bismillah_type === 'arabic' ? (
+        <div
+          className="text-center text-black mb-1"
+          style={{ fontFamily: arabicFontFamily, fontSize: activeDesign === 'madrasah_border' ? '18px' : '16px' }}
+        >
+          بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ
+        </div>
+      ) : paperConfig.bismillah_type === 'bangla' ? (
+        <div className="text-center text-black text-[13px] mb-1">
+          বিসমিল্লাহির রাহমানির রাহীম
+        </div>
+      ) : null;
+
+    const studentInfoStrip = paperConfig.show_student_info_box ? (
+      <div className="border border-black px-3 py-1.5 mb-3 text-[13px] text-black flex flex-wrap items-center justify-between gap-2">
+        <span>নাম: ..................................................</span>
+        <span>রোল: ...............</span>
+        <span>শাখা: ...............</span>
+      </div>
+    ) : null;
+
+    // DESIGN 3: MADRASAH BORDER (Traditional Black-and-White Double-Line Frame)
+    if (activeDesign === 'madrasah_border') {
+      return (
+        <div className="qb-madrasah-outer">
+          <div className="qb-madrasah-inner">
+            <div className="text-center mb-2">
+              {paperConfig.bismillah_type !== 'none' ? (
+                bismillahBlock
+              ) : (
+                <div
+                  className="text-center text-black mb-1"
+                  style={{ fontFamily: arabicFontFamily, fontSize: '18px' }}
+                >
+                  بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ
                 </div>
+              )}
+              <h1 className="text-[20px] font-bold text-black leading-tight">
+                {paperConfig.madrasah_name}
+              </h1>
+              {paperConfig.madrasah_address && (
+                <div className="text-[12px] text-black mt-0.5">{paperConfig.madrasah_address}</div>
+              )}
+              <div className="inline-block border-b-2 border-black px-4 pb-0.5 mt-1.5 text-[15px] font-bold text-black">
+                {paperConfig.exam_title}
+              </div>
+            </div>
+
+            {/* Bordered 4-cell Madrasah Metadata Row */}
+            <table className="w-full border-collapse border border-black text-[13px] text-black mb-2">
+              <tbody>
+                <tr>
+                  <td className="border border-black px-2 py-1">
+                    <span className="font-bold">জামাত / শ্রেণি: </span>
+                    {paperConfig.class_name}
+                  </td>
+                  <td className="border border-black px-2 py-1">
+                    <span className="font-bold">কিতাব / বিষয়: </span>
+                    {paperConfig.subject_name}
+                    {paperConfig.subject_code ? ` (${paperConfig.subject_code})` : ''}
+                  </td>
+                  <td className="border border-black px-2 py-1 whitespace-nowrap">
+                    <span className="font-bold">সময়: </span>
+                    {paperConfig.time_duration}
+                  </td>
+                  <td className="border border-black px-2 py-1 whitespace-nowrap tabular-nums">
+                    <span className="font-bold">পূর্ণমান: </span>
+                    {toBnNum(totalPaperMarks)}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+
+            {paperConfig.exam_date && (
+              <div className="text-right text-[12px] text-black mb-1">
+                তারিখ: {paperConfig.exam_date}
               </div>
             )}
+
+            <div className="text-center text-[12px] italic text-black mb-3 pb-1 border-b border-black">
+              {paperConfig.notice_text || 'সকল প্রশ্নের উত্তর দেওয়া আবশ্যক।'}
+            </div>
+
+            {studentInfoStrip}
+            {renderSectionsList(false)}
           </div>
-        </aside>
+        </div>
+      );
+    }
+
+    // DESIGN 2: TWO-COLUMN PRESS (Board / High School / Paper-Saver)
+    if (activeDesign === 'two_col_press') {
+      return (
+        <div>
+          <div className="text-center mb-2">
+            {bismillahBlock}
+            <h1 className="text-[19px] font-bold text-black leading-tight">
+              {paperConfig.madrasah_name}
+            </h1>
+            {paperConfig.madrasah_address && (
+              <div className="text-[11.5px] text-black">{paperConfig.madrasah_address}</div>
+            )}
+            <div className="text-[14px] font-bold text-black mt-0.5">
+              {paperConfig.exam_title}
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 text-[12.5px] text-black pb-1">
+            <div>
+              <span className="font-bold">শ্রেণি: </span>
+              {paperConfig.class_name}
+            </div>
+            <div>
+              <span className="font-bold">বিষয়: </span>
+              {paperConfig.subject_name}
+              {paperConfig.subject_code ? ` (কোড: ${paperConfig.subject_code})` : ''}
+            </div>
+            <div className="whitespace-nowrap tabular-nums">
+              <span className="font-bold">সময়: </span>
+              {paperConfig.time_duration} • <span className="font-bold">পূর্ণমান: </span>
+              {toBnNum(totalPaperMarks)}
+            </div>
+          </div>
+
+          <div className="border-t border-b border-black py-1 text-center text-[12px] text-black mb-3">
+            {paperConfig.notice_text || '[দ্রষ্টব্য: ডানপাশের সংখ্যা প্রশ্নের পূর্ণমান জ্ঞাপক।]'}
+          </div>
+
+          {studentInfoStrip}
+          {renderSectionsList(true)}
+        </div>
+      );
+    }
+
+    // DESIGN 1: STANDARD (সাধারণ — Default Plain 1-Column Bangladeshi School/Primary Paper)
+    return (
+      <div>
+        <div className="text-center mb-2.5">
+          {bismillahBlock}
+          <h1 className="text-[21px] font-bold text-black leading-tight">
+            {paperConfig.madrasah_name}
+          </h1>
+          {paperConfig.madrasah_address && (
+            <div className="text-[12px] text-black mt-0.5">{paperConfig.madrasah_address}</div>
+          )}
+          <div className="text-[15px] font-bold text-black mt-1">{paperConfig.exam_title}</div>
+        </div>
+
+        <div className="flex items-end justify-between gap-4 text-[13.5px] text-black pb-1.5 mb-3 border-b-[1.5px] border-black">
+          <div className="space-y-0.5">
+            <div>
+              <span className="font-bold">শ্রেণি: </span>
+              {paperConfig.class_name}
+              {paperConfig.exam_date ? `   |   তারিখ: ${paperConfig.exam_date}` : ''}
+            </div>
+            <div>
+              <span className="font-bold">বিষয়: </span>
+              {paperConfig.subject_name}
+              {paperConfig.subject_code ? ` (${paperConfig.subject_code})` : ''}
+            </div>
+          </div>
+          <div className="text-right space-y-0.5 shrink-0 tabular-nums">
+            <div>
+              <span className="font-bold">সময়: </span>
+              {paperConfig.time_duration}
+            </div>
+            <div>
+              <span className="font-bold">পূর্ণমান: </span>
+              {toBnNum(totalPaperMarks)}
+            </div>
+          </div>
+        </div>
+
+        {studentInfoStrip}
+        {renderSectionsList(false)}
+      </div>
+    );
+  };
+
+  // ------------------------------------------------------------------
+  // RENDER LEFT SIDEBAR CONTENT (Reused cleanly for Desktop & Mobile Tabs)
+  // ------------------------------------------------------------------
+  const renderBookAndPatternPanel = () => (
+    <div className="p-4 space-y-4">
+      {/* Board Selector */}
+      <div>
+        <label className="block text-xs font-semibold text-gray-700 mb-1">
+          {isBn ? 'বোর্ড নির্বাচন' : 'Board'}
+        </label>
+        <select
+          value={selectedBoardId}
+          onChange={(e) => {
+            setSelectedBoardId(e.target.value);
+            setSelectedClass('all');
+          }}
+          className="w-full h-9 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+        >
+          {boardOptions.map((b) => (
+            <option key={b.id} value={b.id}>
+              {b.name}
+            </option>
+          ))}
+        </select>
       </div>
 
-      {/* ================= 1-CLICK SMART AUTO QUESTION PAPER GENERATOR MODAL ================= */}
-      {showAutoModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-black/60 backdrop-blur-xs animate-fade-in">
-          <div className="bg-white dark:bg-[#111827] rounded-2xl max-w-lg w-full p-4 sm:p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4 max-h-[92vh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b pb-3 border-slate-200 dark:border-slate-800">
-              <div className="flex items-center gap-2">
-                <span className="text-xl">🪄</span>
-                <div>
-                  <h3 className="text-sm sm:text-base font-black text-slate-900 dark:text-slate-100">
-                    {isBn ? 'স্মার্ট অটো প্রশ্ন তৈরি (১-ক্লিক)' : 'Smart 1-Click Auto Exam Paper Generator'}
-                  </h3>
-                  <p className="text-[11px] text-slate-500">
-                    {isBn ? 'পূর্ণমান ও প্রশ্নের অনুপাত নির্ধারণ করে ১-ক্লিকে সম্পূর্ণ প্রশ্নপত্র তৈরি করুন' : 'Select target marks and adjust question sliders'}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowAutoModal(false)}
-                className="min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600"
-              >
-                <X size={18} />
-              </button>
-            </div>
+      {/* Class Selector */}
+      <div>
+        <label className="block text-xs font-semibold text-gray-700 mb-1">
+          {isBn ? 'শ্রেণি নির্বাচন' : 'Class'}
+        </label>
+        <select
+          value={selectedClass}
+          onChange={(e) => setSelectedClass(e.target.value)}
+          className="w-full h-9 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+        >
+          <option value="all">{isBn ? 'সকল শ্রেণি' : 'All Classes'}</option>
+          {classOptions.map((c) => (
+            <option key={c} value={c}>
+              {c}
+            </option>
+          ))}
+        </select>
+      </div>
 
-            {/* Target Marks Selector: 20, 50, 75, 100 */}
-            <div>
-              <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1.5">
-                {isBn ? 'টার্গেট পূর্ণমান নির্বাচন করুন (২০, ৫০, ৭৫ অথবা ১০০ নম্বর):' : 'Select Target Marks (20, 50, 75, or 100):'}
-              </label>
-              <div className="grid grid-cols-4 gap-2">
-                {[
-                  { marks: 20, labelBn: '২০ নম্বর', subBn: 'ক্লাস টেস্ট', mcq: 5, fb: 5, sq: 2, bq: 1, match: 0, ar: 0 },
-                  { marks: 50, labelBn: '৫০ নম্বর', subBn: 'সাময়িক', mcq: 10, fb: 6, sq: 5, bq: 2, match: 1, ar: 2 },
-                  { marks: 75, labelBn: '৭৫ নম্বর', subBn: 'অর্ধবার্ষিক', mcq: 15, fb: 6, sq: 8, bq: 4, match: 1, ar: 2 },
-                  { marks: 100, labelBn: '১০০ নম্বর', subBn: 'বার্ষিক', mcq: 15, fb: 6, sq: 10, bq: 6, match: 1, ar: 3 },
-                ].map(preset => (
-                  <button
-                    key={preset.marks}
-                    type="button"
-                    onClick={() => {
-                      setAutoTargetMarks(preset.marks);
-                      setAutoMcqCount(preset.mcq);
-                      setAutoFillBlankCount(preset.fb);
-                      setAutoShortCount(preset.sq);
-                      setAutoBroadCount(preset.bq);
-                      setAutoMatchingCount(preset.match);
-                      setAutoArabicCount(preset.ar);
+      {/* Book Selector */}
+      <div>
+        <label className="block text-xs font-semibold text-gray-700 mb-1">
+          {isBn ? 'বই / বিষয় নির্বাচন' : 'Book / Subject'}
+        </label>
+        <select
+          value={selectedBookId}
+          onChange={(e) => setSelectedBookId(e.target.value)}
+          disabled={isLoadingBooks || filteredBooks.length === 0}
+          className="w-full h-9 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E] disabled:opacity-60"
+        >
+          {filteredBooks.length === 0 ? (
+            <option value="">{isBn ? 'কোনো বই পাওয়া যায়নি' : 'No books found'}</option>
+          ) : (
+            filteredBooks.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.title} ({locNum(b.total_questions || 0)})
+              </option>
+            ))
+          )}
+        </select>
+      </div>
+
+      {/* Chapter Multi-Select Filter */}
+      <div>
+        <div className="flex items-center justify-between mb-1.5">
+          <label className="text-xs font-semibold text-gray-700">
+            {isBn ? 'অধ্যায় সিলেবাস' : 'Chapters'}
+          </label>
+          <button
+            type="button"
+            onClick={() => setSelectedChapterIds([])}
+            className={`px-2 py-0.5 text-[11px] font-medium rounded border transition-colors ${
+              selectedChapterIds.length === 0
+                ? 'bg-[#111827] text-white border-[#111827]'
+                : 'bg-white text-gray-600 border-gray-300 hover:bg-gray-50'
+            }`}
+          >
+            {isBn ? 'সকল অধ্যায়' : 'All Chapters'}
+          </button>
+        </div>
+        <div className="max-h-[150px] overflow-y-auto border border-gray-200 rounded-md divide-y divide-gray-100 bg-white">
+          {chapters.length === 0 ? (
+            <div className="p-2.5 text-xs text-gray-400">
+              {isLoadingBookContent ? (isBn ? 'লোড হচ্ছে...' : 'Loading...') : (isBn ? 'অধ্যায় পাওয়া যায়নি' : 'No chapters')}
+            </div>
+          ) : (
+            chapters.map((ch) => {
+              const checked = selectedChapterIds.includes(ch.id);
+              return (
+                <label
+                  key={ch.id}
+                  className="flex items-start gap-2 px-2.5 py-1.5 text-xs text-gray-800 hover:bg-gray-50 cursor-pointer"
+                >
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() => {
+                      setSelectedChapterIds((prev) =>
+                        prev.includes(ch.id)
+                          ? prev.filter((id) => id !== ch.id)
+                          : [...prev, ch.id]
+                      );
                     }}
-                    className={`py-2 px-2 rounded-xl border text-center transition active:scale-95 touch-manipulation ${
-                      autoTargetMarks === preset.marks
-                        ? 'bg-[#2b579a] text-white border-[#2b579a] shadow-sm'
-                        : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                    className="mt-0.5 accent-[#0F766E] rounded"
+                  />
+                  <span className="leading-snug">
+                    {locNum(ch.chapter_no)}। {ch.title}
+                  </span>
+                </label>
+              );
+            })
+          )}
+        </div>
+      </div>
+
+      {/* Marks Quick Selector */}
+      <div>
+        <label className="block text-xs font-semibold text-gray-700 mb-1.5">
+          {isBn ? 'পরীক্ষার পূর্ণমান' : 'Total Marks'}
+        </label>
+        <div className="grid grid-cols-4 gap-1.5">
+          {MARKS_PRESETS.map((m) => {
+            const active = selectedMarks === m;
+            return (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setSelectedMarks(m)}
+                className={`h-8 text-xs font-semibold rounded-md border transition-colors tabular-nums ${
+                  active
+                    ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                    : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
+                }`}
+              >
+                {locNum(m)}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Pattern Dropdown */}
+      <div>
+        <label className="block text-xs font-semibold text-gray-700 mb-1">
+          {isBn ? 'প্রশ্নপত্রের প্যাটার্ন' : 'Exam Pattern'}
+        </label>
+        <select
+          value={selectedPattern}
+          onChange={(e) => setSelectedPattern(e.target.value as ExamPatternId)}
+          className="w-full h-9 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+        >
+          {EXAM_PATTERNS.map((p) => (
+            <option key={p.id} value={p.id}>
+              {isBn ? p.labelBn : p.labelEn}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {/* Compact Summary Strip (Clean unboxed metadata) */}
+      <div className="pt-2 border-t border-gray-200 space-y-2.5">
+        <div className="text-xs text-gray-600 flex items-center justify-between tabular-nums">
+          <span>
+            {isBn
+              ? `মোট বিভাগ: ${toBnNum(sections.length)} · প্রশ্ন: ${toBnNum(totalQuestionsCount)} · পূর্ণমান: ${toBnNum(totalPaperMarks)}`
+              : `Sections: ${sections.length} · Qs: ${totalQuestionsCount} · Marks: ${totalPaperMarks}`}
+          </span>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setShowSavedModal(true)}
+          className="w-full h-9 px-3 text-xs font-medium text-gray-800 bg-white hover:bg-gray-50 border border-gray-300 rounded-md flex items-center justify-center gap-2 transition-colors"
+        >
+          <FolderOpen size={14} className="text-gray-500" />
+          <span>
+            {isBn
+              ? `সংরক্ষিত প্রশ্নপত্র (${toBnNum(savedPapers.length)})`
+              : `Saved Papers (${savedPapers.length})`}
+          </span>
+        </button>
+      </div>
+    </div>
+  );
+
+  const renderSettingsPanel = () => (
+    <div className="p-4 space-y-3.5">
+      {/* Mobile Quick Actions (Undo / Redo / New Set / Answer Key / Save / Word) */}
+      <div className="md:hidden pb-3 border-b border-gray-200 space-y-2">
+        <div className="grid grid-cols-3 gap-1.5">
+          <button
+            type="button"
+            onClick={handleUndo}
+            disabled={historyPast.length === 0}
+            className="h-9 px-2 text-xs font-medium bg-white border border-gray-300 rounded-md flex items-center justify-center gap-1 text-gray-800 disabled:opacity-40"
+          >
+            <Undo2 size={14} />
+            <span>Undo</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleRedo}
+            disabled={historyFuture.length === 0}
+            className="h-9 px-2 text-xs font-medium bg-white border border-gray-300 rounded-md flex items-center justify-center gap-1 text-gray-800 disabled:opacity-40"
+          >
+            <Redo2 size={14} />
+            <span>Redo</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShuffleSeed((s) => s + 1);
+              showToast(isBn ? 'নতুন সেট তৈরি হয়েছে' : 'New set generated');
+            }}
+            className="h-9 px-2 text-xs font-medium bg-white border border-gray-300 rounded-md flex items-center justify-center gap-1 text-gray-800"
+          >
+            <RefreshCw size={13} />
+            <span>{isBn ? 'নতুন সেট' : 'New Set'}</span>
+          </button>
+        </div>
+        <div className="grid grid-cols-3 gap-1.5">
+          <button
+            type="button"
+            onClick={() => setShowAnswerKey((v) => !v)}
+            className={`h-9 px-2 text-xs font-medium border rounded-md flex items-center justify-center gap-1 ${
+              showAnswerKey
+                ? 'bg-[#111827] text-white border-[#111827]'
+                : 'bg-white text-gray-800 border-gray-300'
+            }`}
+          >
+            {showAnswerKey ? <EyeOff size={13} /> : <Eye size={13} />}
+            <span>{isBn ? 'উত্তরপত্র' : 'Answers'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleSavePaper}
+            disabled={isSaving}
+            className="h-9 px-2 text-xs font-medium bg-white border border-gray-300 rounded-md flex items-center justify-center gap-1 text-gray-800"
+          >
+            <Save size={13} />
+            <span>{isBn ? 'সেভ' : 'Save'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleExportWord}
+            className="h-9 px-2 text-xs font-medium bg-white border border-gray-300 rounded-md flex items-center justify-center gap-1 text-gray-800"
+          >
+            <FileDown size={13} />
+            <span>Word</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Header Fields */}
+      <div>
+        <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+          {isBn ? 'প্রতিষ্ঠানের নাম' : 'Institution Name'}
+        </label>
+        <input
+          type="text"
+          value={paperConfig.madrasah_name}
+          onChange={(e) => setPaperConfig((p) => ({ ...p, madrasah_name: e.target.value }))}
+          className="w-full h-8 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+        />
+      </div>
+      <div>
+        <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+          {isBn ? 'ঠিকানা' : 'Address'}
+        </label>
+        <input
+          type="text"
+          value={paperConfig.madrasah_address}
+          onChange={(e) => setPaperConfig((p) => ({ ...p, madrasah_address: e.target.value }))}
+          className="w-full h-8 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+        />
+      </div>
+      <div>
+        <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+          {isBn ? 'পরীক্ষার নাম' : 'Exam Title'}
+        </label>
+        <input
+          type="text"
+          value={paperConfig.exam_title}
+          onChange={(e) => setPaperConfig((p) => ({ ...p, exam_title: e.target.value }))}
+          className="w-full h-8 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+        />
+      </div>
+
+      <div className="grid grid-cols-2 gap-2">
+        <div>
+          <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+            {isBn ? 'শ্রেণি' : 'Class'}
+          </label>
+          <input
+            type="text"
+            value={paperConfig.class_name}
+            onChange={(e) => setPaperConfig((p) => ({ ...p, class_name: e.target.value }))}
+            className="w-full h-8 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+          />
+        </div>
+        <div>
+          <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+            {isBn ? 'বিষয় কোড' : 'Subject Code'}
+          </label>
+          <input
+            type="text"
+            value={paperConfig.subject_code}
+            onChange={(e) => setPaperConfig((p) => ({ ...p, subject_code: e.target.value }))}
+            placeholder="১০১"
+            className="w-full h-8 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+          />
+        </div>
+      </div>
+
+      <div>
+        <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+          {isBn ? 'বিষয়ের নাম' : 'Subject Name'}
+        </label>
+        <input
+          type="text"
+          value={paperConfig.subject_name}
+          onChange={(e) => setPaperConfig((p) => ({ ...p, subject_name: e.target.value }))}
+          className="w-full h-8 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+        />
+      </div>
+
+      <div className="grid grid-cols-2 gap-2">
+        <div>
+          <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+            {isBn ? 'সময়' : 'Duration'}
+          </label>
+          <input
+            type="text"
+            value={paperConfig.time_duration}
+            onChange={(e) => setPaperConfig((p) => ({ ...p, time_duration: e.target.value }))}
+            className="w-full h-8 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+          />
+        </div>
+        <div>
+          <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+            {isBn ? 'তারিখ (ঐচ্ছিক)' : 'Exam Date'}
+          </label>
+          <input
+            type="text"
+            value={paperConfig.exam_date || ''}
+            onChange={(e) => setPaperConfig((p) => ({ ...p, exam_date: e.target.value }))}
+            placeholder="১৫/০৫/২০২৬"
+            className="w-full h-8 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+          />
+        </div>
+      </div>
+
+      <div>
+        <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+          {isBn ? 'বিশেষ দ্রষ্টব্য / নির্দেশনা' : 'Notice Line'}
+        </label>
+        <input
+          type="text"
+          value={paperConfig.notice_text || ''}
+          onChange={(e) => setPaperConfig((p) => ({ ...p, notice_text: e.target.value }))}
+          className="w-full h-8 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+        />
+      </div>
+
+      {/* Bismillah & Student Box */}
+      <div className="pt-2 border-t border-gray-200 space-y-2.5">
+        <div>
+          <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+            {isBn ? 'বিসমিল্লাহ' : 'Bismillah'}
+          </label>
+          <div className="grid grid-cols-3 gap-1">
+            {(
+              [
+                { id: 'arabic', label: 'আরবি' },
+                { id: 'bangla', label: 'বাংলা' },
+                { id: 'none', label: 'নেই' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setPaperConfig((p) => ({ ...p, bismillah_type: opt.id }))}
+                className={`h-8 text-xs font-medium rounded border transition-colors ${
+                  paperConfig.bismillah_type === opt.id
+                    ? 'bg-[#111827] text-white border-[#111827]'
+                    : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <label className="flex items-center justify-between py-1 cursor-pointer">
+          <span className="text-xs font-medium text-gray-700">
+            {isBn ? 'শিক্ষার্থীর নাম / রোল / শাখা বক্স' : 'Student Name / Roll Box'}
+          </span>
+          <input
+            type="checkbox"
+            checked={paperConfig.show_student_info_box}
+            onChange={(e) =>
+              setPaperConfig((p) => ({ ...p, show_student_info_box: e.target.checked }))
+            }
+            className="w-4 h-4 accent-[#0F766E] rounded"
+          />
+        </label>
+      </div>
+
+      {/* Typography & Paper Size */}
+      <div className="pt-2 border-t border-gray-200 space-y-2.5">
+        <div>
+          <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+            {isBn ? 'বাংলা প্রেস ফন্ট' : 'Bangla Press Font'}
+          </label>
+          <select
+            value={paperConfig.bangla_font || 'Kalpurush'}
+            onChange={(e) => setPaperConfig((p) => ({ ...p, bangla_font: e.target.value }))}
+            className="w-full h-8 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+          >
+            {BANGLA_PRESS_FONTS.map((f) => (
+              <option key={f.id} value={f.id}>
+                {isBn ? f.labelBn : f.labelEn}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div>
+          <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+            {isBn ? 'আরবি ফন্ট' : 'Arabic Font'}
+          </label>
+          <select
+            value={paperConfig.arabic_font || 'Amiri'}
+            onChange={(e) => setPaperConfig((p) => ({ ...p, arabic_font: e.target.value }))}
+            className="w-full h-8 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+          >
+            {ARABIC_FONTS.map((f) => (
+              <option key={f.id} value={f.id}>
+                {isBn ? f.labelBn : f.labelEn}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div>
+          <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+            {isBn ? 'কাগজের মাপ' : 'Paper Size'}
+          </label>
+          <div className="grid grid-cols-2 gap-1.5">
+            {(['A4', 'Legal'] as const).map((sz) => (
+              <button
+                key={sz}
+                type="button"
+                onClick={() => setPaperConfig((p) => ({ ...p, paper_size: sz }))}
+                className={`h-8 text-xs font-medium rounded border transition-colors ${
+                  (paperConfig.paper_size || 'A4') === sz
+                    ? 'bg-[#111827] text-white border-[#111827]'
+                    : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
+                }`}
+              >
+                {sz}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Sliders */}
+        <div className="space-y-2 pt-1">
+          <div>
+            <div className="flex justify-between text-[11px] text-gray-600 mb-0.5 tabular-nums">
+              <span>{isBn ? 'ফন্ট সাইজ' : 'Font Size'}</span>
+              <span>{locNum(paperConfig.font_size)}px</span>
+            </div>
+            <input
+              type="range"
+              min={11}
+              max={18}
+              step={1}
+              value={paperConfig.font_size}
+              onChange={(e) =>
+                setPaperConfig((p) => ({ ...p, font_size: Number(e.target.value) }))
+              }
+              className="w-full accent-[#0F766E]"
+            />
+          </div>
+
+          <div>
+            <div className="flex justify-between text-[11px] text-gray-600 mb-0.5 tabular-nums">
+              <span>{isBn ? 'লাইন স্পেস' : 'Line Height'}</span>
+              <span>{paperConfig.line_height.toFixed(1)}</span>
+            </div>
+            <input
+              type="range"
+              min={1.2}
+              max={1.9}
+              step={0.1}
+              value={paperConfig.line_height}
+              onChange={(e) =>
+                setPaperConfig((p) => ({ ...p, line_height: Number(e.target.value) }))
+              }
+              className="w-full accent-[#0F766E]"
+            />
+          </div>
+
+          <div>
+            <div className="flex justify-between text-[11px] text-gray-600 mb-0.5 tabular-nums">
+              <span>{isBn ? 'প্রশ্নের দূরত্ব' : 'Question Gap'}</span>
+              <span>{locNum(paperConfig.question_gap)}px</span>
+            </div>
+            <input
+              type="range"
+              min={2}
+              max={14}
+              step={1}
+              value={paperConfig.question_gap}
+              onChange={(e) =>
+                setPaperConfig((p) => ({ ...p, question_gap: Number(e.target.value) }))
+              }
+              className="w-full accent-[#0F766E]"
+            />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
+  // ------------------------------------------------------------------
+  // MAIN RENDER
+  // ------------------------------------------------------------------
+  return (
+    <div className="h-[100dvh] w-full flex flex-col overflow-hidden bg-[#F3F4F6] text-[#111827] select-none md:select-auto">
+      {/* Dynamic @page size rule */}
+      <style>{`
+        @media print {
+          @page {
+            size: ${paperConfig.paper_size === 'Legal' ? 'legal portrait' : 'A4 portrait'};
+            margin: 10mm;
+          }
+        }
+      `}</style>
+
+      {/* DESKTOP TOP BAR (52px, minimal editorial workspace) */}
+      <header className="no-print hidden md:flex items-center justify-between gap-3 h-[52px] px-4 bg-white border-b border-[#E5E7EB] shrink-0 z-30">
+        {/* Left: Back + Title */}
+        <div className="flex items-center gap-2.5 min-w-0 shrink-0">
+          <button
+            type="button"
+            onClick={onBack}
+            className="h-8 w-8 rounded-md border border-[#E5E7EB] bg-white hover:bg-gray-50 flex items-center justify-center text-[#111827] transition-colors shrink-0"
+            title={isBn ? 'ফিরে যান' : 'Back'}
+          >
+            <ArrowLeft size={16} />
+          </button>
+          <span className="text-sm font-semibold text-[#111827] whitespace-nowrap">
+            {isBn ? 'প্রশ্নপত্র স্টুডিও' : 'Question Studio'}
+          </span>
+        </div>
+
+        {/* Center: 3-Design Instant Segmented Control */}
+        <div className="flex items-center gap-1 p-1 bg-[#F3F4F6] rounded-lg border border-[#E5E7EB] shrink-0">
+          {LAYOUT_DESIGNS.map((d) => {
+            const isActive = activeDesign === d.id;
+            return (
+              <button
+                key={d.id}
+                type="button"
+                onClick={() => handleSwitchDesign(d.id)}
+                title={d.descBn}
+                className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  isActive
+                    ? 'bg-[#111827] text-white shadow-xs'
+                    : 'text-[#4B5563] hover:text-[#111827]'
+                }`}
+              >
+                {isBn ? d.labelBn : d.labelEn}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Right: Undo/Redo, New Set, Answer Key, Save, Word, Primary Print/PDF */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={handleUndo}
+            disabled={historyPast.length === 0}
+            className="h-8 w-8 rounded-md border border-[#E5E7EB] bg-white hover:bg-gray-50 flex items-center justify-center text-[#4B5563] disabled:opacity-35 transition-colors"
+            title="Undo (Ctrl+Z)"
+          >
+            <Undo2 size={14} />
+          </button>
+          <button
+            type="button"
+            onClick={handleRedo}
+            disabled={historyFuture.length === 0}
+            className="h-8 w-8 rounded-md border border-[#E5E7EB] bg-white hover:bg-gray-50 flex items-center justify-center text-[#4B5563] disabled:opacity-35 transition-colors"
+            title="Redo (Ctrl+Y)"
+          >
+            <Redo2 size={14} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setShuffleSeed((s) => s + 1);
+              showToast(isBn ? 'একই প্যাটার্নে নতুন সেট তৈরি হয়েছে' : 'New question set generated');
+            }}
+            className="h-8 px-2.5 rounded-md border border-[#E5E7EB] bg-white hover:bg-gray-50 text-xs font-medium text-[#111827] flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+            title={isBn ? 'একই প্যাটার্নে নতুন প্রশ্ন সেট তৈরি করুন' : 'Generate new set'}
+          >
+            <RefreshCw size={13} />
+            <span className="hidden xl:inline">{isBn ? 'নতুন সেট' : 'New Set'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowAnswerKey((v) => !v)}
+            className={`h-8 px-2.5 rounded-md border text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+              showAnswerKey
+                ? 'bg-[#111827] text-white border-[#111827]'
+                : 'bg-white text-[#111827] border-[#E5E7EB] hover:bg-gray-50'
+            }`}
+            title={isBn ? 'উত্তরপত্র দেখুন / লুকান' : 'Toggle Answer Key'}
+          >
+            {showAnswerKey ? <EyeOff size={13} /> : <Eye size={13} />}
+            <span className="hidden xl:inline">{isBn ? 'উত্তরপত্র' : 'Answers'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleSavePaper}
+            disabled={isSaving}
+            className="h-8 px-2.5 rounded-md border border-[#E5E7EB] bg-white hover:bg-gray-50 text-xs font-medium text-[#111827] flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+          >
+            {isSaving ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />}
+            <span>{isBn ? 'সেভ' : 'Save'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExportWord}
+            className="h-8 px-2.5 rounded-md border border-[#E5E7EB] bg-white hover:bg-gray-50 text-xs font-medium text-[#111827] flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+          >
+            <FileDown size={13} />
+            <span>Word</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handlePrintPaper}
+            className="h-8 px-3.5 rounded-md bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+          >
+            <Printer size={14} />
+            <span>{isBn ? 'প্রিন্ট / PDF' : 'Print / PDF'}</span>
+          </button>
+        </div>
+      </header>
+
+      {/* MOBILE TOP BAR (h-12) */}
+      <header className="no-print flex md:hidden items-center justify-between gap-2 h-12 px-3 bg-white border-b border-[#E5E7EB] shrink-0 z-30">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          <button
+            type="button"
+            onClick={onBack}
+            className="w-9 h-9 rounded-md flex items-center justify-center text-[#111827] hover:bg-gray-100 shrink-0"
+            aria-label="Back"
+          >
+            <ArrowLeft size={18} />
+          </button>
+          <div className="min-w-0 flex-1">
+            <div className="text-xs font-semibold text-[#111827] truncate">
+              {paperConfig.subject_name || (isBn ? 'প্রশ্নপত্র স্টুডিও' : 'Question Studio')}
+            </div>
+            <div className="text-[10px] text-[#4B5563] truncate">
+              {paperConfig.class_name} · {locNum(totalPaperMarks)} {isBn ? 'নম্বর' : 'Marks'}
+            </div>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={handlePrintPaper}
+          className="h-8 px-3 rounded-md bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold flex items-center gap-1.5 shrink-0 whitespace-nowrap"
+        >
+          <Printer size={14} />
+          <span>{isBn ? 'প্রিন্ট' : 'Print'}</span>
+        </button>
+      </header>
+
+      {/* MOBILE 3-DESIGN STRIP (Directly below Mobile Top Bar when on Paper tab) */}
+      {mobileTab === 'paper' && (
+        <div className="no-print flex md:hidden items-center justify-between gap-1.5 px-2.5 py-1.5 bg-white border-b border-[#E5E7EB] shrink-0">
+          <div className="flex items-center gap-1 flex-1 min-w-0">
+            {LAYOUT_DESIGNS.map((d) => {
+              const isActive = activeDesign === d.id;
+              return (
+                <button
+                  key={d.id}
+                  type="button"
+                  onClick={() => handleSwitchDesign(d.id)}
+                  className={`flex-1 py-1.5 px-1.5 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap truncate ${
+                    isActive
+                      ? 'bg-[#111827] text-white'
+                      : 'bg-[#F3F4F6] text-[#4B5563]'
+                  }`}
+                >
+                  {isBn ? d.labelBn : d.labelEn}
+                </button>
+              );
+            })}
+          </div>
+          <button
+            type="button"
+            onClick={() => setMobileZoomFit((v) => !v)}
+            className="px-2 py-1.5 text-[10px] font-medium rounded-md border border-gray-300 bg-white text-gray-700 whitespace-nowrap shrink-0"
+          >
+            {mobileZoomFit ? '১০০%' : 'ফিট'}
+          </button>
+        </div>
+      )}
+
+      {/* WORKSPACE BODY */}
+      <div className="flex-1 min-h-0 flex overflow-hidden relative">
+        {/* DESKTOP LEFT PANEL (310px, 2 clean tabs) */}
+        <aside className="no-print hidden lg:flex flex-col w-[310px] bg-white border-r border-[#E5E7EB] shrink-0 h-full overflow-hidden">
+          <div className="grid grid-cols-2 border-b border-[#E5E7EB] shrink-0">
+            <button
+              type="button"
+              onClick={() => setLeftTab('book')}
+              className={`h-10 text-xs font-semibold flex items-center justify-center gap-1.5 border-b-2 transition-colors ${
+                leftTab === 'book'
+                  ? 'border-[#0F766E] text-[#0F766E]'
+                  : 'border-transparent text-[#4B5563] hover:text-[#111827]'
+              }`}
+            >
+              <BookOpen size={14} />
+              <span>{isBn ? 'বই ও প্যাটার্ন' : 'Book & Pattern'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setLeftTab('settings')}
+              className={`h-10 text-xs font-semibold flex items-center justify-center gap-1.5 border-b-2 transition-colors ${
+                leftTab === 'settings'
+                  ? 'border-[#0F766E] text-[#0F766E]'
+                  : 'border-transparent text-[#4B5563] hover:text-[#111827]'
+              }`}
+            >
+              <SlidersHorizontal size={14} />
+              <span>{isBn ? 'পেপার সেটিংস' : 'Paper Settings'}</span>
+            </button>
+          </div>
+          <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar">
+            {leftTab === 'book' ? renderBookAndPatternPanel() : renderSettingsPanel()}
+          </div>
+        </aside>
+
+        {/* TABLET (md..lg) INLINE DRAWER TRIGGER OR FULL CANVAS + MOBILE TAB PANES */}
+        <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
+          {/* Mobile Non-Paper Panes */}
+          {isMobile && mobileTab === 'book' && (
+            <div className="no-print flex-1 min-h-0 overflow-y-auto bg-white pb-6">
+              {renderBookAndPatternPanel()}
+            </div>
+          )}
+
+          {isMobile && mobileTab === 'settings' && (
+            <div className="no-print flex-1 min-h-0 overflow-y-auto bg-white pb-6">
+              {renderSettingsPanel()}
+            </div>
+          )}
+
+          {/* CENTER LIVE PRINTABLE PAPER CANVAS */}
+          <div
+            className={`${
+              isMobile && mobileTab !== 'paper' ? 'hidden print:block' : 'flex-1'
+            } min-h-0 overflow-auto bg-[#F3F4F6] print:bg-white p-2.5 sm:p-5 md:p-6 print:p-0`}
+          >
+            {/* Tablet Quick Controls (md only where lg sidebar is hidden) */}
+            <div className="no-print hidden md:flex lg:hidden items-center gap-2 mb-4 max-w-[794px] mx-auto bg-white p-2.5 rounded-lg border border-[#E5E7EB]">
+              <select
+                value={selectedBoardId}
+                onChange={(e) => {
+                  setSelectedBoardId(e.target.value);
+                  setSelectedClass('all');
+                }}
+                className="h-8 px-2 text-xs border border-gray-300 rounded bg-white text-gray-900 flex-1 min-w-0"
+              >
+                {boardOptions.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={selectedBookId}
+                onChange={(e) => setSelectedBookId(e.target.value)}
+                className="h-8 px-2 text-xs border border-gray-300 rounded bg-white text-gray-900 flex-1 min-w-0"
+              >
+                {filteredBooks.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.title}
+                  </option>
+                ))}
+              </select>
+              <div className="flex items-center gap-1 shrink-0">
+                {MARKS_PRESETS.map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setSelectedMarks(m)}
+                    className={`h-8 px-2 text-xs font-medium rounded border ${
+                      selectedMarks === m
+                        ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                        : 'bg-white text-gray-700 border-gray-300'
                     }`}
                   >
-                    <div className="text-xs font-black">{isBn ? preset.labelBn : `${preset.marks} Marks`}</div>
-                    <div className={`text-[10px] ${autoTargetMarks === preset.marks ? 'text-blue-100' : 'text-slate-400'}`}>
-                      {isBn ? preset.subBn : 'Preset'}
-                    </div>
+                    {locNum(m)}
                   </button>
                 ))}
               </div>
             </div>
 
-            {/* Board & Book Selectors */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <div>
-                <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">
-                  {isBn ? 'বোর্ড:' : 'Board:'}
-                </label>
-                <select
-                  value={selectedBoardId}
-                  onChange={e => {
-                    const newBoard = e.target.value;
-                    setSelectedBoardId(newBoard);
-                    setSelectedClass('all');
-                    const newFiltered = books.filter(b => doesBoardMatch(b.board, newBoard));
-                    if (newFiltered.length > 0) setSelectedBookId(newFiltered[0].id);
+            {/* Paper Outer Wrapper (handles mobile fit scale cleanly) */}
+            <div
+              className="mx-auto print:m-0"
+              style={
+                isMobile && mobileZoomFit
+                  ? {
+                      width: `${Math.round(paperBasePx * mobileScale)}px`,
+                      overflow: 'visible',
+                    }
+                  : { maxWidth: '794px' }
+              }
+            >
+              <div
+                id="paperSheet"
+                className="qb-print-sheet bg-white text-black shadow-sm border border-[#E5E7EB] print:shadow-none print:border-none relative"
+                style={{
+                  width: `${paperBasePx}px`,
+                  minHeight: paperConfig.paper_size === 'Legal' ? '1344px' : '1123px',
+                  padding: activeDesign === 'madrasah_border' ? '10mm' : '14mm 15mm',
+                  fontFamily: paperFontFamily,
+                  transform: isMobile && mobileZoomFit ? `scale(${mobileScale})` : undefined,
+                  transformOrigin: 'top left',
+                }}
+              >
+                {/* Fast non-blocking loading skeleton when switching books */}
+                {(isLoadingBooks || isLoadingBookContent) && (
+                  <div className="no-print absolute inset-0 bg-white/85 z-30 flex flex-col items-center justify-center gap-2">
+                    <Loader2 size={24} className="animate-spin text-[#0F766E]" />
+                    <span
+                      style={{ fontFamily: "'Hind Siliguri', sans-serif" }}
+                      className="text-xs font-medium text-gray-600"
+                    >
+                      {isBn ? 'প্রশ্নপত্র প্রস্তুত হচ্ছে...' : 'Preparing exam paper...'}
+                    </span>
+                  </div>
+                )}
+
+                {renderPaperSheetContent()}
+
+                {/* Empty fallback if user deleted all sections */}
+                {!isLoadingBooks && !isLoadingBookContent && sections.length === 0 && (
+                  <div
+                    className="no-print py-16 text-center text-gray-500 text-sm"
+                    style={{ fontFamily: "'Hind Siliguri', sans-serif" }}
+                  >
+                    {isBn
+                      ? 'প্রশ্নপত্রে কোনো বিভাগ নেই। নিচের বাটন থেকে নতুন বিভাগ যোগ করুন।'
+                      : 'No sections yet. Add a section below.'}
+                  </div>
+                )}
+
+                {/* Bottom "+ নতুন বিভাগ যোগ করুন" Button & Popover (no-print) */}
+                <div
+                  className="no-print mt-6 pt-3 border-t border-dashed border-gray-200 flex justify-center relative"
+                  style={{ fontFamily: "'Hind Siliguri', sans-serif" }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setShowAddSectionMenu((v) => !v)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-[#111827] bg-white hover:bg-gray-50 border border-gray-300 rounded-md transition-colors"
+                  >
+                    <Plus size={14} />
+                    <span>{isBn ? 'নতুন বিভাগ যোগ করুন' : 'Add New Section'}</span>
+                  </button>
+
+                  {showAddSectionMenu && (
+                    <div className="absolute bottom-11 left-1/2 -translate-x-1/2 w-72 bg-white border border-gray-200 rounded-lg shadow-lg z-40 py-1.5 text-left">
+                      <div className="px-3 py-1 text-[11px] font-semibold text-gray-500 border-b border-gray-100 flex items-center justify-between">
+                        <span>{isBn ? 'বইয়ের অবশিষ্ট বিভাগসমূহ' : 'Available Book Categories'}</span>
+                        <button
+                          type="button"
+                          onClick={() => setShowAddSectionMenu(false)}
+                          className="text-gray-400 hover:text-gray-700"
+                        >
+                          <X size={13} />
+                        </button>
+                      </div>
+                      <div className="max-h-48 overflow-y-auto divide-y divide-gray-50">
+                        {remainingCategoriesToAdd.map((g) => (
+                          <button
+                            key={g.key}
+                            type="button"
+                            onClick={() => handleAddSectionFromGroup(g.key)}
+                            className="w-full px-3 py-2 text-xs text-gray-800 hover:bg-gray-50 flex items-center justify-between gap-2 text-left"
+                          >
+                            <span className="truncate">{g.displayTitle}</span>
+                            <span className="text-[11px] text-gray-500 shrink-0 tabular-nums">
+                              {locNum(g.questions.length)}
+                            </span>
+                          </button>
+                        ))}
+                        {remainingCategoriesToAdd.length === 0 && (
+                          <div className="px-3 py-2 text-xs text-gray-400">
+                            {isBn ? 'সব বিভাগ ইতিমধ্যে যুক্ত আছে' : 'All categories already added'}
+                          </div>
+                        )}
+                      </div>
+                      <div className="border-t border-gray-100 pt-1 px-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleAddSectionFromGroup('custom')}
+                          className="w-full px-2.5 py-1.5 text-xs font-medium text-[#0F766E] hover:bg-teal-50 rounded flex items-center gap-1.5"
+                        >
+                          <Plus size={13} />
+                          <span>{isBn ? 'কাস্টম বিভাগ তৈরি করুন' : 'Create Custom Section'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* MOBILE BOTTOM NAVIGATION BAR (3 Clean Tabs) */}
+      <nav className="no-print grid md:hidden grid-cols-3 h-14 pb-[env(safe-area-inset-bottom,0px)] bg-white border-t border-[#E5E7EB] shrink-0 z-30">
+        <button
+          type="button"
+          onClick={() => setMobileTab('paper')}
+          className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
+            mobileTab === 'paper' ? 'text-[#0F766E]' : 'text-[#4B5563]'
+          }`}
+        >
+          <FileText size={18} />
+          <span>{isBn ? 'প্রশ্নপত্র' : 'Paper'}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobileTab('book')}
+          className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
+            mobileTab === 'book' ? 'text-[#0F766E]' : 'text-[#4B5563]'
+          }`}
+        >
+          <BookOpen size={18} />
+          <span>{isBn ? 'বই ও প্যাটার্ন' : 'Book & Pattern'}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobileTab('settings')}
+          className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
+            mobileTab === 'settings' ? 'text-[#0F766E]' : 'text-[#4B5563]'
+          }`}
+        >
+          <SlidersHorizontal size={18} />
+          <span>{isBn ? 'সেটিংস ও সেভ' : 'Settings'}</span>
+        </button>
+      </nav>
+
+      {/* QUESTION BANK EXCHANGE / ADD DRAWER (Paginated at 25 items!) */}
+      {pickerDrawer.open && (
+        <div
+          className="no-print fixed inset-0 z-[220] bg-black/35 flex justify-end items-end md:items-stretch"
+          onClick={() => setPickerDrawer((p) => ({ ...p, open: false }))}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full md:w-[440px] h-[82dvh] md:h-full bg-white rounded-t-2xl md:rounded-none shadow-2xl border-l border-[#E5E7EB] flex flex-col overflow-hidden"
+          >
+            {/* Drawer Header */}
+            <div className="px-4 py-3 border-b border-[#E5E7EB] flex items-center justify-between gap-2 shrink-0">
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold text-[#111827] truncate">
+                  {pickerDrawer.mode === 'replace'
+                    ? isBn
+                      ? 'প্রশ্নব্যাংক থেকে প্রশ্ন বদলান'
+                      : 'Replace Question from Bank'
+                    : isBn
+                    ? 'প্রশ্নব্যাংক থেকে প্রশ্ন যোগ করুন'
+                    : 'Add Questions from Bank'}
+                </h3>
+                <p className="text-[11px] text-[#4B5563] truncate">
+                  {pickerShowAllCategories
+                    ? isBn
+                      ? `সব ধরন (${locNum(pickerFilteredQuestions.length)}টি প্রশ্ন)`
+                      : `All types (${pickerFilteredQuestions.length})`
+                    : `${pickerDrawer.categoryLabel} (${locNum(pickerFilteredQuestions.length)})`}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPickerDrawer((p) => ({ ...p, open: false }))}
+                className="w-8 h-8 rounded-md hover:bg-gray-100 flex items-center justify-center text-gray-600 shrink-0"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {/* Search & Category Scope Toggle */}
+            <div className="px-4 py-2.5 border-b border-[#E5E7EB] space-y-2 bg-gray-50 shrink-0">
+              <div className="relative">
+                <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400" />
+                <input
+                  type="text"
+                  value={pickerSearch}
+                  onChange={(e) => {
+                    setPickerSearch(e.target.value);
+                    setPickerLimit(DRAWER_PAGE_SIZE);
                   }}
-                  className="w-full text-xs bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg p-2 font-medium"
-                >
-                  {supportedBoardsList.map(b => (
-                    <option key={b.id} value={b.id}>{b.name}</option>
-                  ))}
-                </select>
+                  placeholder={isBn ? 'প্রশ্ন খুঁজুন...' : 'Search questions...'}
+                  className="w-full h-8 pl-8 pr-3 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+                />
               </div>
-
-              <div>
-                <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">
-                  {isBn ? 'পাঠ্যবই:' : 'Book:'}
+              <div className="flex items-center justify-between gap-2">
+                <label className="flex items-center gap-1.5 text-xs text-gray-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={pickerShowAllCategories}
+                    onChange={(e) => {
+                      setPickerShowAllCategories(e.target.checked);
+                      setPickerLimit(DRAWER_PAGE_SIZE);
+                    }}
+                    className="accent-[#0F766E]"
+                  />
+                  <span>{isBn ? 'সব ধরন দেখুন' : 'Show all categories'}</span>
                 </label>
-                <select
-                  value={selectedBookId}
-                  onChange={e => setSelectedBookId(e.target.value)}
-                  className="w-full text-xs bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg p-2 font-medium truncate"
-                >
-                  {filteredBooks.map(b => (
-                    <option key={b.id} value={b.id}>{b.title} ({b.class_name})</option>
-                  ))}
-                </select>
+                {pickerDrawer.mode === 'add' && pickerSelectedIds.size > 0 && (
+                  <button
+                    type="button"
+                    onClick={handlePickerAddSelectedBatch}
+                    className="px-2.5 py-1 text-xs font-medium bg-[#0F766E] text-white rounded hover:bg-[#115E59]"
+                  >
+                    {isBn
+                      ? `নির্বাচিত ${toBnNum(pickerSelectedIds.size)}টি যোগ করুন`
+                      : `Add ${pickerSelectedIds.size} Selected`}
+                  </button>
+                )}
               </div>
             </div>
 
-            {/* Interactive Question Balance Sliders */}
-            <div className="p-3.5 bg-slate-50 dark:bg-slate-850 rounded-xl border border-slate-200 dark:border-slate-800 text-xs space-y-3">
-              <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-700 pb-2">
-                <span className="font-black text-slate-800 dark:text-slate-200">
-                  {isBn ? 'প্রশ্নের ধরন ও সংখ্যা স্লাইডার:' : 'Question Balance Sliders:'}
-                </span>
-                <span className="px-2 py-0.5 bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 rounded-full font-black text-[11px]">
-                  {isBn
-                    ? `হিসাবকৃত মোট মান: ${locNum(autoMcqCount * 1 + autoFillBlankCount * 1 + autoShortCount * 2 + autoBroadCount * 5 + autoMatchingCount * 4 + autoArabicCount * 5)}`
-                    : `Calculated Marks: ${autoMcqCount * 1 + autoFillBlankCount * 1 + autoShortCount * 2 + autoBroadCount * 5 + autoMatchingCount * 4 + autoArabicCount * 5}`}
-                </span>
-              </div>
-
-              {/* 1. MCQ Slider */}
-              <div>
-                <div className="flex justify-between text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-0.5">
-                  <span>{isBn ? '১. সঠিক উত্তর (MCQ - প্রতি প্রশ্ন ১ মান):' : '1. MCQ (1 mark each):'}</span>
-                  <span className="text-[#2b579a] dark:text-blue-400">{locNum(autoMcqCount)} {isBn ? 'টি' : 'Qs'} ({locNum(autoMcqCount)} {isBn ? 'নম্বর' : 'M'})</span>
+            {/* Paginated Question List (max pickerLimit rows) */}
+            <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-gray-100">
+              {pickerFilteredQuestions.length === 0 ? (
+                <div className="p-8 text-center text-xs text-gray-500">
+                  {isBn ? 'কোনো প্রশ্ন পাওয়া যায়নি।' : 'No matching questions found.'}
                 </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={30}
-                  value={autoMcqCount}
-                  onChange={e => setAutoMcqCount(parseInt(e.target.value) || 0)}
-                  className="w-full h-1.5 bg-slate-200 dark:bg-slate-700 rounded-lg appearance-none cursor-pointer accent-[#2b579a]"
-                />
-              </div>
+              ) : (
+                <>
+                  {pickerFilteredQuestions.slice(0, pickerLimit).map((q) => {
+                    const isUsed = usedOriginalIds.has(q.id);
+                    const isChecked = pickerSelectedIds.has(q.id);
+                    return (
+                      <div
+                        key={q.id}
+                        className={`p-3 flex items-start gap-2.5 hover:bg-gray-50 transition-colors ${
+                          isUsed ? 'opacity-65' : ''
+                        }`}
+                      >
+                        {pickerDrawer.mode === 'add' && (
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() => {
+                              setPickerSelectedIds((prev) => {
+                                const next = new Set(prev);
+                                if (next.has(q.id)) next.delete(q.id);
+                                else next.add(q.id);
+                                return next;
+                              });
+                            }}
+                            className="mt-1 accent-[#0F766E] shrink-0"
+                          />
+                        )}
+                        <div
+                          onClick={() => handlePickerSelectSingle(q)}
+                          className="flex-1 min-w-0 cursor-pointer"
+                        >
+                          <div className="text-xs text-[#111827] leading-relaxed break-words">
+                            {q.question_text}
+                          </div>
+                          {q.options && q.options.length > 0 && (
+                            <div className="mt-1 text-[11px] text-gray-600 flex flex-wrap gap-x-3">
+                              {q.options.map((o, oi) => (
+                                <span key={oi}>
+                                  ({toBnNum(oi + 1)}) {o}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          <div className="mt-1 text-[11px] text-gray-400 flex items-center gap-2">
+                            <span className="truncate">{q.category_type}</span>
+                            {isUsed && (
+                              <>
+                                <span>·</span>
+                                <span className="text-[#0F766E] font-medium">
+                                  {isBn ? 'প্রশ্নপত্রে আছে' : 'On paper'}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handlePickerSelectSingle(q)}
+                          className="px-2.5 py-1 text-[11px] font-medium rounded border border-gray-300 bg-white hover:border-[#0F766E] hover:text-[#0F766E] shrink-0 whitespace-nowrap"
+                        >
+                          {pickerDrawer.mode === 'replace'
+                            ? isBn
+                              ? 'বসান'
+                              : 'Use'
+                            : isBn
+                            ? 'যোগ'
+                            : 'Add'}
+                        </button>
+                      </div>
+                    );
+                  })}
 
-              {/* 2. Fill in the blanks Slider */}
-              <div>
-                <div className="flex justify-between text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-0.5">
-                  <span>{isBn ? '২. শূন্যস্থান পূরণ (প্রতি প্রশ্ন ১ মান):' : '2. Fill in the Blanks (1 mark each):'}</span>
-                  <span className="text-[#2b579a] dark:text-blue-400">{locNum(autoFillBlankCount)} {isBn ? 'টি' : 'Qs'} ({locNum(autoFillBlankCount)} {isBn ? 'নম্বর' : 'M'})</span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={20}
-                  value={autoFillBlankCount}
-                  onChange={e => setAutoFillBlankCount(parseInt(e.target.value) || 0)}
-                  className="w-full h-1.5 bg-slate-200 dark:bg-slate-700 rounded-lg appearance-none cursor-pointer accent-[#2b579a]"
-                />
-              </div>
-
-              {/* 3. Short Questions Slider */}
-              <div>
-                <div className="flex justify-between text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-0.5">
-                  <span>{isBn ? '৩. সংক্ষিপ্ত প্রশ্ন (প্রতি প্রশ্ন ২ মান):' : '3. Short Questions (2 marks each):'}</span>
-                  <span className="text-[#2b579a] dark:text-blue-400">{locNum(autoShortCount)} {isBn ? 'টি' : 'Qs'} ({locNum(autoShortCount * 2)} {isBn ? 'নম্বর' : 'M'})</span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={20}
-                  value={autoShortCount}
-                  onChange={e => setAutoShortCount(parseInt(e.target.value) || 0)}
-                  className="w-full h-1.5 bg-slate-200 dark:bg-slate-700 rounded-lg appearance-none cursor-pointer accent-[#2b579a]"
-                />
-              </div>
-
-              {/* 4. Broad Questions Slider */}
-              <div>
-                <div className="flex justify-between text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-0.5">
-                  <span>{isBn ? '৪. বর্ণনামূলক / রচনামূলক (প্রতি প্রশ্ন ৫ মান):' : '4. Broad Questions (5 marks each):'}</span>
-                  <span className="text-[#2b579a] dark:text-blue-400">{locNum(autoBroadCount)} {isBn ? 'টি' : 'Qs'} ({locNum(autoBroadCount * 5)} {isBn ? 'নম্বর' : 'M'})</span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={12}
-                  value={autoBroadCount}
-                  onChange={e => setAutoBroadCount(parseInt(e.target.value) || 0)}
-                  className="w-full h-1.5 bg-slate-200 dark:bg-slate-700 rounded-lg appearance-none cursor-pointer accent-[#2b579a]"
-                />
-              </div>
-
-              {/* 5. Matching Table Slider */}
-              <div>
-                <div className="flex justify-between text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-0.5">
-                  <span>{isBn ? '৫. ডান-বাম মিলকরণ টেবিল (প্রতি টেবিল ৪ মান):' : '5. Matching Table (4 marks each):'}</span>
-                  <span className="text-[#2b579a] dark:text-blue-400">{locNum(autoMatchingCount)} {isBn ? 'টি' : 'Tables'} ({locNum(autoMatchingCount * 4)} {isBn ? 'নম্বর' : 'M'})</span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={4}
-                  value={autoMatchingCount}
-                  onChange={e => setAutoMatchingCount(parseInt(e.target.value) || 0)}
-                  className="w-full h-1.5 bg-slate-200 dark:bg-slate-700 rounded-lg appearance-none cursor-pointer accent-[#2b579a]"
-                />
-              </div>
-
-              {/* 6. Arabic Writing Slider */}
-              <div>
-                <div className="flex justify-between text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-0.5">
-                  <span>{isBn ? '৬. আরবি হরফ ও ইবারত লিখন (প্রতি প্রশ্ন ৫ মান):' : '6. Arabic Calligraphy & Verses (5 marks each):'}</span>
-                  <span className="text-[#2b579a] dark:text-blue-400">{locNum(autoArabicCount)} {isBn ? 'টি' : 'Qs'} ({locNum(autoArabicCount * 5)} {isBn ? 'নম্বর' : 'M'})</span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={8}
-                  value={autoArabicCount}
-                  onChange={e => setAutoArabicCount(parseInt(e.target.value) || 0)}
-                  className="w-full h-1.5 bg-slate-200 dark:bg-slate-700 rounded-lg appearance-none cursor-pointer accent-[#2b579a]"
-                />
-              </div>
-            </div>
-
-            <div className="flex gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setShowAutoModal(false)}
-                className="flex-1 py-2.5 text-slate-600 dark:text-slate-300 font-bold hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl text-xs"
-              >
-                {isBn ? 'বাতিল' : 'Cancel'}
-              </button>
-              <button
-                type="button"
-                onClick={executeAutoGenerator}
-                className="flex-1 py-2.5 bg-[#107c41] hover:bg-[#0e6b37] text-white font-black rounded-xl text-xs shadow-md active:scale-95 flex items-center justify-center gap-1.5"
-              >
-                <Sparkles size={14} />
-                <span>{isBn ? 'প্রশ্নপত্র তৈরি করুন' : 'Generate Paper'}</span>
-              </button>
+                  {pickerFilteredQuestions.length > pickerLimit && (
+                    <div className="p-3 text-center">
+                      <button
+                        type="button"
+                        onClick={() => setPickerLimit((l) => l + DRAWER_PAGE_SIZE)}
+                        className="px-4 py-1.5 text-xs font-medium text-[#0F766E] bg-teal-50 hover:bg-teal-100 rounded-md"
+                      >
+                        {isBn
+                          ? `আরও দেখুন (বাকি ${toBnNum(pickerFilteredQuestions.length - pickerLimit)}টি)`
+                          : `Load More (${pickerFilteredQuestions.length - pickerLimit} left)`}
+                      </button>
+                    </div>
+                  )}
+                </>
+              )}
             </div>
           </div>
         </div>
       )}
 
-      {/* ================= PRO UPGRADE MODAL ================= */}
+      {/* SAVED PAPERS MODAL */}
+      {showSavedModal && (
+        <div
+          className="no-print fixed inset-0 z-[230] bg-black/40 flex items-center justify-center p-4"
+          onClick={() => setShowSavedModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg bg-white rounded-xl shadow-xl border border-[#E5E7EB] overflow-hidden flex flex-col max-h-[80dvh]"
+          >
+            <div className="px-4 py-3 border-b border-[#E5E7EB] flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-[#111827]">
+                {isBn ? 'সংরক্ষিত প্রশ্নপত্রসমূহ' : 'Saved Exam Papers'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowSavedModal(false)}
+                className="w-8 h-8 rounded-md hover:bg-gray-100 flex items-center justify-center text-gray-500"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto divide-y divide-gray-100">
+              {savedPapers.length === 0 ? (
+                <div className="p-8 text-center text-xs text-gray-500">
+                  {isBn
+                    ? 'এখনো কোনো প্রশ্নপত্র সংরক্ষণ করা হয়নি।'
+                    : 'No saved papers yet.'}
+                </div>
+              ) : (
+                savedPapers.map((p) => (
+                  <div
+                    key={p.id}
+                    className="px-4 py-3 flex items-center justify-between gap-3 hover:bg-gray-50"
+                  >
+                    <div
+                      onClick={() => handleLoadSavedPaper(p)}
+                      className="min-w-0 flex-1 cursor-pointer"
+                    >
+                      <div className="text-xs font-semibold text-[#111827] truncate">
+                        {p.title || p.subject_name}
+                      </div>
+                      <div className="text-[11px] text-gray-500 mt-0.5">
+                        {p.class_name} · {locNum(p.total_marks)} {isBn ? 'নম্বর' : 'Marks'} ·{' '}
+                        {p.time_duration}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleLoadSavedPaper(p)}
+                        className="px-2.5 py-1 text-xs font-medium text-[#0F766E] border border-teal-200 bg-teal-50/70 hover:bg-teal-50 rounded"
+                      >
+                        {isBn ? 'খুলুন' : 'Open'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteSavedPaper(p.id)}
+                        className="p-1.5 text-red-600 hover:bg-red-50 rounded"
+                        title={isBn ? 'মুছুন' : 'Delete'}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* PRO UPGRADE MODAL (Preserved intact) */}
       {showProModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-black/60 backdrop-blur-xs animate-fade-in">
-          <div className="bg-white dark:bg-[#111827] rounded-2xl max-w-md w-full p-6 shadow-2xl border border-amber-300 dark:border-amber-700/60 text-center">
-            <div className="w-12 h-12 bg-amber-100 dark:bg-amber-950/60 text-amber-600 rounded-2xl flex items-center justify-center mx-auto mb-3">
-              <Crown size={24} />
+        <div
+          className="no-print fixed inset-0 z-[250] bg-black/45 flex items-center justify-center p-4"
+          onClick={() => setShowProModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm bg-white rounded-xl p-6 shadow-2xl border border-[#E5E7EB] text-center space-y-4"
+          >
+            <div className="w-11 h-11 rounded-full bg-amber-50 text-amber-600 mx-auto flex items-center justify-center">
+              <Crown size={22} />
             </div>
-            <h3 className="text-base font-black text-slate-900 dark:text-slate-100">
-              {isBn ? 'ডিজিটাল প্রশ্ন ব্যাংক প্রো' : 'Question Bank Pro'}
-            </h3>
-            <p className="text-xs text-amber-700 dark:text-amber-400 font-semibold mt-1">
-              {proModalReason || (isBn ? '৩৮৫টি বইয়ের পূর্ণ প্রশ্ন সম্ভার ও প্রিন্ট এক্সপোর্ট' : 'Full 385 books catalog & print export')}
-            </p>
-
-            <div className="my-4 p-3 bg-amber-50 dark:bg-amber-950/30 rounded-xl border border-amber-200 dark:border-amber-900/50 text-left text-xs space-y-2 text-slate-700 dark:text-slate-300">
-              <div className="flex items-center gap-2 font-medium">
-                <CheckCircle2 size={15} className="text-emerald-600 shrink-0" />
-                <span>{isBn ? '৩৮৫টি নূরানী, বেফাক, আলিয়া ও NCTB বইয়ের প্রশ্ন আনলক' : 'Unlock full questions for 385 curriculum books'}</span>
-              </div>
-              <div className="flex items-center gap-2 font-medium">
-                <CheckCircle2 size={15} className="text-emerald-600 shrink-0" />
-                <span>{isBn ? 'আনলিমিটেড প্রিন্ট ও হাই-কোয়ালিটি A4 PDF এক্সপোর্ট' : 'Unlimited print & high-resolution A4 PDF export'}</span>
-              </div>
-              <div className="flex items-center gap-2 font-medium">
-                <CheckCircle2 size={15} className="text-emerald-600 shrink-0" />
-                <span>{isBn ? 'Microsoft Word (.doc) ফরম্যাটে ১-ক্লিক রূপান্তর' : '1-Click Microsoft Word (.doc) document export'}</span>
-              </div>
-              <div className="flex items-center gap-2 font-medium">
-                <CheckCircle2 size={15} className="text-emerald-600 shrink-0" />
-                <span>{isBn ? 'শিক্ষক উত্তরমালা (Answer Key) তৈরি ও ক্লাউড সেভ' : 'Teacher answer keys and cloud drafts'}</span>
-              </div>
+            <div className="space-y-1">
+              <h3 className="text-base font-semibold text-[#111827]">
+                {isBn ? 'প্রো সাবস্ক্রিপশন প্রয়োজন' : 'Pro Subscription Required'}
+              </h3>
+              <p className="text-xs text-[#4B5563] leading-relaxed">
+                {isBn
+                  ? `${proModalReason || 'এই সুবিধাটি'} ব্যবহার করতে আপনার প্রতিষ্ঠানের সাবস্ক্রিপশন সক্রিয় করুন।`
+                  : 'Please activate your institution subscription to print, export, or save question papers.'}
+              </p>
             </div>
-
-            <div className="flex gap-2">
+            <div className="flex items-center gap-2 pt-1">
               <button
                 type="button"
                 onClick={() => setShowProModal(false)}
-                className="flex-1 py-2 text-slate-600 dark:text-slate-300 font-bold hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl text-xs"
+                className="flex-1 h-9 text-xs font-medium border border-gray-300 rounded-md text-gray-700 hover:bg-gray-50"
               >
-                {isBn ? 'পরে করব' : 'Later'}
+                {isBn ? 'পরে দেখব' : 'Later'}
               </button>
               <button
                 type="button"
                 onClick={() => {
                   setShowProModal(false);
-                  if (onUpgradeClick) {
-                    onUpgradeClick();
-                  } else {
-                    onBack();
-                  }
+                  onUpgradeClick?.();
                 }}
-                className="flex-1 py-2 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white font-bold rounded-xl text-xs shadow-md"
+                className="flex-1 h-9 text-xs font-semibold bg-[#0F766E] text-white rounded-md hover:bg-[#115E59]"
               >
-                {isBn ? 'আপগ্রেড করুন' : 'Upgrade Now'}
+                {isBn ? 'আপগ্রেড করুন' : 'Upgrade'}
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* ================= FIXED BOTTOM MOBILE TAB SWITCHER ================= */}
-      <nav
-        aria-label="মোবাইল নেভিগেশন"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 shadow-[0_-4px_12px_rgba(0,0,0,0.06)] px-2 py-1.5 flex items-center justify-around no-print"
-      >
-        <button
-          type="button"
-          onClick={() => setMobilePane('paper')}
-          className={`flex-1 min-h-[44px] relative flex flex-col items-center justify-center py-1 px-1 rounded-xl transition active:scale-95 ${
-            mobilePane === 'paper'
-              ? 'bg-blue-50 dark:bg-blue-950/50 text-[#2b579a] dark:text-blue-400 font-black'
-              : 'text-slate-500 dark:text-slate-400 hover:text-slate-700'
-          }`}
-        >
-          <span className="text-base leading-none mb-0.5">📝</span>
-          <div className="flex items-center gap-1">
-            <span className="text-[11px] leading-tight font-bold">{isBn ? 'এডিটর' : 'Editor'}</span>
-            {totalQuestionsCount > 0 && (
-              <span className="px-1.5 py-0.2 bg-[#2b579a] text-white rounded-full text-[9px] font-black shadow-xs">
-                {locNum(totalQuestionsCount)}
-              </span>
-            )}
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setMobilePane('library')}
-          className={`flex-1 min-h-[44px] flex flex-col items-center justify-center py-1 px-1 rounded-xl transition active:scale-95 ${
-            mobilePane === 'library'
-              ? 'bg-blue-50 dark:bg-blue-950/50 text-[#2b579a] dark:text-blue-400 font-black'
-              : 'text-slate-500 dark:text-slate-400 hover:text-slate-700'
-          }`}
-        >
-          <span className="text-base leading-none mb-0.5">📚</span>
-          <span className="text-[11px] leading-tight font-bold">{isBn ? 'প্রশ্নব্যাংক' : 'Question Bank'}</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setMobilePane('settings')}
-          className={`flex-1 min-h-[44px] flex flex-col items-center justify-center py-1 px-1 rounded-xl transition active:scale-95 ${
-            mobilePane === 'settings'
-              ? 'bg-blue-50 dark:bg-blue-950/50 text-[#2b579a] dark:text-blue-400 font-black'
-              : 'text-slate-500 dark:text-slate-400 hover:text-slate-700'
-          }`}
-        >
-          <span className="text-base leading-none mb-0.5">⚙️</span>
-          <span className="text-[11px] leading-tight font-bold">{isBn ? 'ফন্ট ও বর্ডার' : 'Tools'}</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setMobilePane('actions')}
-          className={`flex-1 min-h-[44px] flex flex-col items-center justify-center py-1 px-1 rounded-xl transition active:scale-95 ${
-            mobilePane === 'actions'
-              ? 'bg-blue-50 dark:bg-blue-950/50 text-[#2b579a] dark:text-blue-400 font-black'
-              : 'text-slate-500 dark:text-slate-400 hover:text-slate-700'
-          }`}
-        >
-          <span className="text-base leading-none mb-0.5">📥</span>
-          <span className="text-[11px] leading-tight font-bold">{isBn ? 'ডাউনলোড' : 'Download'}</span>
-        </button>
-      </nav>
-
-      {/* ================= TOAST NOTIFICATION ================= */}
-      {toastMessage && (
-        <div className="fixed bottom-16 md:bottom-6 left-1/2 -translate-x-1/2 bg-slate-900/95 backdrop-blur-md text-white px-4 py-2 rounded-full shadow-2xl text-xs font-bold flex items-center gap-2.5 z-50 border border-slate-700/80 animate-fade-in max-w-[92vw]">
-          <div className="flex items-center gap-1.5 shrink-0">
-            <CheckCircle2 size={15} className="text-emerald-400" />
-            <span className="truncate">{toastMessage}</span>
-          </div>
-          {toastAction && (
-            <button
-              onClick={() => {
-                toastAction.onClick();
-                setToastMessage(null);
-                setToastAction(null);
-              }}
-              className="px-2.5 py-0.5 bg-[#2b579a] hover:bg-[#20447c] text-white rounded-full text-[11px] font-black shrink-0 transition active:scale-95 shadow-xs"
-            >
-              {toastAction.label}
-            </button>
-          )}
+      {/* SUBTLE TOAST NOTIFICATION */}
+      {toastMsg && (
+        <div className="no-print fixed bottom-16 md:bottom-5 left-1/2 -translate-x-1/2 z-[240] bg-[#111827] text-white px-3.5 py-2 rounded-lg shadow-lg text-xs font-medium flex items-center gap-2 whitespace-nowrap">
+          <Check size={14} className="text-emerald-400 shrink-0" />
+          <span>{toastMsg}</span>
         </div>
       )}
-
-      {/* ================= PRINT CSS RULES ================= */}
-      <style>{`
-        @media print {
-          body {
-            background: #fff !important;
-            color: #000 !important;
-            margin: 0 !important;
-            padding: 0 !important;
-          }
-          aside, .no-print, button, nav {
-            display: none !important;
-          }
-          main, main.custom-scrollbar {
-            padding: 0 !important;
-            background: #fff !important;
-            display: block !important;
-            overflow: visible !important;
-          }
-          .paper-viewport-wrapper, .paper-scale-container {
-            width: 100% !important;
-            max-width: 100% !important;
-            transform: none !important;
-            zoom: 1 !important;
-            margin: 0 !important;
-            padding: 0 !important;
-            overflow: visible !important;
-          }
-          #paperSheet {
-            box-shadow: none !important;
-            width: 100% !important;
-            max-width: 100% !important;
-            min-height: auto !important;
-            padding: 0 !important;
-            margin: 0 !important;
-            border-color: #000 !important;
-            transform: none !important;
-            zoom: 1 !important;
-          }
-          #paperSheet header {
-            display: block !important;
-          }
-          .q-section {
-            page-break-inside: avoid;
-            break-inside: avoid;
-          }
-          @page {
-            size: ${paperSize === 'Legal' ? 'legal portrait' : 'A4 portrait'};
-            margin: 12mm 15mm;
-          }
-        }
-      `}</style>
     </div>
   );
 };
+
+export default QuestionBuilderStudio;

@@ -6,7 +6,6 @@ import { t } from 'translations';
 import { ShortcodeService } from 'services/ShortcodeService';
 import { TrendingUp, DollarSign, BarChart3, AlertCircle, Send, Loader2, CheckCircle2, MessageSquare, Smartphone, PieChart, Users, Filter, Calendar, Wallet, BookOpen, ChevronDown, Info, PhoneCall, Download, X, Wifi } from 'lucide-react';
 import { isValidUUID } from 'utils/validation';
-import { generateAccountingReportPDF } from 'utils/pdfGenerator';
 import {
   getInternetVoiceFeatureConfig,
   hasInternetVoicePermission,
@@ -1025,6 +1024,7 @@ const SmartFeeAnalytics: React.FC<SmartFeeAnalyticsProps> = ({ institutionId, la
     else if (viewMode === 'yearly') period = selectedYear;
     else if (viewMode === 'custom') period = `${dateRange.start} - ${dateRange.end}`;
     try {
+      const { generateAccountingReportPDF } = await import('utils/pdfGenerator');
       await generateAccountingReportPDF(
         madrasah,
         period,

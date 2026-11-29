@@ -1,18 +1,25 @@
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, Suspense } from 'react';
 import { createPortal } from 'react-dom';
-import { Search, Clock, User as UserIcon, PhoneCall, X, MessageCircle, Phone, Trash2, AlertTriangle, Loader2, Users, BookOpen, GraduationCap, Wallet, TrendingUp, DollarSign, CheckCircle2, Banknote, ClipboardList, ChevronRight, Trophy, Zap, Mic, Heart } from 'lucide-react';
+import { Search, Clock, User as UserIcon, PhoneCall, X, MessageCircle, Phone, Trash2, AlertTriangle, Loader2, Users, BookOpen, GraduationCap, Wallet, TrendingUp, DollarSign, CheckCircle2, Banknote, ClipboardList, ChevronRight, Trophy, Zap, Mic } from 'lucide-react';
 import { supabase, offlineApi } from 'supabase';
 import { Student, Language, Institution } from 'types';
 import { t } from 'translations';
-import StudentRiskAnalysis from 'components/StudentRiskAnalysis';
-import AttendanceAnalyticsDashboard from 'components/AttendanceAnalyticsDashboard';
-import SmartFeeAnalytics from 'components/SmartFeeAnalytics';
-import SmartResultAnalytics from 'components/SmartResultAnalytics';
 import { isValidUUID } from 'utils/validation';
 import { CacheService } from 'services/cacheService';
 import { getTodayDateString, getTodayMonthString } from 'utils/calendarUtils';
 import { requestManager, CACHE_TTLS } from 'services/RequestManager';
+
+const StudentRiskAnalysis = React.lazy(() => import('components/StudentRiskAnalysis'));
+const AttendanceAnalyticsDashboard = React.lazy(() => import('components/AttendanceAnalyticsDashboard'));
+const SmartFeeAnalytics = React.lazy(() => import('components/SmartFeeAnalytics'));
+const SmartResultAnalytics = React.lazy(() => import('components/SmartResultAnalytics'));
+
+const AnalyticsCardFallback: React.FC = () => (
+  <div className="w-full min-h-[220px] rounded-[2rem] border border-slate-200/70 dark:border-slate-700/70 bg-white/70 dark:bg-slate-800/60 flex items-center justify-center">
+    <Loader2 className="w-6 h-6 animate-spin text-blue-500" />
+  </div>
+);
 
 interface HomeProps {
   onStudentClick: (student: Student) => void;
@@ -141,14 +148,21 @@ const Home: React.FC<HomeProps> = ({ onStudentClick, lang, dataVersion, triggerR
 
       const targetInstIds = [institutionId];
 
-      // Auto backfill legacy students with NULL academic_year_id to active year if in active year
+      // Auto backfill legacy students with NULL academic_year_id to active year once per session
       if (institutionId && activeYear?.id && activeYear?.status === 'active') {
-        supabase
-          .from('students')
-          .update({ academic_year_id: activeYear.id })
-          .eq('institution_id', institutionId)
-          .is('academic_year_id', null)
-          .then(() => {});
+        const backfillKey = `deenora_backfilled_yr_${institutionId}_${activeYear.id}`;
+        const alreadyBackfilled = typeof sessionStorage !== 'undefined' && sessionStorage.getItem(backfillKey) === '1';
+        if (!alreadyBackfilled) {
+          if (typeof sessionStorage !== 'undefined') {
+            sessionStorage.setItem(backfillKey, '1');
+          }
+          supabase
+            .from('students')
+            .update({ academic_year_id: activeYear.id })
+            .eq('institution_id', institutionId)
+            .is('academic_year_id', null)
+            .then(() => {});
+        }
       }
 
       // 1. Students Count (Strict per-year isolation for advance/historical years like 2027)
@@ -416,8 +430,6 @@ const Home: React.FC<HomeProps> = ({ onStudentClick, lang, dataVersion, triggerR
     1 +
     (canSendSMS ? 1 : 0) +
     (canUseVoice && modules.modules.voice_broadcast ? 1 : 0);
-  const isMadrasah = !madrasah?.institution_type || madrasah.institution_type === 'madrasah';
-  const showDonationsCard = Boolean(canManageAccounting && onNavigateToDonations && modules.modules.accounting && isMadrasah);
 
   return (
     <div className="space-y-6 lg:space-y-8 animate-in fade-in duration-500 pb-20 lg:pb-8">
@@ -462,9 +474,7 @@ const Home: React.FC<HomeProps> = ({ onStudentClick, lang, dataVersion, triggerR
             type="button"
             onClick={onNavigateToAttendance} 
             className={`col-span-1 sm:col-span-3 ${
-              topKpiCount === 5
-                ? (showDonationsCard ? 'lg:col-span-2' : 'lg:col-span-3')
-                : 'lg:col-span-2'
+              topKpiCount === 5 ? 'lg:col-span-3' : 'lg:col-span-2'
             } ${
               madrasah?.theme === 'dark' 
                 ? 'bg-slate-800/90 border-slate-700 hover:bg-slate-800 hover:border-blue-500/40' 
@@ -534,13 +544,6 @@ const Home: React.FC<HomeProps> = ({ onStudentClick, lang, dataVersion, triggerR
              <p className={`text-[10px] lg:text-[12px] font-black ${madrasah?.theme === 'dark' ? 'text-slate-300' : 'text-slate-400'} uppercase tracking-widest mt-1 lg:mt-2`}>{lang === 'bn' ? 'চলতি মাসের ব্যয়' : 'Current Month Expense'}</p>
           </button>
         )}
-        {showDonationsCard && (
-          <button onClick={onNavigateToDonations} className={`${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 hover:bg-slate-700' : 'bg-white border-slate-100 hover:bg-slate-50'} p-5 lg:p-6 rounded-[2rem] shadow-bubble flex flex-col items-center text-center animate-in zoom-in duration-300 delay-275 active:scale-95 transition-all border`}>
-             <div className="w-10 h-10 lg:w-12 lg:h-12 bg-emerald-50 text-emerald-600 rounded-2xl flex items-center justify-center mb-2 lg:mb-4 shadow-inner"><Heart size={20} className="lg:w-6 lg:h-6" /></div>
-             <h4 className={`text-xl lg:text-3xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-emerald-700'}`}>দান</h4>
-             <p className={`text-[10px] lg:text-[12px] font-black ${madrasah?.theme === 'dark' ? 'text-slate-300' : 'text-slate-400'} uppercase tracking-widest mt-1 lg:mt-2`}>{lang === 'bn' ? 'দান ও অনুদান' : 'Donations'}</p>
-          </button>
-        )}
       </div>
 
       {institutionId && (
@@ -554,14 +557,16 @@ const Home: React.FC<HomeProps> = ({ onStudentClick, lang, dataVersion, triggerR
                     {lang === 'bn' ? 'হিসাব রিপোর্ট' : 'Finance Report'}
                   </h2>
                </div>
-               <SmartFeeAnalytics 
-                 institutionId={institutionId} 
-                 lang={lang} 
-                 month={new Date().toISOString().slice(0, 7)}
-                 madrasah={madrasah}
-                 role={role}
-                 profile={profile}
-               />
+               <Suspense fallback={<AnalyticsCardFallback />}>
+                 <SmartFeeAnalytics 
+                   institutionId={institutionId} 
+                   lang={lang} 
+                   month={getTodayMonthString()}
+                   madrasah={madrasah}
+                   role={role}
+                   profile={profile}
+                 />
+               </Suspense>
             </div>
           )}
 
@@ -577,12 +582,14 @@ const Home: React.FC<HomeProps> = ({ onStudentClick, lang, dataVersion, triggerR
                          {lang === 'bn' ? 'ঝুঁকি বিশ্লেষণ' : 'Risk Analysis'}
                        </h2>
                     </div>
-                    <StudentRiskAnalysis 
-                      institutionId={institutionId} 
-                      lang={lang} 
-                      onStudentClick={onStudentClick} 
-                      madrasah={madrasah}
-                    />
+                    <Suspense fallback={<AnalyticsCardFallback />}>
+                      <StudentRiskAnalysis 
+                        institutionId={institutionId} 
+                        lang={lang} 
+                        onStudentClick={onStudentClick} 
+                        madrasah={madrasah}
+                      />
+                    </Suspense>
                   </div>
 
                   <div className="space-y-4">
@@ -592,11 +599,13 @@ const Home: React.FC<HomeProps> = ({ onStudentClick, lang, dataVersion, triggerR
                          {lang === 'bn' ? 'হাজিরা অ্যানালিটিক্স' : 'Attendance Analytics'}
                        </h2>
                     </div>
-                    <AttendanceAnalyticsDashboard 
-                      institutionId={institutionId} 
-                      lang={lang} 
-                      madrasah={madrasah}
-                    />
+                    <Suspense fallback={<AnalyticsCardFallback />}>
+                      <AttendanceAnalyticsDashboard 
+                        institutionId={institutionId} 
+                        lang={lang} 
+                        madrasah={madrasah}
+                      />
+                    </Suspense>
                   </div>
                 </div>
               </div>
@@ -612,11 +621,13 @@ const Home: React.FC<HomeProps> = ({ onStudentClick, lang, dataVersion, triggerR
                         {lang === 'bn' ? 'রেজাল্ট রিপোর্ট' : 'Exam Report'}
                       </h2>
                    </div>
-                   <SmartResultAnalytics 
-                     institutionId={institutionId} 
-                     lang={lang} 
-                     madrasah={madrasah}
-                   />
+                   <Suspense fallback={<AnalyticsCardFallback />}>
+                     <SmartResultAnalytics 
+                       institutionId={institutionId} 
+                       lang={lang} 
+                       madrasah={madrasah}
+                     />
+                   </Suspense>
                 </div>
               )}
             </div>

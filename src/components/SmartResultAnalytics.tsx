@@ -252,15 +252,9 @@ const SmartResultAnalytics: React.FC<SmartResultAnalyticsProps> = ({ institution
         }
 
         const scopedExamIds = scopedExams.map(e => e.id);
+        const scopedExamIdSet = new Set<string>(scopedExamIds);
 
-        // 2. Fetch Subjects and Marks for Scoped Exams
-        const { data: rawSubjects } = await supabase.from(subjectTable).select('*').in('exam_id', scopedExamIds);
-        const subjects = rawSubjects || [];
-
-        const { data: rawMarks } = await supabase.from(marksTable).select('*').in('exam_id', scopedExamIds);
-        const marks = rawMarks || [];
-
-        // 3. Fetch Students
+        // 2 & 3. Fetch Subjects, Marks, and Students in parallel
         let studentQuery = supabase.from('students').select('id, student_name, roll, class_id').eq('institution_id', institutionId);
         if (selectedClassId !== 'all') {
             studentQuery = studentQuery.eq('class_id', selectedClassId);
@@ -268,8 +262,50 @@ const SmartResultAnalytics: React.FC<SmartResultAnalyticsProps> = ({ institution
         if (activeYearId) {
             studentQuery = studentQuery.or(`academic_year_id.eq.${activeYearId},academic_year_id.is.null`);
         }
-        const { data: rawStudents } = await studentQuery;
+
+        const [{ data: rawSubjects }, { data: rawMarks }, { data: rawStudents }] = await Promise.all([
+          supabase.from(subjectTable).select('*').in('exam_id', scopedExamIds),
+          supabase.from(marksTable).select('*').in('exam_id', scopedExamIds),
+          studentQuery
+        ]);
+        const subjects = rawSubjects || [];
+        const marks = rawMarks || [];
         const students = rawStudents || [];
+
+        // Pre-index maps for O(1) lookups instead of nested O(N*M) scans
+        const classNameById = new Map<string, string>();
+        classes.forEach((c: any) => classNameById.set(c.id, c.class_name || ''));
+
+        const examById = new Map<string, any>();
+        examsList.forEach((e: any) => examById.set(e.id, e));
+
+        const subjectById = new Map<string, any>();
+        const subjectsByExamId = new Map<string, any[]>();
+        subjects.forEach((s: any) => {
+          subjectById.set(s.id, s);
+          const list = subjectsByExamId.get(s.exam_id);
+          if (list) list.push(s);
+          else subjectsByExamId.set(s.exam_id, [s]);
+        });
+
+        const marksByExamId = new Map<string, any[]>();
+        const marksByStudentId = new Map<string, any[]>();
+        marks.forEach((m: any) => {
+          const byExam = marksByExamId.get(m.exam_id);
+          if (byExam) byExam.push(m);
+          else marksByExamId.set(m.exam_id, [m]);
+
+          const byStudent = marksByStudentId.get(m.student_id);
+          if (byStudent) byStudent.push(m);
+          else marksByStudentId.set(m.student_id, [m]);
+        });
+
+        const studentCountByClassId = new Map<string, number>();
+        students.forEach((s: any) => {
+          if (s.class_id) {
+            studentCountByClassId.set(s.class_id, (studentCountByClassId.get(s.class_id) || 0) + 1);
+          }
+        });
 
         // 4. Calculate Exam Comparison List (for multi-exam visibility)
         const examComparisons: any[] = [];
@@ -278,15 +314,15 @@ const SmartResultAnalytics: React.FC<SmartResultAnalyticsProps> = ({ institution
           : examsList;
 
         examsToCompare.forEach(exam => {
-          const examMarks = marks.filter(m => m.exam_id === exam.id);
-          const examSubjects = subjects.filter(s => s.exam_id === exam.id);
-          const className = classes.find(c => c.id === exam[classIdField])?.class_name || '';
+          const examMarks = marksByExamId.get(exam.id) || [];
+          const examSubjects = subjectsByExamId.get(exam.id) || [];
+          const className = classNameById.get(exam[classIdField]) || '';
 
           const studentMarksMap: Record<string, { totalPct: number; count: number; failed: boolean }> = {};
           
           examMarks.forEach(m => {
-            const sub = examSubjects.find(s => s.id === m.subject_id);
-            if (!sub) return;
+            const sub = subjectById.get(m.subject_id);
+            if (!sub || sub.exam_id !== exam.id) return;
             const full = Number(isBefaq ? sub.total_marks : sub.full_marks) || 100;
             const pass = Number(isBefaq ? sub.passing_marks : sub.pass_marks) || 33;
             const obtained = Number(m.marks_obtained) || 0;
@@ -340,32 +376,32 @@ const SmartResultAnalytics: React.FC<SmartResultAnalyticsProps> = ({ institution
 
         classesToProcess.forEach(cls => {
             const classExams = scopedExams.filter(e => e[classIdField] === cls.id);
-            const classExamIds = classExams.map(e => e.id);
-            const classMarks = marks.filter(m => classExamIds.includes(m.exam_id));
-            
-            if (classMarks.length > 0) {
-                let totalPercentage = 0;
-                let count = 0;
-                
-                classMarks.forEach(m => {
-                    const subject = subjects.find(s => s.id === m.subject_id);
+            let totalPercentage = 0;
+            let count = 0;
+
+            classExams.forEach(exam => {
+                const examMarks = marksByExamId.get(exam.id) || [];
+                examMarks.forEach(m => {
+                    const subject = subjectById.get(m.subject_id);
                     if (subject) {
                         const fullMarks = Number(isBefaq ? subject.total_marks : subject.full_marks) || 100;
                         const obtained = Number(m.marks_obtained) || 0;
                         const pct = (obtained / fullMarks) * 100;
                         totalPercentage += pct;
                         count++;
-                        
+
                         totalOverallPercentage += pct;
                         totalOverallCount++;
                     }
                 });
-                
-                const avg = count > 0 ? totalPercentage / count : 0;
+            });
+            
+            if (count > 0) {
+                const avg = totalPercentage / count;
                 classPerformance.push({
                     class_name: cls.class_name,
                     average: avg.toFixed(1),
-                    student_count: students.filter(s => s.class_id === cls.id).length,
+                    student_count: studentCountByClassId.get(cls.id) || 0,
                     exam_count: classExams.length
                 });
             }
@@ -375,7 +411,7 @@ const SmartResultAnalytics: React.FC<SmartResultAnalyticsProps> = ({ institution
         const subjectStats: Record<string, { total: number; count: number; passCount: number; failCount: number }> = {};
         
         marks.forEach(m => {
-            const subject = subjects.find(s => s.id === m.subject_id);
+            const subject = subjectById.get(m.subject_id);
             if (subject) {
                 const name = (subject.subject_name || '').trim();
                 if (!name) return;
@@ -424,31 +460,30 @@ const SmartResultAnalytics: React.FC<SmartResultAnalyticsProps> = ({ institution
         const studentPerformance: Record<string, { exam_date: string; average: number }[]> = {};
         
         students.forEach(std => {
-            const stdMarks = marks.filter(m => m.student_id === std.id);
-            const stdExamIds = [...new Set(stdMarks.map(m => m.exam_id))];
-            
+            const stdMarks = marksByStudentId.get(std.id) || [];
+            if (stdMarks.length === 0) {
+              studentPerformance[std.id] = [];
+              return;
+            }
+            const byExam = new Map<string, { total: number; count: number }>();
+            stdMarks.forEach(m => {
+                const sub = subjectById.get(m.subject_id);
+                if (!sub) return;
+                const fullMarks = Number(isBefaq ? sub.total_marks : sub.full_marks) || 100;
+                const obtained = Number(m.marks_obtained) || 0;
+                const entry = byExam.get(m.exam_id) || { total: 0, count: 0 };
+                entry.total += (obtained / fullMarks) * 100;
+                entry.count++;
+                byExam.set(m.exam_id, entry);
+            });
+
             const examAvgs: { exam_date: string; average: number }[] = [];
-            
-            stdExamIds.forEach(eid => {
-                const exam = examsList.find(e => e.id === eid);
-                const mks = stdMarks.filter(m => m.exam_id === eid);
-                
-                let total = 0;
-                let count = 0;
-                mks.forEach(m => {
-                    const sub = subjects.find(s => s.id === m.subject_id);
-                    if (sub) {
-                        const fullMarks = Number(isBefaq ? sub.total_marks : sub.full_marks) || 100;
-                        const obtained = Number(m.marks_obtained) || 0;
-                        total += (obtained / fullMarks) * 100;
-                        count++;
-                    }
-                });
-                
-                if (exam && count > 0) {
+            byExam.forEach((agg, eid) => {
+                const exam = examById.get(eid);
+                if (exam && agg.count > 0) {
                     examAvgs.push({
                         exam_date: exam.exam_date || exam.created_at || '',
-                        average: total / count
+                        average: agg.total / agg.count
                     });
                 }
             });
@@ -467,7 +502,7 @@ const SmartResultAnalytics: React.FC<SmartResultAnalyticsProps> = ({ institution
                 
                 improvementInsights.push({
                     student_name: std.student_name,
-                    class_name: classes.find(c => c.id === std.class_id)?.class_name || '',
+                    class_name: classNameById.get(std.class_id) || '',
                     roll: std.roll,
                     current_avg: current.average.toFixed(1),
                     change: parseFloat(change.toFixed(1)),
@@ -479,22 +514,21 @@ const SmartResultAnalytics: React.FC<SmartResultAnalyticsProps> = ({ institution
         improvementInsights.sort((a, b) => Math.abs(b.change) - Math.abs(a.change));
 
         // 8. Process Student Averages for Current Scope (Top & Weak Students)
-        // If an exam is selected, calculate specifically for that exam;
-        // If all exams selected, calculate average across scoped exams.
         const studentAverages: { id: string; name: string; roll: number; className: string; average: number; totalMarks: number; hasFailed: boolean }[] = [];
         
         let passedCount = 0;
         let failedCount = 0;
 
         students.forEach(std => {
-            const stdMarks = marks.filter(m => m.student_id === std.id && scopedExamIds.includes(m.exam_id));
+            const allStdMarks = marksByStudentId.get(std.id) || [];
+            const stdMarks = allStdMarks.filter(m => scopedExamIdSet.has(m.exam_id));
             if (stdMarks.length > 0) {
                 let totalPct = 0;
                 let count = 0;
                 let hasFailed = false;
 
                 stdMarks.forEach(m => {
-                    const sub = subjects.find(s => s.id === m.subject_id);
+                    const sub = subjectById.get(m.subject_id);
                     if (sub) {
                         const fullMarks = Number(isBefaq ? sub.total_marks : sub.full_marks) || 100;
                         const passMarks = Number(isBefaq ? sub.passing_marks : sub.pass_marks) || 33;
@@ -514,7 +548,7 @@ const SmartResultAnalytics: React.FC<SmartResultAnalyticsProps> = ({ institution
                         id: std.id,
                         name: std.student_name,
                         roll: std.roll,
-                        className: classes.find(c => c.id === std.class_id)?.class_name || '',
+                        className: classNameById.get(std.class_id) || '',
                         average: avg,
                         totalMarks: totalPct,
                         hasFailed: finalHasFailed
@@ -539,11 +573,11 @@ const SmartResultAnalytics: React.FC<SmartResultAnalyticsProps> = ({ institution
 
         // 9. Exam Trends (Line Chart)
         const examTrends = scopedExams.map(exam => {
-            const examMarks = marks.filter(m => m.exam_id === exam.id);
+            const examMarks = marksByExamId.get(exam.id) || [];
             let total = 0;
             let count = 0;
             examMarks.forEach(m => {
-                const sub = subjects.find(s => s.id === m.subject_id);
+                const sub = subjectById.get(m.subject_id);
                 if (sub) {
                     const fullMarks = Number(isBefaq ? sub.total_marks : sub.full_marks) || 100;
                     const obtained = Number(m.marks_obtained) || 0;
@@ -558,13 +592,22 @@ const SmartResultAnalytics: React.FC<SmartResultAnalyticsProps> = ({ institution
         }).filter(e => e.average > 0);
 
         // 10. Class Rankings
+        const topByClassName = new Map<string, typeof studentAverages>();
+        studentAverages.forEach(s => {
+            const bucket = topByClassName.get(s.className);
+            if (!bucket) {
+                topByClassName.set(s.className, [s]);
+            } else if (bucket.length < 3) {
+                bucket.push(s);
+            }
+        });
         const classRankings: any[] = [];
         classesToProcess.forEach(cls => {
-            const classStudents = studentAverages.filter(s => s.className === cls.class_name);
-            if (classStudents.length > 0) {
+            const topForClass = topByClassName.get(cls.class_name);
+            if (topForClass && topForClass.length > 0) {
                 classRankings.push({
                     className: cls.class_name,
-                    topStudents: classStudents.slice(0, 3)
+                    topStudents: topForClass
                 });
             }
         });
