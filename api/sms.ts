@@ -45,7 +45,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   try {
-    const { action, smsType = 'masking', institutionId, messages, apiUrl, apiUrls } = req.body;
+    const { action, smsType = 'unknown', institutionId, messages, apiUrl, apiUrls } = req.body;
 
     // Create a custom agent to ignore SSL certificate errors if any
     const agent = new https.Agent({
@@ -229,32 +229,72 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       try {
         const supabase = getSupabaseAdmin();
         if (supabase) {
-          const { data: sysData } = await supabase
+          const { data: sysData, error: sysErr } = await supabase
             .from('system_settings')
             .select('*')
             .eq('id', '00000000-0000-0000-0000-000000000001')
             .maybeSingle();
+          if (sysErr) {
+            console.warn('Error fetching system_settings in /api/sms:', sysErr.message);
+          }
           if (sysData) {
             sysSettings = {
               ...sysSettings,
               ...sysData,
-              reve_api_key: sysData.reve_api_key || sysSettings.reve_api_key,
-              reve_secret_key: sysData.reve_secret_key || sysSettings.reve_secret_key,
-              reve_non_masking_id: sysData.reve_non_masking_id || sysData.reve_caller_id || '',
+              reve_api_key: (sysData.reve_api_key || '').trim() || sysSettings.reve_api_key,
+              reve_secret_key: (sysData.reve_secret_key || '').trim() || sysSettings.reve_secret_key,
+              reve_caller_id: (sysData.reve_caller_id || '').trim() || sysSettings.reve_caller_id,
+              reve_client_id: (sysData.reve_client_id ?? sysSettings.reve_client_id ?? '').trim(),
+              reve_non_masking_id: (sysData.reve_non_masking_id || sysData.reve_caller_id || '').trim(),
+              automas_api_key: (sysData.automas_api_key || '').trim() || sysSettings.automas_api_key,
+              automas_masking_sender_id: (sysData.automas_masking_sender_id ?? sysSettings.automas_masking_sender_id ?? '').trim(),
+              automas_non_masking_sender_id: (sysData.automas_non_masking_sender_id || sysSettings.automas_non_masking_sender_id || '').trim(),
               sms_provider_config: sysData.sms_provider_config || sysSettings.sms_provider_config
             };
           }
 
           if (institutionId) {
-            const { data: instData } = await supabase
+            const { data: instData, error: instErr } = await supabase
               .from('institutions')
-              .select('reve_api_key, reve_secret_key, reve_client_id, reve_caller_id, reve_non_masking_id, automas_api_key, automas_masking_sender_id, automas_non_masking_sender_id')
+              .select('*')
               .eq('id', institutionId)
-              .single();
+              .maybeSingle();
+            if (instErr) {
+              console.warn('Error fetching institution in /api/sms:', instErr.message);
+            }
             if (instData) {
+              let resolvedInst: any = { ...instData };
+              const instCfg = typeof instData.config_json === 'string'
+                ? (() => { try { return JSON.parse(instData.config_json); } catch { return {}; } })()
+                : (instData.config_json || {});
+              const parentInstId = instCfg?.parent_institution_id;
+
+              if (parentInstId) {
+                const { data: parentData } = await supabase
+                  .from('institutions')
+                  .select('*')
+                  .eq('id', parentInstId)
+                  .maybeSingle();
+                if (parentData) {
+                  resolvedInst = {
+                    ...resolvedInst,
+                    reve_api_key: resolvedInst.reve_api_key || parentData.reve_api_key,
+                    reve_secret_key: resolvedInst.reve_secret_key || parentData.reve_secret_key,
+                    reve_client_id: resolvedInst.reve_client_id || parentData.reve_client_id,
+                    reve_caller_id: resolvedInst.reve_caller_id || parentData.reve_caller_id,
+                    reve_non_masking_id: resolvedInst.reve_non_masking_id || parentData.reve_non_masking_id,
+                    sms_type: resolvedInst.sms_type || parentData.sms_type,
+                    automas_api_key: resolvedInst.automas_api_key || parentData.automas_api_key,
+                    automas_masking_sender_id: resolvedInst.automas_masking_sender_id || parentData.automas_masking_sender_id,
+                    automas_non_masking_sender_id: resolvedInst.automas_non_masking_sender_id || parentData.automas_non_masking_sender_id,
+                  };
+                }
+              }
+
               instSettings = {
-                ...instData,
-                reve_non_masking_id: instData.reve_non_masking_id || instData.reve_caller_id || ''
+                ...resolvedInst,
+                config_json: instCfg,
+                reve_non_masking_id: resolvedInst.reve_non_masking_id || resolvedInst.reve_caller_id || ''
               };
             }
           }
@@ -266,45 +306,44 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       // Provider configuration logic
       const config = sysSettings.sms_provider_config || defaults.sms_provider_config;
 
+      // Detect institution-level masking / non-masking configuration
+      const instReveClientId = String(instSettings.reve_client_id || '').trim();
+      const instSmsType = String(instSettings.sms_type || instSettings.config_json?.sms_type || '').trim().toLowerCase();
+      const isInstitutionMasking = Boolean(instReveClientId) || instSmsType === 'masking';
+      const isInstitutionNonMasking = !instReveClientId && instSmsType === 'non_masking';
+
       // Determine requested type ('masking' or 'non_masking')
       let finalType: 'masking' | 'non_masking' = 'non_masking';
       if (smsType === 'masking') {
         finalType = 'masking';
       } else if (smsType === 'non_masking') {
         finalType = 'non_masking';
+      } else if (isInstitutionMasking) {
+        finalType = 'masking';
+      } else if (isInstitutionNonMasking) {
+        finalType = 'non_masking';
       } else {
-        // If smsType is 'unknown', use super admin configured default_type
+        // Fallback to Super Admin configured default_type only when institution has no explicit type/masking ID
         finalType = (config.default_type === 'masking' ? 'masking' : 'non_masking');
       }
 
-      // Check API keys
-      const hasReveKey = Boolean((instSettings.reve_api_key?.trim() || sysSettings.reve_api_key?.trim()) && (instSettings.reve_secret_key?.trim() || sysSettings.reve_secret_key?.trim()));
-      const hasAutomasKey = Boolean((instSettings.automas_api_key?.trim() || sysSettings.automas_api_key?.trim()));
-
-      let primaryProvider: 'reve' | 'automas' = 'reve';
-
-      // Get Super Admin primary provider for this specific type ('masking' or 'non_masking')
-      const configuredPrimary = config.primary?.[finalType] || (finalType === 'non_masking' ? 'automas' : 'reve');
-
-      if (configuredPrimary === 'automas' && hasAutomasKey) {
-        primaryProvider = 'automas';
-      } else if (configuredPrimary === 'reve' && hasReveKey) {
-        primaryProvider = 'reve';
-      } else if (finalType === 'non_masking' && hasAutomasKey) {
-        primaryProvider = 'automas';
-      } else if (hasReveKey) {
-        primaryProvider = 'reve';
-      } else if (hasAutomasKey) {
-        primaryProvider = 'automas';
-      }
+      // Strict gateway mapping: Masking -> REVE, Non-Masking -> Automas
+      const primaryProvider: 'reve' | 'automas' = finalType === 'masking' ? 'reve' : 'automas';
 
       // Setup REVE send function
-      const reveApiKey = (instSettings.reve_api_key || sysSettings.reve_api_key || 'aa407e1c6629da8e').trim();
-      const reveSecretKey = (instSettings.reve_secret_key || sysSettings.reve_secret_key || '91051e7e').trim();
+      const instHasOwnReveCreds = Boolean(instSettings.reve_api_key?.trim() && instSettings.reve_secret_key?.trim());
+      const reveApiKey = (instHasOwnReveCreds
+        ? instSettings.reve_api_key
+        : (instSettings.reve_api_key?.trim() || sysSettings.reve_api_key || defaults.reve_api_key)
+      ).trim();
+      const reveSecretKey = (instHasOwnReveCreds
+        ? instSettings.reve_secret_key
+        : (instSettings.reve_secret_key?.trim() || sysSettings.reve_secret_key || defaults.reve_secret_key)
+      ).trim();
       const reveSenderId = (
         finalType === 'masking'
-          ? (instSettings.reve_client_id || sysSettings.reve_client_id || sysSettings.reve_caller_id || 'DEENORA')
-          : (instSettings.reve_non_masking_id || sysSettings.reve_non_masking_id || sysSettings.reve_caller_id || instSettings.reve_client_id || sysSettings.reve_client_id || 'DEENORA')
+          ? (instReveClientId || sysSettings.reve_client_id || sysSettings.reve_caller_id || 'DEENORA')
+          : (instSettings.reve_non_masking_id || sysSettings.reve_non_masking_id || sysSettings.reve_caller_id || instReveClientId || sysSettings.reve_client_id || 'DEENORA')
       ).trim() || 'DEENORA';
 
       const sendSingleReve = async (item: { phone?: string; recipient?: string; mobile?: string; text: string }): Promise<SmsProviderResult> => {

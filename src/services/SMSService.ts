@@ -108,35 +108,58 @@ export const SMSService = {
     smsType: 'masking' | 'non_masking' | 'unknown' = 'unknown'
   ) => {
     const [mRes, global] = await Promise.all([
-      supabase.from('institutions').select('sms_balance, reve_api_key, reve_secret_key, reve_client_id, voice_sender_id, automas_api_key, automas_masking_sender_id, automas_non_masking_sender_id, config_json').eq('id', institutionId).single(),
+      supabase.from('institutions').select('*').eq('id', institutionId).maybeSingle(),
       SMSService.getGlobalSettings()
     ]);
 
-    const mData = mRes.data;
-    if (!mData) throw new Error("Security Violation: Unauthorized Institution context.");
+    const mData: any = mRes.data;
+    if (mRes.error || !mData) throw new Error("Security Violation: Unauthorized Institution context.");
 
-    // Support Branch-specific Allocated SMS Balance
-    const parentId = (mData.config_json as any)?.parent_institution_id;
+    // Support Branch-specific Allocated SMS Balance & Parent Masking Inheritance
+    const parsedConfigJson = typeof mData.config_json === 'string'
+      ? (() => { try { return JSON.parse(mData.config_json); } catch { return {}; } })()
+      : (mData.config_json || {});
+    const parentId = parsedConfigJson?.parent_institution_id;
     let billingInstId = institutionId;
     let balance = mData.sms_balance || 0;
+    let parentInstData: any = null;
 
     if (parentId) {
-      // If branch has its own allocated SMS balance, use branch's sms_balance directly
-      if (mData.sms_balance !== undefined && mData.sms_balance !== null) {
-        billingInstId = institutionId;
-        balance = mData.sms_balance || 0;
-      } else {
-        try {
-          const { data: parentInst } = await supabase.from('institutions').select('sms_balance').eq('id', parentId).maybeSingle();
-          if (parentInst) {
-            billingInstId = parentId;
-            balance = parentInst.sms_balance || 0;
-          }
-        } catch (e) {
-          console.error("Error fetching parent institution SMS balance:", e);
+      try {
+        const { data: parentInst } = await supabase.from('institutions').select('*').eq('id', parentId).maybeSingle();
+        parentInstData = parentInst;
+        // If branch has its own allocated SMS balance, use branch's sms_balance directly
+        if (mData.sms_balance !== undefined && mData.sms_balance !== null) {
+          billingInstId = institutionId;
+          balance = mData.sms_balance || 0;
+        } else if (parentInst) {
+          billingInstId = parentId;
+          balance = parentInst.sms_balance || 0;
         }
+      } catch (e) {
+        console.error("Error fetching parent institution SMS settings:", e);
       }
     }
+
+    const effectiveReveClientId = String(mData.reve_client_id || parentInstData?.reve_client_id || '').trim();
+    const effectiveInstSmsType = String(
+      mData.sms_type ||
+      parsedConfigJson?.sms_type ||
+      parentInstData?.sms_type ||
+      ''
+    ).trim().toLowerCase();
+
+    let resolvedSmsType: 'masking' | 'non_masking' = 'non_masking';
+    if (smsType === 'masking' || smsType === 'non_masking') {
+      resolvedSmsType = smsType;
+    } else if (effectiveReveClientId || effectiveInstSmsType === 'masking') {
+      resolvedSmsType = 'masking';
+    } else if (effectiveInstSmsType === 'non_masking') {
+      resolvedSmsType = 'non_masking';
+    } else {
+      resolvedSmsType = global.sms_provider_config?.default_type === 'masking' ? 'masking' : 'non_masking';
+    }
+    const resolvedDefaultProvider = resolvedSmsType === 'masking' ? 'reve' : 'automas';
     
     // Check for shortcodes
     const hasShortcodes = /\{[a-z_]+\}/gi.test(message);
@@ -208,7 +231,7 @@ export const SMSService = {
             message: m.text,
             parts: m.parts,
             status: 'failed',
-            sms_type: smsType === 'unknown' ? 'non_masking' : smsType,
+            sms_type: resolvedSmsType,
             provider: 'none',
             provider_error: 'Invalid phone number'
           });
@@ -220,7 +243,7 @@ export const SMSService = {
             message: m.text,
             parts: m.parts,
             status: 'sent',
-            sms_type: smsType === 'unknown' ? 'non_masking' : smsType,
+            sms_type: resolvedSmsType,
             provider: 'pending'
           });
         }
@@ -238,7 +261,7 @@ export const SMSService = {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               action: 'send_routed_sms',
-              smsType,
+              smsType: resolvedSmsType,
               institutionId,
               messages: messageItems
             }),
@@ -251,13 +274,13 @@ export const SMSService = {
             logs.forEach(l => { if (l.status === 'sent') l.status = 'failed'; });
             batchErrorStr = parsed.error || 'এসএমএস পাঠাতে ব্যর্থ হয়েছে।';
           } else if (parsed.results) {
-            const activeProvider = parsed.provider || 'reve';
+            const activeProvider = parsed.provider || resolvedDefaultProvider;
             let failCount = 0;
             parsed.results.forEach((r: any, idx: number) => {
               const log = logs.find(l => l.recipient === validMsgs[idx].phone && l.status === 'sent');
               if (log) {
                 log.provider = r.provider || activeProvider;
-                log.sms_type = parsed.smsType || (smsType === 'unknown' ? 'non_masking' : smsType);
+                log.sms_type = parsed.smsType || resolvedSmsType;
                 log.provider_message_id = r.providerMessageId || null;
                 log.provider_error = r.errorMessage || r.errorCode || null;
 
@@ -306,7 +329,7 @@ export const SMSService = {
             message: message,
             parts: parts,
             status: 'failed',
-            sms_type: smsType === 'unknown' ? 'non_masking' : smsType,
+            sms_type: resolvedSmsType,
             provider: 'none',
             provider_error: 'Invalid phone number'
           });
@@ -318,7 +341,7 @@ export const SMSService = {
             message: message,
             parts: parts,
             status: 'sent',
-            sms_type: smsType === 'unknown' ? 'non_masking' : smsType,
+            sms_type: resolvedSmsType,
             provider: 'pending'
           });
         }
@@ -336,7 +359,7 @@ export const SMSService = {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               action: 'send_routed_sms',
-              smsType,
+              smsType: resolvedSmsType,
               institutionId,
               messages: messageItems
             }),
@@ -349,13 +372,13 @@ export const SMSService = {
             logs.forEach(l => { if (l.status === 'sent') l.status = 'failed'; });
             batchErrorStr = parsed.error || 'এসএমএস পাঠাতে ব্যর্থ হয়েছে।';
           } else if (parsed.results) {
-            const activeProvider = parsed.provider || 'reve';
+            const activeProvider = parsed.provider || resolvedDefaultProvider;
             let failCount = 0;
             parsed.results.forEach((r: any, idx: number) => {
               const log = logs.find(l => l.recipient === validMsgs[idx].guardian_phone && l.status === 'sent');
               if (log) {
                 log.provider = r.provider || activeProvider;
-                log.sms_type = parsed.smsType || (smsType === 'unknown' ? 'non_masking' : smsType);
+                log.sms_type = parsed.smsType || resolvedSmsType;
                 log.provider_message_id = r.providerMessageId || null;
                 log.provider_error = r.errorMessage || r.errorCode || null;
 
@@ -462,10 +485,40 @@ export const SMSService = {
     const target = normalizePhone(phone);
     let finalStatus = 'sent';
     let throwErrorMsg = '';
-    let usedProvider = 'reve';
+    let usedProvider = smsType === 'non_masking' ? 'automas' : 'reve';
     let providerMsgId = '';
     let providerErr = '';
     let parsed: any = null;
+    let resolvedDirectSmsType: 'masking' | 'non_masking' | 'unknown' = smsType;
+
+    if (resolvedDirectSmsType === 'unknown' && institutionId) {
+      try {
+        const [{ data: instInfo }, global] = await Promise.all([
+          supabase.from('institutions').select('*').eq('id', institutionId).maybeSingle(),
+          SMSService.getGlobalSettings()
+        ]);
+        const cfg = typeof instInfo?.config_json === 'string'
+          ? (() => { try { return JSON.parse(instInfo.config_json); } catch { return {}; } })()
+          : (instInfo?.config_json || {});
+        let hasMasking = Boolean(String(instInfo?.reve_client_id || '').trim()) || (instInfo as any)?.sms_type === 'masking' || cfg?.sms_type === 'masking';
+        if (!hasMasking && cfg?.parent_institution_id) {
+          const { data: pInst } = await supabase.from('institutions').select('*').eq('id', cfg.parent_institution_id).maybeSingle();
+          hasMasking = Boolean(String(pInst?.reve_client_id || '').trim()) || (pInst as any)?.sms_type === 'masking';
+        }
+        if (hasMasking) {
+          resolvedDirectSmsType = 'masking';
+          usedProvider = 'reve';
+        } else if ((instInfo as any)?.sms_type === 'non_masking' || cfg?.sms_type === 'non_masking') {
+          resolvedDirectSmsType = 'non_masking';
+          usedProvider = 'automas';
+        } else {
+          resolvedDirectSmsType = global.sms_provider_config?.default_type === 'masking' ? 'masking' : 'non_masking';
+          usedProvider = resolvedDirectSmsType === 'masking' ? 'reve' : 'automas';
+        }
+      } catch (e) {
+        // Let /api/sms resolve from server DB if client lookup fails
+      }
+    }
     
     if (!target) {
       finalStatus = 'failed';
@@ -477,7 +530,7 @@ export const SMSService = {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             action: 'send_routed_sms',
-            smsType,
+            smsType: resolvedDirectSmsType,
             institutionId,
             messages: [{ recipient: phone, text: message }]
           }),
@@ -490,7 +543,7 @@ export const SMSService = {
           throwErrorMsg = parsed.error || 'এসএমএস পাঠাতে ব্যর্থ হয়েছে।';
         } else if (parsed.results && parsed.results.length > 0) {
           const r = parsed.results[0];
-          usedProvider = r.provider || parsed.provider || 'reve';
+          usedProvider = r.provider || parsed.provider || usedProvider;
           providerMsgId = r.providerMessageId || '';
           providerErr = r.errorMessage || r.errorCode || '';
 
@@ -514,7 +567,7 @@ export const SMSService = {
         message: message,
         parts: parts,
         status: finalStatus,
-        sms_type: parsed?.smsType || (smsType === 'unknown' ? 'non_masking' : smsType),
+        sms_type: parsed?.smsType || (resolvedDirectSmsType === 'unknown' ? 'non_masking' : resolvedDirectSmsType),
         provider: usedProvider,
         provider_message_id: providerMsgId || null,
         provider_error: providerErr || null
