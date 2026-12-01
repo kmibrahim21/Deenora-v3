@@ -795,7 +795,9 @@ export const QawmiFeeEngine: React.FC<QawmiFeeEngineProps> = ({ activeTab, madra
                .replace(/\{month\}/g, formattedMonth)
                .replace(/\{paid_amount\}/g, totalAmt.toString())
                .replace(/\{amount\}/g, totalAmt.toString())
-               .replace(/\{due_amount\}/g, currentDue.toString());
+               .replace(/\{due_amount\}/g, currentDue.toString())
+               .replace(/\{institution_name\}/g, madrasah.name || '')
+               .replace(/\{institute_name\}/g, madrasah.name || '');
               
             await smsApiModule.sendBulk(madrasah.id, [currentStudent], collectMsg);
           } catch (smsError: any) {

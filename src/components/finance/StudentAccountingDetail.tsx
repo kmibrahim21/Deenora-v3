@@ -316,9 +316,11 @@ const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ stude
                         .replace(/\{month\}/g, monthsNames)
                         .replace(/\{paid_amount\}/g, totalPaid.toString())
                         .replace(/\{amount\}/g, totalPaid.toString())
-                        .replace(/\{due_amount\}/g, currentDue.toString());
+                        .replace(/\{due_amount\}/g, currentDue.toString())
+                        .replace(/\{institution_name\}/g, madrasah.name || '')
+                        .replace(/\{institute_name\}/g, madrasah.name || '');
                     
-                    await smsApiModule.sendBulk(madrasah.id, [student], collectMsg);
+                    await smsApiModule.sendBulk(madrasah.id, [{ ...student, id: student.id || student.student_id }], collectMsg);
                 } catch (smsError: any) {
                     console.error("Multi-Fee SMS background error: ", smsError);
                 }

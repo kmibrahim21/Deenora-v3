@@ -80,6 +80,7 @@ const WalletSMS: React.FC<WalletSMSProps> = ({ lang, madrasah, triggerRefresh, d
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [expandedCampaignId, setExpandedCampaignId] = useState<string | null>(null);
   const [searchRecipientQuery, setSearchRecipientQuery] = useState<string>('');
+  const [historyGlobalSearch, setHistoryGlobalSearch] = useState<string>('');
 
   const smsCampaigns = useMemo(() => {
     if (!smsHistory || smsHistory.length === 0) return [];
@@ -1031,7 +1032,7 @@ const WalletSMS: React.FC<WalletSMSProps> = ({ lang, madrasah, triggerRefresh, d
 
         {activeTab === 'history' && (
           <div className="space-y-5 animate-in slide-in-from-bottom-5">
-            <div className="flex items-center justify-between px-2">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-2">
               <div>
                 <h2 className="text-[10px] font-black text-slate-400 uppercase tracking-[0.2em]">{t('sms_history', lang)}</h2>
                 {smsCampaigns.length > 0 && (
@@ -1040,9 +1041,18 @@ const WalletSMS: React.FC<WalletSMSProps> = ({ lang, madrasah, triggerRefresh, d
                   </p>
                 )}
               </div>
-              <button onClick={fetchSmsHistory} className="text-[10px] font-black text-[#2563EB] uppercase tracking-widest flex items-center gap-1.5 hover:opacity-80 transition-all bg-blue-50 px-3.5 py-1.5 rounded-xl border border-blue-100 shadow-sm">
-                <History size={14} /> {lang === 'bn' ? 'রিফ্রেশ' : 'Refresh'}
-              </button>
+              <div className="flex items-center gap-2 w-full sm:w-auto">
+                <input
+                  type="text"
+                  placeholder={lang === 'bn' ? 'নম্বর, নাম বা মেসেজ খুঁজুন...' : 'Search number, name or message...'}
+                  value={historyGlobalSearch}
+                  onChange={(e) => setHistoryGlobalSearch(e.target.value)}
+                  className="flex-1 sm:w-64 px-3.5 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-700 outline-none focus:border-blue-400 font-noto shadow-sm"
+                />
+                <button onClick={fetchSmsHistory} className="text-[10px] font-black text-[#2563EB] uppercase tracking-widest flex items-center gap-1.5 hover:opacity-80 transition-all bg-blue-50 px-3.5 py-2 rounded-xl border border-blue-100 shadow-sm shrink-0">
+                  <History size={14} /> {lang === 'bn' ? 'রিফ্রেশ' : 'Refresh'}
+                </button>
+              </div>
             </div>
 
             {loadingHistory ? (
@@ -1050,19 +1060,43 @@ const WalletSMS: React.FC<WalletSMSProps> = ({ lang, madrasah, triggerRefresh, d
                 <Loader2 className="animate-spin text-[#2563EB] mx-auto mb-2" size={32} />
                 <p className="text-xs font-bold text-slate-400 font-noto">{lang === 'bn' ? 'এসএমএস ইতিহাস লোড হচ্ছে...' : 'Loading SMS History...'}</p>
               </div>
-            ) : smsCampaigns.length > 0 ? (
+            ) : (() => {
+              const gq = historyGlobalSearch.trim().toLowerCase();
+              const visibleCampaigns = gq
+                ? smsCampaigns.filter(c =>
+                    (c.message && c.message.toLowerCase().includes(gq)) ||
+                    c.logs.some(l =>
+                      (l.recipient && String(l.recipient).toLowerCase().includes(gq)) ||
+                      (l.student_name && String(l.student_name).toLowerCase().includes(gq)) ||
+                      (l.class_name && String(l.class_name).toLowerCase().includes(gq))
+                    )
+                  )
+                : smsCampaigns;
+
+              if (visibleCampaigns.length === 0) {
+                return (
+                  <div className="bg-white p-12 rounded-[2.5rem] shadow-bubble border border-slate-100 text-center">
+                    <p className="text-slate-400 font-black text-[10px] uppercase tracking-widest">{t('no_history', lang)}</p>
+                  </div>
+                );
+              }
+
+              return (
               <div className="space-y-4">
-                {smsCampaigns.map((c) => {
+                {visibleCampaigns.map((c) => {
                   const isExpanded = expandedCampaignId === c.id;
+                  const effectiveSearch = searchRecipientQuery || historyGlobalSearch;
                   const filteredLogs = c.logs.filter(l => {
-                    if (!searchRecipientQuery) return true;
-                    const q = searchRecipientQuery.toLowerCase();
+                    if (!effectiveSearch) return true;
+                    const q = effectiveSearch.toLowerCase();
                     return (
                       (l.student_name && l.student_name.toLowerCase().includes(q)) ||
                       (l.class_name && l.class_name.toLowerCase().includes(q)) ||
-                      (l.recipient && l.recipient.includes(q))
+                      (l.recipient && l.recipient.toLowerCase().includes(q))
                     );
                   });
+                  const previewLogs = c.logs.slice(0, 2);
+                  const remainingCount = Math.max(0, c.logs.length - previewLogs.length);
 
                   return (
                     <div 
@@ -1096,6 +1130,24 @@ const WalletSMS: React.FC<WalletSMSProps> = ({ lang, madrasah, triggerRefresh, d
                               <p className="text-sm font-black text-[#1E3A8A] font-noto line-clamp-1 mt-1">
                                 {c.message}
                               </p>
+                              <div className="flex items-center gap-1.5 flex-wrap mt-1.5">
+                                {previewLogs.map((pl, pIdx) => (
+                                  <span
+                                    key={pIdx}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-50 border border-slate-200/80 text-[10px] font-bold text-slate-700"
+                                  >
+                                    {pl.student_name && (
+                                      <span className="font-noto text-[#1E3A8A] truncate max-w-[120px]">{pl.student_name} •</span>
+                                    )}
+                                    <span className="font-mono text-slate-600">{pl.recipient || 'Unknown'}</span>
+                                  </span>
+                                ))}
+                                {remainingCount > 0 && (
+                                  <span className="text-[10px] font-black text-[#2563EB] font-noto px-1">
+                                    +{remainingCount} {lang === 'bn' ? 'টি নম্বর' : 'more'}
+                                  </span>
+                                )}
+                              </div>
                             </div>
                           </div>
 
@@ -1242,11 +1294,8 @@ const WalletSMS: React.FC<WalletSMSProps> = ({ lang, madrasah, triggerRefresh, d
                   );
                 })}
               </div>
-            ) : (
-              <div className="bg-white p-12 rounded-[2.5rem] shadow-bubble border border-slate-100 text-center">
-                <p className="text-slate-400 font-black text-[10px] uppercase tracking-widest">{t('no_history', lang)}</p>
-              </div>
-            )}
+              );
+            })()}
           </div>
         )}
 

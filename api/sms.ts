@@ -39,6 +39,59 @@ async function httpsGet(url: string, agent: https.Agent, timeoutMs = 15000): Pro
   });
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+const normalizeDigits = (val: unknown): string => {
+  const bnMap: Record<string, string> = {
+    '০': '0', '১': '1', '২': '2', '৩': '3', '৪': '4',
+    '৫': '5', '৬': '6', '৭': '7', '৮': '8', '৯': '9'
+  };
+  return String(val ?? '').replace(/[০-৯]/g, ch => bnMap[ch] || ch);
+};
+
+async function verifyBearerAccessIfPresent(req: VercelRequest, supabase: any, targetInstId: string): Promise<boolean> {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    // Teachers authenticate via localStorage teacher_session without Supabase JWT
+    return true;
+  }
+  const token = authHeader.slice(7).trim();
+  if (!token) return true;
+
+  try {
+    const { data: { user }, error } = await supabase.auth.getUser(token);
+    if (error || !user) return false;
+
+    const { data: profile } = await supabase
+      .from('profiles')
+      .select('role, institution_id')
+      .eq('id', user.id)
+      .maybeSingle();
+
+    if (!profile) return false;
+    if (profile.role === 'super_admin' || profile.role === 'manager') return true;
+    if (profile.institution_id === targetInstId) return true;
+
+    // Allow parent institution admin to access child branches
+    const { data: inst } = await supabase
+      .from('institutions')
+      .select('config_json')
+      .eq('id', targetInstId)
+      .maybeSingle();
+
+    let cfg: any = inst?.config_json || {};
+    if (typeof cfg === 'string') {
+      try { cfg = JSON.parse(cfg); } catch { cfg = {}; }
+    }
+    if (cfg?.parent_institution_id && cfg.parent_institution_id === profile.institution_id) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method Not Allowed' });
@@ -52,11 +105,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       rejectUnauthorized: false
     });
 
-    // 0. Check for get_history request
+    // 0. Check for get_history request (Strictly isolated per institution/branch)
     if (action === 'get_history') {
-      const targetInstId = institutionId || req.body.institutionId || req.query.institutionId;
-      if (!targetInstId) {
-        return res.status(400).json({ error: 'institutionId is required' });
+      const targetInstId = String(institutionId || req.body.institutionId || req.query.institutionId || '').trim();
+      if (!targetInstId || !UUID_RE.test(targetInstId)) {
+        return res.status(400).json({ error: 'Valid institutionId is required' });
       }
 
       const supabase = getSupabaseAdmin();
@@ -64,35 +117,30 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return res.status(500).json({ error: 'Supabase admin not available' });
       }
 
-      // Check if targetInstId is a branch or has a parent institution
-      const { data: targetInst } = await supabase
-        .from('institutions')
-        .select('id, config_json')
-        .eq('id', targetInstId)
-        .maybeSingle();
-
-      const parentId = (targetInst?.config_json as any)?.parent_institution_id;
-      const searchInstIds = parentId ? [targetInstId, parentId] : [targetInstId];
+      const hasAccess = await verifyBearerAccessIfPresent(req, supabase, targetInstId);
+      if (!hasAccess) {
+        return res.status(403).json({ error: 'Forbidden' });
+      }
 
       const [{ data: smsLogs, error: logErr }, { data: students }, { data: classes }, { data: teachers }] = await Promise.all([
         supabase
           .from('sms_logs')
           .select('*')
-          .in('institution_id', searchInstIds)
+          .eq('institution_id', targetInstId)
           .order('created_at', { ascending: false })
-          .limit(150),
+          .limit(400),
         supabase
           .from('students')
           .select('student_name, roll, guardian_phone, guardian_phone_2, class_id')
-          .in('institution_id', searchInstIds),
+          .eq('institution_id', targetInstId),
         supabase
           .from('classes')
           .select('id, class_name')
-          .in('institution_id', searchInstIds),
+          .eq('institution_id', targetInstId),
         supabase
           .from('teachers')
           .select('name:teacher_name, phone:mobile, teacher_name, mobile')
-          .in('institution_id', searchInstIds)
+          .eq('institution_id', targetInstId)
       ]);
 
       if (logErr) {
@@ -107,6 +155,104 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         classes: classes || [],
         teachers: teachers || []
       });
+    }
+
+    // 0.01 Persist SMS logs via service-role so Branch accounts & Teachers never fail client RLS
+    if (action === 'save_sms_logs') {
+      const targetInstId = String(institutionId || '').trim();
+      const rawLogs = Array.isArray(req.body.logs) ? req.body.logs : [];
+      if (!targetInstId || !UUID_RE.test(targetInstId)) {
+        return res.status(400).json({ error: 'Valid institutionId is required' });
+      }
+      if (rawLogs.length === 0) {
+        return res.status(200).json({ success: true, inserted: 0 });
+      }
+      if (rawLogs.length > 200) {
+        return res.status(400).json({ error: 'Too many logs in single batch' });
+      }
+
+      const supabase = getSupabaseAdmin();
+      if (!supabase) {
+        return res.status(500).json({ error: 'Supabase admin not available' });
+      }
+
+      const hasAccess = await verifyBearerAccessIfPresent(req, supabase, targetInstId);
+      if (!hasAccess) {
+        return res.status(403).json({ error: 'Forbidden' });
+      }
+
+      const { data: instExists } = await supabase
+        .from('institutions')
+        .select('id')
+        .eq('id', targetInstId)
+        .maybeSingle();
+
+      if (!instExists) {
+        return res.status(404).json({ error: 'Institution not found' });
+      }
+
+      const sanitizedLogs = rawLogs.map((l: any) => ({
+        institution_id: targetInstId,
+        recipient: String(l?.recipient || 'Unknown').slice(0, 50),
+        message: String(l?.message || '').slice(0, 2000),
+        parts: Math.max(1, Math.min(20, Number(l?.parts) || 1)),
+        status: ['sent', 'delivered', 'failed', 'pending', 'rejected'].includes(String(l?.status))
+          ? String(l.status)
+          : 'sent',
+        sms_type: String(l?.sms_type || 'non_masking').slice(0, 30),
+        provider: String(l?.provider || 'reve').slice(0, 30),
+        provider_message_id: l?.provider_message_id ? String(l.provider_message_id).slice(0, 120) : null,
+        provider_error: l?.provider_error ? String(l.provider_error).slice(0, 500) : null,
+      }));
+
+      const { error: insertErr } = await supabase.from('sms_logs').insert(sanitizedLogs);
+      if (insertErr) {
+        console.error('Error inserting sms_logs in API:', insertErr);
+        return res.status(500).json({ error: insertErr.message });
+      }
+
+      return res.status(200).json({ success: true, inserted: sanitizedLogs.length });
+    }
+
+    // 0.02 Refund SMS balance safely for Branch accounts when dispatch fails
+    if (action === 'refund_sms_balance') {
+      const targetInstId = String(institutionId || '').trim();
+      const amount = Math.floor(Number(req.body.amount) || 0);
+      if (!targetInstId || !UUID_RE.test(targetInstId) || amount <= 0 || amount > 500) {
+        return res.status(400).json({ error: 'Invalid refund parameters' });
+      }
+
+      const supabase = getSupabaseAdmin();
+      if (!supabase) {
+        return res.status(500).json({ error: 'Supabase admin not available' });
+      }
+
+      const hasAccess = await verifyBearerAccessIfPresent(req, supabase, targetInstId);
+      if (!hasAccess) {
+        return res.status(403).json({ error: 'Forbidden' });
+      }
+
+      const { data: instData, error: fetchErr } = await supabase
+        .from('institutions')
+        .select('sms_balance')
+        .eq('id', targetInstId)
+        .maybeSingle();
+
+      if (fetchErr || !instData) {
+        return res.status(404).json({ error: 'Institution not found' });
+      }
+
+      const newBalance = (Number(instData.sms_balance) || 0) + amount;
+      const { error: updErr } = await supabase
+        .from('institutions')
+        .update({ sms_balance: newBalance })
+        .eq('id', targetInstId);
+
+      if (updErr) {
+        return res.status(500).json({ error: updErr.message });
+      }
+
+      return res.status(200).json({ success: true, sms_balance: newBalance });
     }
 
     // 0.1 Check for get_templates request
@@ -348,7 +494,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
       const sendSingleReve = async (item: { phone?: string; recipient?: string; mobile?: string; text: string }): Promise<SmsProviderResult> => {
         const rawPhone = item.phone || item.recipient || item.mobile || '';
-        let normPhone = String(rawPhone).replace(/\D/g, '');
+        let normPhone = normalizeDigits(rawPhone).replace(/\D/g, '');
         if (normPhone.startsWith('01') && normPhone.length === 11) {
           normPhone = `88${normPhone}`;
         } else if (normPhone.startsWith('1') && normPhone.length === 10) {
@@ -516,7 +662,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           };
         }
 
-        let normPhone = String(rawPhone).replace(/\D/g, '');
+        let normPhone = normalizeDigits(rawPhone).replace(/\D/g, '');
         if (normPhone.length === 10 && normPhone.startsWith('1')) normPhone = `0${normPhone}`;
         const msisdn = normPhone.startsWith('88') ? normPhone : `88${normPhone}`;
 

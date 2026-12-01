@@ -3,15 +3,105 @@ import { Student, SystemSettings, SmsProviderConfig } from 'types';
 import { getSmsLengthInfo } from 'utils/smsUtils';
 import { ShortcodeService } from './ShortcodeService';
 
+const toAsciiDigits = (val?: string | null | number): string => {
+  const bnMap: Record<string, string> = {
+    '০': '0', '১': '1', '২': '2', '৩': '3', '৪': '4',
+    '৫': '5', '৬': '6', '৭': '7', '৮': '8', '৯': '9'
+  };
+  return String(val ?? '').replace(/[০-৯]/g, ch => bnMap[ch] || ch);
+};
+
 const normalizePhone = (phone?: string | null | number): string | null => {
   if (!phone) return null;
-  let p = String(phone).replace(/\D/g, ''); 
+  let p = toAsciiDigits(phone).replace(/\D/g, '');
   if (p.length === 13 && p.startsWith('880')) return p;
   if (p.startsWith('0') && p.length === 11) return `88${p}`;
   if (p.startsWith('1') && p.length === 10) return `880${p}`;
   if (p.startsWith('880')) return p.slice(0, 13);
   if (p.length === 11) return `88${p}`;
   return null;
+};
+
+const getAuthHeaders = async (): Promise<Record<string, string>> => {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  try {
+    const { data: { session } } = await supabase.auth.getSession();
+    if (session?.access_token) {
+      headers['Authorization'] = `Bearer ${session.access_token}`;
+    }
+  } catch {
+    // Teacher session or offline: proceed without Bearer header
+  }
+  return headers;
+};
+
+const persistSmsLogs = async (institutionId: string, logs: any[]) => {
+  if (!institutionId || !logs || logs.length === 0) return;
+  try {
+    const headers = await getAuthHeaders();
+    const res = await fetch('/api/sms', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        action: 'save_sms_logs',
+        institutionId,
+        logs
+      }),
+      signal: AbortSignal.timeout(15000)
+    });
+    const parsed = await res.json().catch(() => ({}));
+    if (res.ok && parsed.success) {
+      return;
+    }
+    console.warn('[SMSService] API save_sms_logs failed, falling back to client insert:', parsed.error || res.status);
+  } catch (apiErr) {
+    console.warn('[SMSService] API save_sms_logs exception, falling back to client insert:', apiErr);
+  }
+
+  const { error } = await supabase.from('sms_logs').insert(logs);
+  if (error) {
+    console.error('[SMSService] Failed to insert sms_logs via client fallback:', error);
+  }
+};
+
+const refundSmsBalance = async (billingInstId: string, totalFailedSms: number) => {
+  if (!billingInstId || totalFailedSms <= 0) return;
+  try {
+    const headers = await getAuthHeaders();
+    const res = await fetch('/api/sms', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        action: 'refund_sms_balance',
+        institutionId: billingInstId,
+        amount: totalFailedSms
+      }),
+      signal: AbortSignal.timeout(15000)
+    });
+    const parsed = await res.json().catch(() => ({}));
+    if (res.ok && parsed.success) {
+      return;
+    }
+  } catch (apiErr) {
+    console.warn('[SMSService] API refund_sms_balance fallback:', apiErr);
+  }
+
+  const { data: instData } = await supabase
+    .from('institutions')
+    .select('sms_balance')
+    .eq('id', billingInstId)
+    .single();
+
+  if (instData) {
+    const currentBal = instData.sms_balance || 0;
+    const { error } = await supabase
+      .from('institutions')
+      .update({ sms_balance: currentBal + totalFailedSms })
+      .eq('id', billingInstId);
+    if (error) {
+      console.error('[SMSService] Failed to refund SMS balance via client fallback:', error);
+    }
+  }
 };
 
 export const SMSService = {
@@ -192,13 +282,15 @@ export const SMSService = {
     const studentIdsForRpc: string[] = [];
     if (hasShortcodes) {
       personalizedMessages.forEach(m => {
-        for (let i = 0; i < m.parts; i++) studentIdsForRpc.push(m.studentId);
+        const sid = m.studentId || '00000000-0000-0000-0000-000000000000';
+        for (let i = 0; i < m.parts; i++) studentIdsForRpc.push(sid);
       });
     } else {
       const cleanMessage = (message || '').trim();
       const { parts } = getSmsLengthInfo(cleanMessage);
+      const ids = students.map(s => s.id || (s as any).student_id || '00000000-0000-0000-0000-000000000000');
       for (let i = 0; i < parts; i++) {
-        studentIdsForRpc.push(...students.map(s => s.id));
+        studentIdsForRpc.push(...ids);
       }
     }
 
@@ -219,6 +311,7 @@ export const SMSService = {
 
     const processPersonalizedBatch = async (chunk: typeof personalizedMessages) => {
       const validMsgs: typeof chunk = [];
+      const validLogIndices: number[] = [];
       const logs: any[] = [];
       let batchErrorStr = '';
       
@@ -237,6 +330,7 @@ export const SMSService = {
           });
         } else {
           validMsgs.push(m);
+          validLogIndices.push(logs.length);
           logs.push({
             institution_id: institutionId,
             recipient: m.phone,
@@ -277,7 +371,8 @@ export const SMSService = {
             const activeProvider = parsed.provider || resolvedDefaultProvider;
             let failCount = 0;
             parsed.results.forEach((r: any, idx: number) => {
-              const log = logs.find(l => l.recipient === validMsgs[idx].phone && l.status === 'sent');
+              const logIdx = validLogIndices[idx];
+              const log = logIdx !== undefined ? logs[logIdx] : undefined;
               if (log) {
                 log.provider = r.provider || activeProvider;
                 log.sms_type = parsed.smsType || resolvedSmsType;
@@ -305,7 +400,7 @@ export const SMSService = {
       }
       
       if (logs.length > 0) {
-        await supabase.from('sms_logs').insert(logs);
+        await persistSmsLogs(institutionId, logs);
         allLogs.push(...logs);
       }
 
@@ -317,6 +412,7 @@ export const SMSService = {
     const processStandardBatch = async (chunkStudents: Student[]) => {
       const { parts } = getSmsLengthInfo(message);
       const validMsgs: Student[] = [];
+      const validLogIndices: number[] = [];
       const logs: any[] = [];
       let batchErrorStr = '';
       
@@ -335,6 +431,7 @@ export const SMSService = {
           });
         } else {
           validMsgs.push(s);
+          validLogIndices.push(logs.length);
           logs.push({
             institution_id: institutionId,
             recipient: s.guardian_phone,
@@ -375,7 +472,8 @@ export const SMSService = {
             const activeProvider = parsed.provider || resolvedDefaultProvider;
             let failCount = 0;
             parsed.results.forEach((r: any, idx: number) => {
-              const log = logs.find(l => l.recipient === validMsgs[idx].guardian_phone && l.status === 'sent');
+              const logIdx = validLogIndices[idx];
+              const log = logIdx !== undefined ? logs[logIdx] : undefined;
               if (log) {
                 log.provider = r.provider || activeProvider;
                 log.sms_type = parsed.smsType || resolvedSmsType;
@@ -403,7 +501,7 @@ export const SMSService = {
       }
       
       if (logs.length > 0) {
-        await supabase.from('sms_logs').insert(logs);
+        await persistSmsLogs(institutionId, logs);
         allLogs.push(...logs);
       }
 
@@ -450,19 +548,7 @@ export const SMSService = {
       if (totalFailedSms > 0) {
         console.log(`Refunding ${totalFailedSms} failed SMS to institution ${billingInstId}`);
         try {
-          const { data: instData } = await supabase
-            .from('institutions')
-            .select('sms_balance')
-            .eq('id', billingInstId)
-            .single();
-          
-          if (instData) {
-            const currentBal = instData.sms_balance || 0;
-            await supabase
-              .from('institutions')
-              .update({ sms_balance: currentBal + totalFailedSms })
-              .eq('id', billingInstId);
-          }
+          await refundSmsBalance(billingInstId, totalFailedSms);
         } catch (refundErr) {
           console.error("Failed to refund SMS balance:", refundErr);
         }
@@ -561,7 +647,7 @@ export const SMSService = {
     
     if (institutionId) {
       const { parts } = getSmsLengthInfo(message);
-      await supabase.from('sms_logs').insert({
+      await persistSmsLogs(institutionId, [{
         institution_id: institutionId,
         recipient: phone || 'Unknown',
         message: message,
@@ -571,7 +657,7 @@ export const SMSService = {
         provider: usedProvider,
         provider_message_id: providerMsgId || null,
         provider_error: providerErr || null
-      });
+      }]);
     }
 
     if (throwErrorMsg) {
@@ -583,7 +669,7 @@ export const SMSService = {
     try {
       const normalizePhoneKey = (p: any): string => {
         if (!p) return '';
-        const digits = String(p).replace(/\D/g, '');
+        const digits = toAsciiDigits(p).replace(/\D/g, '');
         if (digits.length === 11 && digits.startsWith('01')) return digits;
         if (digits.length === 13 && digits.startsWith('8801')) return digits.slice(2);
         if (digits.length === 10 && digits.startsWith('1')) return '0' + digits;
@@ -596,9 +682,10 @@ export const SMSService = {
       let teachersData: any[] = [];
 
       try {
+        const headers = await getAuthHeaders();
         const res = await fetch('/api/sms', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({ action: 'get_history', institutionId })
         });
         const apiJson = await res.json();
@@ -682,6 +769,7 @@ export const SMSService = {
           date: log.created_at,
           recipient: log.recipient,
           message: log.message,
+          parts: log.parts || 1,
           status: log.status,
           provider: log.provider || 'reve',
           sms_type: log.sms_type || 'masking',

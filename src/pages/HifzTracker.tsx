@@ -63,6 +63,20 @@ type SabqiType = 'done' | 'partial' | 'missed';
 type TilawatType = 'done' | 'partial' | 'none';
 type GradeType = 'mumtaz' | 'jayyid_jiddan' | 'jayyid' | 'iada';
 
+const CUSTOM_STUDENTS_CLASS_ID = '__custom_students__';
+
+const parseCustomStudentDeptMap = (raw: any): Record<string, DeptType> => {
+  const out: Record<string, DeptType> = {};
+  if (raw && typeof raw === 'object') {
+    Object.entries(raw).forEach(([sid, dept]) => {
+      if (dept === 'hifz' || dept === 'nazera' || dept === 'qaida') {
+        out[sid] = dept;
+      }
+    });
+  }
+  return out;
+};
+
 const detectDefaultClassDepartment = (className?: string | null): DeptType => {
   const name = className || '';
   if (/নাজেরা|nazera/i.test(name)) return 'nazera';
@@ -768,15 +782,26 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
   const [activeDeptTab, setActiveDeptTab] = useState<DeptType>('hifz');
   const [refreshTick, setRefreshTick] = useState<number>(0);
 
-  // Hifz Settings (per-class department mapping stored in institutions.config_json.hifz_settings)
+  // Hifz Settings (per-class & individual student department mapping stored in institutions.config_json.hifz_settings)
   const [classDeptMap, setClassDeptMap] = useState<Record<string, ClassDeptSetting>>(() => {
     const cfg = parseConfigJson(madrasah?.config_json);
     return cfg?.hifz_settings?.class_departments && typeof cfg.hifz_settings.class_departments === 'object'
       ? { ...cfg.hifz_settings.class_departments }
       : {};
   });
+  const [customStudentDeptMap, setCustomStudentDeptMap] = useState<Record<string, DeptType>>(() => {
+    const cfg = parseConfigJson(madrasah?.config_json);
+    return parseCustomStudentDeptMap(cfg?.hifz_settings?.custom_students);
+  });
   const [showSettingsModal, setShowSettingsModal] = useState<boolean>(false);
+  const [settingsTab, setSettingsTab] = useState<'classes' | 'students'>('classes');
   const [draftClassDeptMap, setDraftClassDeptMap] = useState<Record<string, ClassDeptSetting>>({});
+  const [draftCustomStudentDeptMap, setDraftCustomStudentDeptMap] = useState<Record<string, DeptType>>({});
+  const [pickerClassId, setPickerClassId] = useState<string>('');
+  const [pickerSearchQuery, setPickerSearchQuery] = useState<string>('');
+  const [pickerStudentsCache, setPickerStudentsCache] = useState<Record<string, Student[]>>({});
+  const [loadingPickerClassId, setLoadingPickerClassId] = useState<string | null>(null);
+  const [customSummaryStudents, setCustomSummaryStudents] = useState<Record<string, Student>>({});
   const [savingSettings, setSavingSettings] = useState<boolean>(false);
 
   useEffect(() => {
@@ -784,7 +809,15 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
     if (cfg?.hifz_settings?.class_departments && typeof cfg.hifz_settings.class_departments === 'object') {
       setClassDeptMap({ ...cfg.hifz_settings.class_departments });
     }
+    if (cfg?.hifz_settings && 'custom_students' in cfg.hifz_settings) {
+      setCustomStudentDeptMap(parseCustomStudentDeptMap(cfg.hifz_settings.custom_students));
+    }
   }, [madrasah?.config_json]);
+
+  useEffect(() => {
+    setPickerStudentsCache({});
+    setCustomSummaryStudents({});
+  }, [madrasah?.id, activeYear?.id]);
 
   // Classes & Students
   const [classes, setClasses] = useState<Class[]>([]);
@@ -891,20 +924,82 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
     [classDeptMap]
   );
 
+  const classNameMap = useMemo(() => {
+    const map: Record<string, string> = {};
+    classes.forEach((c) => {
+      map[c.id] = c.class_name;
+    });
+    return map;
+  }, [classes]);
+
+  const classOrderMap = useMemo(() => {
+    const map: Record<string, number> = {};
+    classes.forEach((c, idx) => {
+      map[c.id] = idx;
+    });
+    return map;
+  }, [classes]);
+
+  const customStudentIdsForActiveDept = useMemo(
+    () =>
+      Object.entries(customStudentDeptMap)
+        .filter(([, dept]) => dept === activeDeptTab)
+        .map(([sid]) => sid),
+    [customStudentDeptMap, activeDeptTab]
+  );
+
+  const allCustomStudentIds = useMemo(
+    () => Object.keys(customStudentDeptMap),
+    [customStudentDeptMap]
+  );
+
   const activeTrackedClasses = useMemo(
     () => classes.filter((c) => getEffectiveClassDept(c) !== 'off'),
     [classes, getEffectiveClassDept]
   );
 
-  const filteredClasses = useMemo(
-    () => classes.filter((c) => getEffectiveClassDept(c) === activeDeptTab),
-    [classes, activeDeptTab, getEffectiveClassDept]
-  );
+  const filteredClasses = useMemo(() => {
+    const base = classes.filter((c) => getEffectiveClassDept(c) === activeDeptTab);
+    if (customStudentIdsForActiveDept.length > 0 && madrasah?.id) {
+      return [
+        ...base,
+        {
+          id: CUSTOM_STUDENTS_CLASS_ID,
+          institution_id: madrasah.id,
+          class_name: isBn
+            ? `নির্দিষ্ট ছাত্র (${toBnDigit(customStudentIdsForActiveDept.length)})`
+            : `Individual Students (${customStudentIdsForActiveDept.length})`,
+          sort_order: 9999,
+        } as Class,
+      ];
+    }
+    return base;
+  }, [classes, activeDeptTab, getEffectiveClassDept, customStudentIdsForActiveDept.length, madrasah?.id, isBn]);
 
-  const reportSelectableClasses = useMemo(
-    () => (activeTrackedClasses.length > 0 ? activeTrackedClasses : classes),
-    [activeTrackedClasses, classes]
-  );
+  const reportSelectableClasses = useMemo(() => {
+    const base = activeTrackedClasses.length > 0 ? activeTrackedClasses : classes;
+    if (allCustomStudentIds.length > 0 && madrasah?.id) {
+      return [
+        ...base,
+        {
+          id: CUSTOM_STUDENTS_CLASS_ID,
+          institution_id: madrasah.id,
+          class_name: isBn ? 'নির্দিষ্ট ছাত্র (কাস্টম)' : 'Individual Students (Custom)',
+          sort_order: 9999,
+        } as Class,
+      ];
+    }
+    return base;
+  }, [activeTrackedClasses, classes, allCustomStudentIds.length, madrasah?.id, isBn]);
+
+  // Reset reportClassId if virtual custom group becomes empty
+  useEffect(() => {
+    if (reportClassId === CUSTOM_STUDENTS_CLASS_ID && allCustomStudentIds.length === 0) {
+      setReportClassId('all');
+      setReportStudentId('all');
+      setReportClassStudents([]);
+    }
+  }, [reportClassId, allCustomStudentIds.length]);
 
   // Auto-select first class in filteredClasses when switching department tabs or updating settings
   useEffect(() => {
@@ -948,6 +1043,11 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
       initialDraft[cls.id] = getEffectiveClassDept(cls);
     });
     setDraftClassDeptMap(initialDraft);
+    setDraftCustomStudentDeptMap({ ...customStudentDeptMap });
+    setSettingsTab('classes');
+    setPickerSearchQuery('');
+    const firstOffClass = classes.find((c) => initialDraft[c.id] === 'off');
+    setPickerClassId(firstOffClass?.id || classes[0]?.id || '');
     setShowSettingsModal(true);
   };
 
@@ -967,11 +1067,14 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
         latestConfig = parseConfigJson(instRow.config_json);
       }
 
+      const cleanedCustomStudents = parseCustomStudentDeptMap(draftCustomStudentDeptMap);
+
       const updatedConfig = {
         ...latestConfig,
         hifz_settings: {
           ...(latestConfig.hifz_settings || {}),
           class_departments: { ...draftClassDeptMap },
+          custom_students: cleanedCustomStudents,
         },
       };
 
@@ -984,6 +1087,7 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
 
       // Sync local state & in-memory madrasah config_json
       setClassDeptMap({ ...draftClassDeptMap });
+      setCustomStudentDeptMap(cleanedCustomStudents);
       if (madrasah) {
         (madrasah as any).config_json = updatedConfig;
       }
@@ -1042,10 +1146,53 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
     };
   }, [madrasah?.id, teacherInfo?.permissions?.allowed_classes, isBn]);
 
-  // Helper to fetch students for a class (or all allowed classes)
+  // Helper to fetch students for a class (all allowed classes, a real class, or virtual individual students)
   const fetchStudentsForClass = useCallback(
-    async (classId: string): Promise<Student[]> => {
+    async (classId: string, deptFilter?: DeptType): Promise<Student[]> => {
       if (!madrasah?.id) return [];
+
+      const targetYearId = activeYear?.id || (madrasah?.config_json as any)?.active_academic_year_id;
+
+      if (classId === CUSTOM_STUDENTS_CLASS_ID) {
+        const targetCustomIds = deptFilter
+          ? Object.entries(customStudentDeptMap)
+              .filter(([, d]) => d === deptFilter)
+              .map(([sid]) => sid)
+          : Object.keys(customStudentDeptMap);
+
+        if (targetCustomIds.length === 0) return [];
+
+        let customQuery = supabase
+          .from('students')
+          .select('id, institution_id, class_id, student_name, roll, guardian_phone, section, notes, photo_url, is_active')
+          .eq('institution_id', madrasah.id)
+          .in('id', targetCustomIds);
+
+        if (targetYearId && isValidUUID(targetYearId)) {
+          customQuery = customQuery.or(`academic_year_id.eq.${targetYearId},academic_year_id.is.null`);
+        }
+
+        const { data, error } = await customQuery.order('roll', { ascending: true });
+        if (error) throw error;
+
+        return ((data || []) as any[])
+          .filter((s) => s.is_active !== false)
+          .map((s) => {
+            const extra = extractStudentExtraFields(s);
+            return {
+              ...s,
+              department: extra?.department || s.section || '',
+              class_name: classNameMap[s.class_id] || '',
+            } as Student & { class_name?: string };
+          })
+          .sort((a, b) => {
+            const orderA = classOrderMap[a.class_id] ?? 9999;
+            const orderB = classOrderMap[b.class_id] ?? 9999;
+            if (orderA !== orderB) return orderA - orderB;
+            return (Number(a.roll) || 999999) - (Number(b.roll) || 999999);
+          });
+      }
+
       let query = supabase
         .from('students')
         .select('id, institution_id, class_id, student_name, roll, guardian_phone, section, notes, photo_url, is_active')
@@ -1060,7 +1207,6 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
         );
       }
 
-      const targetYearId = activeYear?.id || (madrasah?.config_json as any)?.active_academic_year_id;
       if (targetYearId && isValidUUID(targetYearId)) {
         query = query.or(`academic_year_id.eq.${targetYearId},academic_year_id.is.null`);
       }
@@ -1074,13 +1220,82 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
           return {
             ...s,
             department: extra?.department || s.section || '',
-          } as Student;
+            class_name: classNameMap[s.class_id] || '',
+          } as Student & { class_name?: string };
         });
     },
-    [madrasah?.id, madrasah?.config_json, activeYear?.id, classes]
+    [madrasah?.id, madrasah?.config_json, activeYear?.id, classes, customStudentDeptMap, classNameMap, classOrderMap]
   );
 
-  // 2. Load students + daily hifz records when selectedClassId or selectedDate changes
+  // Lazy-load students for selected class in Settings Tab 2 (cached by classId)
+  useEffect(() => {
+    if (!showSettingsModal || settingsTab !== 'students' || !pickerClassId) return;
+    if (pickerStudentsCache[pickerClassId]) return;
+
+    let cancelled = false;
+    setLoadingPickerClassId(pickerClassId);
+    fetchStudentsForClass(pickerClassId)
+      .then((list) => {
+        if (cancelled) return;
+        setPickerStudentsCache((prev) => ({ ...prev, [pickerClassId]: list }));
+        if (list.length > 0) {
+          setCustomSummaryStudents((prev) => {
+            const next = { ...prev };
+            list.forEach((s) => {
+              next[s.id] = s;
+            });
+            return next;
+          });
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          console.error('[HifzTracker] Error loading picker class students:', err);
+          setPickerStudentsCache((prev) => ({ ...prev, [pickerClassId]: [] }));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingPickerClassId((cur) => (cur === pickerClassId ? null : cur));
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [showSettingsModal, settingsTab, pickerClassId, pickerStudentsCache, fetchStudentsForClass]);
+
+  // Hydrate summary student details for all individually added students across classes
+  useEffect(() => {
+    if (!showSettingsModal || settingsTab !== 'students' || !madrasah?.id) return;
+    const draftIds = Object.keys(draftCustomStudentDeptMap);
+    const missingIds = draftIds.filter((id) => !customSummaryStudents[id]);
+    if (missingIds.length === 0) return;
+
+    let cancelled = false;
+    supabase
+      .from('students')
+      .select('id, institution_id, class_id, student_name, roll, guardian_phone, section, notes, photo_url, is_active')
+      .eq('institution_id', madrasah.id)
+      .in('id', missingIds)
+      .then(({ data, error }) => {
+        if (cancelled || error || !data) return;
+        setCustomSummaryStudents((prev) => {
+          const next = { ...prev };
+          (data as any[]).forEach((s) => {
+            next[s.id] = {
+              ...s,
+              class_name: classNameMap[s.class_id] || '',
+            } as Student;
+          });
+          return next;
+        });
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [showSettingsModal, settingsTab, madrasah?.id, draftCustomStudentDeptMap, customSummaryStudents, classNameMap]);
+
+  // 2. Load students + daily hifz records when selectedClassId, activeDeptTab, or selectedDate changes
   useEffect(() => {
     if (!madrasah?.id || !selectedClassId) return;
     let cancelled = false;
@@ -1089,22 +1304,44 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
       setLoadingDaily(true);
       setErrorMsg(null);
       try {
-        const [classStudents, recordsRes] = await Promise.all([
-          fetchStudentsForClass(selectedClassId),
-          supabase
-            .from('hifz_records')
-            .select('*')
-            .eq('institution_id', madrasah.id)
-            .eq('class_id', selectedClassId)
-            .eq('record_date', selectedDate),
-        ]);
+        let classStudents: Student[] = [];
+        let recordsData: HifzRecord[] = [];
 
-        if (recordsRes.error) throw recordsRes.error;
+        if (selectedClassId === CUSTOM_STUDENTS_CLASS_ID) {
+          classStudents = await fetchStudentsForClass(CUSTOM_STUDENTS_CLASS_ID, activeDeptTab);
+          if (classStudents.length > 0) {
+            const recordsRes = await supabase
+              .from('hifz_records')
+              .select('*')
+              .eq('institution_id', madrasah.id)
+              .in(
+                'student_id',
+                classStudents.map((s) => s.id)
+              )
+              .eq('record_date', selectedDate);
+            if (recordsRes.error) throw recordsRes.error;
+            recordsData = (recordsRes.data || []) as HifzRecord[];
+          }
+        } else {
+          const [fetchedStudents, recordsRes] = await Promise.all([
+            fetchStudentsForClass(selectedClassId),
+            supabase
+              .from('hifz_records')
+              .select('*')
+              .eq('institution_id', madrasah.id)
+              .eq('class_id', selectedClassId)
+              .eq('record_date', selectedDate),
+          ]);
+          if (recordsRes.error) throw recordsRes.error;
+          classStudents = fetchedStudents;
+          recordsData = (recordsRes.data || []) as HifzRecord[];
+        }
+
         if (cancelled) return;
 
         setStudents(classStudents);
         const recMap: Record<string, HifzRecord> = {};
-        for (const rec of (recordsRes.data || []) as HifzRecord[]) {
+        for (const rec of recordsData) {
           recMap[rec.student_id] = rec;
         }
         setDailyRecordsMap(recMap);
@@ -1126,12 +1363,16 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [madrasah?.id, selectedClassId, selectedDate, fetchStudentsForClass, isBn, refreshTick]);
+  }, [madrasah?.id, selectedClassId, activeDeptTab, selectedDate, fetchStudentsForClass, isBn, refreshTick]);
 
   // 3. Load students for 30-Para Progress class when Report tab is active
   useEffect(() => {
     if (activeTab !== 'report' || !progressClassId) return;
-    if (progressClassId === selectedClassId && students.length > 0) {
+    if (
+      progressClassId === selectedClassId &&
+      progressClassId !== CUSTOM_STUDENTS_CLASS_ID &&
+      students.length > 0
+    ) {
       setProgressClassStudents(students);
       setProgressStudentId((prev) =>
         prev && students.some((s) => s.id === prev) ? prev : students[0]?.id || ''
@@ -1203,7 +1444,11 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
       setReportStudentId('all');
       return;
     }
-    if (reportClassId === selectedClassId && students.length > 0) {
+    if (
+      reportClassId === selectedClassId &&
+      reportClassId !== CUSTOM_STUDENTS_CLASS_ID &&
+      students.length > 0
+    ) {
       setReportClassStudents(students);
       setReportStudentId((prev) =>
         prev === 'all' || students.some((s) => s.id === prev) ? prev : 'all'
@@ -1266,14 +1511,18 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
     setLastSabinaHint(null);
     setConfirmDeleteEntry(false);
 
-    const selectedClassObj = classes.find((c) => c.id === selectedClassId);
+    const customDept = customStudentDeptMap[student.id];
+    const resolvedClassIdForDept =
+      selectedClassId === CUSTOM_STUDENTS_CLASS_ID ? student.class_id : selectedClassId;
+    const selectedClassObj = classes.find((c) => c.id === resolvedClassIdForDept);
     const classMappedDept = selectedClassObj ? getEffectiveClassDept(selectedClassObj) : activeDeptTab;
     const defaultDept: DeptType =
-      activeTab === 'daily'
+      customDept ||
+      (activeTab === 'daily'
         ? activeDeptTab
         : classMappedDept !== 'off'
           ? classMappedDept
-          : 'hifz';
+          : 'hifz');
 
     const fetchLastSabina = async () => {
       if (!madrasah?.id) return null;
@@ -1500,14 +1749,32 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
       sabina_grade: null,
     };
 
+    const realClassId =
+      activeStudent.class_id && isValidUUID(activeStudent.class_id)
+        ? activeStudent.class_id
+        : selectedClassId !== CUSTOM_STUDENTS_CLASS_ID && isValidUUID(selectedClassId)
+          ? selectedClassId
+          : null;
+
+    if (!realClassId) {
+      setEntryError(
+        isBn ? 'শিক্ষার্থীর ক্লাস তথ্য পাওয়া যায়নি।' : 'Student class ID is missing.'
+      );
+      setSavingEntry(false);
+      return;
+    }
+
+    const resolvedDepartment: DeptType =
+      entryForm.department || customStudentDeptMap[activeStudent.id] || activeDeptTab;
+
     const basePayload: Record<string, any> = {
       institution_id: madrasah.id,
       student_id: activeStudent.id,
-      class_id: selectedClassId,
+      class_id: realClassId,
       academic_year_id: validYearId,
       teacher_id: validTeacherId,
       record_date: selectedDate,
-      department: entryForm.department,
+      department: resolvedDepartment,
       para_no: parsedPara && !isNaN(parsedPara) ? parsedPara : null,
       surah_name: entryForm.surah_name.trim() || null,
       page_from: parsedFrom != null && !isNaN(parsedFrom) ? parsedFrom : null,
@@ -1840,37 +2107,57 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
     try {
       const targetClassId = reportClassId || 'all';
       const targetStudents =
-        targetClassId === selectedClassId
+        targetClassId === selectedClassId && targetClassId !== CUSTOM_STUDENTS_CLASS_ID
           ? students
-          : await fetchStudentsForClass(targetClassId);
+          : targetClassId === CUSTOM_STUDENTS_CLASS_ID && reportClassStudents.length > 0
+            ? reportClassStudents
+            : await fetchStudentsForClass(targetClassId);
 
       const selectedStuObj =
         reportStudentId !== 'all'
           ? targetStudents.find((s) => s.id === reportStudentId) || null
           : null;
 
-      let recQuery = supabase
-        .from('hifz_records')
-        .select('*')
-        .eq('institution_id', madrasah.id)
-        .gte('record_date', computedReportRange.startDate)
-        .lte('record_date', computedReportRange.endDate);
+      let fetchedRecords: HifzRecord[] = [];
+      const skipEmptyCustomQuery =
+        targetClassId === CUSTOM_STUDENTS_CLASS_ID && !selectedStuObj && targetStudents.length === 0;
 
-      if (targetClassId !== 'all') {
-        recQuery = recQuery.eq('class_id', targetClassId);
-      } else if (classes.length > 0) {
-        recQuery = recQuery.in(
-          'class_id',
-          classes.map((c) => c.id)
-        );
+      if (!skipEmptyCustomQuery) {
+        let recQuery = supabase
+          .from('hifz_records')
+          .select('*')
+          .eq('institution_id', madrasah.id)
+          .gte('record_date', computedReportRange.startDate)
+          .lte('record_date', computedReportRange.endDate);
+
+        if (targetClassId === CUSTOM_STUDENTS_CLASS_ID) {
+          if (selectedStuObj) {
+            recQuery = recQuery.eq('student_id', selectedStuObj.id);
+          } else {
+            recQuery = recQuery.in(
+              'student_id',
+              targetStudents.map((s) => s.id)
+            );
+          }
+        } else {
+          if (targetClassId !== 'all') {
+            recQuery = recQuery.eq('class_id', targetClassId);
+          } else if (classes.length > 0) {
+            recQuery = recQuery.in(
+              'class_id',
+              classes.map((c) => c.id)
+            );
+          }
+
+          if (selectedStuObj) {
+            recQuery = recQuery.eq('student_id', selectedStuObj.id);
+          }
+        }
+
+        const { data: rows, error } = await recQuery.order('record_date', { ascending: false });
+        if (error) throw error;
+        fetchedRecords = (rows || []) as HifzRecord[];
       }
-
-      if (selectedStuObj) {
-        recQuery = recQuery.eq('student_id', selectedStuObj.id);
-      }
-
-      const { data: fetchedRecords, error } = await recQuery.order('record_date', { ascending: false });
-      if (error) throw error;
 
       const classesMap: Record<string, string> = {};
       classes.forEach((c) => {
@@ -1880,7 +2167,9 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
       const classLabel =
         targetClassId === 'all'
           ? isBn ? 'সকল ক্লাস' : 'All Classes'
-          : classesMap[targetClassId] || '';
+          : targetClassId === CUSTOM_STUDENTS_CLASS_ID
+            ? isBn ? 'নির্দিষ্ট ছাত্র (কাস্টম)' : 'Individual Students (Custom)'
+            : classesMap[targetClassId] || '';
 
       await generateHifzReportPdf({
         madrasah,
@@ -2040,7 +2329,10 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
                 ] as const
               ).map((tab) => {
                 const isActive = activeDeptTab === tab.key;
-                const deptClassCount = classes.filter((c) => getEffectiveClassDept(c) === tab.key).length;
+                const hasDeptCustom = Object.values(customStudentDeptMap).some((d) => d === tab.key);
+                const deptClassCount =
+                  classes.filter((c) => getEffectiveClassDept(c) === tab.key).length +
+                  (hasDeptCustom ? 1 : 0);
                 return (
                   <button
                     key={tab.key}
@@ -2343,8 +2635,9 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
               {filteredStudents.map((student) => {
                 const record = dailyRecordsMap[student.id];
                 const isDone = Boolean(record);
-                const deptKey: DeptType = record?.department || activeDeptTab;
+                const deptKey: DeptType = record?.department || customStudentDeptMap[student.id] || activeDeptTab;
                 const deptLabel = DEPT_LABELS[deptKey]?.[isBn ? 'bn' : 'en'];
+                const studentClassLabel = (student as any).class_name || classNameMap[student.class_id] || '';
 
                 const paraText = record?.para_no
                   ? `${isBn ? 'পারা' : 'Para'} ${fmtNum(record.para_no)}`
@@ -2390,14 +2683,27 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
                         </div>
 
                         <div className="min-w-0 flex-1">
-                          <h3
-                            title={student.student_name}
-                            className={`text-sm sm:text-[15px] font-black leading-snug break-words line-clamp-2 ${
-                              isDark ? 'text-white' : 'text-slate-900'
-                            }`}
-                          >
-                            {student.student_name}
-                          </h3>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <h3
+                              title={student.student_name}
+                              className={`text-sm sm:text-[15px] font-black leading-snug break-words line-clamp-2 ${
+                                isDark ? 'text-white' : 'text-slate-900'
+                              }`}
+                            >
+                              {student.student_name}
+                            </h3>
+                            {selectedClassId === CUSTOM_STUDENTS_CLASS_ID && studentClassLabel && (
+                              <span
+                                className={`inline-flex items-center px-2 py-0.5 rounded-lg text-[10px] font-black border shrink-0 ${
+                                  isDark
+                                    ? 'bg-blue-500/15 border-blue-500/30 text-blue-300'
+                                    : 'bg-blue-50 border-blue-200 text-blue-700'
+                                }`}
+                              >
+                                {studentClassLabel}
+                              </span>
+                            )}
+                          </div>
                           <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-400 mt-0.5 flex-wrap">
                             <span>{deptLabel}</span>
                             <span aria-hidden="true">·</span>
@@ -3049,7 +3355,10 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
                   <h2 className={`text-base sm:text-lg font-black truncate ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>
                     {activeStudent.student_name}
                   </h2>
-                  <p className="text-[11px] font-bold text-slate-400 tabular-nums">
+                  <p className="text-[11px] font-bold text-slate-400 tabular-nums truncate">
+                    {selectedClassId === CUSTOM_STUDENTS_CLASS_ID && classNameMap[activeStudent.class_id]
+                      ? `${classNameMap[activeStudent.class_id]} · `
+                      : ''}
                     {activeStudent.roll != null ? `${isBn ? 'রোল' : 'Roll'}: ${fmtNum(activeStudent.roll)} · ` : ''}
                     {fmtNum(selectedDate)}
                   </p>
@@ -4190,7 +4499,13 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
                       {isBn ? 'হিফজ ও সবক সেটিংস' : 'Hifz & Sabaq Settings'}
                     </h2>
                     <p className="text-[11px] font-bold text-slate-400 truncate">
-                      {isBn ? 'প্রতিটি ক্লাসের বিভাগ নির্ধারণ করুন' : 'Assign each class to a department'}
+                      {settingsTab === 'classes'
+                        ? isBn
+                          ? 'প্রতিটি ক্লাসের বিভাগ নির্ধারণ করুন'
+                          : 'Assign each class to a department'
+                        : isBn
+                          ? 'যেকোনো ক্লাস থেকে নির্দিষ্ট ছাত্র যুক্ত করুন'
+                          : 'Add individual students from any class'}
                     </p>
                   </div>
                 </div>
@@ -4206,89 +4521,458 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
                 </button>
               </div>
 
-              {/* Body */}
-              <div className="flex-1 overflow-y-auto min-h-0 px-5 py-4 space-y-3 custom-scrollbar">
-                {classes.length === 0 ? (
-                  <p className="text-xs font-bold text-slate-400 text-center py-8">
-                    {isBn ? 'কোনো ক্লাস পাওয়া যায়নি।' : 'No classes found.'}
-                  </p>
-                ) : (
-                  classes.map((cls) => {
-                    const currentVal: ClassDeptSetting =
-                      draftClassDeptMap[cls.id] || getEffectiveClassDept(cls);
-                    return (
-                      <div
-                        key={cls.id}
-                        className={`p-3.5 rounded-2xl border space-y-2.5 ${
-                          isDark ? 'bg-slate-800/60 border-slate-700/80' : 'bg-slate-50/90 border-slate-200/80'
+              {/* 2-Tab Switcher */}
+              <div
+                className={`px-5 py-2.5 border-b shrink-0 ${
+                  isDark ? 'border-slate-800 bg-slate-900/90' : 'border-slate-100 bg-slate-50/70'
+                }`}
+              >
+                <div
+                  className={`grid grid-cols-2 p-1 rounded-2xl border ${
+                    isDark ? 'bg-slate-800/70 border-slate-700' : 'bg-white border-slate-200'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setSettingsTab('classes')}
+                    className={`h-9 px-3 rounded-xl text-xs font-black transition-all cursor-pointer ${
+                      settingsTab === 'classes'
+                        ? 'bg-emerald-600 text-white shadow-sm'
+                        : isDark
+                          ? 'text-slate-300 hover:text-white'
+                          : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {isBn ? 'ক্লাস অনুযায়ী' : 'By Class'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSettingsTab('students')}
+                    className={`h-9 px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                      settingsTab === 'students'
+                        ? 'bg-emerald-600 text-white shadow-sm'
+                        : isDark
+                          ? 'text-slate-300 hover:text-white'
+                          : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <span>{isBn ? 'নির্দিষ্ট ছাত্র' : 'Individual Students'}</span>
+                    {Object.keys(draftCustomStudentDeptMap).length > 0 && (
+                      <span
+                        className={`px-1.5 py-0.5 rounded-md text-[10px] font-black tabular-nums ${
+                          settingsTab === 'students'
+                            ? 'bg-white/20 text-white'
+                            : isDark
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : 'bg-emerald-50 text-emerald-700'
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className={`text-sm font-black truncate ${isDark ? 'text-white' : 'text-slate-800'}`}>
-                            {cls.class_name}
-                          </span>
-                          {currentVal === 'off' && (
-                            <span className="text-[10px] font-black px-2 py-0.5 rounded-lg bg-slate-200 dark:bg-slate-700 text-slate-500 dark:text-slate-400 shrink-0">
-                              {isBn ? 'বন্ধ' : 'Off'}
+                        {fmtNum(Object.keys(draftCustomStudentDeptMap).length)}
+                      </span>
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {/* Body */}
+              <div className="flex-1 overflow-y-auto min-h-0 px-5 py-4 space-y-3 custom-scrollbar">
+                {settingsTab === 'classes' ? (
+                  classes.length === 0 ? (
+                    <p className="text-xs font-bold text-slate-400 text-center py-8">
+                      {isBn ? 'কোনো ক্লাস পাওয়া যায়নি।' : 'No classes found.'}
+                    </p>
+                  ) : (
+                    classes.map((cls) => {
+                      const currentVal: ClassDeptSetting =
+                        draftClassDeptMap[cls.id] || getEffectiveClassDept(cls);
+                      return (
+                        <div
+                          key={cls.id}
+                          className={`p-3.5 rounded-2xl border space-y-2.5 ${
+                            isDark ? 'bg-slate-800/60 border-slate-700/80' : 'bg-slate-50/90 border-slate-200/80'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className={`text-sm font-black truncate ${isDark ? 'text-white' : 'text-slate-800'}`}>
+                              {cls.class_name}
                             </span>
-                          )}
+                            {currentVal === 'off' && (
+                              <span className="text-[10px] font-black px-2 py-0.5 rounded-lg bg-slate-200 dark:bg-slate-700 text-slate-500 dark:text-slate-400 shrink-0">
+                                {isBn ? 'বন্ধ' : 'Off'}
+                              </span>
+                            )}
+                          </div>
+                          <div className="grid grid-cols-4 gap-1.5">
+                            {(
+                              [
+                                {
+                                  key: 'hifz' as ClassDeptSetting,
+                                  bn: 'হিফজ',
+                                  en: 'Hifz',
+                                  activeCls: 'bg-emerald-600 border-emerald-600 text-white shadow-sm',
+                                },
+                                {
+                                  key: 'nazera' as ClassDeptSetting,
+                                  bn: 'নাজেরা',
+                                  en: 'Nazera',
+                                  activeCls: 'bg-blue-600 border-blue-600 text-white shadow-sm',
+                                },
+                                {
+                                  key: 'qaida' as ClassDeptSetting,
+                                  bn: 'কায়দা',
+                                  en: 'Qaida',
+                                  activeCls: 'bg-amber-500 border-amber-500 text-white shadow-sm',
+                                },
+                                {
+                                  key: 'off' as ClassDeptSetting,
+                                  bn: 'বন্ধ',
+                                  en: 'Off',
+                                  activeCls: 'bg-rose-600 border-rose-600 text-white shadow-sm',
+                                },
+                              ] as const
+                            ).map((opt) => {
+                              const active = currentVal === opt.key;
+                              return (
+                                <button
+                                  key={opt.key}
+                                  type="button"
+                                  onClick={() =>
+                                    setDraftClassDeptMap((prev) => ({
+                                      ...prev,
+                                      [cls.id]: opt.key,
+                                    }))
+                                  }
+                                  className={`min-h-[40px] px-2 rounded-xl border text-xs font-black active:scale-95 transition-all cursor-pointer ${
+                                    active
+                                      ? opt.activeCls
+                                      : isDark
+                                        ? 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
+                                        : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  {isBn ? opt.bn : opt.en}
+                                </button>
+                              );
+                            })}
+                          </div>
                         </div>
-                        <div className="grid grid-cols-4 gap-1.5">
-                          {(
-                            [
-                              {
-                                key: 'hifz' as ClassDeptSetting,
-                                bn: 'হিফজ',
-                                en: 'Hifz',
-                                activeCls: 'bg-emerald-600 border-emerald-600 text-white shadow-sm',
-                              },
-                              {
-                                key: 'nazera' as ClassDeptSetting,
-                                bn: 'নাজেরা',
-                                en: 'Nazera',
-                                activeCls: 'bg-blue-600 border-blue-600 text-white shadow-sm',
-                              },
-                              {
-                                key: 'qaida' as ClassDeptSetting,
-                                bn: 'কায়দা',
-                                en: 'Qaida',
-                                activeCls: 'bg-amber-500 border-amber-500 text-white shadow-sm',
-                              },
-                              {
-                                key: 'off' as ClassDeptSetting,
-                                bn: 'বন্ধ',
-                                en: 'Off',
-                                activeCls: 'bg-rose-600 border-rose-600 text-white shadow-sm',
-                              },
-                            ] as const
-                          ).map((opt) => {
-                            const active = currentVal === opt.key;
-                            return (
-                              <button
-                                key={opt.key}
-                                type="button"
-                                onClick={() =>
-                                  setDraftClassDeptMap((prev) => ({
-                                    ...prev,
-                                    [cls.id]: opt.key,
-                                  }))
-                                }
-                                className={`min-h-[40px] px-2 rounded-xl border text-xs font-black active:scale-95 transition-all cursor-pointer ${
-                                  active
-                                    ? opt.activeCls
-                                    : isDark
-                                      ? 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
-                                      : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
+                      );
+                    })
+                  )
+                ) : (
+                  (() => {
+                    const addedEntries = Object.entries(draftCustomStudentDeptMap).sort(([idA], [idB]) => {
+                      const sA = customSummaryStudents[idA];
+                      const sB = customSummaryStudents[idB];
+                      const oA = sA ? classOrderMap[sA.class_id] ?? 9999 : 9999;
+                      const oB = sB ? classOrderMap[sB.class_id] ?? 9999 : 9999;
+                      if (oA !== oB) return oA - oB;
+                      return (Number(sA?.roll) || 999999) - (Number(sB?.roll) || 999999);
+                    });
+
+                    const rawPickerList = pickerClassId ? pickerStudentsCache[pickerClassId] || [] : [];
+                    const q = pickerSearchQuery.trim().toLowerCase();
+                    const qEn = toEnDigits(q);
+                    const filteredPickerStudents = q
+                      ? rawPickerList.filter((s) => {
+                          const nameMatch = (s.student_name || '').toLowerCase().includes(q);
+                          const rollStr = s.roll != null ? String(s.roll) : '';
+                          const rollBn = s.roll != null ? toBnDigit(s.roll) : '';
+                          return nameMatch || rollStr.includes(qEn) || rollBn.includes(q);
+                        })
+                      : rawPickerList;
+
+                    const getDeptChipClass = (dept: DeptType) =>
+                      dept === 'hifz'
+                        ? isDark
+                          ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
+                          : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        : dept === 'nazera'
+                          ? isDark
+                            ? 'bg-blue-500/20 text-blue-300 border-blue-500/30'
+                            : 'bg-blue-50 text-blue-700 border-blue-200'
+                          : isDark
+                            ? 'bg-amber-500/20 text-amber-300 border-amber-500/30'
+                            : 'bg-amber-50 text-amber-700 border-amber-200';
+
+                    return (
+                      <div className="space-y-3.5">
+                        {/* Summary of currently added individual students across all classes */}
+                        {addedEntries.length > 0 && (
+                          <div
+                            className={`p-3 rounded-2xl border space-y-2 ${
+                              isDark
+                                ? 'bg-emerald-950/25 border-emerald-800/40'
+                                : 'bg-emerald-50/70 border-emerald-200/80'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span
+                                className={`text-[11px] font-black ${
+                                  isDark ? 'text-emerald-300' : 'text-emerald-800'
                                 }`}
                               >
-                                {isBn ? opt.bn : opt.en}
-                              </button>
-                            );
-                          })}
+                                {isBn
+                                  ? `যুক্ত করা নির্দিষ্ট ছাত্র (${fmtNum(addedEntries.length)})`
+                                  : `Added Individual Students (${addedEntries.length})`}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap gap-1.5 max-h-[120px] overflow-y-auto pr-0.5 custom-scrollbar">
+                              {addedEntries.map(([sid, dept]) => {
+                                const stu = customSummaryStudents[sid];
+                                const clsName = stu ? classNameMap[stu.class_id] || '' : '';
+                                return (
+                                  <div
+                                    key={sid}
+                                    className={`inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-xl border text-[11px] font-bold max-w-full ${
+                                      isDark
+                                        ? 'bg-slate-900 border-slate-700 text-slate-200'
+                                        : 'bg-white border-slate-200 text-slate-800 shadow-2xs'
+                                    }`}
+                                  >
+                                    <span className="truncate max-w-[130px] font-black">
+                                      {stu?.student_name || (isBn ? 'লোড হচ্ছে...' : 'Loading...')}
+                                    </span>
+                                    {clsName && (
+                                      <span
+                                        className={`px-1.5 py-0.5 rounded-md text-[9.5px] font-bold shrink-0 ${
+                                          isDark ? 'bg-slate-800 text-slate-400' : 'bg-slate-100 text-slate-500'
+                                        }`}
+                                      >
+                                        {clsName}
+                                      </span>
+                                    )}
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded-md border text-[9.5px] font-black shrink-0 ${getDeptChipClass(
+                                        dept
+                                      )}`}
+                                    >
+                                      {DEPT_LABELS[dept]?.[isBn ? 'bn' : 'en']}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      aria-label={isBn ? 'বাদ দিন' : 'Remove'}
+                                      onClick={() =>
+                                        setDraftCustomStudentDeptMap((prev) => {
+                                          const next = { ...prev };
+                                          delete next[sid];
+                                          return next;
+                                        })
+                                      }
+                                      className={`w-5 h-5 rounded-lg flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                                        isDark
+                                          ? 'text-slate-400 hover:bg-rose-500/20 hover:text-rose-300'
+                                          : 'text-slate-400 hover:bg-rose-50 hover:text-rose-600'
+                                      }`}
+                                    >
+                                      <X size={12} />
+                                    </button>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Class dropdown + Search */}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div>
+                            <label className="text-[11px] font-bold text-slate-400 block mb-1 px-1">
+                              {isBn ? 'ক্লাস নির্বাচন করুন' : 'Select Class'}
+                            </label>
+                            <select
+                              value={pickerClassId}
+                              onChange={(e) => {
+                                setPickerClassId(e.target.value);
+                                setPickerSearchQuery('');
+                              }}
+                              className={`w-full h-10 px-3 rounded-xl border font-bold text-xs sm:text-sm outline-none focus:ring-2 focus:ring-emerald-500 ${
+                                isDark
+                                  ? 'bg-slate-800 border-slate-700 text-white'
+                                  : 'bg-slate-50 border-slate-200 text-slate-800'
+                              }`}
+                            >
+                              {classes.length === 0 ? (
+                                <option value="">{isBn ? 'কোনো ক্লাস নেই' : 'No classes'}</option>
+                              ) : (
+                                classes.map((cls) => {
+                                  const clsSetting = draftClassDeptMap[cls.id] || getEffectiveClassDept(cls);
+                                  const tag =
+                                    clsSetting === 'off'
+                                      ? isBn
+                                        ? ' (বন্ধ)'
+                                        : ' (Off)'
+                                      : ` (${DEPT_LABELS[clsSetting]?.[isBn ? 'bn' : 'en']})`;
+                                  return (
+                                    <option key={cls.id} value={cls.id}>
+                                      {cls.class_name}
+                                      {tag}
+                                    </option>
+                                  );
+                                })
+                              )}
+                            </select>
+                          </div>
+
+                          <div>
+                            <label className="text-[11px] font-bold text-slate-400 block mb-1 px-1">
+                              {isBn ? 'ছাত্র খুঁজুন' : 'Search Student'}
+                            </label>
+                            <div className="relative">
+                              <Search
+                                size={14}
+                                className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+                              />
+                              <input
+                                type="text"
+                                value={pickerSearchQuery}
+                                onChange={(e) => setPickerSearchQuery(e.target.value)}
+                                placeholder={isBn ? 'নাম বা রোল...' : 'Name or roll...'}
+                                className={`w-full h-10 pl-8 pr-8 rounded-xl border font-bold text-xs sm:text-sm outline-none focus:ring-2 focus:ring-emerald-500 ${
+                                  isDark
+                                    ? 'bg-slate-800 border-slate-700 text-white placeholder:text-slate-500'
+                                    : 'bg-slate-50 border-slate-200 text-slate-800 placeholder:text-slate-400'
+                                }`}
+                              />
+                              {pickerSearchQuery && (
+                                <button
+                                  type="button"
+                                  onClick={() => setPickerSearchQuery('')}
+                                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                                >
+                                  <X size={13} />
+                                </button>
+                              )}
+                            </div>
+                          </div>
                         </div>
+
+                        {/* Students List for selected class */}
+                        {loadingPickerClassId === pickerClassId ? (
+                          <div className="py-10 flex flex-col items-center justify-center gap-2 text-slate-400">
+                            <Loader2 size={22} className="animate-spin text-emerald-500" />
+                            <span className="text-xs font-bold">
+                              {isBn ? 'শিক্ষার্থী তালিকা লোড হচ্ছে...' : 'Loading students...'}
+                            </span>
+                          </div>
+                        ) : filteredPickerStudents.length === 0 ? (
+                          <p className="text-xs font-bold text-slate-400 text-center py-8">
+                            {isBn ? 'এই ক্লাসে কোনো শিক্ষার্থী পাওয়া যায়নি।' : 'No students found in this class.'}
+                          </p>
+                        ) : (
+                          <div className="space-y-2">
+                            {filteredPickerStudents.map((stu) => {
+                              const currentStudentDept: ClassDeptSetting =
+                                draftCustomStudentDeptMap[stu.id] || 'off';
+                              return (
+                                <div
+                                  key={stu.id}
+                                  className={`p-3 rounded-2xl border space-y-2 ${
+                                    currentStudentDept !== 'off'
+                                      ? isDark
+                                        ? 'bg-emerald-950/20 border-emerald-600/40'
+                                        : 'bg-emerald-50/40 border-emerald-200'
+                                      : isDark
+                                        ? 'bg-slate-800/60 border-slate-700/80'
+                                        : 'bg-slate-50/90 border-slate-200/80'
+                                  }`}
+                                >
+                                  <div className="flex items-center gap-2.5 min-w-0">
+                                    <span
+                                      className={`h-7 min-w-[28px] px-1.5 rounded-lg text-[11px] font-black tabular-nums flex items-center justify-center shrink-0 ${
+                                        currentStudentDept !== 'off'
+                                          ? isDark
+                                            ? 'bg-emerald-500/20 text-emerald-300'
+                                            : 'bg-emerald-100 text-emerald-700'
+                                          : isDark
+                                            ? 'bg-slate-700 text-slate-300'
+                                            : 'bg-white border border-slate-200 text-[#1E3A8A]'
+                                      }`}
+                                    >
+                                      {stu.roll != null ? fmtNum(stu.roll) : '—'}
+                                    </span>
+                                    <span
+                                      className={`text-xs sm:text-sm font-black truncate ${
+                                        isDark ? 'text-white' : 'text-slate-800'
+                                      }`}
+                                    >
+                                      {stu.student_name}
+                                    </span>
+                                  </div>
+
+                                  <div className="grid grid-cols-4 gap-1.5">
+                                    {(
+                                      [
+                                        {
+                                          key: 'off' as ClassDeptSetting,
+                                          bn: 'বন্ধ',
+                                          en: 'Off',
+                                          activeCls: 'bg-slate-600 border-slate-600 text-white shadow-xs',
+                                        },
+                                        {
+                                          key: 'hifz' as ClassDeptSetting,
+                                          bn: 'হিফজ',
+                                          en: 'Hifz',
+                                          activeCls: 'bg-emerald-600 border-emerald-600 text-white shadow-xs',
+                                        },
+                                        {
+                                          key: 'nazera' as ClassDeptSetting,
+                                          bn: 'নাজেরা',
+                                          en: 'Nazera',
+                                          activeCls: 'bg-blue-600 border-blue-600 text-white shadow-xs',
+                                        },
+                                        {
+                                          key: 'qaida' as ClassDeptSetting,
+                                          bn: 'কায়দা',
+                                          en: 'Qaida',
+                                          activeCls: 'bg-amber-500 border-amber-500 text-white shadow-xs',
+                                        },
+                                      ] as const
+                                    ).map((opt) => {
+                                      const active = currentStudentDept === opt.key;
+                                      return (
+                                        <button
+                                          key={opt.key}
+                                          type="button"
+                                          onClick={() => {
+                                            if (opt.key === 'off') {
+                                              setDraftCustomStudentDeptMap((prev) => {
+                                                const next = { ...prev };
+                                                delete next[stu.id];
+                                                return next;
+                                              });
+                                            } else {
+                                              const chosenDept = opt.key;
+                                              setCustomSummaryStudents((prev) =>
+                                                prev[stu.id] ? prev : { ...prev, [stu.id]: stu }
+                                              );
+                                              setDraftCustomStudentDeptMap((prev) => ({
+                                                ...prev,
+                                                [stu.id]: chosenDept,
+                                              }));
+                                            }
+                                          }}
+                                          className={`h-8 px-2 rounded-xl border text-[11px] font-black active:scale-95 transition-all cursor-pointer ${
+                                            active
+                                              ? opt.activeCls
+                                              : isDark
+                                                ? 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
+                                                : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
+                                          }`}
+                                        >
+                                          {isBn ? opt.bn : opt.en}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
                       </div>
                     );
-                  })
+                  })()
                 )}
               </div>
 
