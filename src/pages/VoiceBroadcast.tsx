@@ -115,15 +115,17 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
     [isSuperAdmin, madrasah]
   );
 
+  const [onlinePaymentEnabled, setOnlinePaymentEnabled] = useState<boolean>(true);
+
   const availableTabs = useMemo(() => {
     const rawTabs = (['broadcast', 'templates', 'history', 'recharge'] as const);
 
     return rawTabs.filter(tab => {
-      if (tab === 'recharge' && role === 'teacher') return false;
+      if (tab === 'recharge' && (role === 'teacher' || !onlinePaymentEnabled)) return false;
       if (tab === 'templates' || tab === 'broadcast') return modules.voice_broadcast !== false;
       return true;
     });
-  }, [role, modules.voice_broadcast]);
+  }, [role, modules.voice_broadcast, onlinePaymentEnabled]);
 
   useEffect(() => {
     if (!availableTabs.includes(activeTab)) {
@@ -682,13 +684,23 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
   useEffect(() => {
     const initRate = async () => {
       let r = madrasah?.voice_rate;
-      if (!r) {
-        try {
-          const { data } = await supabase.from('system_settings').select('voice_rate').eq('id', '00000000-0000-0000-0000-000000000001').single();
-          r = data?.voice_rate || 0.45;
-        } catch(e) {
-          r = 0.45;
+      try {
+        const { data } = await supabase
+          .from('system_settings')
+          .select('voice_rate, sms_provider_config')
+          .eq('id', '00000000-0000-0000-0000-000000000001')
+          .single();
+        if (data?.sms_provider_config) {
+          const pCfg = data.sms_provider_config as any;
+          const manualOn = pCfg.manual_payment_enabled !== undefined ? pCfg.manual_payment_enabled !== false : pCfg.online_payment_enabled !== false;
+          const epsOn = pCfg.eps_payment_enabled !== undefined ? pCfg.eps_payment_enabled !== false : pCfg.online_payment_enabled !== false;
+          setOnlinePaymentEnabled(manualOn || epsOn);
         }
+        if (!r) {
+          r = data?.voice_rate || 0.45;
+        }
+      } catch(e) {
+        if (!r) r = 0.45;
       }
       setVoiceRate(r);
     };
@@ -827,10 +839,16 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
   }, [activeTab, historySubTab, madrasah?.id, canUseInternetVoiceCall, dataVersion]);
 
   const fetchSystemSettings = async () => {
-    const { data } = await supabase.from('system_settings').select('bkash_number, nagad_number, voice_rate').single();
+    const { data } = await supabase.from('system_settings').select('bkash_number, nagad_number, voice_rate, sms_provider_config').single();
     if (data?.bkash_number) setAdminBkash(data.bkash_number);
     if ((data as any)?.nagad_number) setAdminNagad((data as any).nagad_number);
     if (data?.voice_rate && !madrasah?.voice_rate) setVoiceRate(data.voice_rate);
+    if (data?.sms_provider_config) {
+      const pCfg = data.sms_provider_config as any;
+      const manualOn = pCfg.manual_payment_enabled !== undefined ? pCfg.manual_payment_enabled !== false : pCfg.online_payment_enabled !== false;
+      const epsOn = pCfg.eps_payment_enabled !== undefined ? pCfg.eps_payment_enabled !== false : pCfg.online_payment_enabled !== false;
+      setOnlinePaymentEnabled(manualOn || epsOn);
+    }
   };
 
   const fetchWalletBalance = async () => {
@@ -4343,17 +4361,23 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
              <div className="flex flex-col gap-3 mt-10">
                 {statusModal.type === 'balance' ? (
                   <>
-                    <button 
-                      onClick={() => { setStatusModal({ ...statusModal, show: false }); setActiveTab('recharge'); }} 
-                      className="w-full py-5 bg-[#2563EB] text-white font-black rounded-full shadow-xl shadow-blue-100 active:scale-95 transition-all text-sm uppercase tracking-[0.1em] flex items-center justify-center gap-3"
-                    >
-                      <Zap size={18} fill="currentColor" /> {lang === 'bn' ? 'রিচার্জ করুন' : 'Recharge Now'}
-                    </button>
+                    {onlinePaymentEnabled ? (
+                      <button 
+                        onClick={() => { setStatusModal({ ...statusModal, show: false }); setActiveTab('recharge'); }} 
+                        className="w-full py-5 bg-[#2563EB] text-white font-black rounded-full shadow-xl shadow-blue-100 active:scale-95 transition-all text-sm uppercase tracking-[0.1em] flex items-center justify-center gap-3"
+                      >
+                        <Zap size={18} fill="currentColor" /> {lang === 'bn' ? 'রিচার্জ করুন' : 'Recharge Now'}
+                      </button>
+                    ) : (
+                      <p className="text-[11px] font-bold text-amber-600 bg-amber-50 border border-amber-100 rounded-2xl px-4 py-3 font-noto">
+                        {lang === 'bn' ? 'অনলাইন রিচার্জ বর্তমানে বন্ধ আছে। ব্যালেন্সের জন্য অ্যাডমিনের সাথে যোগাযোগ করুন।' : 'Online recharge is currently disabled. Please contact admin for balance.'}
+                      </p>
+                    )}
                     <button 
                       onClick={() => setStatusModal({ ...statusModal, show: false })} 
                       className="w-full py-4 bg-slate-50 text-slate-400 font-black rounded-full text-[11px] uppercase tracking-widest active:scale-95 transition-all"
                     >
-                      {lang === 'bn' ? 'বাতিল' : 'Cancel'}
+                      {lang === 'bn' ? (onlinePaymentEnabled ? 'বাতিল' : 'ঠিক আছে') : (onlinePaymentEnabled ? 'Cancel' : 'OK')}
                     </button>
                   </>
                 ) : (

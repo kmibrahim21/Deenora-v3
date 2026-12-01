@@ -7,6 +7,15 @@ export type Language = 'bn' | 'en';
 
 export type UserRole = 'super_admin' | 'madrasah_admin' | 'manager' | 'accountant' | 'teacher' | 'parent' | 'marketer';
 
+export interface PaymentGatewayConfig {
+  active_mode: 'semi_auto' | 'eps_api';
+  eps_enabled: boolean;
+  semi_auto_enabled: boolean;
+  eps_environment: 'live' | 'sandbox';
+  eps_configured?: boolean;
+  show_footer_banner?: boolean;
+}
+
 export interface SmsProviderConfig {
   reve: {
     masking_enabled: boolean;
@@ -23,6 +32,8 @@ export interface SmsProviderConfig {
   default_type?: 'masking' | 'non_masking';
   masking_rate?: number;
   non_masking_rate?: number;
+  payment_gateway?: PaymentGatewayConfig;
+  eps_vault?: string;
 }
 
 export interface Institution {

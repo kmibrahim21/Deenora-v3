@@ -193,18 +193,17 @@ const Account: React.FC<AccountProps> = ({
   const [rechargeTrx, setRechargeTrx] = useState('');
   const [rechargePhone, setRechargePhone] = useState('');
   const [requestingUpgrade, setRequestingUpgrade] = useState(false);
+  const [onlinePaymentEnabled, setOnlinePaymentEnabled] = useState(true);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const fetchAdminSettings = async () => {
       try {
-        // Use cachedFetch for global admin settings to prevent redundant loads
-        const { data } = await requestManager.cachedFetch(
-          'system_settings',
-          (q) => q.select('*').eq('id', '00000000-0000-0000-0000-000000000001').single(),
-          'global_admin_settings',
-          CACHE_TTLS.LONG // 10 mins cache for fixed settings
-        );
+        const { data } = await supabase
+          .from('system_settings')
+          .select('*')
+          .eq('id', '00000000-0000-0000-0000-000000000001')
+          .maybeSingle();
 
         if (data) {
           if (data.bkash_number) setAdminBkash(data.bkash_number);
@@ -213,6 +212,10 @@ const Account: React.FC<AccountProps> = ({
           // @ts-ignore
           if (data.support_number) setSupportNumber(data.support_number);
           else setSupportNumber('01766326edcba');
+          const pCfg = (data.sms_provider_config as any) || {};
+          const manualOn = pCfg.manual_payment_enabled !== undefined ? pCfg.manual_payment_enabled !== false : pCfg.online_payment_enabled !== false;
+          const epsOn = pCfg.eps_payment_enabled !== undefined ? pCfg.eps_payment_enabled !== false : pCfg.online_payment_enabled !== false;
+          setOnlinePaymentEnabled(manualOn || epsOn);
         } else {
           setSupportNumber('01766326edcba');
         }
@@ -1160,7 +1163,30 @@ const Account: React.FC<AccountProps> = ({
               <div className="absolute -top-12 -left-12 w-28 h-28 bg-[#2563EB]/5 rounded-full"></div>
               
               <div className="z-10 w-full animate-in fade-in slide-in-from-bottom-6 duration-700">
-                {selectedMonths.length > 0 ? (
+                {!onlinePaymentEnabled ? (
+                  <div className="py-10 px-6 space-y-4">
+                    <div className="w-16 h-16 bg-amber-100 rounded-full flex items-center justify-center mx-auto mb-3">
+                      <AlertTriangle className="text-amber-600" size={32} />
+                    </div>
+                    <h3 className={`text-lg font-black font-noto ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E3A8A]'}`}>
+                      {lang === 'bn' ? 'অনলাইন পেমেন্ট সাময়িকভাবে বন্ধ আছে' : 'Online Payment Temporarily Off'}
+                    </h3>
+                    <p className="text-xs font-bold text-slate-500 leading-relaxed max-w-[260px] mx-auto font-noto">
+                      {lang === 'bn'
+                        ? 'পেমেন্ট গেটওয়ে আপগ্রেডের কারণে অনলাইন পেমেন্ট সাময়িকভাবে বন্ধ আছে। মাসিক পেমেন্টের জন্য অ্যাডমিন / সাপোর্টে যোগাযোগ করুন।'
+                        : 'Online payment is temporarily disabled for gateway upgrades. Please contact support for subscription payment.'}
+                    </p>
+                    {supportNumber && (
+                      <a
+                        href={`tel:${supportNumber.replace(/[^0-9+]/g, '')}`}
+                        className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-full bg-[#2563EB] text-white text-xs font-black shadow-md active:scale-95 transition-all"
+                      >
+                        <Phone size={14} />
+                        <span>{supportNumber}</span>
+                      </a>
+                    )}
+                  </div>
+                ) : selectedMonths.length > 0 ? (
                   <PaymentCheckout 
                     lang={lang}
                     madrasah={madrasah!}

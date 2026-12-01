@@ -55,9 +55,90 @@ const PaymentCheckout: React.FC<PaymentCheckoutProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [appNotice, setAppNotice] = useState<string | null>(null);
   const [systemSettings, setSystemSettings] = useState<SystemSettings | null>(null);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
+  const [epsInitializing, setEpsInitializing] = useState(false);
   const pollingInterval = useRef<any>(null);
 
   const storageKey = `pending_payment_${madrasah?.id}_${module}`;
+
+  const gatewayConfig = (systemSettings?.sms_provider_config as any)?.payment_gateway;
+  const gatewayMode: 'semi_auto' | 'eps_api' = gatewayConfig?.active_mode === 'eps_api' ? 'eps_api' : 'semi_auto';
+  const epsEnv: 'live' | 'sandbox' = gatewayConfig?.eps_environment === 'sandbox' ? 'sandbox' : 'live';
+  const minEpsAmount = epsEnv === 'sandbox' ? 10 : 50;
+
+  const estimatedSmsCount = (() => {
+    if (module !== 'sms') return 0;
+    const amt = parseFloat(amount);
+    if (!Number.isFinite(amt) || amt <= 0) return 0;
+    const providerConfig = (systemSettings?.sms_provider_config as any) || {};
+    const defaultType = providerConfig.default_type || 'non_masking';
+    const isMaskingAccount = Boolean(madrasah?.reve_client_id);
+    const instSmsType = isMaskingAccount ? 'masking' : ((madrasah as any)?.sms_type || defaultType);
+    let rate = 0;
+    if (instSmsType === 'masking' && providerConfig.masking_rate) {
+      rate = Number(providerConfig.masking_rate);
+    } else if (instSmsType === 'non_masking' && providerConfig.non_masking_rate) {
+      rate = Number(providerConfig.non_masking_rate);
+    }
+    if (!rate || rate <= 0) {
+      rate = Number(madrasah?.sms_rate) || Number(systemSettings?.sms_rate) || 0.55;
+    }
+    return Math.ceil(amt / rate);
+  })();
+
+  const handleEpsCheckout = async () => {
+    const parsedAmt = parseFloat(amount);
+    if (!Number.isFinite(parsedAmt) || parsedAmt <= 0) {
+      setError(lang === 'bn' ? 'সঠিক টাকার পরিমাণ দিন।' : 'Enter a valid amount.');
+      return;
+    }
+    if (module !== 'subscription' && parsedAmt < minEpsAmount) {
+      setError(lang === 'bn' ? `সর্বনিম্ন রিচার্জ ${minEpsAmount} টাকা।` : `Minimum recharge is ${minEpsAmount} BDT.`);
+      return;
+    }
+
+    setEpsInitializing(true);
+    setError(null);
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) {
+        throw new Error(lang === 'bn' ? 'সেশন পাওয়া যায়নি। অনুগ্রহ করে পুনরায় লগইন করুন।' : 'Session expired. Please login again.');
+      }
+
+      const res = await fetch('/api/eps', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${session.access_token}`
+        },
+        body: JSON.stringify({
+          action: 'initialize',
+          institution_id: madrasah.id,
+          module,
+          amount: parsedAmt,
+          metadata
+        })
+      });
+
+      const data = await res.json();
+      if (!res.ok || !data.success || !data.redirectUrl) {
+        throw new Error(data.error || (lang === 'bn' ? 'পেমেন্ট শুরু করা যায়নি।' : 'Failed to initialize payment.'));
+      }
+
+      try {
+        localStorage.setItem('deenora_eps_return', JSON.stringify({
+          trxId: data.trxId,
+          module,
+          timestamp: Date.now()
+        }));
+      } catch {}
+
+      window.location.href = data.redirectUrl;
+    } catch (err: any) {
+      setError(err?.message || (lang === 'bn' ? 'পেমেন্ট শুরু করতে সমস্যা হয়েছে।' : 'Could not initiate payment.'));
+      setEpsInitializing(false);
+    }
+  };
 
   // Keep amount in sync with fixedAmount if provided, especially for subscription
   useEffect(() => {
@@ -170,6 +251,8 @@ const PaymentCheckout: React.FC<PaymentCheckoutProps> = ({
         }
       } catch (err) {
         console.error('Error fetching admin settings:', err);
+      } finally {
+        setSettingsLoaded(true);
       }
     };
     fetchAdminSettings();
@@ -454,6 +537,120 @@ const PaymentCheckout: React.FC<PaymentCheckoutProps> = ({
       </div>
 
       <div className="p-8 flex-1 flex flex-col">
+        {!settingsLoaded ? (
+          <div className="flex-1 flex flex-col items-center justify-center py-16 gap-3">
+            <Loader2 className="animate-spin text-[#2563EB]" size={32} />
+            <p className="text-xs font-bold text-slate-400 font-noto">
+              {lang === 'bn' ? 'পেমেন্ট প্রস্তুত হচ্ছে...' : 'Loading payment...'}
+            </p>
+          </div>
+        ) : gatewayMode === 'eps_api' ? (
+          <div className="space-y-6 flex-1 flex flex-col">
+            <div className="text-center space-y-4 pt-2">
+              <label className="text-[11px] font-black text-slate-400 uppercase tracking-widest block font-noto">
+                {module === 'subscription'
+                  ? (lang === 'bn' ? 'সাবস্ক্রিপশন ফি (৳)' : 'Subscription Fee (৳)')
+                  : (lang === 'bn' ? 'টাকার পরিমাণ (৳)' : 'Amount (৳)')}
+              </label>
+
+              {module === 'subscription' ? (
+                <div className="w-full h-24 px-6 bg-slate-50 border-2 border-slate-100 rounded-[2rem] flex items-center justify-center gap-2 select-none">
+                  <span className="text-3xl font-black text-slate-300">৳</span>
+                  <span className="font-black text-5xl text-[#2563EB] tracking-tight">
+                    {fixedAmount ?? amount ?? 0}
+                  </span>
+                </div>
+              ) : (
+                <div className="relative">
+                  <span className="absolute left-6 top-1/2 -translate-y-1/2 text-3xl font-black text-slate-300">৳</span>
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    min={minEpsAmount}
+                    className="w-full h-24 pl-14 pr-6 bg-slate-50 border-2 border-slate-100 rounded-[2rem] font-black text-5xl text-center text-[#2563EB] focus:border-[#2563EB] focus:bg-white transition-all outline-none"
+                    value={amount}
+                    onChange={(e) => {
+                      setAmount(e.target.value);
+                      if (error) setError(null);
+                    }}
+                    placeholder="0"
+                    autoFocus
+                  />
+                </div>
+              )}
+
+              {module === 'sms' && estimatedSmsCount > 0 && (
+                <div className="flex justify-center">
+                  <span className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-black font-noto">
+                    <CheckCircle2 size={13} />
+                    {lang === 'bn'
+                      ? `আনুমানিক পাবেন: ~${estimatedSmsCount} SMS`
+                      : `Estimated: ~${estimatedSmsCount} SMS`}
+                  </span>
+                </div>
+              )}
+
+              {module !== 'subscription' ? (
+                <>
+                  <p className={`text-xs font-bold transition-colors font-noto ${(amount !== '' && parseFloat(amount) < minEpsAmount) ? 'text-rose-500' : 'text-slate-400'}`}>
+                    {lang === 'bn'
+                      ? `সর্বনিম্ন রিচার্জ ${minEpsAmount} টাকা`
+                      : `Minimum recharge ${minEpsAmount} BDT`}
+                  </p>
+                  <div className="grid grid-cols-4 gap-2">
+                    {[100, 200, 500, 1000].map(val => (
+                      <button
+                        key={val}
+                        type="button"
+                        onClick={() => { setAmount(val.toString()); setError(null); }}
+                        className={`py-2.5 rounded-xl border text-xs font-black transition-all ${
+                          Number(amount) === val
+                            ? 'border-[#2563EB] bg-blue-50 text-[#2563EB]'
+                            : 'border-slate-100 bg-slate-50 text-slate-600 hover:border-[#2563EB] hover:text-[#2563EB]'
+                        }`}
+                      >
+                        +{val} ৳
+                      </button>
+                    ))}
+                  </div>
+                </>
+              ) : (
+                <p className="text-[11px] font-bold text-slate-400 font-noto">
+                  {lang === 'bn' ? 'নির্ধারিত সাবস্ক্রিপশন ফি' : 'Fixed subscription fee'}
+                </p>
+              )}
+            </div>
+
+            {error && (
+              <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-600 text-xs font-bold flex items-start gap-2 font-noto">
+                <AlertCircle size={16} className="shrink-0 mt-0.5" />
+                <span>{error}</span>
+              </div>
+            )}
+
+            <div className="mt-auto pt-4">
+              <button
+                type="button"
+                onClick={handleEpsCheckout}
+                disabled={epsInitializing || !amount || parseFloat(amount) <= 0 || (module !== 'subscription' && parseFloat(amount) < minEpsAmount)}
+                className="w-full h-16 bg-[#2563EB] hover:bg-blue-700 text-white font-black rounded-full shadow-premium flex items-center justify-center gap-2.5 text-base font-noto disabled:opacity-40 active:scale-95 transition-all"
+              >
+                {epsInitializing ? (
+                  <>
+                    <Loader2 className="animate-spin" size={20} />
+                    <span>{lang === 'bn' ? 'প্রসেস হচ্ছে...' : 'Processing...'}</span>
+                  </>
+                ) : (
+                  <>
+                    <span>{lang === 'bn' ? 'পেমেন্ট করুন' : 'Pay Now'}</span>
+                    <ArrowRight size={20} />
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        ) : (
+        <>
         {step !== 'success' && step !== 'failed' && renderProgress()}
 
         <AnimatePresence mode="wait">
@@ -864,6 +1061,8 @@ const PaymentCheckout: React.FC<PaymentCheckoutProps> = ({
             </motion.div>
           )}
         </AnimatePresence>
+        </>
+        )}
       </div>
       
       {/* Footer */}

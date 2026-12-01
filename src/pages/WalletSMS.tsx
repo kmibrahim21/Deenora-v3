@@ -192,6 +192,7 @@ const WalletSMS: React.FC<WalletSMSProps> = ({ lang, madrasah, triggerRefresh, d
 
   const [voiceRate, setVoiceRate] = useState<number>(madrasah?.voice_rate || 0.45);
   const [smsBalance, setSmsBalance] = useState<number>(0);
+  const [onlinePaymentEnabled, setOnlinePaymentEnabled] = useState<boolean>(true);
 
   const fetchWalletBalance = async () => {
     if (!madrasah?.id) return;
@@ -233,6 +234,9 @@ const WalletSMS: React.FC<WalletSMSProps> = ({ lang, madrasah, triggerRefresh, d
         const { data } = await supabase.from('system_settings').select('sms_rate, voice_rate, sms_provider_config').eq('id', '00000000-0000-0000-0000-000000000001').single();
         
         const providerConfig = (data?.sms_provider_config as any) || {};
+        const manualOn = providerConfig.manual_payment_enabled !== undefined ? providerConfig.manual_payment_enabled !== false : providerConfig.online_payment_enabled !== false;
+        const epsOn = providerConfig.eps_payment_enabled !== undefined ? providerConfig.eps_payment_enabled !== false : providerConfig.online_payment_enabled !== false;
+        setOnlinePaymentEnabled(manualOn || epsOn);
         const defaultType = providerConfig.default_type || 'non_masking';
         
         // Prioritize specific masking/non-masking rate from provider config, then institution-specific rate, then system default
@@ -297,6 +301,9 @@ const WalletSMS: React.FC<WalletSMSProps> = ({ lang, madrasah, triggerRefresh, d
     
     // Determine the active SMS rate based on provider config
     const providerConfig = (settings.sms_provider_config as any) || {};
+    const manualOn = providerConfig.manual_payment_enabled !== undefined ? providerConfig.manual_payment_enabled !== false : providerConfig.online_payment_enabled !== false;
+    const epsOn = providerConfig.eps_payment_enabled !== undefined ? providerConfig.eps_payment_enabled !== false : providerConfig.online_payment_enabled !== false;
+    setOnlinePaymentEnabled(manualOn || epsOn);
     const defaultType = providerConfig.default_type || 'non_masking';
     const isMaskingAccount = !!madrasah?.reve_client_id;
     const instSmsType = isMaskingAccount ? 'masking' : ((madrasah as any)?.sms_type || defaultType);
@@ -698,11 +705,11 @@ const WalletSMS: React.FC<WalletSMSProps> = ({ lang, madrasah, triggerRefresh, d
 
   const availableTabs = useMemo(() => {
     return (['templates', 'bulk-sms', 'history', 'recharge'] as const).filter(tab => {
-      if (tab === 'recharge' && role === 'teacher') return false;
+      if (tab === 'recharge' && (role === 'teacher' || !onlinePaymentEnabled)) return false;
       if (tab === 'templates' || tab === 'bulk-sms' || tab === 'history') return modules.sms !== false;
       return true;
     });
-  }, [role, modules.sms]);
+  }, [role, modules.sms, onlinePaymentEnabled]);
 
   useEffect(() => {
     if (!availableTabs.includes(activeTab)) {
@@ -1334,17 +1341,23 @@ const WalletSMS: React.FC<WalletSMSProps> = ({ lang, madrasah, triggerRefresh, d
              <div className="flex flex-col gap-3 mt-10">
                 {statusModal.type === 'balance' ? (
                   <>
-                    <button 
-                      onClick={() => { setStatusModal({ ...statusModal, show: false }); setActiveTab('recharge'); }} 
-                      className="w-full py-5 bg-[#8D30F4] text-white font-black rounded-full shadow-xl shadow-purple-100 active:scale-95 transition-all text-sm uppercase tracking-[0.1em] flex items-center justify-center gap-3"
-                    >
-                      <Zap size={18} fill="currentColor" /> {lang === 'bn' ? 'রিচার্জ করুন' : 'Recharge Now'}
-                    </button>
+                    {onlinePaymentEnabled ? (
+                      <button 
+                        onClick={() => { setStatusModal({ ...statusModal, show: false }); setActiveTab('recharge'); }} 
+                        className="w-full py-5 bg-[#8D30F4] text-white font-black rounded-full shadow-xl shadow-purple-100 active:scale-95 transition-all text-sm uppercase tracking-[0.1em] flex items-center justify-center gap-3"
+                      >
+                        <Zap size={18} fill="currentColor" /> {lang === 'bn' ? 'রিচার্জ করুন' : 'Recharge Now'}
+                      </button>
+                    ) : (
+                      <p className="text-[11px] font-bold text-amber-600 bg-amber-50 border border-amber-100 rounded-2xl px-4 py-3 font-noto">
+                        {lang === 'bn' ? 'অনলাইন রিচার্জ বর্তমানে বন্ধ আছে। ব্যালেন্সের জন্য অ্যাডমিনের সাথে যোগাযোগ করুন।' : 'Online recharge is currently disabled. Please contact admin for balance.'}
+                      </p>
+                    )}
                     <button 
                       onClick={() => setStatusModal({ ...statusModal, show: false })} 
                       className="w-full py-4 bg-slate-50 text-slate-400 font-black rounded-full text-[11px] uppercase tracking-widest active:scale-95 transition-all"
                     >
-                      {lang === 'bn' ? 'বাতিল' : 'Cancel'}
+                      {lang === 'bn' ? (onlinePaymentEnabled ? 'বাতিল' : 'ঠিক আছে') : (onlinePaymentEnabled ? 'Cancel' : 'OK')}
                     </button>
                   </>
                 ) : (

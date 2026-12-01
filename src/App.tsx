@@ -378,6 +378,91 @@ const AuthenticatedApp: React.FC = () => {
     refreshMadrasah();
   };
 
+  const epsReturnHandledRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!session?.access_token || !madrasah?.id) return;
+    if (typeof window === 'undefined') return;
+
+    const params = new URLSearchParams(window.location.search);
+    const epsResult = params.get('eps_result');
+    const trxId = params.get('trx_id');
+    const epsModule = params.get('module');
+
+    if (!epsResult) return;
+
+    const handleKey = `${epsResult}:${trxId || ''}:${epsModule || ''}`;
+    if (epsReturnHandledRef.current === handleKey) return;
+    epsReturnHandledRef.current = handleKey;
+
+    // Clean EPS query parameters from browser URL immediately
+    try {
+      window.history.replaceState({}, '', window.location.pathname);
+      localStorage.removeItem('deenora_eps_return');
+    } catch {}
+
+    // Route user to the corresponding module view
+    if (epsModule === 'sms') {
+      setWalletTab('history');
+      setView('wallet-sms');
+    } else if (epsModule === 'voice') {
+      setView('voice-broadcast');
+    } else if (epsModule === 'subscription') {
+      setView('account');
+    }
+
+    const reconcileEpsReturn = async () => {
+      let resolvedStatus = epsResult;
+      if (trxId) {
+        try {
+          const res = await fetch('/api/eps', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${session.access_token}`
+            },
+            body: JSON.stringify({ action: 'verify', trx_id: trxId })
+          });
+          const data = await res.json();
+          if (res.ok && data?.success && data?.status) {
+            if (data.status === 'approved') resolvedStatus = 'success';
+            else if (data.status === 'cancelled') resolvedStatus = 'cancelled';
+            else if (data.status === 'rejected') resolvedStatus = 'failed';
+          }
+        } catch (err) {
+          console.warn('[App] EPS verify reconciliation notice:', err);
+        }
+      }
+
+      await refreshMadrasah();
+      triggerRefresh();
+
+      if (resolvedStatus === 'success') {
+        setStatusModal({
+          show: true,
+          type: 'success',
+          title: 'পেমেন্ট সফল হয়েছে!',
+          message: 'আপনার পেমেন্ট সফলভাবে সম্পন্ন হয়েছে এবং অ্যাকাউন্টে যুক্ত করা হয়েছে।'
+        });
+      } else if (resolvedStatus === 'cancelled') {
+        setStatusModal({
+          show: true,
+          type: 'error',
+          title: 'পেমেন্ট বাতিল',
+          message: 'আপনি পেমেন্টটি বাতিল করেছেন।'
+        });
+      } else {
+        setStatusModal({
+          show: true,
+          type: 'error',
+          title: 'পেমেন্ট ব্যর্থ হয়েছে',
+          message: 'পেমেন্ট সম্পন্ন হয়নি। অনুগ্রহ করে আবার চেষ্টা করুন।'
+        });
+      }
+    };
+
+    reconcileEpsReturn();
+  }, [session?.access_token, madrasah?.id]);
 
   useEffect(() => {
     if ((profile?.role === "super_admin" || profile?.role === "manager") && view === "home") {

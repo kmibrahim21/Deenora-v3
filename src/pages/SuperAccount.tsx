@@ -1,11 +1,11 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { LogOut, Loader2, User as UserIcon, ShieldCheck, ChevronRight, Smartphone, Save, Sliders, CreditCard, LayoutDashboard, X, Play, Mic, Moon, Sun, Languages, Globe, CheckCircle2, Package, Plus, Trash2, Edit2, ArrowLeft, ArrowRight, Calendar, Award, Type, Shield, Users2, UserPlus, Trash, Building2, BarChart3, Link2, Youtube, ExternalLink, Eye, EyeOff, Clock, Pause, XCircle, RefreshCw, Volume2, VolumeX, AlertCircle, FileAudio, RotateCcw } from 'lucide-react';
+import { LogOut, Loader2, User as UserIcon, ShieldCheck, ChevronRight, ChevronDown, Smartphone, Save, Sliders, CreditCard, LayoutDashboard, X, Play, Mic, Moon, Sun, Languages, Globe, CheckCircle2, Package, Plus, Trash2, Edit2, ArrowLeft, ArrowRight, Calendar, Award, Type, Shield, Users2, UserPlus, Trash, Building2, BarChart3, Link2, Youtube, ExternalLink, Eye, EyeOff, Clock, Pause, XCircle, RefreshCw, Volume2, VolumeX, AlertCircle, FileAudio, RotateCcw, Zap } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import { linkifyMarkdown, getMarkdownComponents } from 'utils/markdownUtils';
 import { supabase, smsApi } from 'supabase';
-import { Institution, Language, View, SubscriptionPackage, SmsProviderConfig } from 'types';
+import { Institution, Language, View, SubscriptionPackage, SmsProviderConfig, PaymentGatewayConfig } from 'types';
 import { t } from 'translations';
 import { globalAudioPlayer } from '../utils/audioPlayer';
 
@@ -72,6 +72,44 @@ const SuperAccount: React.FC<SuperAccountProps> = ({ lang, setLang, setView, onL
     reve_client_id: '',
     reve_caller_id: ''
   });
+
+  // Master Payment / EPS Gateway States
+  const [paymentGateway, setPaymentGateway] = useState<PaymentGatewayConfig>({
+    active_mode: 'semi_auto',
+    eps_enabled: false,
+    semi_auto_enabled: true,
+    eps_environment: 'live',
+    eps_configured: false
+  });
+  const [epsLiveCreds, setEpsLiveCreds] = useState({
+    merchantId: '',
+    storeId: '',
+    userName: '',
+    password: '',
+    hashKey: '',
+    hasPassword: false,
+    hasHashKey: false,
+    vaultReady: false,
+    usingEnvVars: false
+  });
+  const [epsSandboxCreds, setEpsSandboxCreds] = useState({
+    merchantId: '',
+    storeId: '',
+    userName: '',
+    password: '',
+    hashKey: '',
+    hasPassword: false,
+    hasHashKey: false,
+    vaultReady: false,
+    usingEnvVars: false,
+    demoFallbackReady: true
+  });
+  const [loadingEpsConfig, setLoadingEpsConfig] = useState(false);
+  const [testingEps, setTestingEps] = useState(false);
+  const [epsTestResult, setEpsTestResult] = useState<{ success: boolean; message: string; expireDate?: string | null } | null>(null);
+  const [showEpsPassword, setShowEpsPassword] = useState(false);
+  const [showEpsHashKey, setShowEpsHashKey] = useState(false);
+  const [epsConfigExpanded, setEpsConfigExpanded] = useState(true);
 
   useEffect(() => {
     if (initialMadrasah) {
@@ -655,18 +693,155 @@ const SuperAccount: React.FC<SuperAccountProps> = ({ lang, setLang, setView, onL
     } catch (err: any) { alert(err.message); } finally { setSaving(false); }
   };
 
-  const handleSavePayment = async () => {
-    setSaving(true);
+  const fetchEpsAdminConfig = async () => {
+    setLoadingEpsConfig(true);
+    setEpsTestResult(null);
     try {
       const { data: { session } } = await supabase.auth.getSession();
-      const res = await fetch('/api/admin', {
+      const res = await fetch('/api/eps', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${session?.access_token}`
+        },
+        body: JSON.stringify({ action: 'get_admin_config' })
+      });
+      const result = await res.json();
+      if (res.ok && result.success) {
+        if (result.payment_gateway) {
+          setPaymentGateway({
+            active_mode: result.payment_gateway.active_mode === 'eps_api' ? 'eps_api' : 'semi_auto',
+            eps_enabled: result.payment_gateway.active_mode === 'eps_api',
+            semi_auto_enabled: result.payment_gateway.active_mode !== 'eps_api',
+            eps_environment: result.payment_gateway.eps_environment === 'sandbox' ? 'sandbox' : 'live',
+            eps_configured: Boolean(result.payment_gateway.eps_configured)
+          });
+        }
+        if (result.credentials?.live) {
+          setEpsLiveCreds({
+            merchantId: result.credentials.live.merchantId || '',
+            storeId: result.credentials.live.storeId || '',
+            userName: result.credentials.live.userName || '',
+            password: '',
+            hashKey: '',
+            hasPassword: Boolean(result.credentials.live.hasPassword),
+            hasHashKey: Boolean(result.credentials.live.hasHashKey),
+            vaultReady: Boolean(result.credentials.live.vaultReady),
+            usingEnvVars: Boolean(result.credentials.live.usingEnvVars)
+          });
+        }
+        if (result.credentials?.sandbox) {
+          setEpsSandboxCreds({
+            merchantId: result.credentials.sandbox.merchantId || '',
+            storeId: result.credentials.sandbox.storeId || '',
+            userName: result.credentials.sandbox.userName || '',
+            password: '',
+            hashKey: '',
+            hasPassword: Boolean(result.credentials.sandbox.hasPassword),
+            hasHashKey: Boolean(result.credentials.sandbox.hasHashKey),
+            vaultReady: Boolean(result.credentials.sandbox.vaultReady),
+            usingEnvVars: Boolean(result.credentials.sandbox.usingEnvVars),
+            demoFallbackReady: true
+          });
+        }
+        setGlobalSettings(prev => ({
+          ...prev,
+          bkash_number: result.bkash_number ?? prev.bkash_number,
+          nagad_number: result.nagad_number ?? prev.nagad_number,
+          support_number: result.support_number ?? prev.support_number
+        }));
+      }
+    } catch (err) {
+      console.error('Failed to fetch EPS admin config:', err);
+    } finally {
+      setLoadingEpsConfig(false);
+    }
+  };
+
+  useEffect(() => {
+    if (isEditingPayment && isSuperAdmin) {
+      fetchEpsAdminConfig();
+    }
+  }, [isEditingPayment, isSuperAdmin]);
+
+  const setActiveGatewayMode = (mode: 'eps_api' | 'semi_auto') => {
+    setPaymentGateway(prev => ({
+      ...prev,
+      active_mode: mode,
+      eps_enabled: mode === 'eps_api',
+      semi_auto_enabled: mode === 'semi_auto'
+    }));
+  };
+
+  const handleTestEpsConnection = async () => {
+    setTestingEps(true);
+    setEpsTestResult(null);
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      const activeEnv = paymentGateway.eps_environment === 'sandbox' ? 'sandbox' : 'live';
+      const activeForm = activeEnv === 'sandbox' ? epsSandboxCreds : epsLiveCreds;
+      const res = await fetch('/api/eps', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${session?.access_token}`
         },
         body: JSON.stringify({
-          action: 'update_system_settings',
+          action: 'test_connection',
+          environment: activeEnv,
+          credentials: {
+            merchantId: activeForm.merchantId,
+            storeId: activeForm.storeId,
+            userName: activeForm.userName,
+            password: activeForm.password || undefined,
+            hashKey: activeForm.hashKey || undefined
+          }
+        })
+      });
+      const result = await res.json();
+      setEpsTestResult({
+        success: Boolean(res.ok && result.success),
+        message: result.message || result.error || (res.ok ? 'Connection successful' : 'Connection failed'),
+        expireDate: result.expireDate || null
+      });
+    } catch (err: any) {
+      setEpsTestResult({
+        success: false,
+        message: err?.message || 'EPS API কানেকশন টেস্ট ব্যর্থ হয়েছে।'
+      });
+    } finally {
+      setTestingEps(false);
+    }
+  };
+
+  const handleSavePayment = async () => {
+    setSaving(true);
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      const res = await fetch('/api/eps', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${session?.access_token}`
+        },
+        body: JSON.stringify({
+          action: 'save_config',
+          active_mode: paymentGateway.active_mode,
+          eps_environment: paymentGateway.eps_environment,
+          live_credentials: {
+            merchantId: epsLiveCreds.merchantId,
+            storeId: epsLiveCreds.storeId,
+            userName: epsLiveCreds.userName,
+            password: epsLiveCreds.password || undefined,
+            hashKey: epsLiveCreds.hashKey || undefined
+          },
+          sandbox_credentials: {
+            merchantId: epsSandboxCreds.merchantId,
+            storeId: epsSandboxCreds.storeId,
+            userName: epsSandboxCreds.userName,
+            password: epsSandboxCreds.password || undefined,
+            hashKey: epsSandboxCreds.hashKey || undefined
+          },
           bkash_number: (globalSettings.bkash_number || '').trim(),
           nagad_number: (globalSettings.nagad_number || '').trim(),
           support_number: (globalSettings.support_number || '').trim()
@@ -674,12 +849,16 @@ const SuperAccount: React.FC<SuperAccountProps> = ({ lang, setLang, setView, onL
       });
 
       const result = await res.json();
-      if (result.error) throw new Error(result.error);
+      if (!res.ok || result.error || result.success === false) {
+        throw new Error(result.error || 'পেমেন্ট সেটিংস সেভ করা যায়নি।');
+      }
 
       setIsEditingPayment(false);
-      setShowSuccessModal({ show: true, title: 'পেমেন্ট আপডেট', message: 'পেমেন্ট সেটিংস আপডেট হয়েছে।' });
+      setShowSuccessModal({ show: true, title: 'পেমেন্ট আপডেট', message: 'Master Payment ও গেটওয়ে সেটিংস সফলভাবে আপডেট হয়েছে।' });
       fetchGlobalSettings();
-    } catch (err: any) { alert(err.message); } finally { setSaving(false); }
+    } catch (err: any) {
+      setStatusModal({ show: true, type: 'error', title: 'ত্রুটি', message: err?.message || 'সেটিংস সেভ করা যায়নি।' });
+    } finally { setSaving(false); }
   };
 
   const handleSavePersonalApi = async () => {
@@ -1447,20 +1626,41 @@ const SuperAccount: React.FC<SuperAccountProps> = ({ lang, setLang, setView, onL
           </button>
         )}
 
-        {isSuperAdmin && (
-          <button 
-            onClick={() => setIsEditingPayment(true)}
-            className={`p-6 rounded-[2.5rem] border shadow-sm hover:shadow-md transition-all flex flex-col items-center text-center gap-3 group active:scale-95 ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-100'}`}
-          >
-            <div className="w-14 h-14 bg-indigo-50 text-indigo-600 rounded-2xl flex items-center justify-center group-hover:scale-110 transition-transform">
-              <CreditCard size={24} />
-            </div>
-            <div>
-              <h5 className={`text-sm font-black font-noto leading-tight ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E3A8A]'}`}>Master Payment</h5>
-              <p className="text-[9px] font-bold text-slate-400 uppercase tracking-widest mt-1">{globalSettings.bkash_number || 'N/A'}</p>
-            </div>
-          </button>
-        )}
+        {isSuperAdmin && (() => {
+          const pgCfg = globalSettings.sms_provider_config?.payment_gateway;
+          const isEpsActive = pgCfg?.active_mode === 'eps_api';
+          const isEpsSandbox = pgCfg?.eps_environment === 'sandbox';
+          return (
+            <button 
+              onClick={() => setIsEditingPayment(true)}
+              className={`p-6 rounded-[2.5rem] border shadow-sm hover:shadow-md transition-all flex flex-col items-center text-center gap-3 group active:scale-95 ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-100'}`}
+            >
+              <div className={`w-14 h-14 rounded-2xl flex items-center justify-center group-hover:scale-110 transition-transform ${
+                isEpsActive
+                  ? (isEpsSandbox ? 'bg-amber-50 text-amber-600' : 'bg-emerald-50 text-emerald-600')
+                  : 'bg-indigo-50 text-indigo-600'
+              }`}>
+                <CreditCard size={24} />
+              </div>
+              <div className="space-y-1.5">
+                <h5 className={`text-sm font-black font-noto leading-tight ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E3A8A]'}`}>Master Payment</h5>
+                {isEpsActive ? (
+                  <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[9px] font-black font-noto border ${
+                    isEpsSandbox
+                      ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800'
+                      : 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800'
+                  }`}>
+                    {isEpsSandbox ? 'EPS API (SANDBOX)' : 'EPS API (LIVE) সক্রিয়'}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[9px] font-black font-noto bg-blue-50 text-blue-700 border border-blue-200 dark:bg-blue-950/60 dark:text-blue-300 dark:border-blue-800 max-w-full truncate">
+                    সেমি-অটো সক্রিয় • {globalSettings.bkash_number || 'N/A'}
+                  </span>
+                )}
+              </div>
+            </button>
+          );
+        })()}
 
 
         <div className={`col-span-2 p-6 rounded-[3rem] border shadow-sm flex items-center justify-between gap-4 ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-100'}`}>
@@ -3022,37 +3222,337 @@ const SuperAccount: React.FC<SuperAccountProps> = ({ lang, setLang, setView, onL
       )}
       {isEditingPayment && createPortal(
         <div className="modal-overlay bg-slate-900/40 backdrop-blur-xl animate-in fade-in duration-300">
-           <div className={`w-full max-w-sm rounded-[3rem] shadow-2xl animate-in zoom-in-95 duration-500 border overflow-hidden flex flex-col max-h-[85vh] relative ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700' : 'bg-white border-slate-100'}`}>
-              <div className="p-5 shrink-0 relative overflow-hidden">
+           <div className={`w-full max-w-md rounded-[2.75rem] shadow-2xl animate-in zoom-in-95 duration-500 border overflow-hidden flex flex-col max-h-[88vh] relative ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700' : 'bg-white border-slate-100'}`}>
+              <div className="p-5 shrink-0 relative overflow-hidden border-b border-slate-100 dark:border-slate-800">
                  <div className="flex items-center justify-between relative z-10">
                     <div className="flex items-center gap-3">
                        <div className={`w-10 h-10 rounded-xl flex items-center justify-center border ${madrasah?.theme === 'dark' ? 'bg-indigo-900/30 text-indigo-400 border-indigo-900/50' : 'bg-indigo-50 text-indigo-600 border-indigo-100'}`}><CreditCard size={20} strokeWidth={2.5} /></div>
-                       <div><h3 className={`text-lg font-black font-noto tracking-tight ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E3A8A]'}`}>Master Payment</h3><p className="text-[7px] font-black text-slate-400 uppercase tracking-[0.2em]">Global Gateway</p></div>
+                       <div>
+                         <h3 className={`text-lg font-black font-noto tracking-tight ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E3A8A]'}`}>Master Payment</h3>
+                         <p className="text-[8px] font-black text-slate-400 uppercase tracking-[0.2em]">Global Gateway &amp; EPS API</p>
+                       </div>
                     </div>
-                    <button onClick={() => setIsEditingPayment(false)} className={`w-9 h-9 rounded-xl flex items-center justify-center active:scale-90 transition-all border ${madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-500 border-slate-700' : 'bg-slate-50 text-slate-300 border-slate-100'}`}><X size={18} /></button>
+                    <button onClick={() => setIsEditingPayment(false)} className={`w-9 h-9 rounded-xl flex items-center justify-center active:scale-90 transition-all border ${madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-400 border-slate-700' : 'bg-slate-50 text-slate-400 border-slate-100'}`}><X size={18} /></button>
                  </div>
               </div>
-              <div className="px-6 pb-8 space-y-5 overflow-y-auto custom-scrollbar flex-1 relative z-10">
+
+              <div className="px-5 py-5 pb-8 space-y-5 overflow-y-auto custom-scrollbar flex-1 relative z-10">
+                 {loadingEpsConfig && (
+                   <div className="flex items-center justify-center gap-2 py-2 text-xs font-bold text-slate-400">
+                     <Loader2 size={15} className="animate-spin text-indigo-500" /> গেটওয়ে কনফিগারেশন লোড হচ্ছে...
+                   </div>
+                 )}
+
+                 {/* Top Section: Mutually Exclusive ON/OFF Gateway Switches */}
                  <div className="space-y-2.5">
-                    <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-[0.2em] px-1">Global Identities</h4>
-                    <div className={`p-4 rounded-[2rem] border space-y-4 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700' : 'bg-slate-50 border-slate-100'}`}>
+                    <div className="flex items-center justify-between px-1">
+                      <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-[0.18em]">পেমেন্ট গেটওয়ে কন্ট্রোল</h4>
+                      <span className="text-[9px] font-bold text-slate-400">একটি চালু করলে অন্যটি বন্ধ হবে</span>
+                    </div>
+
+                    {/* Card 1: EPS Auto Payment Gateway (API) */}
+                    <div className={`p-4 rounded-[1.75rem] border-2 transition-all ${
+                      paymentGateway.active_mode === 'eps_api'
+                        ? (madrasah?.theme === 'dark' ? 'bg-emerald-950/30 border-emerald-500/50' : 'bg-emerald-50/60 border-emerald-400')
+                        : (madrasah?.theme === 'dark' ? 'bg-slate-800/40 border-slate-700' : 'bg-slate-50 border-slate-200/80')
+                    }`}>
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-start gap-3 min-w-0">
+                          <div className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 mt-0.5 ${
+                            paymentGateway.active_mode === 'eps_api'
+                              ? 'bg-emerald-600 text-white shadow-sm'
+                              : (madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-400' : 'bg-white text-slate-400 border border-slate-200')
+                          }`}>
+                            <Zap size={18} />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <h5 className={`text-xs font-black font-noto ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-800'}`}>
+                                EPS অটো পেমেন্ট গেটওয়ে (API)
+                              </h5>
+                              {paymentGateway.active_mode === 'eps_api' && (
+                                <span className="text-[8px] font-black uppercase px-1.5 py-0.5 rounded bg-emerald-600 text-white">ON</span>
+                              )}
+                            </div>
+                            <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400 leading-snug mt-1 font-noto">
+                              বিকাশ, নগদ, রকেট, ভিসা/মাস্টারকার্ড — ১০০% অটোমেটিক ভেরিফিকেশন
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={paymentGateway.active_mode === 'eps_api'}
+                          onClick={() => setActiveGatewayMode(paymentGateway.active_mode === 'eps_api' ? 'semi_auto' : 'eps_api')}
+                          className={`w-13 h-7 rounded-full relative transition-all duration-300 shrink-0 cursor-pointer ${
+                            paymentGateway.active_mode === 'eps_api' ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-700'
+                          }`}
+                        >
+                          <span className={`absolute top-0.5 w-6 h-6 bg-white rounded-full shadow-md transition-all duration-300 ${
+                            paymentGateway.active_mode === 'eps_api' ? 'left-[26px]' : 'left-0.5'
+                          }`} />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Card 2: Semi-Auto Recharge System */}
+                    <div className={`p-4 rounded-[1.75rem] border-2 transition-all ${
+                      paymentGateway.active_mode === 'semi_auto'
+                        ? (madrasah?.theme === 'dark' ? 'bg-blue-950/30 border-blue-500/50' : 'bg-blue-50/60 border-blue-400')
+                        : (madrasah?.theme === 'dark' ? 'bg-slate-800/40 border-slate-700' : 'bg-slate-50 border-slate-200/80')
+                    }`}>
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-start gap-3 min-w-0">
+                          <div className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 mt-0.5 ${
+                            paymentGateway.active_mode === 'semi_auto'
+                              ? 'bg-blue-600 text-white shadow-sm'
+                              : (madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-400' : 'bg-white text-slate-400 border border-slate-200')
+                          }`}>
+                            <Smartphone size={18} />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <h5 className={`text-xs font-black font-noto ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-800'}`}>
+                                সেমি-অটো রিচার্জ সিস্টেম (আগের পদ্ধতি)
+                              </h5>
+                              {paymentGateway.active_mode === 'semi_auto' && (
+                                <span className="text-[8px] font-black uppercase px-1.5 py-0.5 rounded bg-blue-600 text-white">ON</span>
+                              )}
+                            </div>
+                            <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400 leading-snug mt-1 font-noto">
+                              বিকাশ ও নগদ পার্সোনাল সেন্ড মানি সিস্টেম
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={paymentGateway.active_mode === 'semi_auto'}
+                          onClick={() => setActiveGatewayMode(paymentGateway.active_mode === 'semi_auto' ? 'eps_api' : 'semi_auto')}
+                          className={`w-13 h-7 rounded-full relative transition-all duration-300 shrink-0 cursor-pointer ${
+                            paymentGateway.active_mode === 'semi_auto' ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-700'
+                          }`}
+                        >
+                          <span className={`absolute top-0.5 w-6 h-6 bg-white rounded-full shadow-md transition-all duration-300 ${
+                            paymentGateway.active_mode === 'semi_auto' ? 'left-[26px]' : 'left-0.5'
+                          }`} />
+                        </button>
+                      </div>
+                    </div>
+                 </div>
+
+                 {/* Middle Section: EPS API Configuration */}
+                 <div className="space-y-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setEpsConfigExpanded(prev => !prev)}
+                      className="w-full flex items-center justify-between px-1"
+                    >
+                      <h4 className="text-[10px] font-black text-emerald-600 dark:text-emerald-400 uppercase tracking-[0.18em]">
+                        EPS API কনফিগারেশন
+                      </h4>
+                      <ChevronDown size={15} className={`text-slate-400 transition-transform ${epsConfigExpanded ? 'rotate-180' : ''}`} />
+                    </button>
+
+                    {epsConfigExpanded && (() => {
+                      const isSandbox = paymentGateway.eps_environment === 'sandbox';
+                      const activeCreds = isSandbox ? epsSandboxCreds : epsLiveCreds;
+                      const updateActiveCreds = (patch: Partial<typeof epsLiveCreds>) => {
+                        if (isSandbox) {
+                          setEpsSandboxCreds(prev => ({ ...prev, ...patch }));
+                        } else {
+                          setEpsLiveCreds(prev => ({ ...prev, ...patch }));
+                        }
+                      };
+                      const statusReady = isSandbox
+                        ? (epsSandboxCreds.vaultReady || epsSandboxCreds.usingEnvVars || epsSandboxCreds.demoFallbackReady)
+                        : (epsLiveCreds.vaultReady || epsLiveCreds.usingEnvVars);
+                      const statusLabel = isSandbox
+                        ? (epsSandboxCreds.vaultReady
+                            ? 'Encrypted Vault কনফিগার করা আছে'
+                            : epsSandboxCreds.usingEnvVars
+                              ? 'Vercel Env Vars সক্রিয়'
+                              : 'অফিশিয়াল EPS Sandbox ডেমো রেডি')
+                        : (epsLiveCreds.vaultReady
+                            ? 'Encrypted Vault ক্রেডেনশিয়াল রেডি'
+                            : epsLiveCreds.usingEnvVars
+                              ? 'Vercel Env Vars (Live) রেডি'
+                              : 'Live ক্রেডেনশিয়াল সেট করা নেই');
+
+                      return (
+                        <div className={`p-4 rounded-[2rem] border space-y-3.5 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700' : 'bg-slate-50 border-slate-100'}`}>
+                          {/* Environment Segmented Toggle */}
+                          <div className={`grid grid-cols-2 p-1 rounded-xl border ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700' : 'bg-white border-slate-200'}`}>
+                            <button
+                              type="button"
+                              onClick={() => { setPaymentGateway(prev => ({ ...prev, eps_environment: 'live' })); setEpsTestResult(null); }}
+                              className={`py-2 rounded-lg text-[10px] font-black font-noto transition-all ${
+                                !isSandbox
+                                  ? 'bg-emerald-600 text-white shadow-sm'
+                                  : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-200'
+                              }`}
+                            >
+                              Live (আসল পেমেন্ট)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => { setPaymentGateway(prev => ({ ...prev, eps_environment: 'sandbox' })); setEpsTestResult(null); }}
+                              className={`py-2 rounded-lg text-[10px] font-black font-noto transition-all ${
+                                isSandbox
+                                  ? 'bg-amber-500 text-white shadow-sm'
+                                  : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-200'
+                              }`}
+                            >
+                              Sandbox (টেস্ট মোড)
+                            </button>
+                          </div>
+
+                          {/* Credential Status Pill */}
+                          <div className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-[10px] font-bold border ${
+                            statusReady
+                              ? 'bg-emerald-50/80 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
+                              : 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
+                          }`}>
+                            <span className="flex items-center gap-1.5 font-noto">
+                              <ShieldCheck size={13} className="shrink-0" />
+                              {statusLabel}
+                            </span>
+                            <span className="uppercase text-[8px] font-black tracking-wider opacity-80">AES-256</span>
+                          </div>
+
+                          {/* Credential Inputs */}
+                          <div className="grid grid-cols-2 gap-2.5">
+                            <div className="space-y-1">
+                              <label className="text-[9px] font-black text-slate-400 uppercase px-1">Merchant ID</label>
+                              <input
+                                type="text"
+                                className={`w-full h-10 rounded-xl px-3 font-bold text-[11px] outline-none border ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-200 text-slate-800'}`}
+                                value={activeCreds.merchantId}
+                                onChange={(e) => updateActiveCreds({ merchantId: e.target.value })}
+                                placeholder="Merchant UUID"
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <label className="text-[9px] font-black text-slate-400 uppercase px-1">Store ID</label>
+                              <input
+                                type="text"
+                                className={`w-full h-10 rounded-xl px-3 font-bold text-[11px] outline-none border ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-200 text-slate-800'}`}
+                                value={activeCreds.storeId}
+                                onChange={(e) => updateActiveCreds({ storeId: e.target.value })}
+                                placeholder="Store UUID"
+                              />
+                            </div>
+                          </div>
+
+                          <div className="space-y-1">
+                            <label className="text-[9px] font-black text-slate-400 uppercase px-1">User Name</label>
+                            <input
+                              type="text"
+                              className={`w-full h-10 rounded-xl px-3 font-bold text-[11px] outline-none border ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-200 text-slate-800'}`}
+                              value={activeCreds.userName}
+                              onChange={(e) => updateActiveCreds({ userName: e.target.value })}
+                              placeholder="merchant@domain.com"
+                            />
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            <div className="space-y-1">
+                              <label className="text-[9px] font-black text-slate-400 uppercase px-1">Password</label>
+                              <div className="relative">
+                                <input
+                                  type={showEpsPassword ? 'text' : 'password'}
+                                  className={`w-full h-10 rounded-xl pl-3 pr-9 font-bold text-[11px] outline-none border ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-200 text-slate-800'}`}
+                                  value={activeCreds.password}
+                                  onChange={(e) => updateActiveCreds({ password: e.target.value })}
+                                  placeholder={activeCreds.hasPassword ? '•••••••• (পূর্বের কী সংরক্ষিত আছে)' : 'EPS Password'}
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => setShowEpsPassword(p => !p)}
+                                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                                >
+                                  {showEpsPassword ? <EyeOff size={14} /> : <Eye size={14} />}
+                                </button>
+                              </div>
+                            </div>
+                            <div className="space-y-1">
+                              <label className="text-[9px] font-black text-slate-400 uppercase px-1">Hash Key</label>
+                              <div className="relative">
+                                <input
+                                  type={showEpsHashKey ? 'text' : 'password'}
+                                  className={`w-full h-10 rounded-xl pl-3 pr-9 font-bold text-[11px] outline-none border ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-200 text-slate-800'}`}
+                                  value={activeCreds.hashKey}
+                                  onChange={(e) => updateActiveCreds({ hashKey: e.target.value })}
+                                  placeholder={activeCreds.hasHashKey ? '•••••••• (পূর্বের কী সংরক্ষিত আছে)' : 'EPS Hash Key'}
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => setShowEpsHashKey(p => !p)}
+                                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                                >
+                                  {showEpsHashKey ? <EyeOff size={14} /> : <Eye size={14} />}
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Test Connection Button */}
+                          <button
+                            type="button"
+                            onClick={handleTestEpsConnection}
+                            disabled={testingEps}
+                            className={`w-full h-10 rounded-xl font-black text-[11px] font-noto flex items-center justify-center gap-2 border transition-all active:scale-[0.98] disabled:opacity-60 ${
+                              madrasah?.theme === 'dark'
+                                ? 'bg-slate-900 border-emerald-500/40 text-emerald-400 hover:bg-emerald-950/40'
+                                : 'bg-white border-emerald-300 text-emerald-700 hover:bg-emerald-50'
+                            }`}
+                          >
+                            {testingEps ? <Loader2 size={14} className="animate-spin" /> : <ShieldCheck size={14} />}
+                            কানেকশন টেস্ট করুন (Test EPS API)
+                          </button>
+
+                          {epsTestResult && (
+                            <div className={`p-3 rounded-xl border text-[11px] font-bold flex items-start gap-2 font-noto ${
+                              epsTestResult.success
+                                ? 'bg-emerald-50 border-emerald-200 text-emerald-700 dark:bg-emerald-950/50 dark:border-emerald-800 dark:text-emerald-300'
+                                : 'bg-rose-50 border-rose-200 text-rose-700 dark:bg-rose-950/50 dark:border-rose-800 dark:text-rose-300'
+                            }`}>
+                              {epsTestResult.success ? <CheckCircle2 size={15} className="shrink-0 mt-0.5" /> : <AlertCircle size={15} className="shrink-0 mt-0.5" />}
+                              <div className="min-w-0 break-words">
+                                <p>{epsTestResult.message}</p>
+                                {epsTestResult.expireDate && (
+                                  <p className="text-[9px] opacity-75 mt-0.5">Token Expires: {epsTestResult.expireDate}</p>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+                 </div>
+
+                 {/* Bottom Section: Semi-Auto Numbers & Support (Always editable & preserved) */}
+                 <div className="space-y-2.5">
+                    <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-[0.18em] px-1">সেমি-অটো নম্বর ও সাপোর্ট</h4>
+                    <div className={`p-4 rounded-[2rem] border space-y-3.5 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700' : 'bg-slate-50 border-slate-100'}`}>
                        <div className="space-y-1">
                           <label className="text-[9px] font-black text-slate-400 uppercase px-1">bKash Number</label>
-                          <input type="text" className={`w-full h-11 rounded-xl px-4 font-black text-sm outline-none ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white focus:border-blue-500/50' : 'bg-white border-slate-100 text-[#1E3A8A] focus:border-[#2563EB]/50'}`} value={globalSettings.bkash_number} onChange={(e) => setGlobalSettings({...globalSettings, bkash_number: e.target.value})} placeholder="bKash Number" />
+                          <input type="text" className={`w-full h-11 rounded-xl px-4 font-black text-sm outline-none border ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white focus:border-blue-500/50' : 'bg-white border-slate-200 text-[#1E3A8A] focus:border-[#2563EB]/50'}`} value={globalSettings.bkash_number} onChange={(e) => setGlobalSettings({...globalSettings, bkash_number: e.target.value})} placeholder="bKash Number" />
                        </div>
-                        <div className="space-y-1">
-                           <label className="text-[9px] font-black text-slate-400 uppercase px-1">Nagad Number</label>
-                           <input type="text" className={`w-full h-11 rounded-xl px-4 font-black text-sm outline-none ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white focus:border-blue-500/50' : 'bg-white border-slate-100 text-[#1E3A8A] focus:border-[#2563EB]/50'}`} value={globalSettings.nagad_number} onChange={(e) => setGlobalSettings({...globalSettings, nagad_number: e.target.value})} placeholder="Nagad Number" />
-                        </div>
+                       <div className="space-y-1">
+                          <label className="text-[9px] font-black text-slate-400 uppercase px-1">Nagad Number</label>
+                          <input type="text" className={`w-full h-11 rounded-xl px-4 font-black text-sm outline-none border ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white focus:border-blue-500/50' : 'bg-white border-slate-200 text-[#1E3A8A] focus:border-[#2563EB]/50'}`} value={globalSettings.nagad_number} onChange={(e) => setGlobalSettings({...globalSettings, nagad_number: e.target.value})} placeholder="Nagad Number" />
+                       </div>
                        <div className="space-y-1">
                           <label className="text-[9px] font-black text-slate-400 uppercase px-1">Support Number</label>
-                          <input type="text" className={`w-full h-11 rounded-xl px-4 font-black text-sm outline-none ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white focus:border-blue-500/50' : 'bg-white border-slate-100 text-[#1E3A8A] focus:border-[#2563EB]/50'}`} value={globalSettings.support_number} onChange={(e) => setGlobalSettings({...globalSettings, support_number: e.target.value})} placeholder="Support Number" />
+                          <input type="text" className={`w-full h-11 rounded-xl px-4 font-black text-sm outline-none border ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white focus:border-blue-500/50' : 'bg-white border-slate-200 text-[#1E3A8A] focus:border-[#2563EB]/50'}`} value={globalSettings.support_number} onChange={(e) => setGlobalSettings({...globalSettings, support_number: e.target.value})} placeholder="Support Number" />
                        </div>
                     </div>
                  </div>
-                 <div className="pt-2">
-                    <button onClick={handleSavePayment} disabled={saving} className="relative w-full h-16 bg-[#2563EB] text-white font-black rounded-full shadow-premium active:scale-95 transition-all flex items-center justify-center gap-3 border border-white/20 text-[13px] uppercase tracking-[0.25em]">
-                       {saving ? <Loader2 className="animate-spin" size={22} /> : <>Save Settings</>}
+
+                 <div className="pt-1">
+                    <button onClick={handleSavePayment} disabled={saving} className="relative w-full h-14 bg-[#2563EB] text-white font-black rounded-full shadow-premium active:scale-95 transition-all flex items-center justify-center gap-3 border border-white/20 text-[12px] uppercase tracking-[0.2em]">
+                       {saving ? <Loader2 className="animate-spin" size={20} /> : <>Save Settings</>}
                     </button>
                  </div>
               </div>

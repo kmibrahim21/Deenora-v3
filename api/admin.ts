@@ -1232,12 +1232,37 @@ export default async function handler(req, res) {
 
     if (action === 'update_system_settings') {
       const { id, action: _ignoreAction, ...updates } = body;
+      const targetId = id || '00000000-0000-0000-0000-000000000001';
       if (updates.reve_non_masking_id !== undefined && !updates.reve_caller_id) {
         updates.reve_caller_id = updates.reve_non_masking_id;
       }
+
+      if (updates.sms_provider_config && typeof updates.sms_provider_config === 'object') {
+        const { data: existingSettings } = await supabase
+          .from('system_settings')
+          .select('sms_provider_config')
+          .eq('id', targetId)
+          .maybeSingle();
+
+        const existingCfg = (existingSettings?.sms_provider_config && typeof existingSettings.sms_provider_config === 'object')
+          ? existingSettings.sms_provider_config
+          : {};
+
+        updates.sms_provider_config = {
+          ...existingCfg,
+          ...updates.sms_provider_config,
+          ...(existingCfg.payment_gateway && !updates.sms_provider_config.payment_gateway
+            ? { payment_gateway: existingCfg.payment_gateway }
+            : {}),
+          ...(existingCfg.eps_vault && !updates.sms_provider_config.eps_vault
+            ? { eps_vault: existingCfg.eps_vault }
+            : {}),
+        };
+      }
+
       const { data, error } = await supabase
         .from('system_settings')
-        .upsert({ id: id || '00000000-0000-0000-0000-000000000001', ...updates })
+        .upsert({ id: targetId, ...updates })
         .select()
         .single();
       

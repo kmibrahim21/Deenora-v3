@@ -96,6 +96,10 @@
       "destination": "/api/awaj.ts?action=voice-refund"
     },
     {
+      "source": "/api/eps-callback/:outcome/:trxId",
+      "destination": "/api/eps.ts?action=callback&outcome=:outcome&trxId=:trxId"
+    },
+    {
       "source": "/api/(.*)",
       "destination": "/api/$1"
     },
