@@ -154,6 +154,7 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
     phone: "",
     pin: "",
     designation: "",
+    qualification: "",
     basic_salary: "",
     address: "",
     join_date: getTodayDateString(),
@@ -1216,6 +1217,7 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
       phone: "",
       pin: "",
       designation: "",
+      qualification: "",
       basic_salary: "",
       address: "",
       join_date: getTodayDateString(),
@@ -1238,6 +1240,7 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
       phone: teacher.phone || "",
       pin: teacher.pin || "", 
       designation: teacher.designation || "",
+      qualification: teacher.qualification || (teacher.permissions as any)?.qualification || "",
       basic_salary: (teacher.basic_salary || teacher.monthly_salary) ? (teacher.basic_salary || teacher.monthly_salary)!.toString() : "",
       address: teacher.address || "",
       join_date: teacher.join_date || getTodayDateString(),
@@ -1478,6 +1481,14 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
                         </span>
                       )}
                     </p>
+                    {(teacher.qualification || (teacher.permissions as any)?.qualification) && (
+                      <p className={`text-[11px] font-semibold mt-0.5 flex items-center gap-1.5 ${isDark ? "text-slate-400" : "text-slate-500"}`}>
+                        <GraduationCap size={12} className="shrink-0 text-blue-500/80" />
+                        <span className="break-words">
+                          {teacher.qualification || (teacher.permissions as any)?.qualification}
+                        </span>
+                      </p>
+                    )}
                   </div>
                 </div>
                 
@@ -2282,6 +2293,31 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
                           setFormData({
                             ...formData,
                             designation: e.target.value,
+                          })
+                        }
+                      />
+                    </div>
+
+                    <div className="space-y-2">
+                      <label className={`flex items-center gap-2 text-[9px] font-black ${isDark ? 'text-blue-400' : 'text-[#1E40AF]'} uppercase tracking-wider px-2`}>
+                        <GraduationCap size={12} className="text-[#2563EB]" />
+                        {lang === 'bn' ? 'শিক্ষাগত যোগ্যতা (ঐচ্ছিক)' : 'Educational Qualification (Optional)'}
+                      </label>
+                      <input
+                        type="text"
+                        placeholder={
+                          madrasah?.institution_type === 'school' ||
+                          madrasah?.institution_type === 'kindergarten' ||
+                          madrasah?.institution_type === 'choching'
+                            ? 'উদা: এম.এসসি / বি.এ (অনার্স) / বি.এড'
+                            : 'উদা: দাওরায়ে হাদিস / মুফতি / হাফেজ / কামিল'
+                        }
+                        className={`w-full h-[54px] px-5 ${isDark ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500 focus:border-blue-500' : 'bg-slate-50 border-slate-100 text-[#1E293B] focus:border-[#2563EB]'} border-2 rounded-[1.2rem] outline-none font-black text-sm focus:bg-transparent focus:ring-4 focus:ring-[#2563EB]/5 transition-all shadow-sm`}
+                        value={formData.qualification || ""}
+                        onChange={(e) =>
+                          setFormData({
+                            ...formData,
+                            qualification: e.target.value,
                           })
                         }
                       />

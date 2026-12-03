@@ -331,9 +331,9 @@ export default async function handler(req: any, res: any) {
         }
       }
 
-      // Verify institution is active, has public_website enabled, class belongs to this institution, and fetch non-archived academic years
+      // Verify institution is active, has public_website enabled (or parent has it enabled), class belongs to this institution, and fetch non-archived academic years
       const [{ data: instRow }, { data: classRow }, { data: openAcademicYears }] = await Promise.all([
-        supabase.from('institutions').select('id, is_active, config_json').eq('id', institution_id).maybeSingle(),
+        supabase.from('institutions').select('id, is_active, status, config_json').eq('id', institution_id).maybeSingle(),
         supabase.from('classes').select('id, institution_id').eq('id', class_id).eq('institution_id', institution_id).maybeSingle(),
         supabase
           .from('academic_years')
@@ -343,16 +343,45 @@ export default async function handler(req: any, res: any) {
           .order('start_date', { ascending: true }),
       ]);
 
-      if (!instRow || instRow.is_active === false) {
+      const instRowCfg = parseConfigJson(instRow?.config_json);
+      const isBranchManuallyDisabled =
+        instRowCfg?.branch_manually_disabled === true ||
+        String(instRowCfg?.branch_manually_disabled) === 'true';
+
+      if (!instRow || instRow.is_active === false || instRow.status === 'suspended' || isBranchManuallyDisabled) {
         return res.status(404).json({ error: 'প্রতিষ্ঠানটি সক্রিয় নয়।' });
       }
-      if (!isPublicWebsiteEnabled(instRow)) {
+
+      let portalEnabled = isPublicWebsiteEnabled(instRow);
+      if (!portalEnabled) {
+        const parentId =
+          typeof instRowCfg?.parent_institution_id === 'string'
+            ? instRowCfg.parent_institution_id.trim()
+            : '';
+        if (parentId && UUID_REGEX.test(parentId)) {
+          const { data: parentRow } = await supabase
+            .from('institutions')
+            .select('id, is_active, status, config_json')
+            .eq('id', parentId)
+            .maybeSingle();
+          if (
+            parentRow &&
+            parentRow.is_active !== false &&
+            parentRow.status !== 'suspended' &&
+            isPublicWebsiteEnabled(parentRow)
+          ) {
+            portalEnabled = true;
+          }
+        }
+      }
+
+      if (!portalEnabled) {
         return res.status(403).json({
           error: 'এই প্রতিষ্ঠানের অনলাইন ভর্তি পোর্টাল বর্তমানে বন্ধ রয়েছে।',
           code: 'SITE_DISABLED',
         });
       }
-      if (parseConfigJson(instRow.config_json)?.public_site?.admission_open === false) {
+      if (instRowCfg?.public_site?.admission_open === false) {
         return res.status(403).json({
           error: 'বর্তমানে অনলাইন ভর্তি আবেদন বন্ধ রয়েছে।',
           code: 'ADMISSION_CLOSED',
@@ -362,7 +391,7 @@ export default async function handler(req: any, res: any) {
         return res.status(400).json({ error: 'নির্বাচিত শ্রেণিটি এই প্রতিষ্ঠানের নয়।' });
       }
 
-      // STRICT VALIDATION: When non-archived academic years exist, applicant MUST explicitly select a valid one
+      // STRICT VALIDATION: When non-archived academic years exist for the selected branch, applicant MUST explicitly select a valid one
       const availableYears = openAcademicYears || [];
       let validatedAcademicYearId: string | null = null;
       if (availableYears.length > 0) {
@@ -374,8 +403,6 @@ export default async function handler(req: any, res: any) {
             error: 'অনুগ্রহ করে ভর্তিচ্ছু শিক্ষাবর্ষ (সেশন) নির্বাচন করুন।',
           });
         }
-        validatedAcademicYearId = academic_year_id;
-      } else if (academic_year_id && UUID_REGEX.test(academic_year_id)) {
         validatedAcademicYearId = academic_year_id;
       }
 
@@ -632,21 +659,62 @@ export default async function handler(req: any, res: any) {
 
     const cfg = parseConfigJson(inst.config_json);
     const isBefaq = cfg.result_engine === 'befaq';
+    const rawParentId = typeof cfg?.parent_institution_id === 'string' ? cfg.parent_institution_id.trim() : '';
+    const rootId = rawParentId && UUID_REGEX.test(rawParentId) ? rawParentId : inst.id;
+
+    // Fetch campus group (Main institution + active non-suspended child branches)
+    const branchCols = 'id, name, address, phone, institution_type, is_active, status, config_json';
+    const [rootInstRes, childBranchesRes] = await Promise.all([
+      rootId === inst.id
+        ? Promise.resolve({ data: inst, error: null })
+        : supabase.from('institutions').select(branchCols).eq('id', rootId).maybeSingle(),
+      supabase
+        .from('institutions')
+        .select(branchCols)
+        .filter('config_json->>parent_institution_id', 'eq', rootId),
+    ]);
+
+    const groupInsts: any[] = [];
+    const seenGroupIds = new Set<string>();
+    const pushBranchIfActive = (b: any) => {
+      if (!b || !b.id || seenGroupIds.has(b.id)) return;
+      const bCfg = parseConfigJson(b.config_json);
+      const isManuallyDisabled =
+        bCfg?.branch_manually_disabled === true ||
+        String(bCfg?.branch_manually_disabled) === 'true';
+      if (b.is_active === false || b.status === 'suspended' || isManuallyDisabled) return;
+      seenGroupIds.add(b.id);
+      groupInsts.push(b);
+    };
+
+    if (rootInstRes.data) {
+      pushBranchIfActive(rootInstRes.data);
+    }
+    for (const child of childBranchesRes.data || []) {
+      pushBranchIfActive(child);
+    }
+    // Always guarantee the currently visited institution is included
+    if (!seenGroupIds.has(inst.id)) {
+      seenGroupIds.add(inst.id);
+      groupInsts.push(inst);
+    }
+
+    const groupInstIds = groupInsts.map((b) => b.id);
 
     const [
-      classesRes,
+      groupClassesRes,
       noticesRes,
       examsRes,
       befaqExamsRes,
       studentCountRes,
       teacherCountRes,
       teachersListRes,
-      academicYearsRes,
+      groupAcademicYearsRes,
     ] = await Promise.all([
       supabase
         .from('classes')
-        .select('id, class_name, sort_order')
-        .eq('institution_id', inst.id)
+        .select('id, class_name, sort_order, institution_id')
+        .in('institution_id', groupInstIds)
         .order('sort_order', { ascending: true }),
       supabase
         .from('messages')
@@ -680,28 +748,54 @@ export default async function handler(req: any, res: any) {
         .eq('institution_id', inst.id),
       supabase
         .from('teachers')
-        .select('id, teacher_name, designation, photo_url')
+        .select('id, teacher_name, designation, photo_url, permissions, is_active')
         .eq('institution_id', inst.id)
-        .limit(8),
+        .neq('is_active', false)
+        .limit(24),
       supabase
         .from('academic_years')
-        .select('id, year_name, status, start_date')
-        .eq('institution_id', inst.id)
+        .select('id, year_name, status, start_date, institution_id')
+        .in('institution_id', groupInstIds)
         .neq('status', 'archived')
         .order('start_date', { ascending: true }),
     ]);
 
-    const classes = (classesRes.data || []).map((c: any) => ({
-      id: c.id,
-      class_name: c.class_name,
+    const classesByInst = new Map<string, Array<{ id: string; class_name: string }>>();
+    for (const c of groupClassesRes.data || []) {
+      const list = classesByInst.get(c.institution_id) || [];
+      list.push({ id: c.id, class_name: c.class_name });
+      classesByInst.set(c.institution_id, list);
+    }
+
+    const yearsByInst = new Map<
+      string,
+      Array<{ id: string; year_name: string; status: string; start_date: string | null }>
+    >();
+    for (const y of groupAcademicYearsRes.data || []) {
+      const list = yearsByInst.get(y.institution_id) || [];
+      list.push({
+        id: y.id,
+        year_name: y.year_name || '',
+        status: y.status || '',
+        start_date: y.start_date || null,
+      });
+      yearsByInst.set(y.institution_id, list);
+    }
+
+    const branches = groupInsts.map((b: any) => ({
+      id: b.id,
+      name: b.name || '',
+      address: b.address || '',
+      phone: b.phone || '',
+      institution_type: b.institution_type || 'madrasah',
+      is_main: b.id === rootId,
+      admission_open: parseConfigJson(b.config_json)?.public_site?.admission_open !== false,
+      classes: classesByInst.get(b.id) || [],
+      academic_years: yearsByInst.get(b.id) || [],
     }));
 
-    const academicYears = (academicYearsRes.data || []).map((y: any) => ({
-      id: y.id,
-      year_name: y.year_name || '',
-      status: y.status || '',
-      start_date: y.start_date || null,
-    }));
+    const classes = classesByInst.get(inst.id) || [];
+    const academicYears = yearsByInst.get(inst.id) || [];
 
     const notices = (noticesRes.data || []).map((n: any) => ({
       id: n.id,
@@ -710,12 +804,41 @@ export default async function handler(req: any, res: any) {
       created_at: n.created_at,
     }));
 
-    const teachersList = (teachersListRes.data || []).map((t: any) => ({
-      id: t.id,
-      teacher_name: t.teacher_name || '',
-      designation: t.designation || '',
-      photo_url: t.photo_url && isSafePhotoUrl(String(t.photo_url)) ? String(t.photo_url) : '',
-    }));
+    const classNameById = new Map<string, string>();
+    for (const c of classes) {
+      if (c.id && c.class_name) {
+        classNameById.set(c.id, c.class_name);
+      }
+    }
+
+    const teachersList = (teachersListRes.data || [])
+      .map((t: any) => {
+        const parsedPerms = parseConfigJson(t.permissions);
+        const rawAllowed = Array.isArray(parsedPerms.allowed_classes)
+          ? parsedPerms.allowed_classes
+          : [];
+        const assignedClasses = Array.from(
+          new Set(
+            rawAllowed
+              .map((cid: any) => (typeof cid === 'string' ? classNameById.get(cid) : undefined))
+              .filter((name: string | undefined): name is string => Boolean(name))
+          )
+        );
+        return {
+          id: t.id,
+          teacher_name: t.teacher_name || '',
+          designation: t.designation || '',
+          qualification:
+            typeof parsedPerms.qualification === 'string'
+              ? parsedPerms.qualification.trim()
+              : '',
+          assigned_classes: assignedClasses,
+          photo_url: t.photo_url && isSafePhotoUrl(String(t.photo_url)) ? String(t.photo_url) : '',
+          sort_order: Number(parsedPerms.sort_order ?? 0) || 0,
+        };
+      })
+      .sort((a: any, b: any) => a.sort_order - b.sort_order)
+      .map(({ sort_order: _sortOrder, ...safeTeacher }: any) => safeTeacher);
 
     const rawExams =
       isBefaq && befaqExamsRes.data && befaqExamsRes.data.length > 0
@@ -737,6 +860,7 @@ export default async function handler(req: any, res: any) {
       institution: buildPublicInstitution(inst),
       classes,
       academic_years: academicYears,
+      branches,
       notices,
       exams: publishedExams,
       teachers: teachersList,

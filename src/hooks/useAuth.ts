@@ -24,10 +24,15 @@ export const useAuth = () => {
       return null;
     }
   });
+  const selectedYearRef = useRef<AcademicYear | null>(selectedYearState);
+  useEffect(() => {
+    selectedYearRef.current = selectedYearState;
+  }, [selectedYearState]);
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
 
   const setSelectedYear = (year: AcademicYear | null) => {
+    selectedYearRef.current = year;
     setSelectedYearState(year);
     try {
       if (year) {
@@ -52,19 +57,29 @@ export const useAuth = () => {
     try {
       const { data: year } = await requestManager.cachedFetch(
         'academic_years',
-        (q) => q.select('id, year_name, start_date, end_date, status').eq('institution_id', institutionId).eq('status', 'active'),
+        (q) =>
+          q
+            .select('id, institution_id, year_name, start_date, end_date, status')
+            .eq('institution_id', institutionId)
+            .eq('status', 'active'),
         `active_year:${institutionId}`
       );
-      
-      if (year) {
-        // Handle maybeSingle logic
-        const singleYear = Array.isArray(year) ? year[0] : year;
-        if (singleYear) {
-          setActiveYear(singleYear);
-          if (!selectedYearState) {
-            setSelectedYearState(singleYear);
-          }
+
+      const singleYear = Array.isArray(year) ? year[0] : year;
+      if (singleYear) {
+        setActiveYear(singleYear);
+        const currentSelected = selectedYearRef.current;
+        const selectedInstId = (currentSelected as any)?.institution_id;
+        if (
+          !currentSelected ||
+          (selectedInstId && selectedInstId !== institutionId) ||
+          (!selectedInstId && currentSelected.id === singleYear.id)
+        ) {
+          setSelectedYear(singleYear);
         }
+      } else {
+        setActiveYear(null);
+        setSelectedYear(null);
       }
     } catch (err) {
       console.error("Error fetching active year:", err);
@@ -756,6 +771,10 @@ export const useAuth = () => {
 
   const switchBranch = async (branchId: string) => {
     if (!branchId) return;
+    try {
+      sessionStorage.removeItem('selected_viewing_year');
+      localStorage.removeItem('selected_viewing_year');
+    } catch (e) {}
     if (branchId === profile?.institution_id) {
       sessionStorage.removeItem('active_branch_id');
       localStorage.removeItem('active_branch_id');
@@ -766,6 +785,8 @@ export const useAuth = () => {
     requestManager.invalidatePattern('students');
     requestManager.invalidatePattern('classes');
     requestManager.invalidatePattern('v6_students');
+    requestManager.invalidatePattern('active_year');
+    requestManager.invalidatePattern('academic_years');
     requestManager.invalidate(`institution:${branchId}`);
     requestManager.invalidate(`active_year:${branchId}`);
     if (profile?.id) {

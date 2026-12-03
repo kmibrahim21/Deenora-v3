@@ -101,13 +101,28 @@ interface PublicTeacher {
   id: string;
   teacher_name: string;
   designation?: string;
+  qualification?: string;
+  assigned_classes?: string[];
   photo_url?: string;
+}
+
+interface PublicBranch {
+  id: string;
+  name: string;
+  address: string;
+  phone: string;
+  institution_type: string;
+  is_main: boolean;
+  admission_open: boolean;
+  classes: PublicClass[];
+  academic_years: PublicAcademicYear[];
 }
 
 interface PublicSitePayload {
   institution: PublicInstitution;
   classes: PublicClass[];
   academic_years?: PublicAcademicYear[];
+  branches?: PublicBranch[];
   notices: PublicNotice[];
   exams: PublicExam[];
   teachers?: PublicTeacher[];
@@ -766,6 +781,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
   const [resultData, setResultData] = useState<ResultResponse | null>(null);
 
   // Online Admission Form state
+  const [selectedAdmissionBranchId, setSelectedAdmissionBranchId] = useState('');
   const [studentName, setStudentName] = useState('');
   const [studentNameEn, setStudentNameEn] = useState('');
   const [admissionAcademicYearId, setAdmissionAcademicYearId] = useState('');
@@ -788,6 +804,8 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
     studentName: string;
     className: string;
     academicYearName?: string;
+    branchName?: string;
+    branchPhone?: string;
   } | null>(null);
 
   const photoInputRef = useRef<HTMLInputElement | null>(null);
@@ -815,6 +833,13 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
       if (json?.institution?.name) {
         document.title = `${json.institution.name} | অফিসিয়াল ওয়েবসাইট`;
       }
+      if (json?.institution?.id) {
+        setSelectedAdmissionBranchId((prev) =>
+          prev && Array.isArray(json?.branches) && json.branches.some((b: any) => b.id === prev)
+            ? prev
+            : json.institution.id
+        );
+      }
       if (json?.classes?.length > 0) {
         setSelectedResultClassId((prev) => prev || json.classes[0].id);
         setAdmissionClassId((prev) => prev || json.classes[0].id);
@@ -832,6 +857,53 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
   useEffect(() => {
     fetchSite();
   }, [fetchSite]);
+
+  const allBranches = useMemo(() => {
+    return Array.isArray(siteData?.branches) ? siteData.branches : [];
+  }, [siteData?.branches]);
+
+  const hasMultipleBranches = allBranches.length > 1;
+
+  const activeAdmissionBranch = useMemo(() => {
+    if (allBranches.length === 0) return null;
+    return (
+      allBranches.find((b) => b.id === selectedAdmissionBranchId) ||
+      allBranches.find((b) => b.id === siteData?.institution?.id) ||
+      allBranches[0]
+    );
+  }, [allBranches, selectedAdmissionBranchId, siteData?.institution?.id]);
+
+  const admissionTargetInstitutionId = activeAdmissionBranch?.id || siteData?.institution?.id || '';
+  const admissionClasses = useMemo(() => {
+    if (activeAdmissionBranch) return activeAdmissionBranch.classes || [];
+    return siteData?.classes || [];
+  }, [activeAdmissionBranch, siteData?.classes]);
+
+  const admissionAcademicYears = useMemo(() => {
+    if (activeAdmissionBranch) return activeAdmissionBranch.academic_years || [];
+    return siteData?.academic_years || [];
+  }, [activeAdmissionBranch, siteData?.academic_years]);
+
+  const isSelectedBranchAdmissionOpen = activeAdmissionBranch
+    ? activeAdmissionBranch.admission_open !== false
+    : siteData?.institution?.public_site?.admission_open !== false;
+
+  const anyBranchAdmissionOpen = useMemo(() => {
+    if (!hasMultipleBranches) return isSelectedBranchAdmissionOpen;
+    return allBranches.some((b) => b.admission_open !== false);
+  }, [hasMultipleBranches, allBranches, isSelectedBranchAdmissionOpen]);
+
+  const handleSelectAdmissionBranch = useCallback(
+    (branchId: string) => {
+      if (!branchId || branchId === selectedAdmissionBranchId) return;
+      setSelectedAdmissionBranchId(branchId);
+      setAdmissionClassId('');
+      setAdmissionAcademicYearId('');
+      setSubmitError(null);
+      setSubmittedApplication(null);
+    },
+    [selectedAdmissionBranchId]
+  );
 
   const filteredExams = useMemo(() => {
     if (!siteData?.exams) return [];
@@ -912,11 +984,15 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
 
   const handleSubmitAdmission = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!siteData?.institution?.id) return;
+    if (!admissionTargetInstitutionId) return;
     setSubmitError(null);
 
-    const availableAcademicYears = siteData.academic_years || [];
-    if (availableAcademicYears.length > 0 && !admissionAcademicYearId) {
+    if (!isSelectedBranchAdmissionOpen) {
+      setSubmitError('নির্বাচিত শাখায় বর্তমানে অনলাইন ভর্তি আবেদন বন্ধ রয়েছে।');
+      return;
+    }
+
+    if (admissionAcademicYears.length > 0 && !admissionAcademicYearId) {
       setSubmitError('অনুগ্রহ করে ভর্তিচ্ছু শিক্ষাবর্ষ (সেশন) নির্বাচন করুন।');
       return;
     }
@@ -924,7 +1000,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
       setSubmitError('শিক্ষার্থীর নাম সঠিকভাবে লিখুন।');
       return;
     }
-    if (!admissionClassId) {
+    if (!admissionClassId || !admissionClasses.some((c) => c.id === admissionClassId)) {
       setSubmitError('ভর্তিচ্ছু শ্রেণি নির্বাচন করুন।');
       return;
     }
@@ -945,7 +1021,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: 'submit_admission',
-          institution_id: siteData.institution.id,
+          institution_id: admissionTargetInstitutionId,
           academic_year_id: admissionAcademicYearId || '',
           class_id: admissionClassId,
           student_name: studentName.trim(),
@@ -967,13 +1043,15 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
         throw new Error(json?.error || 'আবেদন জমা দেওয়া যায়নি।');
       }
 
-      const matchedClass = siteData.classes.find((c) => c.id === admissionClassId);
-      const matchedYear = availableAcademicYears.find((y) => y.id === admissionAcademicYearId);
+      const matchedClass = admissionClasses.find((c) => c.id === admissionClassId);
+      const matchedYear = admissionAcademicYears.find((y) => y.id === admissionAcademicYearId);
       setSubmittedApplication({
         applicationId: json.applicationId || '',
         studentName: studentName.trim(),
         className: matchedClass?.class_name || '',
         academicYearName: matchedYear?.year_name || '',
+        branchName: hasMultipleBranches ? activeAdmissionBranch?.name || '' : '',
+        branchPhone: activeAdmissionBranch?.phone || siteData?.institution?.phone || '',
       });
     } catch (err: any) {
       setSubmitError(err?.message || 'আবেদন জমা দিতে সমস্যা হয়েছে। আবার চেষ্টা করুন।');
@@ -1091,7 +1169,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
 
   const hasSafeLogo = isSafeImageSrc(institution.logo_url) && !logoError;
   const headerAddress = (institution.address || '').trim();
-  const isAdmissionOpen = ps.admission_open !== false;
+  const isAdmissionOpen = hasMultipleBranches ? anyBranchAdmissionOpen : ps.admission_open !== false;
   const admissionNote = (ps.admission_note || '').trim();
   const aboutText = (ps.about || '').trim();
   const establishedYear = (ps.established_year || '').trim();
@@ -2299,7 +2377,10 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                       <button
                         type="button"
                         onClick={() => {
+                          setSelectedAdmissionBranchId(institution.id);
                           setAdmissionClassId(cls.id);
+                          setAdmissionAcademicYearId('');
+                          setSubmittedApplication(null);
                           scrollToSection('admission');
                         }}
                         className={`w-full h-9 px-3 rounded-xl border text-xs font-black inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${tokens.classBtn}`}
@@ -2406,35 +2487,61 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3.5 sm:gap-5">
-                {teachers.map((teacher) => (
-                  <div
-                    key={teacher.id}
-                    className={`p-4 sm:p-5 rounded-3xl border border-slate-200/80 hover:bg-white hover:shadow-md transition-all text-center space-y-3 ${
-                      activeTheme === 'madrasah_noor' ? 'bg-[#FAFAF7]' : 'bg-[#F8FAFC]'
-                    }`}
-                  >
-                    <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-full mx-auto overflow-hidden border-2 border-white shadow-sm bg-slate-100 flex items-center justify-center">
-                      {teacher.photo_url && isSafeImageSrc(teacher.photo_url) ? (
-                        <img
-                          src={teacher.photo_url}
-                          alt={teacher.teacher_name}
-                          referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        <User size={26} className={tokens.accentText} />
+                {teachers.map((teacher) => {
+                  const assignedClasses = Array.isArray(teacher.assigned_classes)
+                    ? teacher.assigned_classes.filter(Boolean)
+                    : [];
+                  const qualification = (teacher.qualification || '').trim();
+                  return (
+                    <div
+                      key={teacher.id}
+                      className={`p-4 sm:p-5 rounded-3xl border border-slate-200/80 hover:bg-white hover:shadow-md transition-all text-center flex flex-col justify-between gap-3 ${
+                        activeTheme === 'madrasah_noor' ? 'bg-[#FAFAF7]' : 'bg-[#F8FAFC]'
+                      }`}
+                    >
+                      <div className="space-y-3">
+                        <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-full mx-auto overflow-hidden border-2 border-white shadow-sm bg-slate-100 flex items-center justify-center">
+                          {teacher.photo_url && isSafeImageSrc(teacher.photo_url) ? (
+                            <img
+                              src={teacher.photo_url}
+                              alt={teacher.teacher_name}
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <User size={26} className={tokens.accentText} />
+                          )}
+                        </div>
+                        <div className="min-w-0 space-y-1">
+                          <h3 className="text-sm sm:text-base font-black text-slate-900 line-clamp-1">
+                            {teacher.teacher_name}
+                          </h3>
+                          <p className={`text-xs font-bold line-clamp-1 ${tokens.secondaryAccentText}`}>
+                            {teacher.designation || copy.teacherFallbackRole}
+                          </p>
+                          {qualification && (
+                            <p className="text-[11px] font-semibold text-slate-500 flex items-center justify-center gap-1 leading-snug pt-0.5">
+                              <GraduationCap size={12} className="shrink-0 text-slate-400" />
+                              <span className="line-clamp-2">{qualification}</span>
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      {assignedClasses.length > 0 && (
+                        <div className="pt-2.5 border-t border-slate-200/70">
+                          <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wide flex items-center justify-center gap-1 mb-1">
+                            <BookOpen size={11} className="shrink-0" />
+                            <span>দায়িত্বপ্রাপ্ত {copy.resultClassLabel}</span>
+                          </div>
+                          <p className="text-[11px] font-bold text-slate-700 leading-relaxed line-clamp-2">
+                            {assignedClasses.join(' · ')}
+                          </p>
+                        </div>
                       )}
                     </div>
-                    <div className="min-w-0">
-                      <h3 className="text-sm sm:text-base font-black text-slate-900 line-clamp-1">
-                        {teacher.teacher_name}
-                      </h3>
-                      <p className={`text-xs font-bold mt-0.5 line-clamp-1 ${tokens.secondaryAccentText}`}>
-                        {teacher.designation || copy.teacherFallbackRole}
-                      </p>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
@@ -2539,18 +2646,94 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
           </div>
 
           {/* Form Body / Closed Gate */}
-          <div className="bg-white rounded-[2rem] shadow-xl shadow-slate-900/5 border border-slate-200/80 p-5 sm:p-8 lg:p-10">
-            {!isAdmissionOpen ? (
+          <div className="bg-white rounded-[2rem] shadow-xl shadow-slate-900/5 border border-slate-200/80 p-5 sm:p-8 lg:p-10 space-y-6">
+            {hasMultipleBranches && !submittedApplication && (
+              <div className="space-y-3 pb-5 border-b border-slate-100">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className={`text-sm font-black flex items-center gap-2 ${tokens.headingColor}`}>
+                    <Building2 size={17} className={tokens.accentText} />
+                    <span>
+                      ভর্তিচ্ছু শাখা / ক্যাম্পাস নির্বাচন করুন <span className="text-rose-600">*</span>
+                    </span>
+                  </label>
+                  <span className="text-[11px] font-bold text-slate-500">
+                    {toBnDigit(allBranches.length)}টি ক্যাম্পাস চালু রয়েছে
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {allBranches.map((branch) => {
+                    const isSelected = branch.id === admissionTargetInstitutionId;
+                    const branchClosed = branch.admission_open === false;
+                    return (
+                      <button
+                        key={branch.id}
+                        type="button"
+                        onClick={() => handleSelectAdmissionBranch(branch.id)}
+                        className={`text-left p-3.5 sm:p-4 rounded-2xl border-2 transition-all cursor-pointer flex items-start justify-between gap-3 ${
+                          isSelected
+                            ? 'border-blue-600 bg-blue-50/60 shadow-sm'
+                            : 'border-slate-200/90 bg-slate-50/70 hover:border-slate-300 hover:bg-white'
+                        }`}
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`text-[10px] font-black px-2 py-0.5 rounded-md ${
+                                branch.is_main
+                                  ? 'bg-slate-900 text-white'
+                                  : 'bg-blue-100 text-blue-800'
+                              }`}
+                            >
+                              {branch.is_main ? 'মূল ক্যাম্পাস' : 'শাখা'}
+                            </span>
+                            {branchClosed && (
+                              <span className="text-[10px] font-black px-2 py-0.5 rounded-md bg-amber-100 text-amber-800">
+                                ভর্তি বন্ধ
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-sm font-black text-slate-900 leading-snug">
+                            {branch.name}
+                          </div>
+                          {branch.address && (
+                            <div className="text-[11px] font-medium text-slate-500 flex items-start gap-1 leading-snug">
+                              <MapPin size={12} className="shrink-0 mt-0.5 text-slate-400" />
+                              <span className="line-clamp-1">{branch.address}</span>
+                            </div>
+                          )}
+                        </div>
+                        <div
+                          className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 mt-0.5 transition-colors ${
+                            isSelected
+                              ? 'bg-blue-600 text-white'
+                              : 'border-2 border-slate-300 bg-white'
+                          }`}
+                        >
+                          {isSelected && <CheckCircle2 size={14} />}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {!isSelectedBranchAdmissionOpen ? (
               <div className="rounded-3xl bg-amber-50/70 border border-amber-200/80 p-6 sm:p-8 text-center space-y-5">
                 <div className="w-16 h-16 rounded-2xl bg-amber-100 text-amber-700 border border-amber-200 flex items-center justify-center mx-auto">
                   <Lock size={28} />
                 </div>
                 <div className="space-y-2 max-w-md mx-auto">
                   <h3 className="text-xl sm:text-2xl font-black text-slate-900">
-                    বর্তমানে অনলাইন ভর্তি কার্যক্রম বন্ধ রয়েছে
+                    {hasMultipleBranches && activeAdmissionBranch
+                      ? `${activeAdmissionBranch.name}-এ বর্তমানে অনলাইন ভর্তি বন্ধ রয়েছে`
+                      : 'বর্তমানে অনলাইন ভর্তি কার্যক্রম বন্ধ রয়েছে'}
                   </h3>
                   <p className="text-sm text-slate-600 font-medium leading-relaxed">
-                    পরবর্তী ভর্তি বিজ্ঞপ্তি অথবা সরাসরি ভর্তি সংক্রান্ত তথ্যের জন্য প্রতিষ্ঠানের অফিসে যোগাযোগ করুন।
+                    {hasMultipleBranches
+                      ? 'উপর থেকে অন্য একটি চালু শাখা নির্বাচন করুন অথবা সরাসরি ভর্তি তথ্যের জন্য অফিসে যোগাযোগ করুন।'
+                      : 'পরবর্তী ভর্তি বিজ্ঞপ্তি অথবা সরাসরি ভর্তি সংক্রান্ত তথ্যের জন্য প্রতিষ্ঠানের অফিসে যোগাযোগ করুন।'}
                   </p>
                 </div>
 
@@ -2560,15 +2743,17 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                   </div>
                 )}
 
-                {institution.phone && (
+                {(activeAdmissionBranch?.phone || institution.phone) && (
                   <div className="pt-1">
                     <a
-                      href={`tel:${institution.phone}`}
+                      href={`tel:${activeAdmissionBranch?.phone || institution.phone}`}
                       className={`inline-flex items-center gap-2 px-5 py-3 rounded-xl text-sm font-black shadow-sm transition-colors ${tokens.headerCta}`}
                     >
                       <Phone size={16} />
                       <span>কল করুন:</span>
-                      <span className="tabular-nums">{institution.phone}</span>
+                      <span className="tabular-nums">
+                        {activeAdmissionBranch?.phone || institution.phone}
+                      </span>
                     </a>
                   </div>
                 )}
@@ -2584,6 +2769,9 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                   </h3>
                   <p className="text-sm text-emerald-800 font-medium">
                     শিক্ষার্থী: <span className="font-black">{submittedApplication.studentName}</span>
+                    {submittedApplication.branchName
+                      ? ` · শাখা: ${submittedApplication.branchName}`
+                      : ''}
                     {submittedApplication.academicYearName
                       ? ` · শিক্ষাবর্ষ: ${submittedApplication.academicYearName}`
                       : ''}
@@ -2600,17 +2788,19 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                   </div>
                 )}
 
-                {institution.phone && (
+                {(submittedApplication.branchPhone || institution.phone) && (
                   <div className="pt-1">
                     <p className="text-xs font-bold text-slate-600 mb-2">
                       জরুরি প্রয়োজনে প্রতিষ্ঠানের সাথে যোগাযোগ করুন:
                     </p>
                     <a
-                      href={`tel:${institution.phone}`}
+                      href={`tel:${submittedApplication.branchPhone || institution.phone}`}
                       className={`inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-black transition-colors ${tokens.headerCta}`}
                     >
                       <Phone size={16} />
-                      <span className="tabular-nums">{institution.phone}</span>
+                      <span className="tabular-nums">
+                        {submittedApplication.branchPhone || institution.phone}
+                      </span>
                     </a>
                   </div>
                 )}
@@ -2738,7 +2928,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                       />
                     </div>
 
-                    {academicYears.length > 0 && (
+                    {admissionAcademicYears.length > 0 && (
                       <div className="sm:col-span-2">
                         <label className="text-xs font-bold text-slate-700 block mb-1.5">
                           ভর্তিচ্ছু শিক্ষাবর্ষ / সেশন <span className="text-rose-600">*</span>
@@ -2754,7 +2944,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                           }`}
                         >
                           <option value="">-- শিক্ষাবর্ষ (সেশন) নির্বাচন করুন --</option>
-                          {academicYears.map((yr) => (
+                          {admissionAcademicYears.map((yr) => (
                             <option key={yr.id} value={yr.id}>
                               {yr.year_name}{' '}
                               {yr.status === 'active'
@@ -2779,8 +2969,12 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                         onChange={(e) => setAdmissionClassId(e.target.value)}
                         className={`w-full h-11 px-3.5 rounded-xl border border-slate-200 bg-slate-50 text-sm font-bold text-slate-900 outline-none focus:ring-2 ${tokens.focusRing} focus:bg-white transition-all`}
                       >
-                        <option value="">{copy.admissionClassPlaceholder}</option>
-                        {classes.map((cls) => (
+                        <option value="">
+                          {admissionClasses.length > 0
+                            ? copy.admissionClassPlaceholder
+                            : 'এই শাখায় এখনো কোনো শ্রেণি যুক্ত নেই'}
+                        </option>
+                        {admissionClasses.map((cls) => (
                           <option key={cls.id} value={cls.id}>
                             {cls.class_name}
                           </option>

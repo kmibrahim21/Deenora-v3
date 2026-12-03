@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Camera, User, Phone, Briefcase, Calendar, CheckCircle2, Shield, X, Lock, Edit3, Trash2, ArrowLeft, Mail, MapPin, CreditCard } from 'lucide-react';
+import { Camera, User, Phone, Briefcase, Calendar, CheckCircle2, Shield, X, Lock, Edit3, Trash2, ArrowLeft, Mail, MapPin, CreditCard, GraduationCap } from 'lucide-react';
 import { supabase } from 'supabase';
 import { Teacher, Language, Institution } from 'types';
 
@@ -212,6 +212,12 @@ export const TeacherProfile: React.FC<TeacherProfileProps> = ({ teacher, madrasa
             <p className="font-bold text-slate-500 flex items-center justify-center sm:justify-start gap-1.5 uppercase tracking-widest text-[11px]">
               <Briefcase size={14} /> {teacher.designation || (lang === 'bn' ? 'শিক্ষক' : 'Teacher')}
             </p>
+            {(teacher.qualification || (teacher.permissions as any)?.qualification) && (
+              <p className={`font-semibold mt-1 flex items-center justify-center sm:justify-start gap-1.5 text-xs ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
+                <GraduationCap size={14} className="shrink-0 text-blue-500" />
+                <span>{teacher.qualification || (teacher.permissions as any)?.qualification}</span>
+              </p>
+            )}
           </div>
         </div>
 
@@ -287,13 +293,16 @@ export const TeacherProfile: React.FC<TeacherProfileProps> = ({ teacher, madrasa
             </h4>
             
             <div className="flex flex-wrap gap-2">
-              {teacher.permissions && Object.keys(teacher.permissions).length > 0 ? (
-                Object.entries(teacher.permissions).filter(([k,v]) => v && k !== 'allowed_classes').map(([k]) => (
-                  <span key={k} className={`px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-widest flex items-center gap-1.5 ${isDark ? 'bg-slate-800 text-slate-300 border border-slate-700' : 'bg-slate-50 text-slate-600 border border-slate-200'}`}>
-                    <Shield size={12} className={isDark ? "text-blue-400" : "text-blue-600"} />
-                    {k.replace('can_manage_', '').replace('can_', '').replace(/_/g, ' ')}
-                  </span>
-                ))
+              {teacher.permissions &&
+              Object.entries(teacher.permissions).filter(([, v]) => v === true).length > 0 ? (
+                Object.entries(teacher.permissions)
+                  .filter(([, v]) => v === true)
+                  .map(([k]) => (
+                    <span key={k} className={`px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-widest flex items-center gap-1.5 ${isDark ? 'bg-slate-800 text-slate-300 border border-slate-700' : 'bg-slate-50 text-slate-600 border border-slate-200'}`}>
+                      <Shield size={12} className={isDark ? "text-blue-400" : "text-blue-600"} />
+                      {k.replace('can_manage_', '').replace('can_', '').replace(/_/g, ' ')}
+                    </span>
+                  ))
               ) : (
                 <p className="text-sm font-bold text-slate-500 italic">{lang === 'bn' ? 'কোনো মডিউল অ্যাক্সেস নেই' : 'No module access'}</p>
               )}

@@ -536,6 +536,7 @@ export interface TeacherPermissions {
   is_hostel_kitchen?: boolean;
   allowed_classes?: string[];
   teacher_id_number?: string;
+  qualification?: string;
 }
 
 export interface Teacher {
@@ -548,6 +549,7 @@ export interface Teacher {
   phone: string;
   pin?: string;
   designation?: string;
+  qualification?: string;
   basic_salary?: number;
   monthly_salary?: number;
   address?: string;
