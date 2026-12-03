@@ -81,6 +81,8 @@ interface PublicAcademicYear {
   year_name: string;
   status?: string;
   start_date?: string | null;
+  end_date?: string | null;
+  is_advance?: boolean;
 }
 
 interface PublicNotice {
@@ -2946,10 +2948,9 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                           <option value="">-- শিক্ষাবর্ষ (সেশন) নির্বাচন করুন --</option>
                           {admissionAcademicYears.map((yr) => (
                             <option key={yr.id} value={yr.id}>
-                              {yr.year_name}{' '}
-                              {yr.status === 'active'
-                                ? '(চলমান শিক্ষাবর্ষ)'
-                                : '(আসন্ন / অগ্রিম সেশন)'}
+                              {yr.is_advance || yr.status !== 'active'
+                                ? `${yr.year_name} — (অগ্রিম / আগামী সেশন)`
+                                : `${yr.year_name} (চলমান শিক্ষাবর্ষ)`}
                             </option>
                           ))}
                         </select>

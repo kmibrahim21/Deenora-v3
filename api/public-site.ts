@@ -57,6 +57,23 @@ function isPublicWebsiteEnabled(inst: any): boolean {
   return cfg?.modules?.public_website === true;
 }
 
+function filterEligibleAdmissionYears(years: any[]) {
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const activeYear = years.find((y) => y.status === 'active');
+  const activeStart = activeYear?.start_date ? String(activeYear.start_date) : '';
+  return years.filter((y) => {
+    if (y.status === 'active') return true;
+    // Include any upcoming/advance session whose end_date is today or in the future,
+    // OR whose start_date is after the current active session's start_date
+    const endStr = y.end_date ? String(y.end_date) : '';
+    const startStr = y.start_date ? String(y.start_date) : '';
+    if (endStr && endStr >= todayIso) return true;
+    if (activeStart && startStr && startStr > activeStart) return true;
+    if (startStr && startStr >= todayIso) return true;
+    return false;
+  });
+}
+
 async function findActiveInstitution(codeOrId: string) {
   const clean = sanitizeText(codeOrId, 80);
   if (!clean) return null;
@@ -331,15 +348,14 @@ export default async function handler(req: any, res: any) {
         }
       }
 
-      // Verify institution is active, has public_website enabled (or parent has it enabled), class belongs to this institution, and fetch non-archived academic years
-      const [{ data: instRow }, { data: classRow }, { data: openAcademicYears }] = await Promise.all([
+      // Verify institution is active (or active via parent branch inheritance), has public_website enabled, class belongs to this institution, and fetch academic years
+      const [{ data: instRow }, { data: classRow }, { data: allAcademicYears }] = await Promise.all([
         supabase.from('institutions').select('id, is_active, status, config_json').eq('id', institution_id).maybeSingle(),
         supabase.from('classes').select('id, institution_id').eq('id', class_id).eq('institution_id', institution_id).maybeSingle(),
         supabase
           .from('academic_years')
-          .select('id, year_name, status, start_date')
+          .select('id, year_name, status, start_date, end_date, institution_id')
           .eq('institution_id', institution_id)
-          .neq('status', 'archived')
           .order('start_date', { ascending: true }),
       ]);
 
@@ -348,32 +364,35 @@ export default async function handler(req: any, res: any) {
         instRowCfg?.branch_manually_disabled === true ||
         String(instRowCfg?.branch_manually_disabled) === 'true';
 
-      if (!instRow || instRow.is_active === false || instRow.status === 'suspended' || isBranchManuallyDisabled) {
+      if (!instRow || instRow.status === 'suspended' || isBranchManuallyDisabled) {
         return res.status(404).json({ error: 'প্রতিষ্ঠানটি সক্রিয় নয়।' });
       }
 
-      let portalEnabled = isPublicWebsiteEnabled(instRow);
-      if (!portalEnabled) {
-        const parentId =
-          typeof instRowCfg?.parent_institution_id === 'string'
-            ? instRowCfg.parent_institution_id.trim()
-            : '';
-        if (parentId && UUID_REGEX.test(parentId)) {
-          const { data: parentRow } = await supabase
-            .from('institutions')
-            .select('id, is_active, status, config_json')
-            .eq('id', parentId)
-            .maybeSingle();
-          if (
-            parentRow &&
-            parentRow.is_active !== false &&
-            parentRow.status !== 'suspended' &&
-            isPublicWebsiteEnabled(parentRow)
-          ) {
-            portalEnabled = true;
-          }
-        }
+      const parentId =
+        typeof instRowCfg?.parent_institution_id === 'string'
+          ? instRowCfg.parent_institution_id.trim()
+          : '';
+      let parentRow: any = null;
+      if (parentId && UUID_REGEX.test(parentId)) {
+        const { data } = await supabase
+          .from('institutions')
+          .select('id, is_active, status, config_json')
+          .eq('id', parentId)
+          .maybeSingle();
+        parentRow = data;
       }
+
+      const isParentActive = Boolean(
+        parentRow && parentRow.is_active !== false && parentRow.status !== 'suspended'
+      );
+      const isTargetActive = instRow.is_active !== false || isParentActive;
+      if (!isTargetActive) {
+        return res.status(404).json({ error: 'প্রতিষ্ঠানটি সক্রিয় নয়।' });
+      }
+
+      const portalEnabled =
+        isPublicWebsiteEnabled(instRow) ||
+        (isParentActive && isPublicWebsiteEnabled(parentRow));
 
       if (!portalEnabled) {
         return res.status(403).json({
@@ -391,8 +410,8 @@ export default async function handler(req: any, res: any) {
         return res.status(400).json({ error: 'নির্বাচিত শ্রেণিটি এই প্রতিষ্ঠানের নয়।' });
       }
 
-      // STRICT VALIDATION: When non-archived academic years exist for the selected branch, applicant MUST explicitly select a valid one
-      const availableYears = openAcademicYears || [];
+      // STRICT VALIDATION: When eligible (active or upcoming/advance) academic years exist for the selected branch, applicant MUST explicitly select a valid one
+      const availableYears = filterEligibleAdmissionYears(allAcademicYears || []);
       let validatedAcademicYearId: string | null = null;
       if (availableYears.length > 0) {
         if (
@@ -674,6 +693,11 @@ export default async function handler(req: any, res: any) {
         .filter('config_json->>parent_institution_id', 'eq', rootId),
     ]);
 
+    const rootInst = rootInstRes.data;
+    const isRootActive = Boolean(
+      rootInst && rootInst.is_active !== false && rootInst.status !== 'suspended'
+    );
+
     const groupInsts: any[] = [];
     const seenGroupIds = new Set<string>();
     const pushBranchIfActive = (b: any) => {
@@ -682,13 +706,16 @@ export default async function handler(req: any, res: any) {
       const isManuallyDisabled =
         bCfg?.branch_manually_disabled === true ||
         String(bCfg?.branch_manually_disabled) === 'true';
-      if (b.is_active === false || b.status === 'suspended' || isManuallyDisabled) return;
+      if (b.status === 'suspended' || isManuallyDisabled) return;
+      // Child branches inherit active status from an active Main Campus (matching api/branches.ts)
+      const isChild = b.id !== rootId;
+      if (b.is_active === false && !(isChild && isRootActive)) return;
       seenGroupIds.add(b.id);
       groupInsts.push(b);
     };
 
-    if (rootInstRes.data) {
-      pushBranchIfActive(rootInstRes.data);
+    if (rootInst) {
+      pushBranchIfActive(rootInst);
     }
     for (const child of childBranchesRes.data || []) {
       pushBranchIfActive(child);
@@ -754,9 +781,8 @@ export default async function handler(req: any, res: any) {
         .limit(24),
       supabase
         .from('academic_years')
-        .select('id, year_name, status, start_date, institution_id')
+        .select('id, year_name, status, start_date, end_date, institution_id')
         .in('institution_id', groupInstIds)
-        .neq('status', 'archived')
         .order('start_date', { ascending: true }),
     ]);
 
@@ -767,19 +793,34 @@ export default async function handler(req: any, res: any) {
       classesByInst.set(c.institution_id, list);
     }
 
+    const rawYearsByInst = new Map<string, any[]>();
+    for (const y of groupAcademicYearsRes.data || []) {
+      const list = rawYearsByInst.get(y.institution_id) || [];
+      list.push(y);
+      rawYearsByInst.set(y.institution_id, list);
+    }
+
     const yearsByInst = new Map<
       string,
-      Array<{ id: string; year_name: string; status: string; start_date: string | null }>
+      Array<{
+        id: string;
+        year_name: string;
+        status: string;
+        start_date: string | null;
+        end_date: string | null;
+        is_advance: boolean;
+      }>
     >();
-    for (const y of groupAcademicYearsRes.data || []) {
-      const list = yearsByInst.get(y.institution_id) || [];
-      list.push({
+    for (const [instId, rawList] of rawYearsByInst.entries()) {
+      const eligible = filterEligibleAdmissionYears(rawList).map((y: any) => ({
         id: y.id,
         year_name: y.year_name || '',
         status: y.status || '',
         start_date: y.start_date || null,
-      });
-      yearsByInst.set(y.institution_id, list);
+        end_date: y.end_date || null,
+        is_advance: y.status !== 'active',
+      }));
+      yearsByInst.set(instId, eligible);
     }
 
     const branches = groupInsts.map((b: any) => ({
