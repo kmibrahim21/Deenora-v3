@@ -1,9 +1,11 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   ArrowLeft,
+  Bell,
   Check,
   CheckCircle2,
   Copy,
+  Edit3,
   ExternalLink,
   Globe,
   Layout,
@@ -12,6 +14,7 @@ import {
   MapPin,
   Palette,
   Phone,
+  Plus,
   RefreshCw,
   RotateCcw,
   Save,
@@ -44,6 +47,13 @@ export type PublicSiteThemePreset =
   | 'madrasah_noor'
   | 'academic_modern'
   | 'academic_vibrant';
+
+interface PublicSiteNoticeItem {
+  id: string;
+  title: string;
+  message: string;
+  created_at: string;
+}
 
 interface PublicSiteFormState {
   theme_preset: PublicSiteThemePreset;
@@ -140,6 +150,31 @@ function extractPublicSiteForm(rawConfig: any, institutionType?: string): Public
     youtube_url: typeof ps.youtube_url === 'string' ? ps.youtube_url : '',
     map_url: typeof ps.map_url === 'string' ? ps.map_url : '',
   };
+}
+
+function extractPublicSiteNotices(rawConfig: any): PublicSiteNoticeItem[] {
+  const cfg = parseConfigJson(rawConfig);
+  const rawNotices = Array.isArray(cfg?.public_site?.notices) ? cfg.public_site.notices : [];
+  return rawNotices
+    .filter(
+      (n: any) =>
+        n &&
+        typeof n === 'object' &&
+        (String(n.title || '').trim() || String(n.message || '').trim())
+    )
+    .map((n: any, idx: number) => ({
+      id: typeof n.id === 'string' && n.id.trim() ? n.id.trim() : `site_notice_${idx}`,
+      title: String(n.title || '').trim().slice(0, 160),
+      message: String(n.message || '').trim().slice(0, 2000),
+      created_at:
+        typeof n.created_at === 'string' && !Number.isNaN(Date.parse(n.created_at))
+          ? n.created_at
+          : new Date().toISOString(),
+    }))
+    .sort((a: PublicSiteNoticeItem, b: PublicSiteNoticeItem) => {
+      return (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0);
+    })
+    .slice(0, 25);
 }
 
 function getEditorCopy(institutionType?: string, isBn = true) {
@@ -575,7 +610,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
   const editorCopy = useMemo(() => getEditorCopy(instType, isBn), [instType, isBn]);
   const templates = isMadrasah ? MADRASAH_TEMPLATES : ACADEMIC_TEMPLATES;
 
-  const [activeTab, setActiveTab] = useState<'design' | 'admissions'>('design');
+  const [activeTab, setActiveTab] = useState<'design' | 'notices' | 'admissions'>('design');
   const [applications, setApplications] = useState<OnlineAdmissionRow[]>([]);
   const [statusFilter, setStatusFilter] = useState<'pending' | 'rejected' | 'all'>('pending');
   const [classesMap, setClassesMap] = useState<Record<string, string>>({});
@@ -588,6 +623,17 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
+  // Dedicated Public Website Notice Board State (works independently of Parent Portal)
+  const [websiteNotices, setWebsiteNotices] = useState<PublicSiteNoticeItem[]>(() =>
+    extractPublicSiteNotices(madrasah?.config_json)
+  );
+  const [noticeTitle, setNoticeTitle] = useState<string>('');
+  const [noticeMessage, setNoticeMessage] = useState<string>('');
+  const [editingNoticeId, setEditingNoticeId] = useState<string | null>(null);
+  const [savingNotice, setSavingNotice] = useState<boolean>(false);
+  const [deletingNoticeId, setDeletingNoticeId] = useState<string | null>(null);
+  const [confirmDeleteNoticeId, setConfirmDeleteNoticeId] = useState<string | null>(null);
+
   // Editable Public Website Content State (slug is strictly Super Admin only)
   const [siteForm, setSiteForm] = useState<PublicSiteFormState>(() =>
     extractPublicSiteForm(madrasah?.config_json, instType)
@@ -599,6 +645,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
 
   useEffect(() => {
     setSiteForm(extractPublicSiteForm(madrasah?.config_json, instType));
+    setWebsiteNotices(extractPublicSiteNotices(madrasah?.config_json));
   }, [madrasah?.id, madrasah?.config_json, instType]);
 
   useEffect(() => {
@@ -613,6 +660,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
           .maybeSingle();
         if (active && data?.config_json) {
           setSiteForm(extractPublicSiteForm(data.config_json, instType));
+          setWebsiteNotices(extractPublicSiteNotices(data.config_json));
         }
       } catch {
         // Fallback to prop config_json silently
@@ -922,6 +970,173 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
         ? 'ওয়েবসাইটের কাস্টম তথ্য ও ছবি মুছে ডিফল্ট করা হয়েছে।'
         : 'Website content and photos reset to defaults.'
     );
+  };
+
+  const persistWebsiteNotices = async (
+    nextNotices: PublicSiteNoticeItem[],
+    successMessage: string
+  ): Promise<boolean> => {
+    if (!madrasah?.id) return false;
+    try {
+      const { data: latestRow } = await supabase
+        .from('institutions')
+        .select('config_json')
+        .eq('id', madrasah.id)
+        .maybeSingle();
+
+      const latestConfig = parseConfigJson(latestRow?.config_json ?? madrasah.config_json);
+      const latestPublicSite =
+        latestConfig.public_site && typeof latestConfig.public_site === 'object'
+          ? latestConfig.public_site
+          : {};
+
+      const sanitizedNotices: PublicSiteNoticeItem[] = nextNotices
+        .filter((n) => n && (n.title.trim() || n.message.trim()))
+        .map((n) => ({
+          id: n.id,
+          title: n.title.trim().slice(0, 160),
+          message: n.message.trim().slice(0, 2000),
+          created_at: n.created_at || new Date().toISOString(),
+        }))
+        .slice(0, 25);
+
+      const nextConfig = {
+        ...latestConfig,
+        public_site: {
+          ...latestPublicSite,
+          notices: sanitizedNotices,
+        },
+      };
+
+      const { error: updateErr } = await supabase
+        .from('institutions')
+        .update({ config_json: nextConfig })
+        .eq('id', madrasah.id);
+
+      if (updateErr) {
+        const fallbackRes = await fetch('/api/branches', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'update-settings',
+            institutionId: madrasah.id,
+            config_json: nextConfig,
+          }),
+        });
+        const fallbackJson = await fallbackRes.json().catch(() => ({}));
+        if (!fallbackRes.ok) {
+          throw new Error(fallbackJson.error || updateErr.message);
+        }
+      }
+
+      if (madrasah && typeof madrasah === 'object') {
+        (madrasah as any).config_json = nextConfig;
+      }
+      requestManager.invalidatePattern(`institution:${madrasah.id}`);
+      setWebsiteNotices(sanitizedNotices);
+      showNotice(successMessage, 'success');
+      return true;
+    } catch (err: any) {
+      console.error('[PublicSiteManager] Save website notices error:', err);
+      showNotice(
+        err?.message ||
+          (isBn ? 'ওয়েবসাইট নোটিশ সংরক্ষণ করা যায়নি।' : 'Failed to save website notice.'),
+        'error'
+      );
+      return false;
+    }
+  };
+
+  const handleSaveWebsiteNotice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanTitle = noticeTitle.trim();
+    const cleanMessage = noticeMessage.trim();
+    if (cleanTitle.length < 2) {
+      showNotice(
+        isBn ? 'নোটিশের শিরোনাম লিখুন।' : 'Please enter a notice title.',
+        'error'
+      );
+      return;
+    }
+    if (cleanMessage.length < 2) {
+      showNotice(
+        isBn ? 'নোটিশের বিস্তারিত বিবরণ লিখুন।' : 'Please enter the notice details.',
+        'error'
+      );
+      return;
+    }
+
+    setSavingNotice(true);
+    try {
+      let nextNotices: PublicSiteNoticeItem[];
+      let successMsg: string;
+      if (editingNoticeId) {
+        nextNotices = websiteNotices.map((item) =>
+          item.id === editingNoticeId
+            ? { ...item, title: cleanTitle, message: cleanMessage }
+            : item
+        );
+        successMsg = isBn
+          ? 'ওয়েবসাইটের নোটিশ সফলভাবে আপডেট করা হয়েছে!'
+          : 'Website notice updated successfully!';
+      } else {
+        const newId =
+          typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID()
+            : `notice_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        const newNotice: PublicSiteNoticeItem = {
+          id: newId,
+          title: cleanTitle,
+          message: cleanMessage,
+          created_at: new Date().toISOString(),
+        };
+        nextNotices = [newNotice, ...websiteNotices];
+        successMsg = isBn
+          ? 'নতুন নোটিশ পাবলিক ওয়েবসাইটে প্রকাশিত হয়েছে!'
+          : 'New notice published to the public website!';
+      }
+
+      const ok = await persistWebsiteNotices(nextNotices, successMsg);
+      if (ok) {
+        setNoticeTitle('');
+        setNoticeMessage('');
+        setEditingNoticeId(null);
+      }
+    } finally {
+      setSavingNotice(false);
+    }
+  };
+
+  const handleStartEditNotice = (notice: PublicSiteNoticeItem) => {
+    setEditingNoticeId(notice.id);
+    setNoticeTitle(notice.title);
+    setNoticeMessage(notice.message);
+    setConfirmDeleteNoticeId(null);
+  };
+
+  const handleCancelEditNotice = () => {
+    setEditingNoticeId(null);
+    setNoticeTitle('');
+    setNoticeMessage('');
+  };
+
+  const handleDeleteWebsiteNotice = async (noticeId: string) => {
+    setDeletingNoticeId(noticeId);
+    try {
+      const nextNotices = websiteNotices.filter((n) => n.id !== noticeId);
+      const ok = await persistWebsiteNotices(
+        nextNotices,
+        isBn ? 'নোটিশটি ওয়েবসাইট থেকে মুছে ফেলা হয়েছে।' : 'Notice deleted from website.'
+      );
+      if (ok) {
+        if (editingNoticeId === noticeId) {
+          handleCancelEditNotice();
+        }
+        setConfirmDeleteNoticeId(null);
+      }
+    } finally {
+      setDeletingNoticeId(null);
+    }
   };
 
   const handleUploadHeroImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1356,14 +1571,14 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
 
         {/* Clean Top Navigation Tabs */}
         <div
-          className={`flex items-center gap-1.5 p-1 rounded-2xl border w-full sm:w-fit ${
+          className={`flex flex-wrap sm:flex-nowrap items-center gap-1.5 p-1 rounded-2xl border w-full sm:w-fit ${
             isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-100/90 border-slate-200/80'
           }`}
         >
           <button
             type="button"
             onClick={() => setActiveTab('design')}
-            className={`flex-1 sm:flex-initial h-10 px-4 sm:px-5 rounded-xl text-xs sm:text-sm font-black inline-flex items-center justify-center gap-2 transition-all cursor-pointer whitespace-nowrap ${
+            className={`flex-1 sm:flex-initial h-10 px-3 sm:px-5 rounded-xl text-[11px] sm:text-sm font-black inline-flex items-center justify-center gap-1.5 sm:gap-2 transition-all cursor-pointer whitespace-nowrap ${
               activeTab === 'design'
                 ? isDark
                   ? 'bg-slate-800 text-blue-400 shadow-sm'
@@ -1376,8 +1591,35 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
           </button>
           <button
             type="button"
+            onClick={() => setActiveTab('notices')}
+            className={`flex-1 sm:flex-initial h-10 px-3 sm:px-5 rounded-xl text-[11px] sm:text-sm font-black inline-flex items-center justify-center gap-1.5 sm:gap-2 transition-all cursor-pointer whitespace-nowrap ${
+              activeTab === 'notices'
+                ? isDark
+                  ? 'bg-slate-800 text-blue-400 shadow-sm'
+                  : 'bg-white text-[#1E3A8A] shadow-sm'
+                : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+            }`}
+          >
+            <Bell size={15} />
+            <span>{isBn ? 'নোটিশ বোর্ড' : 'Notice Board'}</span>
+            {websiteNotices.length > 0 && (
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-black tabular-nums leading-none ${
+                  activeTab === 'notices'
+                    ? 'bg-[#2563EB] text-white'
+                    : isDark
+                      ? 'bg-slate-800 text-slate-300'
+                      : 'bg-slate-200 text-slate-700'
+                }`}
+              >
+                {isBn ? toBnDigit(websiteNotices.length) : websiteNotices.length}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab('admissions')}
-            className={`flex-1 sm:flex-initial h-10 px-4 sm:px-5 rounded-xl text-xs sm:text-sm font-black inline-flex items-center justify-center gap-2 transition-all cursor-pointer whitespace-nowrap ${
+            className={`flex-1 sm:flex-initial h-10 px-3 sm:px-5 rounded-xl text-[11px] sm:text-sm font-black inline-flex items-center justify-center gap-1.5 sm:gap-2 transition-all cursor-pointer whitespace-nowrap ${
               activeTab === 'admissions'
                 ? isDark
                   ? 'bg-slate-800 text-blue-400 shadow-sm'
@@ -1642,6 +1884,20 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                       placeholder={editorCopy.tickerPlaceholder}
                       className={inputBaseClass}
                     />
+                    <div className="flex items-center justify-between gap-2 pt-0.5">
+                      <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                        {isBn
+                          ? 'ওয়েবসাইটের নোটিশ বোর্ডে বিস্তারিত নোটিশ প্রকাশ করতে চান?'
+                          : 'Want to publish detailed notices to the website Notice Board?'}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('notices')}
+                        className="text-[11px] font-black text-[#2563EB] dark:text-blue-400 hover:underline shrink-0 cursor-pointer"
+                      >
+                        {isBn ? 'নোটিশ বোর্ডে যান →' : 'Open Notice Board →'}
+                      </button>
+                    </div>
                   </div>
 
                   {/* Tagline */}
@@ -2202,7 +2458,330 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
         </div>
       )}
 
-      {/* TAB 2: ONLINE ADMISSIONS */}
+      {/* TAB 2: WEBSITE NOTICE BOARD */}
+      {activeTab === 'notices' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* Left: Publish / Edit Notice Form */}
+          <form
+            onSubmit={handleSaveWebsiteNotice}
+            className={`lg:col-span-5 p-5 sm:p-6 rounded-3xl border space-y-4 ${
+              isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200/90 shadow-xs'
+            }`}
+          >
+            <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
+              <div className="flex items-center gap-3">
+                <div
+                  className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
+                    isDark ? 'bg-emerald-500/15 text-emerald-400' : 'bg-emerald-50 text-[#059669]'
+                  }`}
+                >
+                  <Megaphone size={19} />
+                </div>
+                <div>
+                  <h2
+                    className={`text-sm sm:text-base font-black ${
+                      isDark ? 'text-white' : 'text-[#1E3A8A]'
+                    }`}
+                  >
+                    {editingNoticeId
+                      ? isBn
+                        ? 'নোটিশ সম্পাদনা করুন'
+                        : 'Edit Website Notice'
+                      : isBn
+                        ? 'নতুন ওয়েবসাইট নোটিশ প্রকাশ করুন'
+                        : 'Publish Website Notice'}
+                  </h2>
+                  <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mt-0.5">
+                    {isBn
+                      ? 'এখানে নোটিশ লিখলেই স্বয়ংক্রিয়ভাবে পাবলিক ওয়েবসাইটের নোটিশ বোর্ডে দেখাবে'
+                      : 'Notices published here appear automatically on your public website'}
+                  </p>
+                </div>
+              </div>
+              {editingNoticeId && (
+                <button
+                  type="button"
+                  onClick={handleCancelEditNotice}
+                  className="text-[11px] font-bold text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white inline-flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  <X size={13} />
+                  <span>{isBn ? 'বাতিল' : 'Cancel'}</span>
+                </button>
+              )}
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-black text-slate-700 dark:text-slate-300 block">
+                {isBn ? 'নোটিশের শিরোনাম' : 'Notice Title'} <span className="text-rose-500">*</span>
+              </label>
+              <input
+                type="text"
+                required
+                maxLength={160}
+                value={noticeTitle}
+                onChange={(e) => setNoticeTitle(e.target.value)}
+                placeholder={
+                  isBn
+                    ? 'যেমন: অর্ধবার্ষিক পরীক্ষার সময়সূচি ও ছুটি সংক্রান্ত নোটিশ'
+                    : 'e.g., Mid-term Exam Schedule & Holiday Notice'
+                }
+                className={inputBaseClass}
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-black text-slate-700 dark:text-slate-300">
+                  {isBn ? 'বিস্তারিত নোটিশ' : 'Notice Details'} <span className="text-rose-500">*</span>
+                </label>
+                <span className="text-[10px] font-bold text-slate-400 tabular-nums">
+                  {isBn ? toBnDigit(noticeMessage.length) : noticeMessage.length}/{isBn ? '২০০০' : '2000'}
+                </span>
+              </div>
+              <textarea
+                rows={5}
+                required
+                maxLength={2000}
+                value={noticeMessage}
+                onChange={(e) => setNoticeMessage(e.target.value)}
+                placeholder={
+                  isBn
+                    ? 'শিক্ষার্থী ও অভিভাবকদের উদ্দেশ্যে বিস্তারিত নোটিশ এখানে লিখুন...'
+                    : 'Write the full notice announcement for students and guardians...'
+                }
+                className={textareaBaseClass}
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 pt-1">
+              <button
+                type="submit"
+                disabled={savingNotice}
+                className="flex-1 h-11 px-5 rounded-xl bg-[#2563EB] hover:bg-[#1E3A8A] text-white text-xs sm:text-sm font-black inline-flex items-center justify-center gap-2 shadow-sm transition-colors disabled:opacity-60 cursor-pointer"
+              >
+                {savingNotice ? (
+                  <Loader2 size={16} className="animate-spin" />
+                ) : editingNoticeId ? (
+                  <Save size={16} />
+                ) : (
+                  <Plus size={16} />
+                )}
+                <span>
+                  {savingNotice
+                    ? isBn
+                      ? 'প্রকাশ হচ্ছে...'
+                      : 'Publishing...'
+                    : editingNoticeId
+                      ? isBn
+                        ? 'আপডেট সংরক্ষণ করুন'
+                        : 'Save Changes'
+                      : isBn
+                        ? 'নোটিশ প্রকাশ করুন'
+                        : 'Publish Notice'}
+                </span>
+              </button>
+              {editingNoticeId && (
+                <button
+                  type="button"
+                  onClick={handleCancelEditNotice}
+                  className={`h-11 px-4 rounded-xl border text-xs font-black cursor-pointer ${
+                    isDark
+                      ? 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
+                      : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  {isBn ? 'বাতিল' : 'Cancel'}
+                </button>
+              )}
+            </div>
+
+            <div
+              className={`p-3 rounded-2xl border text-[11px] font-medium leading-relaxed ${
+                isDark
+                  ? 'bg-slate-950/60 border-slate-800 text-slate-400'
+                  : 'bg-blue-50/60 border-blue-100 text-slate-600'
+              }`}
+            >
+              {isBn
+                ? 'টিপস: প্যারেন্ট পোর্টাল চালু না থাকলেও এই নোটিশগুলো সরাসরি আপনার পাবলিক ওয়েবসাইটের নোটিশ বোর্ডে এবং টপ টিকারে (যদি আলাদা টিকার না থাকে) প্রদর্শিত হবে।'
+                : 'Tip: These notices display directly on your Public Website Notice Board even when Parent Portal is disabled.'}
+            </div>
+          </form>
+
+          {/* Right: Published Website Notices List */}
+          <div
+            className={`lg:col-span-7 p-5 sm:p-6 rounded-3xl border space-y-4 ${
+              isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200/90 shadow-xs'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
+              <div className="flex items-center gap-2.5">
+                <h3
+                  className={`text-sm sm:text-base font-black ${
+                    isDark ? 'text-white' : 'text-[#1E3A8A]'
+                  }`}
+                >
+                  {isBn ? 'প্রকাশিত ওয়েবসাইট নোটিশসমূহ' : 'Published Website Notices'}
+                </h3>
+                <span className="text-xs font-black text-slate-500 dark:text-slate-400 tabular-nums">
+                  ({isBn ? toBnDigit(websiteNotices.length) : websiteNotices.length})
+                </span>
+              </div>
+              <a
+                href={previewHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-xs font-black text-[#2563EB] dark:text-blue-400 hover:underline inline-flex items-center gap-1"
+              >
+                <span>{isBn ? 'ওয়েবসাইটে দেখুন' : 'View on Website'}</span>
+                <ExternalLink size={12} />
+              </a>
+            </div>
+
+            {websiteNotices.length === 0 ? (
+              <div
+                className={`py-12 px-6 rounded-2xl border border-dashed text-center space-y-2.5 ${
+                  isDark ? 'border-slate-800 bg-slate-950/40' : 'border-slate-200 bg-slate-50/60'
+                }`}
+              >
+                <div
+                  className={`w-12 h-12 rounded-2xl mx-auto flex items-center justify-center ${
+                    isDark ? 'bg-slate-800 text-slate-400' : 'bg-white border border-slate-200 text-slate-400'
+                  }`}
+                >
+                  <Bell size={22} />
+                </div>
+                <div className={`text-sm font-black ${isDark ? 'text-slate-200' : 'text-slate-700'}`}>
+                  {isBn ? 'এখনো কোনো ওয়েবসাইট নোটিশ যুক্ত করা হয়নি' : 'No website notices published yet'}
+                </div>
+                <p className="text-xs font-medium text-slate-500 dark:text-slate-400 max-w-sm mx-auto">
+                  {isBn
+                    ? 'বাম পাশের ফর্ম থেকে শিরোনাম ও বিবরণ লিখে প্রকাশ করলে সাথে সাথেই আপনার পাবলিক ওয়েবসাইটের নোটিশ বোর্ডে চলে যাবে।'
+                    : 'Use the form to publish your first announcement directly to the public website notice board.'}
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {websiteNotices.map((notice) => {
+                  const isEditingThis = editingNoticeId === notice.id;
+                  const isDeletingThis = deletingNoticeId === notice.id;
+                  const formattedDate = (() => {
+                    try {
+                      const d = new Date(notice.created_at);
+                      if (Number.isNaN(d.getTime())) return '';
+                      return d.toLocaleDateString(isBn ? 'bn-BD' : 'en-GB', {
+                        day: 'numeric',
+                        month: 'short',
+                        year: 'numeric',
+                      });
+                    } catch {
+                      return '';
+                    }
+                  })();
+
+                  return (
+                    <div
+                      key={notice.id}
+                      className={`p-4 rounded-2xl border transition-all space-y-2.5 ${
+                        isEditingThis
+                          ? isDark
+                            ? 'border-blue-500 bg-blue-950/20'
+                            : 'border-[#2563EB] bg-blue-50/40'
+                          : isDark
+                            ? 'border-slate-800 bg-slate-950/50'
+                            : 'border-slate-200/80 bg-slate-50/50'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0 space-y-0.5">
+                          <h4
+                            className={`text-sm font-black leading-snug break-words ${
+                              isDark ? 'text-white' : 'text-slate-900'
+                            }`}
+                          >
+                            {notice.title}
+                          </h4>
+                          {formattedDate && (
+                            <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400 inline-flex items-center gap-1">
+                              <Calendar size={11} />
+                              <span>{formattedDate}</span>
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={savingNotice || isDeletingThis}
+                            onClick={() => handleStartEditNotice(notice)}
+                            className={`h-8 px-2.5 rounded-xl border text-[11px] font-black inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                              isDark
+                                ? 'bg-slate-900 border-slate-700 text-blue-400 hover:bg-slate-800'
+                                : 'bg-white border-slate-200 text-[#2563EB] hover:bg-blue-50'
+                            }`}
+                          >
+                            <Edit3 size={12} />
+                            <span>{isBn ? 'এডিট' : 'Edit'}</span>
+                          </button>
+
+                          {confirmDeleteNoticeId === notice.id ? (
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={isDeletingThis}
+                                onClick={() => handleDeleteWebsiteNotice(notice.id)}
+                                className="h-8 px-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-black cursor-pointer inline-flex items-center gap-1"
+                              >
+                                {isDeletingThis && <Loader2 size={11} className="animate-spin" />}
+                                <span>{isBn ? 'নিশ্চিত' : 'Confirm'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isDeletingThis}
+                                onClick={() => setConfirmDeleteNoticeId(null)}
+                                className={`h-8 px-2 rounded-xl border text-[11px] font-bold cursor-pointer ${
+                                  isDark
+                                    ? 'bg-slate-900 border-slate-700 text-slate-300'
+                                    : 'bg-white border-slate-200 text-slate-600'
+                                }`}
+                              >
+                                {isBn ? 'না' : 'No'}
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={savingNotice || isDeletingThis}
+                              onClick={() => setConfirmDeleteNoticeId(notice.id)}
+                              className={`h-8 px-2.5 rounded-xl border text-[11px] font-black inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                                isDark
+                                  ? 'bg-rose-950/30 border-rose-800/60 text-rose-300 hover:bg-rose-950/60'
+                                  : 'bg-rose-50 border-rose-200 text-rose-600 hover:bg-rose-100'
+                              }`}
+                            >
+                              <Trash2 size={12} />
+                              <span>{isBn ? 'মুছুন' : 'Delete'}</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <p
+                        className={`text-xs font-medium leading-relaxed whitespace-pre-line break-words ${
+                          isDark ? 'text-slate-300' : 'text-slate-600'
+                        }`}
+                      >
+                        {notice.message}
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: ONLINE ADMISSIONS */}
       {activeTab === 'admissions' && (
         <div
           className={`p-5 sm:p-6 rounded-3xl border space-y-5 ${

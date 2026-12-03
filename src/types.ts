@@ -154,6 +154,12 @@ export interface Institution {
       youtube_url?: string;
       website_url?: string;
       map_url?: string;
+      notices?: Array<{
+        id: string;
+        title: string;
+        message: string;
+        created_at: string;
+      }>;
     };
   };
   theme: string;

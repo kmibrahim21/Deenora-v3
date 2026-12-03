@@ -838,12 +838,44 @@ export default async function handler(req: any, res: any) {
     const classes = classesByInst.get(inst.id) || [];
     const academicYears = yearsByInst.get(inst.id) || [];
 
-    const notices = (noticesRes.data || []).map((n: any) => ({
+    const rawSiteNotices = Array.isArray(cfg?.public_site?.notices) ? cfg.public_site.notices : [];
+    const siteNotices = rawSiteNotices
+      .filter(
+        (n: any) =>
+          n &&
+          typeof n === 'object' &&
+          (String(n.title || '').trim() || String(n.message || '').trim())
+      )
+      .map((n: any, idx: number) => ({
+        id: sanitizeText(n.id, 80) || `site_notice_${idx}`,
+        title: sanitizeText(n.title, 160) || 'নোটিশ',
+        message: sanitizeText(n.message, 2000),
+        created_at:
+          typeof n.created_at === 'string' && !Number.isNaN(Date.parse(n.created_at))
+            ? n.created_at
+            : new Date().toISOString(),
+      }));
+
+    const messageNotices = (noticesRes.data || []).map((n: any) => ({
       id: n.id,
       title: n.title || 'নোটিশ',
       message: parseNoticeMessage(n.message),
       created_at: n.created_at,
     }));
+
+    const seenNoticeIds = new Set<string>();
+    const notices = [...siteNotices, ...messageNotices]
+      .filter((n) => {
+        if (!n.id || seenNoticeIds.has(n.id)) return false;
+        seenNoticeIds.add(n.id);
+        return true;
+      })
+      .sort((a, b) => {
+        const ta = Date.parse(a.created_at || '') || 0;
+        const tb = Date.parse(b.created_at || '') || 0;
+        return tb - ta;
+      })
+      .slice(0, 15);
 
     const classNameById = new Map<string, string>();
     for (const c of classes) {
