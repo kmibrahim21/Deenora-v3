@@ -1471,13 +1471,13 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
 
   if (!madrasah) return null;
 
-  const inputBaseClass = `w-full h-11 px-3.5 rounded-xl border text-xs sm:text-sm font-bold outline-none focus:ring-2 focus:ring-[#2563EB] transition-all ${
+  const inputBaseClass = `w-full min-w-0 h-11 px-3 sm:px-3.5 rounded-xl border text-sm font-bold outline-none focus:ring-2 focus:ring-[#2563EB] transition-all ${
     isDark
       ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500'
       : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white placeholder:text-slate-400'
   }`;
 
-  const textareaBaseClass = `w-full p-3.5 rounded-xl border text-xs sm:text-sm font-medium leading-relaxed outline-none focus:ring-2 focus:ring-[#2563EB] transition-all resize-y ${
+  const textareaBaseClass = `w-full min-w-0 p-3 sm:p-3.5 rounded-xl border text-sm font-medium leading-relaxed outline-none focus:ring-2 focus:ring-[#2563EB] transition-all resize-y ${
     isDark
       ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500'
       : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white placeholder:text-slate-400'
@@ -1486,46 +1486,46 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
   return (
     <div
       className={`${
-        isPageMode ? 'w-full max-w-7xl mx-auto px-3 sm:px-6 pb-28 pt-2' : 'w-full'
-      } space-y-6 font-noto ${isDark ? 'text-white' : 'text-slate-900'}`}
+        isPageMode ? 'w-full max-w-7xl mx-auto px-0 sm:px-2 lg:px-4 pb-6 sm:pb-12 pt-0 sm:pt-2' : 'w-full'
+      } space-y-4 sm:space-y-6 font-noto overflow-x-hidden ${isDark ? 'text-white' : 'text-slate-900'}`}
     >
       {/* Top Studio Header */}
       <div
-        className={`p-4 md:p-5 rounded-3xl border shadow-sm space-y-4 ${
+        className={`p-3.5 sm:p-5 rounded-2xl sm:rounded-3xl border shadow-sm space-y-3.5 sm:space-y-4 ${
           isDark ? 'bg-slate-900/95 border-slate-800' : 'bg-white border-slate-200'
         }`}
       >
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="flex items-center gap-3 md:gap-4 min-w-0">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 sm:gap-4">
+          <div className="flex items-start sm:items-center gap-2.5 sm:gap-3.5 min-w-0">
             {onBack && (
               <button
                 type="button"
                 onClick={onBack}
                 aria-label={isBn ? 'ফিরে যান' : 'Back'}
-                className={`w-10 h-10 shrink-0 rounded-full flex items-center justify-center transition-colors shadow-xs border touch-manipulation cursor-pointer ${
+                className={`w-9 h-9 sm:w-10 sm:h-10 shrink-0 rounded-full flex items-center justify-center transition-colors shadow-xs border touch-manipulation cursor-pointer mt-0.5 sm:mt-0 ${
                   isDark
                     ? 'bg-slate-800 text-slate-300 hover:text-white border-slate-700'
                     : 'bg-white text-slate-600 hover:text-slate-900 border-slate-200'
                 }`}
               >
-                <ArrowLeft size={20} />
+                <ArrowLeft size={18} className="sm:w-5 sm:h-5" />
               </button>
             )}
-            <div className="w-11 h-11 md:w-12 md:h-12 bg-[#2563EB] text-white rounded-2xl flex items-center justify-center shadow-lg shadow-blue-600/20 shrink-0">
-              <Globe size={22} />
+            <div className="w-10 h-10 sm:w-12 sm:h-12 bg-[#2563EB] text-white rounded-xl sm:rounded-2xl flex items-center justify-center shadow-lg shadow-blue-600/20 shrink-0">
+              <Globe size={20} className="sm:w-[22px] sm:h-[22px]" />
             </div>
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <h1
-                className={`text-base sm:text-lg md:text-xl font-black truncate ${
+                className={`text-[15px] sm:text-lg md:text-xl font-black leading-snug break-words ${
                   isDark ? 'text-white' : 'text-[#1E3A8A]'
                 }`}
               >
                 {isBn ? 'পাবলিক ওয়েবসাইট ও অনলাইন আবেদন' : 'Public Website & Online Admissions'}
               </h1>
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] sm:text-xs font-bold text-slate-500 dark:text-slate-400 mt-0.5">
-                <span className="truncate">{madrasah.name}</span>
-                <span aria-hidden="true">·</span>
-                <span className="font-mono text-[#2563EB] dark:text-blue-400 truncate">
+              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] sm:text-xs font-bold text-slate-500 dark:text-slate-400 mt-0.5">
+                <span className="truncate max-w-full">{madrasah.name}</span>
+                <span aria-hidden="true" className="hidden sm:inline">·</span>
+                <span className="font-mono text-[10.5px] sm:text-xs text-[#2563EB] dark:text-blue-400 break-all sm:truncate">
                   {shareableUrl.replace(/^https?:\/\//, '')}
                 </span>
               </div>
@@ -1533,20 +1533,20 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
           </div>
 
           {/* Direct Action Buttons */}
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full lg:w-auto shrink-0">
             <a
               href={previewHref}
               target="_blank"
               rel="noopener noreferrer"
-              className="h-10 px-4 rounded-xl bg-[#2563EB] hover:bg-[#1E3A8A] text-white text-xs font-black inline-flex items-center justify-center gap-1.5 shadow-sm transition-colors whitespace-nowrap"
+              className="col-span-2 sm:col-span-1 h-10 px-3.5 sm:px-4 rounded-xl bg-[#2563EB] hover:bg-[#1E3A8A] text-white text-xs font-black inline-flex items-center justify-center gap-1.5 shadow-sm transition-colors whitespace-nowrap"
             >
-              <ExternalLink size={14} />
+              <ExternalLink size={14} className="shrink-0" />
               <span>{isBn ? 'ভিজিট করুন' : 'Visit Site'}</span>
             </a>
             <button
               type="button"
               onClick={handleCopyLink}
-              className={`h-10 px-4 rounded-xl border text-xs font-black inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+              className={`h-10 px-3 sm:px-4 rounded-xl border text-xs font-black inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
                 copied
                   ? 'bg-emerald-600 border-emerald-600 text-white'
                   : isDark
@@ -1554,31 +1554,31 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                     : 'bg-slate-50 border-slate-200 text-[#1E3A8A] hover:bg-blue-50'
               }`}
             >
-              {copied ? <Check size={14} /> : <Copy size={14} />}
-              <span>{copied ? (isBn ? 'কপি হয়েছে' : 'Copied') : isBn ? 'লিংক কপি' : 'Copy Link'}</span>
+              {copied ? <Check size={14} className="shrink-0" /> : <Copy size={14} className="shrink-0" />}
+              <span className="truncate">{copied ? (isBn ? 'কপি হয়েছে' : 'Copied') : isBn ? 'লিংক কপি' : 'Copy Link'}</span>
             </button>
             <a
               href={whatsappHref}
               target="_blank"
               rel="noopener noreferrer"
-              className="h-10 px-4 rounded-xl bg-[#059669] hover:bg-emerald-700 text-white text-xs font-black inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+              className="h-10 px-3 sm:px-4 rounded-xl bg-[#059669] hover:bg-emerald-700 text-white text-xs font-black inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
             >
-              <Share2 size={14} />
-              <span>{isBn ? 'WhatsApp শেয়ার' : 'WhatsApp Share'}</span>
+              <Share2 size={14} className="shrink-0" />
+              <span className="truncate">{isBn ? 'WhatsApp শেয়ার' : 'WhatsApp'}</span>
             </a>
           </div>
         </div>
 
         {/* Clean Top Navigation Tabs */}
         <div
-          className={`flex flex-wrap sm:flex-nowrap items-center gap-1.5 p-1 rounded-2xl border w-full sm:w-fit ${
+          className={`grid grid-cols-3 sm:inline-flex items-stretch sm:items-center gap-1 p-1 rounded-2xl border w-full sm:w-fit ${
             isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-100/90 border-slate-200/80'
           }`}
         >
           <button
             type="button"
             onClick={() => setActiveTab('design')}
-            className={`flex-1 sm:flex-initial h-10 px-3 sm:px-5 rounded-xl text-[11px] sm:text-sm font-black inline-flex items-center justify-center gap-1.5 sm:gap-2 transition-all cursor-pointer whitespace-nowrap ${
+            className={`min-w-0 py-2 sm:py-0 sm:h-10 px-1.5 sm:px-5 rounded-xl text-[11px] sm:text-sm font-black flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 transition-all cursor-pointer leading-tight text-center ${
               activeTab === 'design'
                 ? isDark
                   ? 'bg-slate-800 text-blue-400 shadow-sm'
@@ -1586,13 +1586,13 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                 : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
             }`}
           >
-            <Palette size={15} />
-            <span>{isBn ? 'ডিজাইন ও তথ্য' : 'Design & Content'}</span>
+            <Palette size={15} className="shrink-0" />
+            <span className="sm:whitespace-nowrap">{isBn ? 'ডিজাইন ও তথ্য' : 'Design'}</span>
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('notices')}
-            className={`flex-1 sm:flex-initial h-10 px-3 sm:px-5 rounded-xl text-[11px] sm:text-sm font-black inline-flex items-center justify-center gap-1.5 sm:gap-2 transition-all cursor-pointer whitespace-nowrap ${
+            className={`relative min-w-0 py-2 sm:py-0 sm:h-10 px-1.5 sm:px-5 rounded-xl text-[11px] sm:text-sm font-black flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 transition-all cursor-pointer leading-tight text-center ${
               activeTab === 'notices'
                 ? isDark
                   ? 'bg-slate-800 text-blue-400 shadow-sm'
@@ -1600,11 +1600,26 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                 : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
             }`}
           >
-            <Bell size={15} />
-            <span>{isBn ? 'নোটিশ বোর্ড' : 'Notice Board'}</span>
+            <span className="inline-flex items-center gap-1">
+              <Bell size={15} className="shrink-0" />
+              {websiteNotices.length > 0 && (
+                <span
+                  className={`sm:hidden px-1.5 py-0.5 rounded-full text-[9px] font-black tabular-nums leading-none ${
+                    activeTab === 'notices'
+                      ? 'bg-[#2563EB] text-white'
+                      : isDark
+                        ? 'bg-slate-800 text-slate-300'
+                        : 'bg-slate-200 text-slate-700'
+                  }`}
+                >
+                  {isBn ? toBnDigit(websiteNotices.length) : websiteNotices.length}
+                </span>
+              )}
+            </span>
+            <span className="sm:whitespace-nowrap">{isBn ? 'নোটিশ বোর্ড' : 'Notices'}</span>
             {websiteNotices.length > 0 && (
               <span
-                className={`px-2 py-0.5 rounded-full text-[10px] font-black tabular-nums leading-none ${
+                className={`hidden sm:inline-flex px-2 py-0.5 rounded-full text-[10px] font-black tabular-nums leading-none ${
                   activeTab === 'notices'
                     ? 'bg-[#2563EB] text-white'
                     : isDark
@@ -1619,7 +1634,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
           <button
             type="button"
             onClick={() => setActiveTab('admissions')}
-            className={`flex-1 sm:flex-initial h-10 px-3 sm:px-5 rounded-xl text-[11px] sm:text-sm font-black inline-flex items-center justify-center gap-1.5 sm:gap-2 transition-all cursor-pointer whitespace-nowrap ${
+            className={`relative min-w-0 py-2 sm:py-0 sm:h-10 px-1.5 sm:px-5 rounded-xl text-[11px] sm:text-sm font-black flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 transition-all cursor-pointer leading-tight text-center ${
               activeTab === 'admissions'
                 ? isDark
                   ? 'bg-slate-800 text-blue-400 shadow-sm'
@@ -1627,10 +1642,20 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                 : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
             }`}
           >
-            <Users size={15} />
-            <span>{isBn ? 'অনলাইন ভর্তি আবেদন' : 'Online Admissions'}</span>
+            <span className="inline-flex items-center gap-1">
+              <Users size={15} className="shrink-0" />
+              {pendingCount > 0 && (
+                <span className="sm:hidden px-1.5 py-0.5 rounded-full bg-amber-500 text-white text-[9px] font-black tabular-nums leading-none">
+                  {isBn ? toBnDigit(pendingCount) : pendingCount}
+                </span>
+              )}
+            </span>
+            <span className="sm:whitespace-nowrap">
+              <span className="sm:hidden">{isBn ? 'ভর্তি আবেদন' : 'Admissions'}</span>
+              <span className="hidden sm:inline">{isBn ? 'অনলাইন ভর্তি আবেদন' : 'Online Admissions'}</span>
+            </span>
             {pendingCount > 0 && (
-              <span className="px-2 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-black tabular-nums leading-none">
+              <span className="hidden sm:inline-flex px-2 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-black tabular-nums leading-none">
                 {isBn ? toBnDigit(pendingCount) : pendingCount}
               </span>
             )}
@@ -1641,7 +1666,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
       {/* Live Toast Feedback */}
       {feedback && (
         <div
-          className={`p-3.5 sm:p-4 rounded-2xl border flex items-center gap-2.5 text-xs sm:text-sm font-bold animate-in fade-in duration-200 ${
+          className={`p-3 sm:p-4 rounded-2xl border flex items-start sm:items-center gap-2.5 text-xs sm:text-sm font-bold animate-in fade-in duration-200 ${
             feedback.type === 'success'
               ? isDark
                 ? 'bg-emerald-950/40 border-emerald-800 text-emerald-300'
@@ -1652,48 +1677,48 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
           }`}
         >
           {feedback.type === 'success' ? (
-            <CheckCircle2 size={18} className="shrink-0 text-emerald-500" />
+            <CheckCircle2 size={18} className="shrink-0 text-emerald-500 mt-0.5 sm:mt-0" />
           ) : (
-            <AlertCircle size={18} className="shrink-0 text-rose-500" />
+            <AlertCircle size={18} className="shrink-0 text-rose-500 mt-0.5 sm:mt-0" />
           )}
-          <span>{feedback.message}</span>
+          <span className="min-w-0 break-words">{feedback.message}</span>
         </div>
       )}
 
       {/* TAB 1: DESIGN & CONTENT */}
       {activeTab === 'design' && (
-        <div className="space-y-6">
+        <div className="space-y-4 sm:space-y-6">
           {/* Visual 2-Design Template Picker */}
           <section
-            className={`p-5 sm:p-6 rounded-3xl border space-y-4 ${
+            className={`p-3.5 sm:p-5 md:p-6 rounded-2xl sm:rounded-3xl border space-y-3.5 sm:space-y-4 ${
               isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200/90 shadow-xs'
             }`}
           >
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div className="flex items-center gap-3">
+              <div className="flex items-start sm:items-center gap-2.5 sm:gap-3 min-w-0">
                 <div
-                  className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
+                  className={`w-9 h-9 sm:w-10 sm:h-10 rounded-xl sm:rounded-2xl flex items-center justify-center shrink-0 ${
                     isDark ? 'bg-blue-500/15 text-blue-400' : 'bg-blue-50 text-[#2563EB]'
                   }`}
                 >
-                  <Layout size={20} />
+                  <Layout size={18} className="sm:w-5 sm:h-5" />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <h2
-                    className={`text-sm sm:text-base font-black ${
+                    className={`text-sm sm:text-base font-black leading-snug ${
                       isDark ? 'text-white' : 'text-[#1E3A8A]'
                     }`}
                   >
                     {isBn ? 'ওয়েবসাইট ডিজাইন টেমপ্লেট নির্বাচন করুন' : 'Choose Website Design Template'}
                   </h2>
-                  <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                  <p className="text-[11px] sm:text-xs font-medium text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
                     {isBn
                       ? 'যেকোনো একটি ডিজাইনে ক্লিক করলেই সাথে সাথে আপনার পাবলিক ওয়েবসাইটে লাইভ হয়ে যাবে'
                       : 'Click any template to apply it live to your public website immediately'}
                   </p>
                 </div>
               </div>
-              <span className="text-xs font-bold text-slate-500 dark:text-slate-400">
+              <span className="text-[11px] sm:text-xs font-bold text-slate-500 dark:text-slate-400 pl-11 sm:pl-0 shrink-0">
                 {isMadrasah
                   ? isBn
                     ? 'মাদ্রাসা স্পেশাল ২টি ডিজাইন'
@@ -1704,7 +1729,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
               </span>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 sm:gap-4">
               {templates.map((tpl) => {
                 const isSelected = siteForm.theme_preset === tpl.id;
                 const isSavingThis = savingThemeId === tpl.id;
@@ -1714,7 +1739,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                     type="button"
                     disabled={Boolean(savingThemeId) || savingSiteInfo}
                     onClick={() => handleSelectThemePreset(tpl.id)}
-                    className={`text-left p-4 rounded-3xl border-2 transition-all cursor-pointer space-y-3.5 group disabled:opacity-70 ${
+                    className={`text-left p-3 sm:p-4 rounded-2xl sm:rounded-3xl border-2 transition-all cursor-pointer space-y-3 group disabled:opacity-70 w-full min-w-0 ${
                       isSelected
                         ? isDark
                           ? 'border-[#2563EB] bg-blue-950/25 ring-2 ring-[#2563EB]/30'
@@ -1725,20 +1750,20 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                     }`}
                   >
                     <TemplateWireframePreview preset={tpl.id} />
-                    <div className="flex items-start justify-between gap-3">
+                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2 sm:gap-3">
                       <div className="min-w-0 space-y-0.5">
                         <div
-                          className={`text-sm sm:text-[15px] font-black leading-snug ${
+                          className={`text-[13px] sm:text-[15px] font-black leading-snug break-words ${
                             isDark ? 'text-white' : 'text-slate-900'
                           }`}
                         >
                           {isBn ? tpl.nameBn : tpl.nameEn}
                         </div>
-                        <p className="text-xs font-medium text-slate-500 dark:text-slate-400 leading-relaxed">
+                        <p className="text-[11px] sm:text-xs font-medium text-slate-500 dark:text-slate-400 leading-relaxed">
                           {isBn ? tpl.subtitleBn : tpl.subtitleEn}
                         </p>
                       </div>
-                      <div className="shrink-0">
+                      <div className="shrink-0 self-start">
                         {isSavingThis ? (
                           <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-[#2563EB] text-white text-[11px] font-black whitespace-nowrap">
                             <Loader2 size={12} className="animate-spin" />
@@ -1769,18 +1794,18 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
           </section>
 
           {/* Spacious 2-Column Content & Media Editor Form */}
-          <form onSubmit={handleSaveSiteInfo} className="space-y-6">
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+          <form onSubmit={handleSaveSiteInfo} className="space-y-4 sm:space-y-6">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6 items-start">
               {/* LEFT COLUMN: Admission Status, Core Info & Social Links */}
-              <div className="space-y-6">
+              <div className="space-y-4 sm:space-y-6 min-w-0">
                 {/* Admission & Announcement Card */}
                 <div
-                  className={`p-5 sm:p-6 rounded-3xl border space-y-4 ${
+                  className={`p-3.5 sm:p-5 md:p-6 rounded-2xl sm:rounded-3xl border space-y-4 ${
                     isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200/90 shadow-xs'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
-                    <div>
+                    <div className="min-w-0">
                       <h3 className={`text-sm sm:text-base font-black ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>
                         {isBn ? 'ভর্তি স্ট্যাটাস ও পরিচিতি তথ্য' : 'Admission Status & Core Info'}
                       </h3>
@@ -1792,7 +1817,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
 
                   {/* Admission Open Toggle */}
                   <div
-                    className={`p-4 rounded-2xl border flex items-center justify-between gap-3 ${
+                    className={`p-3.5 sm:p-4 rounded-2xl border flex items-center justify-between gap-3 ${
                       isDark
                         ? 'bg-slate-950/70 border-slate-800'
                         : siteForm.admission_open
@@ -1800,11 +1825,11 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                           : 'bg-amber-50/70 border-amber-200/80'
                     }`}
                   >
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
                       <div className={`text-xs sm:text-sm font-black ${isDark ? 'text-white' : 'text-slate-900'}`}>
                         {isBn ? 'অনলাইন ভর্তি স্ট্যাটাস' : 'Online Admission Status'}
                       </div>
-                      <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 mt-0.5">
+                      <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
                         {siteForm.admission_open
                           ? isBn
                             ? 'চালু রয়েছে — অভিভাবকরা ওয়েবসাইট থেকে আবেদন করতে পারবেন'
@@ -1843,7 +1868,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                         <button
                           type="button"
                           onClick={() => setSiteForm((prev) => ({ ...prev, admission_note: '' }))}
-                          className="text-[11px] font-bold text-rose-500 hover:underline inline-flex items-center gap-0.5 cursor-pointer"
+                          className="text-[11px] font-bold text-rose-500 hover:underline inline-flex items-center gap-0.5 cursor-pointer shrink-0"
                         >
                           <X size={12} />
                           <span>{isBn ? 'মুছুন' : 'Clear'}</span>
@@ -1863,14 +1888,14 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
                       <label className="text-xs font-black text-slate-700 dark:text-slate-300 inline-flex items-center gap-1.5">
-                        <Megaphone size={13} className="text-[#059669]" />
+                        <Megaphone size={13} className="text-[#059669] shrink-0" />
                         <span>{isBn ? 'টপ নোটিশ টিকার (ঐচ্ছিক)' : 'Top Notice Ticker'}</span>
                       </label>
                       {siteForm.ticker_text && (
                         <button
                           type="button"
                           onClick={() => setSiteForm((prev) => ({ ...prev, ticker_text: '' }))}
-                          className="text-[11px] font-bold text-rose-500 hover:underline inline-flex items-center gap-0.5 cursor-pointer"
+                          className="text-[11px] font-bold text-rose-500 hover:underline inline-flex items-center gap-0.5 cursor-pointer shrink-0"
                         >
                           <X size={12} />
                           <span>{isBn ? 'মুছুন' : 'Clear'}</span>
@@ -1884,7 +1909,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                       placeholder={editorCopy.tickerPlaceholder}
                       className={inputBaseClass}
                     />
-                    <div className="flex items-center justify-between gap-2 pt-0.5">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-2 pt-0.5">
                       <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
                         {isBn
                           ? 'ওয়েবসাইটের নোটিশ বোর্ডে বিস্তারিত নোটিশ প্রকাশ করতে চান?'
@@ -1893,7 +1918,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                       <button
                         type="button"
                         onClick={() => setActiveTab('notices')}
-                        className="text-[11px] font-black text-[#2563EB] dark:text-blue-400 hover:underline shrink-0 cursor-pointer"
+                        className="text-[11px] font-black text-[#2563EB] dark:text-blue-400 hover:underline self-start sm:self-auto shrink-0 cursor-pointer"
                       >
                         {isBn ? 'নোটিশ বোর্ডে যান →' : 'Open Notice Board →'}
                       </button>
@@ -1910,7 +1935,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                         <button
                           type="button"
                           onClick={() => setSiteForm((prev) => ({ ...prev, tagline: '' }))}
-                          className="text-[11px] font-bold text-rose-500 hover:underline inline-flex items-center gap-0.5 cursor-pointer"
+                          className="text-[11px] font-bold text-rose-500 hover:underline inline-flex items-center gap-0.5 cursor-pointer shrink-0"
                         >
                           <X size={12} />
                           <span>{isBn ? 'মুছুন' : 'Clear'}</span>
@@ -1990,7 +2015,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                         <button
                           type="button"
                           onClick={() => setSiteForm((prev) => ({ ...prev, about: '' }))}
-                          className="text-[11px] font-bold text-rose-500 hover:underline inline-flex items-center gap-0.5 cursor-pointer"
+                          className="text-[11px] font-bold text-rose-500 hover:underline inline-flex items-center gap-0.5 cursor-pointer shrink-0"
                         >
                           <X size={12} />
                           <span>{isBn ? 'মুছুন' : 'Clear'}</span>
@@ -2009,12 +2034,12 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
 
                 {/* Social & Map Links Card */}
                 <div
-                  className={`p-5 sm:p-6 rounded-3xl border space-y-4 ${
+                  className={`p-3.5 sm:p-5 md:p-6 rounded-2xl sm:rounded-3xl border space-y-4 ${
                     isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200/90 shadow-xs'
                   }`}
                 >
                   <div className="flex items-center gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
-                    <Link2 size={16} className="text-[#2563EB]" />
+                    <Link2 size={16} className="text-[#2563EB] shrink-0" />
                     <h3 className={`text-sm sm:text-base font-black ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>
                       {isBn ? 'সোশ্যাল ও গুগল ম্যাপ লিংক (ঐচ্ছিক)' : 'Social & Map Links (Optional)'}
                     </h3>
@@ -2097,16 +2122,16 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
               </div>
 
               {/* RIGHT COLUMN: Hero Photo, Principal Message & Photo Gallery */}
-              <div className="space-y-6">
+              <div className="space-y-4 sm:space-y-6 min-w-0">
                 {/* Hero Campus Photo Card */}
                 <div
-                  className={`p-5 sm:p-6 rounded-3xl border space-y-4 ${
+                  className={`p-3.5 sm:p-5 md:p-6 rounded-2xl sm:rounded-3xl border space-y-4 ${
                     isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200/90 shadow-xs'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
-                    <div className="flex items-center gap-2">
-                      <ImageIcon size={16} className="text-[#2563EB]" />
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <ImageIcon size={16} className="text-[#2563EB] shrink-0" />
                       <h3 className={`text-sm sm:text-base font-black ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>
                         {isBn ? 'হিরো ক্যাম্পাস ছবি' : 'Hero Campus Photo'}
                       </h3>
@@ -2116,9 +2141,9 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                     </span>
                   </div>
 
-                  <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4">
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3.5 sm:gap-4">
                     <div
-                      className={`w-full sm:w-44 h-28 rounded-2xl border overflow-hidden flex items-center justify-center shrink-0 ${
+                      className={`w-full sm:w-44 h-36 sm:h-28 rounded-2xl border overflow-hidden flex items-center justify-center shrink-0 ${
                         isDark ? 'bg-slate-950 border-slate-700' : 'bg-slate-50 border-slate-200'
                       }`}
                     >
@@ -2137,7 +2162,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                         </div>
                       )}
                     </div>
-                    <div className="space-y-2.5 flex-1">
+                    <div className="space-y-2.5 flex-1 min-w-0">
                       <p className="text-xs font-medium text-slate-500 dark:text-slate-400 leading-relaxed">
                         {isBn
                           ? 'ওয়েবসাইটের উপরের হিরো ব্যানারে প্রতিষ্ঠানের সুন্দর ক্যাম্পাস ছবি যোগ করুন।'
@@ -2153,16 +2178,16 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                         />
                         <label
                           htmlFor="public-site-hero-upload"
-                          className={`h-9 px-3.5 rounded-xl border text-xs font-black inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                          className={`flex-1 sm:flex-initial h-10 sm:h-9 px-3.5 rounded-xl border text-xs font-black inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
                             isDark
                               ? 'bg-slate-800 border-slate-700 text-blue-300 hover:bg-slate-700'
                               : 'bg-slate-50 border-slate-200 text-[#1E3A8A] hover:border-[#2563EB] hover:bg-white'
                           }`}
                         >
                           {uploadingTarget === 'hero' ? (
-                            <Loader2 size={14} className="animate-spin" />
+                            <Loader2 size={14} className="animate-spin shrink-0" />
                           ) : (
-                            <Upload size={14} />
+                            <Upload size={14} className="shrink-0" />
                           )}
                           <span>
                             {siteForm.hero_image_url
@@ -2178,7 +2203,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                           <button
                             type="button"
                             onClick={() => setSiteForm((prev) => ({ ...prev, hero_image_url: '' }))}
-                            className="h-9 px-3 rounded-xl border border-rose-200 dark:border-rose-800/60 bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-300 text-xs font-black inline-flex items-center gap-1 cursor-pointer"
+                            className="h-10 sm:h-9 px-3 rounded-xl border border-rose-200 dark:border-rose-800/60 bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-300 text-xs font-black inline-flex items-center justify-center gap-1 cursor-pointer"
                           >
                             <Trash2 size={13} />
                             <span>{isBn ? 'ছবি ডিলিট' : 'Delete Photo'}</span>
@@ -2191,20 +2216,20 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
 
                 {/* Principal / Head Teacher / Director Message Card */}
                 <div
-                  className={`p-5 sm:p-6 rounded-3xl border space-y-4 ${
+                  className={`p-3.5 sm:p-5 md:p-6 rounded-2xl sm:rounded-3xl border space-y-4 ${
                     isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200/90 shadow-xs'
                   }`}
                 >
                   <div className="flex items-center gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
-                    <Quote size={16} className="text-[#2563EB]" />
+                    <Quote size={16} className="text-[#2563EB] shrink-0" />
                     <h3 className={`text-sm sm:text-base font-black ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>
                       {editorCopy.principalSection}
                     </h3>
                   </div>
 
-                  <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3.5">
+                  <div className="flex items-center gap-3.5">
                     <div
-                      className={`w-18 h-18 rounded-2xl border overflow-hidden flex items-center justify-center shrink-0 ${
+                      className={`w-16 h-16 sm:w-18 sm:h-18 rounded-2xl border overflow-hidden flex items-center justify-center shrink-0 ${
                         isDark ? 'bg-slate-950 border-slate-700' : 'bg-slate-50 border-slate-200'
                       }`}
                     >
@@ -2218,7 +2243,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                         <User size={24} className="text-slate-400" />
                       )}
                     </div>
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
                       <input
                         type="file"
                         accept="image/*"
@@ -2228,16 +2253,16 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                       />
                       <label
                         htmlFor="public-site-principal-upload"
-                        className={`h-9 px-3.5 rounded-xl border text-xs font-black inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                        className={`h-10 sm:h-9 px-3.5 rounded-xl border text-xs font-black inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
                           isDark
                             ? 'bg-slate-800 border-slate-700 text-blue-300 hover:bg-slate-700'
                             : 'bg-slate-50 border-slate-200 text-[#1E3A8A] hover:border-[#2563EB] hover:bg-white'
                         }`}
                       >
                         {uploadingTarget === 'principal' ? (
-                          <Loader2 size={14} className="animate-spin" />
+                          <Loader2 size={14} className="animate-spin shrink-0" />
                         ) : (
-                          <Camera size={14} />
+                          <Camera size={14} className="shrink-0" />
                         )}
                         <span>
                           {siteForm.principal_photo_url
@@ -2253,7 +2278,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                         <button
                           type="button"
                           onClick={() => setSiteForm((prev) => ({ ...prev, principal_photo_url: '' }))}
-                          className="h-9 px-3 rounded-xl border border-rose-200 dark:border-rose-800/60 bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-300 text-xs font-black inline-flex items-center gap-1 cursor-pointer"
+                          className="h-10 sm:h-9 px-3 rounded-xl border border-rose-200 dark:border-rose-800/60 bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-300 text-xs font-black inline-flex items-center justify-center gap-1 cursor-pointer"
                         >
                           <Trash2 size={13} />
                           <span>{isBn ? 'ছবি ডিলিট' : 'Delete Photo'}</span>
@@ -2302,7 +2327,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                         <button
                           type="button"
                           onClick={() => setSiteForm((prev) => ({ ...prev, principal_message: '' }))}
-                          className="text-[11px] font-bold text-rose-500 hover:underline inline-flex items-center gap-0.5 cursor-pointer"
+                          className="text-[11px] font-bold text-rose-500 hover:underline inline-flex items-center gap-0.5 cursor-pointer shrink-0"
                         >
                           <X size={11} />
                           <span>{isBn ? 'মুছুন' : 'Clear'}</span>
@@ -2323,13 +2348,13 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
 
                 {/* Campus Photo Gallery Card */}
                 <div
-                  className={`p-5 sm:p-6 rounded-3xl border space-y-4 ${
+                  className={`p-3.5 sm:p-5 md:p-6 rounded-2xl sm:rounded-3xl border space-y-4 ${
                     isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200/90 shadow-xs'
                   }`}
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
-                    <div className="flex items-center gap-2">
-                      <ImageIcon size={16} className="text-[#059669]" />
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-2 border-b border-slate-100 dark:border-slate-800">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <ImageIcon size={16} className="text-[#059669] shrink-0" />
                       <h3 className={`text-sm sm:text-base font-black ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>
                         {isBn
                           ? `ক্যাম্পাস ফটো গ্যালারি (${toBnDigit(siteForm.gallery_urls.length)}/৪)`
@@ -2348,7 +2373,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                         />
                         <label
                           htmlFor="public-site-gallery-upload"
-                          className="h-9 px-3.5 rounded-xl bg-[#2563EB] hover:bg-[#1E3A8A] text-white text-xs font-black inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                          className="w-full sm:w-auto h-10 sm:h-9 px-3.5 rounded-xl bg-[#2563EB] hover:bg-[#1E3A8A] text-white text-xs font-black inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors shrink-0"
                         >
                           {uploadingTarget === 'gallery' ? (
                             <Loader2 size={13} className="animate-spin" />
@@ -2362,7 +2387,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                   </div>
 
                   {siteForm.gallery_urls.length > 0 ? (
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3">
                       {siteForm.gallery_urls.map((imgUrl, idx) => (
                         <div
                           key={idx}
@@ -2384,7 +2409,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                                 gallery_urls: prev.gallery_urls.filter((_, i) => i !== idx),
                               }))
                             }
-                            className="absolute top-1.5 right-1.5 w-7 h-7 rounded-lg bg-rose-600/90 hover:bg-rose-700 text-white flex items-center justify-center shadow-sm cursor-pointer"
+                            className="absolute top-1.5 right-1.5 w-8 h-8 sm:w-7 sm:h-7 rounded-lg bg-rose-600/90 hover:bg-rose-700 text-white flex items-center justify-center shadow-sm cursor-pointer"
                           >
                             <Trash2 size={13} />
                           </button>
@@ -2402,7 +2427,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
 
             {/* Bottom Save & Reset Action Bar */}
             <div
-              className={`p-4 sm:p-5 rounded-3xl border flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 ${
+              className={`p-3.5 sm:p-5 rounded-2xl sm:rounded-3xl border flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 sm:gap-3 ${
                 isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200/90 shadow-xs'
               }`}
             >
@@ -2416,7 +2441,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
               </button>
 
               {confirmResetSite ? (
-                <div className="flex items-center justify-end gap-2">
+                <div className="grid grid-cols-2 sm:flex sm:items-center justify-end gap-2 w-full sm:w-auto">
                   <button
                     type="button"
                     disabled={savingSiteInfo}
@@ -2460,26 +2485,26 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
 
       {/* TAB 2: WEBSITE NOTICE BOARD */}
       {activeTab === 'notices' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6 items-start">
           {/* Left: Publish / Edit Notice Form */}
           <form
             onSubmit={handleSaveWebsiteNotice}
-            className={`lg:col-span-5 p-5 sm:p-6 rounded-3xl border space-y-4 ${
+            className={`lg:col-span-5 p-3.5 sm:p-5 md:p-6 rounded-2xl sm:rounded-3xl border space-y-4 min-w-0 ${
               isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200/90 shadow-xs'
             }`}
           >
-            <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
-              <div className="flex items-center gap-3">
+            <div className="flex items-start justify-between gap-2.5 pb-3 border-b border-slate-100 dark:border-slate-800">
+              <div className="flex items-start sm:items-center gap-2.5 sm:gap-3 min-w-0">
                 <div
-                  className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
+                  className={`w-9 h-9 sm:w-10 sm:h-10 rounded-xl sm:rounded-2xl flex items-center justify-center shrink-0 ${
                     isDark ? 'bg-emerald-500/15 text-emerald-400' : 'bg-emerald-50 text-[#059669]'
                   }`}
                 >
-                  <Megaphone size={19} />
+                  <Megaphone size={18} className="sm:w-[19px] sm:h-[19px]" />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <h2
-                    className={`text-sm sm:text-base font-black ${
+                    className={`text-sm sm:text-base font-black leading-snug ${
                       isDark ? 'text-white' : 'text-[#1E3A8A]'
                     }`}
                   >
@@ -2491,7 +2516,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                         ? 'নতুন ওয়েবসাইট নোটিশ প্রকাশ করুন'
                         : 'Publish Website Notice'}
                   </h2>
-                  <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mt-0.5">
+                  <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
                     {isBn
                       ? 'এখানে নোটিশ লিখলেই স্বয়ংক্রিয়ভাবে পাবলিক ওয়েবসাইটের নোটিশ বোর্ডে দেখাবে'
                       : 'Notices published here appear automatically on your public website'}
@@ -2534,7 +2559,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                 <label className="text-xs font-black text-slate-700 dark:text-slate-300">
                   {isBn ? 'বিস্তারিত নোটিশ' : 'Notice Details'} <span className="text-rose-500">*</span>
                 </label>
-                <span className="text-[10px] font-bold text-slate-400 tabular-nums">
+                <span className="text-[10px] font-bold text-slate-400 tabular-nums shrink-0">
                   {isBn ? toBnDigit(noticeMessage.length) : noticeMessage.length}/{isBn ? '২০০০' : '2000'}
                 </span>
               </div>
@@ -2553,7 +2578,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
               />
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5 pt-1">
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-1">
               <button
                 type="submit"
                 disabled={savingNotice}
@@ -2610,12 +2635,12 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
 
           {/* Right: Published Website Notices List */}
           <div
-            className={`lg:col-span-7 p-5 sm:p-6 rounded-3xl border space-y-4 ${
+            className={`lg:col-span-7 p-3.5 sm:p-5 md:p-6 rounded-2xl sm:rounded-3xl border space-y-4 min-w-0 ${
               isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200/90 shadow-xs'
             }`}
           >
             <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
-              <div className="flex items-center gap-2.5">
+              <div className="flex items-center gap-2 min-w-0">
                 <h3
                   className={`text-sm sm:text-base font-black ${
                     isDark ? 'text-white' : 'text-[#1E3A8A]'
@@ -2623,7 +2648,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                 >
                   {isBn ? 'প্রকাশিত ওয়েবসাইট নোটিশসমূহ' : 'Published Website Notices'}
                 </h3>
-                <span className="text-xs font-black text-slate-500 dark:text-slate-400 tabular-nums">
+                <span className="text-xs font-black text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
                   ({isBn ? toBnDigit(websiteNotices.length) : websiteNotices.length})
                 </span>
               </div>
@@ -2631,7 +2656,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                 href={previewHref}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="text-xs font-black text-[#2563EB] dark:text-blue-400 hover:underline inline-flex items-center gap-1"
+                className="text-xs font-black text-[#2563EB] dark:text-blue-400 hover:underline inline-flex items-center gap-1 shrink-0"
               >
                 <span>{isBn ? 'ওয়েবসাইটে দেখুন' : 'View on Website'}</span>
                 <ExternalLink size={12} />
@@ -2640,7 +2665,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
 
             {websiteNotices.length === 0 ? (
               <div
-                className={`py-12 px-6 rounded-2xl border border-dashed text-center space-y-2.5 ${
+                className={`py-10 sm:py-12 px-4 sm:px-6 rounded-2xl border border-dashed text-center space-y-2.5 ${
                   isDark ? 'border-slate-800 bg-slate-950/40' : 'border-slate-200 bg-slate-50/60'
                 }`}
               >
@@ -2654,9 +2679,9 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                 <div className={`text-sm font-black ${isDark ? 'text-slate-200' : 'text-slate-700'}`}>
                   {isBn ? 'এখনো কোনো ওয়েবসাইট নোটিশ যুক্ত করা হয়নি' : 'No website notices published yet'}
                 </div>
-                <p className="text-xs font-medium text-slate-500 dark:text-slate-400 max-w-sm mx-auto">
+                <p className="text-xs font-medium text-slate-500 dark:text-slate-400 max-w-sm mx-auto leading-relaxed">
                   {isBn
-                    ? 'বাম পাশের ফর্ম থেকে শিরোনাম ও বিবরণ লিখে প্রকাশ করলে সাথে সাথেই আপনার পাবলিক ওয়েবসাইটের নোটিশ বোর্ডে চলে যাবে।'
+                    ? 'ফর্ম থেকে শিরোনাম ও বিবরণ লিখে প্রকাশ করলে সাথে সাথেই আপনার পাবলিক ওয়েবসাইটের নোটিশ বোর্ডে চলে যাবে।'
                     : 'Use the form to publish your first announcement directly to the public website notice board.'}
                 </p>
               </div>
@@ -2682,7 +2707,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                   return (
                     <div
                       key={notice.id}
-                      className={`p-4 rounded-2xl border transition-all space-y-2.5 ${
+                      className={`p-3.5 sm:p-4 rounded-2xl border transition-all space-y-2.5 ${
                         isEditingThis
                           ? isDark
                             ? 'border-blue-500 bg-blue-950/20'
@@ -2692,86 +2717,85 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                             : 'border-slate-200/80 bg-slate-50/50'
                       }`}
                     >
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0 space-y-0.5">
-                          <h4
-                            className={`text-sm font-black leading-snug break-words ${
-                              isDark ? 'text-white' : 'text-slate-900'
-                            }`}
-                          >
-                            {notice.title}
-                          </h4>
-                          {formattedDate && (
-                            <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400 inline-flex items-center gap-1">
-                              <Calendar size={11} />
-                              <span>{formattedDate}</span>
-                            </div>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            disabled={savingNotice || isDeletingThis}
-                            onClick={() => handleStartEditNotice(notice)}
-                            className={`h-8 px-2.5 rounded-xl border text-[11px] font-black inline-flex items-center gap-1 transition-colors cursor-pointer ${
-                              isDark
-                                ? 'bg-slate-900 border-slate-700 text-blue-400 hover:bg-slate-800'
-                                : 'bg-white border-slate-200 text-[#2563EB] hover:bg-blue-50'
-                            }`}
-                          >
-                            <Edit3 size={12} />
-                            <span>{isBn ? 'এডিট' : 'Edit'}</span>
-                          </button>
-
-                          {confirmDeleteNoticeId === notice.id ? (
-                            <div className="flex items-center gap-1">
-                              <button
-                                type="button"
-                                disabled={isDeletingThis}
-                                onClick={() => handleDeleteWebsiteNotice(notice.id)}
-                                className="h-8 px-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-black cursor-pointer inline-flex items-center gap-1"
-                              >
-                                {isDeletingThis && <Loader2 size={11} className="animate-spin" />}
-                                <span>{isBn ? 'নিশ্চিত' : 'Confirm'}</span>
-                              </button>
-                              <button
-                                type="button"
-                                disabled={isDeletingThis}
-                                onClick={() => setConfirmDeleteNoticeId(null)}
-                                className={`h-8 px-2 rounded-xl border text-[11px] font-bold cursor-pointer ${
-                                  isDark
-                                    ? 'bg-slate-900 border-slate-700 text-slate-300'
-                                    : 'bg-white border-slate-200 text-slate-600'
-                                }`}
-                              >
-                                {isBn ? 'না' : 'No'}
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              disabled={savingNotice || isDeletingThis}
-                              onClick={() => setConfirmDeleteNoticeId(notice.id)}
-                              className={`h-8 px-2.5 rounded-xl border text-[11px] font-black inline-flex items-center gap-1 transition-colors cursor-pointer ${
-                                isDark
-                                  ? 'bg-rose-950/30 border-rose-800/60 text-rose-300 hover:bg-rose-950/60'
-                                  : 'bg-rose-50 border-rose-200 text-rose-600 hover:bg-rose-100'
-                              }`}
-                            >
-                              <Trash2 size={12} />
-                              <span>{isBn ? 'মুছুন' : 'Delete'}</span>
-                            </button>
-                          )}
-                        </div>
+                      <div className="min-w-0 space-y-1">
+                        <h4
+                          className={`text-sm font-black leading-snug break-words ${
+                            isDark ? 'text-white' : 'text-slate-900'
+                          }`}
+                        >
+                          {notice.title}
+                        </h4>
+                        {formattedDate && (
+                          <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400 inline-flex items-center gap-1">
+                            <Calendar size={11} />
+                            <span>{formattedDate}</span>
+                          </div>
+                        )}
                       </div>
 
                       <p
-                        className={`text-xs font-medium leading-relaxed whitespace-pre-line break-words ${
+                        className={`text-xs sm:text-[13px] font-medium leading-relaxed whitespace-pre-line break-words ${
                           isDark ? 'text-slate-300' : 'text-slate-600'
                         }`}
                       >
                         {notice.message}
                       </p>
+
+                      <div className="pt-2.5 border-t border-slate-200/70 dark:border-slate-800 grid grid-cols-2 sm:flex sm:items-center sm:justify-end gap-2">
+                        <button
+                          type="button"
+                          disabled={savingNotice || isDeletingThis}
+                          onClick={() => handleStartEditNotice(notice)}
+                          className={`h-9 sm:h-8 px-3 rounded-xl border text-xs sm:text-[11px] font-black inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                            isDark
+                              ? 'bg-slate-900 border-slate-700 text-blue-400 hover:bg-slate-800'
+                              : 'bg-white border-slate-200 text-[#2563EB] hover:bg-blue-50'
+                          }`}
+                        >
+                          <Edit3 size={13} />
+                          <span>{isBn ? 'এডিট' : 'Edit'}</span>
+                        </button>
+
+                        {confirmDeleteNoticeId === notice.id ? (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={isDeletingThis}
+                              onClick={() => handleDeleteWebsiteNotice(notice.id)}
+                              className="flex-1 sm:flex-initial h-9 sm:h-8 px-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs sm:text-[11px] font-black cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap"
+                            >
+                              {isDeletingThis && <Loader2 size={11} className="animate-spin" />}
+                              <span>{isBn ? 'নিশ্চিত' : 'Confirm'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isDeletingThis}
+                              onClick={() => setConfirmDeleteNoticeId(null)}
+                              className={`h-9 sm:h-8 px-2.5 rounded-xl border text-xs sm:text-[11px] font-bold cursor-pointer ${
+                                isDark
+                                  ? 'bg-slate-900 border-slate-700 text-slate-300'
+                                  : 'bg-white border-slate-200 text-slate-600'
+                              }`}
+                            >
+                              {isBn ? 'না' : 'No'}
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={savingNotice || isDeletingThis}
+                            onClick={() => setConfirmDeleteNoticeId(notice.id)}
+                            className={`h-9 sm:h-8 px-3 rounded-xl border text-xs sm:text-[11px] font-black inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                              isDark
+                                ? 'bg-rose-950/30 border-rose-800/60 text-rose-300 hover:bg-rose-950/60'
+                                : 'bg-rose-50 border-rose-200 text-rose-600 hover:bg-rose-100'
+                            }`}
+                          >
+                            <Trash2 size={13} />
+                            <span>{isBn ? 'মুছুন' : 'Delete'}</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
                   );
                 })}
@@ -2784,13 +2808,13 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
       {/* TAB 3: ONLINE ADMISSIONS */}
       {activeTab === 'admissions' && (
         <div
-          className={`p-5 sm:p-6 rounded-3xl border space-y-5 ${
+          className={`p-3.5 sm:p-5 md:p-6 rounded-2xl sm:rounded-3xl border space-y-4 sm:space-y-5 ${
             isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200/90 shadow-xs'
           }`}
         >
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <h2 className={`text-base sm:text-lg font-black ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>
+          <div className="flex items-start sm:items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+              <h2 className={`text-[15px] sm:text-lg font-black ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>
                 {isBn ? 'অনলাইন ভর্তি আবেদনসমূহ' : 'Online Admission Applications'}
               </h2>
               <span className="text-xs font-black text-amber-600 dark:text-amber-400 tabular-nums">
@@ -2801,7 +2825,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
               type="button"
               onClick={fetchApplications}
               disabled={loading}
-              className={`h-9 px-3.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer ${
+              className={`h-9 px-3 sm:px-3.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0 ${
                 isDark
                   ? 'bg-slate-800 border-slate-700 text-slate-300'
                   : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
@@ -2814,7 +2838,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
 
           {/* Status Filter Segmented Bar */}
           <div
-            className={`inline-flex items-center gap-1 p-1 rounded-xl border ${
+            className={`grid grid-cols-3 sm:inline-flex items-center gap-1 p-1 rounded-xl border w-full sm:w-auto ${
               isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-100/90 border-slate-200/80'
             }`}
           >
@@ -2836,7 +2860,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                 key={tab.id}
                 type="button"
                 onClick={() => setStatusFilter(tab.id)}
-                className={`h-9 px-3.5 rounded-lg text-xs font-black transition-all cursor-pointer whitespace-nowrap tabular-nums ${
+                className={`min-w-0 h-9 px-1.5 sm:px-3.5 rounded-lg text-[11px] sm:text-xs font-black transition-all cursor-pointer truncate tabular-nums ${
                   statusFilter === tab.id
                     ? isDark
                       ? 'bg-[#2563EB] text-white shadow-sm'
@@ -2867,11 +2891,11 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
               }`}
             >
               <AlertCircle size={16} className="shrink-0" />
-              <span>{errorMsg}</span>
+              <span className="min-w-0 break-words">{errorMsg}</span>
             </div>
           ) : filteredApplications.length === 0 ? (
             <div
-              className={`p-10 rounded-3xl border border-dashed text-center space-y-2 ${
+              className={`p-8 sm:p-10 rounded-2xl sm:rounded-3xl border border-dashed text-center space-y-2 ${
                 isDark ? 'border-slate-700 bg-slate-800/30' : 'border-slate-200 bg-slate-50/60'
               }`}
             >
@@ -2889,14 +2913,14 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                       ? 'কোনো অনলাইন আবেদন পাওয়া যায়নি'
                       : 'No online applications found'}
               </p>
-              <p className="text-xs text-slate-400 font-medium">
+              <p className="text-xs text-slate-400 font-medium leading-relaxed">
                 {isBn
                   ? 'উপরের পাবলিক ওয়েবসাইট লিংক শেয়ার করলে নতুন ভর্তি আবেদনগুলো এখানে দেখাবে।'
                   : 'Share your public portal link above to start receiving online applications here.'}
               </p>
             </div>
           ) : (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 sm:gap-4">
               {filteredApplications.map((app) => {
                 const isBusy = processingId === app.id;
                 const isConfirmingReject = confirmRejectId === app.id;
@@ -2908,52 +2932,62 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                 return (
                   <div
                     key={app.id}
-                    className={`p-4 sm:p-5 rounded-3xl border space-y-3.5 transition-all flex flex-col justify-between ${
+                    className={`p-3.5 sm:p-5 rounded-2xl sm:rounded-3xl border space-y-3.5 transition-all flex flex-col justify-between min-w-0 ${
                       isDark
                         ? 'bg-slate-800/70 border-slate-700'
                         : 'bg-slate-50/60 border-slate-200/80'
                     }`}
                   >
-                    <div className="flex items-start gap-3.5">
+                    <div className="flex items-start gap-3 sm:gap-3.5 min-w-0">
                       {isSafeImageSrc(app.photo_url) ? (
                         <img
                           src={app.photo_url!}
                           alt={app.student_name}
                           referrerPolicy="no-referrer"
-                          className="w-13 h-13 rounded-2xl object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                          className="w-12 h-12 sm:w-13 sm:h-13 rounded-2xl object-cover border border-slate-200 dark:border-slate-700 shrink-0"
                         />
                       ) : (
                         <div
-                          className={`w-13 h-13 rounded-2xl flex items-center justify-center shrink-0 ${
+                          className={`w-12 h-12 sm:w-13 sm:h-13 rounded-2xl flex items-center justify-center shrink-0 ${
                             isDark ? 'bg-slate-700 text-slate-300' : 'bg-blue-50 text-[#2563EB]'
                           }`}
                         >
-                          <User size={22} />
+                          <User size={20} className="sm:w-[22px] sm:h-[22px]" />
                         </div>
                       )}
 
                       <div className="flex-1 min-w-0">
-                        <div className="flex items-start justify-between gap-2">
+                        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-1.5 sm:gap-2">
                           <div className="min-w-0">
-                            <h5 className={`text-sm font-black truncate ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                            <h5 className={`text-sm font-black leading-snug break-words ${isDark ? 'text-white' : 'text-slate-900'}`}>
                               {app.student_name}
                             </h5>
                             {(app.name_en || app.student_name_en) && (
-                              <p className="text-[11px] font-bold text-slate-400 truncate">
+                              <p className="text-[11px] font-bold text-slate-400 break-words">
                                 {app.name_en || app.student_name_en}
                               </p>
                             )}
                           </div>
-                          <div className="text-right shrink-0">
-                            <span className="text-[11px] font-black text-[#2563EB] dark:text-blue-400 block">
+                          <div className="flex flex-wrap items-center gap-1.5 sm:flex-col sm:items-end sm:gap-0.5 sm:text-right shrink-0">
+                            <span
+                              className={`text-[11px] font-black px-2 py-0.5 sm:p-0 rounded-lg sm:rounded-none ${
+                                isDark
+                                  ? 'bg-blue-500/15 sm:bg-transparent text-blue-400'
+                                  : 'bg-blue-50 sm:bg-transparent text-[#2563EB]'
+                              }`}
+                            >
                               {className}
                             </span>
                             {requestedYear?.year_name && (
                               <span
-                                className={`text-[10px] font-black block ${
+                                className={`text-[10px] font-black px-2 py-0.5 sm:p-0 rounded-lg sm:rounded-none ${
                                   requestedYear.status && requestedYear.status !== 'active'
-                                    ? 'text-amber-600 dark:text-amber-400'
-                                    : 'text-emerald-600 dark:text-emerald-400'
+                                    ? isDark
+                                      ? 'bg-amber-500/15 sm:bg-transparent text-amber-400'
+                                      : 'bg-amber-50 sm:bg-transparent text-amber-600'
+                                    : isDark
+                                      ? 'bg-emerald-500/15 sm:bg-transparent text-emerald-400'
+                                      : 'bg-emerald-50 sm:bg-transparent text-emerald-600'
                                 }`}
                               >
                                 {isBn ? `সেশন: ${requestedYear.year_name}` : `Session: ${requestedYear.year_name}`}
@@ -2981,7 +3015,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
 
                         <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-bold text-slate-500 dark:text-slate-400">
                           {app.father_name && (
-                            <span>
+                            <span className="break-words">
                               {isBn ? 'পিতা:' : 'Father:'} {app.father_name}
                             </span>
                           )}
@@ -3003,15 +3037,15 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                         {(app.address || app.previous_institution) && (
                           <div className="mt-1.5 space-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
                             {app.address && (
-                              <div className="flex items-center gap-1">
-                                <MapPin size={11} className="shrink-0 text-slate-400" />
-                                <span className="truncate">{app.address}</span>
+                              <div className="flex items-start gap-1">
+                                <MapPin size={11} className="shrink-0 text-slate-400 mt-0.5" />
+                                <span className="break-words">{app.address}</span>
                               </div>
                             )}
                             {app.previous_institution && (
-                              <div className="flex items-center gap-1">
-                                <Building2 size={11} className="shrink-0 text-slate-400" />
-                                <span className="truncate">
+                              <div className="flex items-start gap-1">
+                                <Building2 size={11} className="shrink-0 text-slate-400 mt-0.5" />
+                                <span className="break-words">
                                   {isBn ? 'পূর্ববর্তী প্রতিষ্ঠান:' : 'Previous:'} {app.previous_institution}
                                 </span>
                               </div>
@@ -3028,30 +3062,38 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                     </div>
 
                     {/* Action Buttons */}
-                    <div className="pt-3 border-t border-slate-200/70 dark:border-slate-700/70 flex flex-wrap items-center gap-2">
+                    <div className="pt-3 border-t border-slate-200/70 dark:border-slate-700/70 flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2">
                       {app.status === 'pending' && (
-                        <>
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => handleApprove(app)}
-                            className="flex-1 min-w-[140px] h-10 px-3.5 rounded-xl bg-[#059669] hover:bg-emerald-700 text-white text-xs font-black inline-flex items-center justify-center gap-1.5 shadow-sm active:scale-[0.98] transition-all disabled:opacity-50 cursor-pointer whitespace-nowrap"
-                          >
-                            {isBusy ? (
-                              <Loader2 size={15} className="animate-spin" />
-                            ) : (
-                              <UserCheck size={15} />
-                            )}
-                            <span>{isBn ? '১-ক্লিকে ভর্তি অ্যাপ্রুভ' : 'Approve & Admit'}</span>
-                          </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleApprove(app)}
+                          className="w-full sm:w-auto sm:flex-1 sm:min-w-[140px] h-10 px-3.5 rounded-xl bg-[#059669] hover:bg-emerald-700 text-white text-xs font-black inline-flex items-center justify-center gap-1.5 shadow-sm active:scale-[0.98] transition-all disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                        >
+                          {isBusy ? (
+                            <Loader2 size={15} className="animate-spin" />
+                          ) : (
+                            <UserCheck size={15} />
+                          )}
+                          <span>{isBn ? '১-ক্লিকে ভর্তি অ্যাপ্রুভ' : 'Approve & Admit'}</span>
+                        </button>
+                      )}
 
-                          {isConfirmingReject ? (
-                            <div className="flex items-center gap-1.5">
+                      <div
+                        className={`${
+                          app.status === 'pending'
+                            ? 'grid grid-cols-2 sm:flex sm:items-center gap-2 w-full sm:w-auto'
+                            : 'flex items-center justify-end gap-2 w-full sm:w-auto sm:ml-auto'
+                        }`}
+                      >
+                        {app.status === 'pending' &&
+                          (isConfirmingReject ? (
+                            <div className="col-span-2 sm:col-span-1 flex items-center gap-1.5">
                               <button
                                 type="button"
                                 disabled={isBusy}
                                 onClick={() => handleReject(app)}
-                                className="h-10 px-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-black cursor-pointer whitespace-nowrap"
+                                className="flex-1 sm:flex-initial h-10 px-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-black cursor-pointer whitespace-nowrap"
                               >
                                 {isBn ? 'নিশ্চিত বাতিল' : 'Confirm'}
                               </button>
@@ -3085,54 +3127,53 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                               <XCircle size={15} />
                               <span>{isBn ? 'বাতিল' : 'Reject'}</span>
                             </button>
-                          )}
-                        </>
-                      )}
+                          ))}
 
-                      {/* Permanent Delete Button */}
-                      {isConfirmingDelete ? (
-                        <div className={`flex items-center gap-1.5 ${app.status !== 'pending' ? 'ml-auto' : ''}`}>
+                        {/* Permanent Delete Button */}
+                        {isConfirmingDelete ? (
+                          <div className={`${app.status === 'pending' ? 'col-span-2 sm:col-span-1' : 'w-full sm:w-auto'} flex items-center gap-1.5`}>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleDeleteApplication(app)}
+                              className="flex-1 sm:flex-initial h-10 px-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black cursor-pointer whitespace-nowrap"
+                            >
+                              {isBn ? 'নিশ্চিত ডিলিট' : 'Confirm Delete'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => setConfirmDeleteId(null)}
+                              className={`h-10 px-3 rounded-xl border text-xs font-bold cursor-pointer ${
+                                isDark
+                                  ? 'bg-slate-900 border-slate-700 text-slate-300'
+                                  : 'bg-slate-100 border-slate-200 text-slate-600'
+                              }`}
+                            >
+                              {isBn ? 'না' : 'No'}
+                            </button>
+                          </div>
+                        ) : (
                           <button
                             type="button"
                             disabled={isBusy}
-                            onClick={() => handleDeleteApplication(app)}
-                            className="h-10 px-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black cursor-pointer whitespace-nowrap"
-                          >
-                            {isBn ? 'নিশ্চিত ডিলিট' : 'Confirm Delete'}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => setConfirmDeleteId(null)}
-                            className={`h-10 px-3 rounded-xl border text-xs font-bold cursor-pointer ${
+                            onClick={() => {
+                              setConfirmRejectId(null);
+                              setConfirmDeleteId(app.id);
+                            }}
+                            className={`${
+                              app.status !== 'pending' ? 'w-full sm:w-auto' : ''
+                            } h-10 px-3 rounded-xl border text-xs font-black inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap ${
                               isDark
-                                ? 'bg-slate-900 border-slate-700 text-slate-300'
-                                : 'bg-slate-100 border-slate-200 text-slate-600'
+                                ? 'bg-rose-950/30 border-rose-800/60 text-rose-300 hover:bg-rose-950/60'
+                                : 'bg-rose-50 border-rose-200 text-rose-600 hover:bg-rose-100'
                             }`}
                           >
-                            {isBn ? 'না' : 'No'}
+                            <Trash2 size={14} />
+                            <span>{isBn ? 'ডিলিট' : 'Delete'}</span>
                           </button>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => {
-                            setConfirmRejectId(null);
-                            setConfirmDeleteId(app.id);
-                          }}
-                          className={`h-10 px-3 rounded-xl border text-xs font-black inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap ${
-                            app.status !== 'pending' ? 'ml-auto' : ''
-                          } ${
-                            isDark
-                              ? 'bg-rose-950/30 border-rose-800/60 text-rose-300 hover:bg-rose-950/60'
-                              : 'bg-rose-50 border-rose-200 text-rose-600 hover:bg-rose-100'
-                          }`}
-                        >
-                          <Trash2 size={14} />
-                          <span>{isBn ? 'ডিলিট' : 'Delete'}</span>
-                        </button>
-                      )}
+                        )}
+                      </div>
                     </div>
                   </div>
                 );
