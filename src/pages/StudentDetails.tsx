@@ -103,6 +103,7 @@ const StudentDetails: React.FC<StudentDetailsProps> = ({ student, madrasah, onEd
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [showPhotoDeleteConfirm, setShowPhotoDeleteConfirm] = useState(false);
   const [photoAlert, setPhotoAlert] = useState<{ show: boolean; type: 'success' | 'error'; message: string } | null>(null);
+  const [subClassName, setSubClassName] = useState<string>('');
   
   const { startCall } = useVoiceCall();
 
@@ -169,6 +170,23 @@ const StudentDetails: React.FC<StudentDetailsProps> = ({ student, madrasah, onEd
     setCurrentPhotoUrl(student.photo_url || '');
     setIsActive(student.is_active !== false);
   }, [student?.photo_url, student?.id, student?.is_active]);
+
+  useEffect(() => {
+    let active = true;
+    if (student?.sub_class_id && student.sub_class_id !== student.class_id) {
+      supabase
+        .from('classes')
+        .select('class_name')
+        .eq('id', student.sub_class_id)
+        .maybeSingle()
+        .then(({ data }) => {
+          if (active) setSubClassName(data?.class_name || '');
+        });
+    } else {
+      setSubClassName('');
+    }
+    return () => { active = false; };
+  }, [student?.sub_class_id, student?.class_id]);
 
   const toggleStatus = async () => {
     setIsUpdatingStatus(true);
@@ -472,11 +490,16 @@ const StudentDetails: React.FC<StudentDetailsProps> = ({ student, madrasah, onEd
               <h1 className="text-2xl font-black text-white font-noto tracking-tight drop-shadow-[0_2px_10px_rgba(0,0,0,0.2)]">
                 {t('student_details', lang, madrasah?.institution_type)}
               </h1>
-              <div className="flex items-center gap-1.5 mt-0.5">
+              <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
                 <div className="w-1 h-1 bg-emerald-400 rounded-full animate-pulse" />
                 <p className="text-white/80 text-xs font-black uppercase tracking-[0.15em]">
                   {student.classes?.class_name || 'N/A'}
                 </p>
+                {subClassName && (
+                  <span className="px-2 py-0.5 rounded-md bg-white/20 text-white text-[10px] font-black font-noto">
+                    {lang === 'bn' ? `+ সাব-ক্লাস: ${subClassName}` : `+ Sub-Class: ${subClassName}`}
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -591,6 +614,16 @@ const StudentDetails: React.FC<StudentDetailsProps> = ({ student, madrasah, onEd
           )}
           
           <div className="flex flex-wrap justify-center gap-1.5">
+            {student.classes?.class_name && (
+              <div className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-[0.7rem] border-2 shadow-inner ${isDark ? 'bg-blue-900/20 border-[#2563EB]/20' : 'bg-blue-50 border-[#2563EB]/10'}`}>
+                <span className="text-xs font-black text-[#2563EB] font-noto">{lang === 'bn' ? 'মূল শ্রেণি' : 'Main Class'}: {student.classes.class_name}</span>
+              </div>
+            )}
+            {subClassName && (
+              <div className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-[0.7rem] border-2 shadow-inner ${isDark ? 'bg-indigo-900/20 border-indigo-500/20' : 'bg-indigo-50 border-indigo-500/10'}`}>
+                <span className="text-xs font-black text-indigo-600 dark:text-indigo-400 font-noto">{lang === 'bn' ? 'সাব-ক্লাস' : 'Sub-Class'}: {subClassName}</span>
+              </div>
+            )}
             <div className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-[0.7rem] border-2 shadow-inner ${isDark ? 'bg-blue-900/20 border-[#2563EB]/20' : 'bg-blue-50 border-[#2563EB]/10'}`}>
               <span className="text-xs font-black text-[#2563EB] uppercase tracking-[0.15em]">{t('roll', lang)}: {student.roll || '-'}</span>
             </div>
@@ -610,6 +643,11 @@ const StudentDetails: React.FC<StudentDetailsProps> = ({ student, madrasah, onEd
               </div>
             )}
           </div>
+          {subClassName && (
+            <p className={`text-[10px] font-bold mt-2 font-noto ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+              {lang === 'bn' ? 'বেতন ও হিসাব মূল শ্রেণি থেকে পরিচালিত হয়' : 'Fees & accounting are managed under Main Class'}
+            </p>
+          )}
         </div>
 
         {/* Detailed Info Section */}

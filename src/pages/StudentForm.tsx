@@ -49,6 +49,7 @@ const StudentForm: React.FC<StudentFormProps> = ({ student, madrasah, defaultCla
   const [phone2, setPhone2] = useState(student?.guardian_phone_2 || '');
   const [address, setAddress] = useState(student?.address || '');
   const [classId, setClassId] = useState(student?.class_id || defaultClassId || '');
+  const [subClassId, setSubClassId] = useState<string>(student?.sub_class_id || '');
   const [classes, setClasses] = useState<Class[]>([]);
   const [academicYears, setAcademicYears] = useState<any[]>([]);
   const [selectedAcademicYearId, setSelectedAcademicYearId] = useState<string>(student?.academic_year_id || activeYear?.id || '');
@@ -155,6 +156,13 @@ const StudentForm: React.FC<StudentFormProps> = ({ student, madrasah, defaultCla
     fetchClasses();
     fetchAcademicYears();
   }, [madrasah?.id]);
+
+  // Ensure Sub-Class is never identical to Main Class
+  useEffect(() => {
+    if (classId && subClassId && classId === subClassId) {
+      setSubClassId('');
+    }
+  }, [classId, subClassId]);
 
   // Hydrate residential status from active hostel allocation when editing (keeps StudentForm synced with HostelManagement)
   useEffect(() => {
@@ -325,6 +333,7 @@ const StudentForm: React.FC<StudentFormProps> = ({ student, madrasah, defaultCla
         guardian_phone_2: phone2.trim() || null,
         address: address.trim() || null,
         class_id: classId,
+        ...((window as any)._hasSubClassId !== false ? { sub_class_id: (subClassId && subClassId !== classId) ? subClassId : null } : {}),
         section: section.trim() || null,
         institution_id: madrasah.id,
         academic_year_id: (targetAcademicYearId && isValidUUID(targetAcademicYearId)) ? targetAcademicYearId : null,
@@ -335,7 +344,7 @@ const StudentForm: React.FC<StudentFormProps> = ({ student, madrasah, defaultCla
       let finalStudent: any = null;
       let currentPayload = { ...payload };
       const extraFieldKeys = [
-        'gender', 'nationality', 'religion', 'father_name', 'father_occupation',
+        'sub_class_id', 'gender', 'nationality', 'religion', 'father_name', 'father_occupation',
         'mother_occupation', 'guardian_relation', 'permanent_address',
         'previous_institution', 'previous_class', 'biometric_id'
       ];
@@ -360,6 +369,9 @@ const StudentForm: React.FC<StudentFormProps> = ({ student, madrasah, defaultCla
 
           // If specific column does not exist in DB, strip the column and retry
           if (innerErr.code === 'PGRST204' || innerErr.message?.includes('does not exist') || innerErr.message?.includes('column')) {
+            if (innerErr.message?.includes('sub_class_id')) {
+              (window as any)._hasSubClassId = false;
+            }
             const missingColumn = innerErr.message?.match(/column "(.*?)"/)?.[1];
             if (missingColumn && currentPayload.hasOwnProperty(missingColumn)) {
               delete currentPayload[missingColumn];
@@ -451,6 +463,10 @@ const StudentForm: React.FC<StudentFormProps> = ({ student, madrasah, defaultCla
         requestManager.invalidatePattern('fetch:students:');
         requestManager.invalidatePattern('v6_students:');
         requestManager.invalidatePattern('students');
+        requestManager.invalidatePattern(`student_counts:${madrasah.id}`);
+        if (classId) requestManager.invalidatePattern(classId);
+        if (subClassId) requestManager.invalidatePattern(subClassId);
+        if (student?.sub_class_id) requestManager.invalidatePattern(student.sub_class_id);
         requestManager.invalidatePattern(`stats:${madrasah.id}`);
         requestManager.invalidatePattern(`fees:${madrasah.id}`);
         requestManager.invalidatePattern(`dashboard_`);
@@ -747,7 +763,7 @@ const StudentForm: React.FC<StudentFormProps> = ({ student, madrasah, defaultCla
               <div className="space-y-2">
                 <label className={`flex items-center gap-2 text-[9px] font-black ${isDark ? 'text-blue-400' : 'text-[#1E40AF]'} uppercase tracking-wider px-2`}>
                   <List size={11} className="text-[#2563EB]" /> 
-                  {t('classes', lang, madrasah?.institution_type)}
+                  {lang === 'bn' ? 'মূল শ্রেণি' : 'Main Class'}
                 </label>
                 <div 
                   onClick={() => setShowClassModal(true)} 
@@ -756,6 +772,33 @@ const StudentForm: React.FC<StudentFormProps> = ({ student, madrasah, defaultCla
                   <span className={`font-black ${isDark ? 'text-white' : 'text-[#1E293B]'} truncate text-sm leading-none font-noto`}>{getSelectedClassName()}</span>
                   <ChevronDown size={16} className="text-[#2563EB] shrink-0 group-hover:translate-y-0.5 transition-transform" />
                 </div>
+              </div>
+
+              <div className="space-y-2">
+                <label className={`flex items-center gap-2 text-[9px] font-black ${isDark ? 'text-indigo-400' : 'text-indigo-700'} uppercase tracking-wider px-2`}>
+                  <BookOpen size={11} className="text-indigo-500" /> 
+                  {lang === 'bn' ? 'সাব-ক্লাস / অতিরিক্ত ক্লাস (ঐচ্ছিক)' : 'Sub-Class (Optional)'}
+                </label>
+                <div className="relative">
+                  <select
+                    className={`w-full h-[54px] px-4 pr-10 ${isDark ? 'bg-slate-900 border-slate-700 text-white focus:border-indigo-500' : 'bg-slate-50 border-slate-100 text-[#1E293B] focus:border-indigo-500'} border-2 rounded-[1.2rem] outline-none font-black text-sm focus:bg-transparent focus:ring-4 focus:ring-indigo-500/5 transition-all shadow-sm appearance-none cursor-pointer font-noto`}
+                    value={subClassId}
+                    onChange={(e) => setSubClassId(e.target.value)}
+                  >
+                    <option value="">{lang === 'bn' ? 'কোনোটি নয় (None)' : 'None'}</option>
+                    {classes.filter(c => c.id !== classId).map(cls => (
+                      <option key={cls.id} value={cls.id}>
+                        {cls.class_name}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown size={16} className="text-indigo-500 absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+                </div>
+                <p className={`text-[10px] font-bold leading-snug px-2 font-noto ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                  {lang === 'bn'
+                    ? '💡 শিক্ষার্থী মূলত মূল শ্রেণিতে থাকবে ও সেখান থেকে বেতন/হিসাব পরিচালিত হবে; সাব-ক্লাস শুধু হাজিরা ও তালিকার জন্য যুক্ত হবে।'
+                    : '💡 Fees & accounting remain under the Main Class; Sub-Class only includes the student in attendance and class lists.'}
+                </p>
               </div>
 
               <div className="space-y-2">
@@ -1065,7 +1108,7 @@ const StudentForm: React.FC<StudentFormProps> = ({ student, madrasah, defaultCla
 
             <div className="space-y-2.5 max-h-72 overflow-y-auto pr-2 custom-scrollbar">
                {classes.map(cls => (
-                 <button key={cls.id} onClick={() => { setClassId(cls.id); setShowClassModal(false); }} className={`w-full p-4 rounded-[1.5rem] font-black transition-all flex items-center justify-between border-2 ${classId === cls.id ? 'bg-[#2563EB] border-[#2563EB] text-white shadow-xl' : isDark ? 'bg-slate-900 border-slate-700 text-blue-400' : 'bg-slate-50 border-slate-100 text-[#1E3A8A]'}`}>
+                 <button key={cls.id} type="button" onClick={() => { setClassId(cls.id); if (subClassId === cls.id) setSubClassId(''); setShowClassModal(false); }} className={`w-full p-4 rounded-[1.5rem] font-black transition-all flex items-center justify-between border-2 ${classId === cls.id ? 'bg-[#2563EB] border-[#2563EB] text-white shadow-xl' : isDark ? 'bg-slate-900 border-slate-700 text-blue-400' : 'bg-slate-50 border-slate-100 text-[#1E3A8A]'}`}>
                     <span className="font-noto text-base">{cls.class_name}</span>
                     {classId === cls.id && <Check size={18} strokeWidth={4} />}
                  </button>

@@ -97,6 +97,7 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
   const isOnline = useOfflineStatus();
   const [activeTab, setActiveTab] = useState<'daily' | 'report'>('daily');
   const [classes, setClasses] = useState<Class[]>([]);
+  const [allClassesMap, setAllClassesMap] = useState<Record<string, string>>({});
   const [selectedClass, setSelectedClass] = useState<Class | null>(null);
   const [students, setStudents] = useState<Student[]>([]);
   const [attendance, setAttendance] = useState<Record<string, 'present' | 'absent' | 'late' | 'half_day' | 'leave'>>({});
@@ -859,6 +860,12 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
       CACHE_TTLS.LONG
     );
     if (data) {
+      const clsMap: Record<string, string> = {};
+      (data as any[]).forEach((c) => {
+        if (c.id) clsMap[c.id] = c.class_name;
+      });
+      setAllClassesMap(clsMap);
+
       let filteredClasses = data;
       if (profile?.role === 'teacher' && profile?.permissions?.allowed_classes && profile.permissions.allowed_classes.length > 0) {
         filteredClasses = data.filter((cls: any) => profile.permissions?.allowed_classes?.includes(cls.id));
@@ -894,22 +901,38 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
       const targetYearId = activeYear?.id || madrasah.config_json?.active_academic_year_id;
       
       const studentsCacheKey = `students:${madrasah.id}:${cid}:${(targetYearId && isUuid(targetYearId)) ? targetYearId : 'all'}`;
-      
-      const { data: stdData, error: stdError } = await requestManager.cachedFetch(
-        'students',
-        (q) => {
-          let query = q.select('*').eq('institution_id', madrasah.id).eq('class_id', cid).order('roll', { ascending: true });
-          if (targetYearId && isUuid(targetYearId)) {
-            query = query.or(`academic_year_id.eq.${targetYearId},academic_year_id.is.null`);
-          }
-          if ((window as any)._hasIsActive !== false) {
-            query = query.eq('is_active', true);
-          }
-          return query;
-        },
-        studentsCacheKey,
-        CACHE_TTLS.LONG
-      );
+      const subStudentsCacheKey = `sub_students:${madrasah.id}:${cid}:${(targetYearId && isUuid(targetYearId)) ? targetYearId : 'all'}`;
+      const shouldFetchSub = (window as any)._hasSubClassId !== false;
+
+      const buildStudentQuery = (q: any, filterCol: 'class_id' | 'sub_class_id') => {
+        let query = q.select('*').eq('institution_id', madrasah.id).eq(filterCol, cid).order('roll', { ascending: true });
+        if (targetYearId && isUuid(targetYearId)) {
+          query = query.or(`academic_year_id.eq.${targetYearId},academic_year_id.is.null`);
+        }
+        if ((window as any)._hasIsActive !== false) {
+          query = query.eq('is_active', true);
+        }
+        return query;
+      };
+
+      const [mainRes, subRes] = await Promise.all([
+        requestManager.cachedFetch(
+          'students',
+          (q) => buildStudentQuery(q, 'class_id'),
+          studentsCacheKey,
+          CACHE_TTLS.LONG
+        ),
+        shouldFetchSub
+          ? requestManager.cachedFetch(
+              'students',
+              (q) => buildStudentQuery(q, 'sub_class_id'),
+              subStudentsCacheKey,
+              CACHE_TTLS.LONG
+            ).catch((e) => ({ data: null, error: e }))
+          : Promise.resolve({ data: null, error: null })
+      ]);
+
+      const { data: stdData, error: stdError } = mainRes;
       
       if (stdError && isOnline) {
         if ((window as any)._hasIsActive === undefined && (stdError.code === 'PGRST204' || stdError.message?.includes('is_active'))) {
@@ -918,15 +941,29 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
         }
         throw stdError;
       }
+
+      if (subRes?.error && (subRes.error.code === 'PGRST204' || subRes.error.message?.includes('sub_class_id'))) {
+        (window as any)._hasSubClassId = false;
+      } else if (shouldFetchSub && (window as any)._hasSubClassId === undefined) {
+        (window as any)._hasSubClassId = true;
+      }
       
       if ((window as any)._hasIsActive === undefined) {
         (window as any)._hasIsActive = true;
       }
       
-      let finalStdData = stdData || [];
-      
+      const studentMap = new Map<string, any>();
+      (stdData || []).forEach((s: any) => {
+        if (s?.id) studentMap.set(s.id, s);
+      });
+      if (!subRes?.error && Array.isArray(subRes?.data)) {
+        subRes.data.forEach((s: any) => {
+          if (s?.id && !studentMap.has(s.id)) studentMap.set(s.id, s);
+        });
+      }
+
       // Ensure robust numeric sorting in case database sorting is lexicographical
-      finalStdData = [...finalStdData].sort((a: any, b: any) => {
+      const finalStdData = Array.from(studentMap.values()).sort((a: any, b: any) => {
         const rollA = a.roll != null ? Number(a.roll) : 999999;
         const rollB = b.roll != null ? Number(b.roll) : 999999;
         return rollA - rollB;
@@ -1022,30 +1059,59 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
       }
 
       if (reportType === 'daily') {
-        // 1. Fetch students for selected class or all classes with robust fallback
-        let stdQuery = supabase
-          .from('students')
-          .select('id, student_name, roll, guardian_phone, class_id')
-          .eq('institution_id', madrasah?.id);
-        
-        if (cid && cid !== 'all') {
-          stdQuery = stdQuery.eq('class_id', cid);
-        }
-        
+        // 1. Fetch students for selected class (both main class_id and sub_class_id) or all classes
         const isUuid = (val: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
         const targetYearId = activeYear?.id || madrasah?.config_json?.active_academic_year_id;
-        if (targetYearId && isUuid(targetYearId)) {
-          stdQuery = stdQuery.or(`academic_year_id.eq.${targetYearId},academic_year_id.is.null`);
+
+        const runDailyStudentQuery = async (filterCol: 'class_id' | 'sub_class_id' | null, includeSubCol: boolean) => {
+          const cols = includeSubCol ? 'id, student_name, roll, guardian_phone, class_id, sub_class_id' : 'id, student_name, roll, guardian_phone, class_id';
+          let stdQuery = supabase
+            .from('students')
+            .select(cols)
+            .eq('institution_id', madrasah?.id);
+          if (filterCol && cid && cid !== 'all') {
+            stdQuery = stdQuery.eq(filterCol, cid);
+          }
+          if (targetYearId && isUuid(targetYearId)) {
+            stdQuery = stdQuery.or(`academic_year_id.eq.${targetYearId},academic_year_id.is.null`);
+          }
+          if ((window as any)._hasIsActive !== false) {
+            stdQuery = stdQuery.eq('is_active', true);
+          }
+          return stdQuery.order('roll', { ascending: true });
+        };
+
+        const useSubCol = (window as any)._hasSubClassId !== false;
+        let mainDailyRes = await runDailyStudentQuery(cid && cid !== 'all' ? 'class_id' : null, useSubCol);
+        if (mainDailyRes.error && useSubCol && (mainDailyRes.error.code === 'PGRST204' || mainDailyRes.error.message?.includes('sub_class_id'))) {
+          (window as any)._hasSubClassId = false;
+          mainDailyRes = await runDailyStudentQuery(cid && cid !== 'all' ? 'class_id' : null, false);
         }
-        if ((window as any)._hasIsActive !== false) {
-          stdQuery = stdQuery.eq('is_active', true);
+
+        let subDailyData: any[] = [];
+        if (cid && cid !== 'all' && (window as any)._hasSubClassId !== false) {
+          try {
+            const subDailyRes = await runDailyStudentQuery('sub_class_id', true);
+            if (subDailyRes.error && (subDailyRes.error.code === 'PGRST204' || subDailyRes.error.message?.includes('sub_class_id'))) {
+              (window as any)._hasSubClassId = false;
+            } else if (subDailyRes.data) {
+              subDailyData = subDailyRes.data;
+            }
+          } catch {
+            // ignore optional sub_class_id error
+          }
         }
 
-        let { data: stdData, error: stdError } = await stdQuery.order('roll', { ascending: true });
+        if (mainDailyRes.error && (!mainDailyRes.data || mainDailyRes.data.length === 0)) throw mainDailyRes.error;
 
-        if (stdError && (!stdData || stdData.length === 0)) throw stdError;
-
-        const classStudents = stdData || [];
+        const dailyStudentMap = new Map<string, any>();
+        (mainDailyRes.data || []).forEach((s: any) => {
+          if (s?.id) dailyStudentMap.set(s.id, s);
+        });
+        subDailyData.forEach((s: any) => {
+          if (s?.id && !dailyStudentMap.has(s.id)) dailyStudentMap.set(s.id, s);
+        });
+        const classStudents = Array.from(dailyStudentMap.values());
 
         if (classStudents.length === 0) {
           setDailyAllStudents([]);
@@ -1056,12 +1122,16 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
           return;
         }
 
-        // 2. Fetch attendance records for this date (clean institution-wide fetch prevents URL length limits)
+        // 2. Fetch attendance records for this date (filter strictly by cid when a single class is selected)
         let attQuery = supabase
           .from('attendance')
           .select('student_id, status, arrival_time, class_id, session')
           .eq('institution_id', madrasah?.id)
           .eq('date', reportDate);
+
+        if (cid && cid !== 'all') {
+          attQuery = attQuery.eq('class_id', cid);
+        }
 
         if (selectedSession && selectedSession !== 'all' && selectedSession !== 'daily') {
           const isMorning = selectedSession === 'morning' || (sessions.length > 0 && selectedSession === sessions[0].id);
@@ -1095,14 +1165,23 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
         // Identify which classes have actually recorded attendance / punches today
         const classesWithAttendance = new Set<string>();
         const studentDailyAtt: Record<string, { statuses: string[]; max_arrival: string | null }> = {};
+        const dailyStudentById = new Map<string, any>();
+        classStudents.forEach((s: any) => {
+          if (s?.id) dailyStudentById.set(s.id, s);
+        });
         
         attendanceRecords.forEach((r: any) => {
+          const std = dailyStudentById.get(r.student_id);
           if (r.class_id) {
             classesWithAttendance.add(r.class_id);
-          }
-          const std = classStudents.find((s: any) => s.id === r.student_id);
-          if (std?.class_id) {
+          } else if (std?.class_id) {
             classesWithAttendance.add(std.class_id);
+          }
+
+          if (cid && cid !== 'all') {
+            if (r.class_id && r.class_id !== cid) return;
+          } else if (std && r.class_id && r.class_id !== std.class_id) {
+            return;
           }
 
           if (!studentDailyAtt[r.student_id]) {
@@ -1117,7 +1196,8 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
         const mappedDailyDetails = classStudents.map((s: any) => {
           const att = studentDailyAtt[s.id];
           const statuses = att?.statuses || [];
-          const classHasTakenAttendance = classesWithAttendance.has(s.class_id);
+          const targetClassId = (cid && cid !== 'all') ? cid : s.class_id;
+          const classHasTakenAttendance = classesWithAttendance.has(targetClassId);
 
           let finalStatus = 'not_started';
           if (!classHasTakenAttendance) {
@@ -1138,21 +1218,21 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
             finalStatus = 'absent';
           }
 
-          const cls = classes.find(c => c.id === s.class_id);
+          const cls = classes.find(c => c.id === targetClassId);
 
           return {
             id: s.id,
             student_id: s.id,
             student_name: s.student_name,
             roll: s.roll,
-            class_name: cls?.class_name || '',
-            class_id: s.class_id,
+            class_name: cls?.class_name || allClassesMap[targetClassId] || '',
+            class_id: targetClassId,
             guardian_phone: s.guardian_phone,
             final_status: finalStatus,
             arrival_time: att?.max_arrival || null,
             session: selectedSession === 'all' || selectedSession === 'daily' ? 'daily' : selectedSession,
             students: { student_name: s.student_name, roll: s.roll, guardian_phone: s.guardian_phone },
-            classes: { class_name: cls?.class_name || '' }
+            classes: { class_name: cls?.class_name || allClassesMap[targetClassId] || '' }
           };
         });
 
@@ -1213,25 +1293,59 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
             endDate = `${selectedYear}-12-31`;
         }
 
-        // Fetch students with robust fallback for monthly/yearly reports
-        let stdQuery = supabase
-          .from('students')
-          .select('id, student_name, roll, class_id')
-          .eq('institution_id', madrasah?.id);
-        if (cid && cid !== 'all') {
-          stdQuery = stdQuery.eq('class_id', cid);
-        }
+        // Fetch students with robust fallback for monthly/yearly reports (includes sub_class_id when a specific class is selected)
         const isUuid = (val: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
         const targetYearId = activeYear?.id || madrasah?.config_json?.active_academic_year_id;
-        if (targetYearId && isUuid(targetYearId)) {
-          stdQuery = stdQuery.or(`academic_year_id.eq.${targetYearId},academic_year_id.is.null`);
-        }
-        if ((window as any)._hasIsActive !== false) {
-          stdQuery = stdQuery.eq('is_active', true);
-        }
-        let { data: activeStudents, error: stdError } = await stdQuery;
 
-        if (stdError && (!activeStudents || activeStudents.length === 0)) throw stdError;
+        const runPeriodStudentQuery = async (filterCol: 'class_id' | 'sub_class_id' | null, includeSubCol: boolean) => {
+          const cols = includeSubCol ? 'id, student_name, roll, class_id, sub_class_id' : 'id, student_name, roll, class_id';
+          let stdQuery = supabase
+            .from('students')
+            .select(cols)
+            .eq('institution_id', madrasah?.id);
+          if (filterCol && cid && cid !== 'all') {
+            stdQuery = stdQuery.eq(filterCol, cid);
+          }
+          if (targetYearId && isUuid(targetYearId)) {
+            stdQuery = stdQuery.or(`academic_year_id.eq.${targetYearId},academic_year_id.is.null`);
+          }
+          if ((window as any)._hasIsActive !== false) {
+            stdQuery = stdQuery.eq('is_active', true);
+          }
+          return stdQuery;
+        };
+
+        const useSubColPeriod = (window as any)._hasSubClassId !== false;
+        let mainPeriodRes = await runPeriodStudentQuery(cid && cid !== 'all' ? 'class_id' : null, useSubColPeriod);
+        if (mainPeriodRes.error && useSubColPeriod && (mainPeriodRes.error.code === 'PGRST204' || mainPeriodRes.error.message?.includes('sub_class_id'))) {
+          (window as any)._hasSubClassId = false;
+          mainPeriodRes = await runPeriodStudentQuery(cid && cid !== 'all' ? 'class_id' : null, false);
+        }
+
+        let subPeriodData: any[] = [];
+        if (cid && cid !== 'all' && (window as any)._hasSubClassId !== false) {
+          try {
+            const subPeriodRes = await runPeriodStudentQuery('sub_class_id', true);
+            if (subPeriodRes.error && (subPeriodRes.error.code === 'PGRST204' || subPeriodRes.error.message?.includes('sub_class_id'))) {
+              (window as any)._hasSubClassId = false;
+            } else if (subPeriodRes.data) {
+              subPeriodData = subPeriodRes.data;
+            }
+          } catch {
+            // ignore optional sub_class_id error
+          }
+        }
+
+        if (mainPeriodRes.error && (!mainPeriodRes.data || mainPeriodRes.data.length === 0)) throw mainPeriodRes.error;
+
+        const periodStudentMap = new Map<string, any>();
+        (mainPeriodRes.data || []).forEach((s: any) => {
+          if (s?.id) periodStudentMap.set(s.id, s);
+        });
+        subPeriodData.forEach((s: any) => {
+          if (s?.id && !periodStudentMap.has(s.id)) periodStudentMap.set(s.id, s);
+        });
+        const activeStudents = Array.from(periodStudentMap.values());
 
         const activeStudentIds = activeStudents?.map((s: any) => s.id) || [];
         if (activeStudentIds.length === 0) {
@@ -1254,6 +1368,10 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
             .gte('date', startDate)
             .lte('date', endDate)
             .range(page * pageSize, (page + 1) * pageSize - 1);
+
+          if (cid && cid !== 'all') {
+            attQuery = attQuery.eq('class_id', cid);
+          }
 
           if (selectedSession && selectedSession !== 'all' && selectedSession !== 'daily') {
             const isMorning = selectedSession === 'morning' || (sessions.length > 0 && selectedSession === sessions[0].id);
@@ -1300,11 +1418,17 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
         allAttRecords.forEach((r: any) => {
           if (r.date) {
             allUniqueDates.add(r.date);
-            const cId = r.class_id || studentClassMap[r.student_id] || 'default';
+            const cId = (cid && cid !== 'all') ? (r.class_id || cid) : (r.class_id || studentClassMap[r.student_id] || 'default');
             if (!classUniqueDates[cId]) {
               classUniqueDates[cId] = new Set<string>();
             }
             classUniqueDates[cId].add(r.date);
+          }
+
+          if (cid && cid !== 'all') {
+            if (r.class_id && r.class_id !== cid) return;
+          } else if (r.class_id && studentClassMap[r.student_id] && r.class_id !== studentClassMap[r.student_id]) {
+            return;
           }
 
           if (!studentDailyStatus[r.student_id]) {
@@ -1321,9 +1445,10 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
           const counts = attendanceMap[s.id];
           if (!counts) return;
 
-          // Find relevant dates for student's class + any dates where this student has records
-          const baseClassDates = (s.class_id && classUniqueDates[s.class_id] && classUniqueDates[s.class_id].size > 0)
-            ? classUniqueDates[s.class_id]
+          // Find relevant dates for target class (cid if selected, otherwise student's Main Class)
+          const targetClassId = (cid && cid !== 'all') ? cid : s.class_id;
+          const baseClassDates = (targetClassId && classUniqueDates[targetClassId] && classUniqueDates[targetClassId].size > 0)
+            ? classUniqueDates[targetClassId]
             : allUniqueDates;
 
           const sClassDates = new Set<string>([
@@ -1372,7 +1497,8 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
 
         const finalData = activeStudents?.map((s: any) => {
           const counts = attendanceMap[s.id] || { present: 0, absent: 0, late: 0, leave: 0, half_day: 0, total: 0 };
-          const cls = classes.find(c => c.id === s.class_id);
+          const targetClassId = (cid && cid !== 'all') ? cid : s.class_id;
+          const cls = classes.find(c => c.id === targetClassId);
           
           return {
             student_id: s.id,
@@ -1384,8 +1510,8 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
             half_days: counts.half_day,
             leave_days: counts.leave,
             total_days: counts.total,
-            class_id: s.class_id,
-            class_name: cls?.class_name || '',
+            class_id: targetClassId,
+            class_name: cls?.class_name || allClassesMap[targetClassId] || '',
             class_sort_order: cls?.sort_order ?? 999999
           };
         }) || [];
@@ -2519,7 +2645,10 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
                       {/* Removed Mark All buttons per user request */}
                    </div>
                    <div className="grid grid-cols-1 xl:grid-cols-2 gap-3.5">
-                   {students.map(s => (
+                   {students.map(s => {
+                     const isSubClassStudent = Boolean(selectedClass && selectedClass.id !== 'all' && s.class_id !== selectedClass.id && s.sub_class_id === selectedClass.id);
+                     const mainClassName = allClassesMap[s.class_id] || classes.find(c => c.id === s.class_id)?.class_name || '';
+                     return (
                      <div key={s.id} className={`p-3.5 sm:p-4 rounded-[1.8rem] border shadow-bubble flex flex-wrap items-center justify-between gap-3 group transition-all ${isDark ? 'bg-slate-800/50 border-slate-700 hover:bg-slate-800' : 'bg-white border-slate-100 hover:border-blue-100'}`}>
                         <div className="flex items-center gap-3 min-w-[140px] sm:min-w-[200px] flex-1">
                           <div className={`w-10 h-10 rounded-[1.1rem] flex flex-col items-center justify-center border shrink-0 shadow-inner ${isDark ? 'bg-slate-900 text-blue-400 border-slate-700' : 'bg-blue-50 text-[#2563EB] border-blue-100'}`}>
@@ -2527,7 +2656,18 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
                             <span className="text-sm sm:text-base font-black leading-none mt-0.5">{s.roll || '-'}</span>
                           </div>
                           <div className="min-w-0 flex-1">
-                            <h5 className={`font-black font-noto text-sm sm:text-[15px] leading-snug break-words ${isDark ? 'text-slate-100' : 'text-[#1E3A8A]'}`} title={s.student_name}>{s.student_name}</h5>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <h5 className={`font-black font-noto text-sm sm:text-[15px] leading-snug break-words ${isDark ? 'text-slate-100' : 'text-[#1E3A8A]'}`} title={s.student_name}>{s.student_name}</h5>
+                              {isSubClassStudent && (
+                                <span className={`text-[9px] font-black px-2 py-0.5 rounded-md border font-noto whitespace-nowrap ${
+                                  isDark ? 'bg-indigo-900/40 text-indigo-300 border-indigo-700/50' : 'bg-indigo-50 text-indigo-600 border-indigo-200/70'
+                                }`}>
+                                  {lang === 'bn'
+                                    ? `সাব-ক্লাস (${mainClassName || '...'})`
+                                    : `Sub-Class (${mainClassName || '...'})`}
+                                </span>
+                              )}
+                            </div>
                             {s.registration_number && (
                               <p className="text-[10px] font-bold text-slate-400 mt-0.5 truncate">
                                 {lang === 'bn' ? 'রেজিঃ' : 'Reg:'} {s.registration_number}
@@ -2553,7 +2693,8 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
                            <button onClick={() => setStatus(s.id, 'leave')} className={`w-9 h-9 rounded-xl flex items-center justify-center transition-all ${attendance[s.id] === 'leave' ? 'bg-indigo-500 text-white shadow-lg' : (isDark ? 'bg-slate-900 text-slate-600 border border-slate-700' : 'bg-slate-50 text-slate-300')}`} title={t('mark_leave', lang, madrasah?.institution_type)}><CalendarOff size={18} /></button>
                         </div>
                      </div>
-                   ))}
+                     );
+                   })}
                    </div>
                    <div className="flex flex-col gap-4 mt-8">
                         <button 

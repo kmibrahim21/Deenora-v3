@@ -58,6 +58,7 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
   const [statusModal, setStatusModal] = useState<{ show: boolean; type: 'success' | 'error' | 'balance'; title: string; message: string }>({ show: false, type: 'success', title: '', message: '' });
   const { startCall } = useVoiceCall();
   const [academicYears, setAcademicYears] = useState<any[]>([]);
+  const [allClassesMap, setAllClassesMap] = useState<Record<string, string>>({});
 
   useEffect(() => {
     if (effectiveInstitutionId) {
@@ -67,6 +68,20 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
         .then(({ data }) => {
           if (data) setAcademicYears(data);
         });
+      requestManager.cachedFetch(
+        'classes',
+        (q) => q.select('id, class_name').eq('institution_id', effectiveInstitutionId),
+        `classes_map:${effectiveInstitutionId}`,
+        30 * 60 * 1000
+      ).then(({ data }) => {
+        if (data) {
+          const map: Record<string, string> = {};
+          data.forEach((c: any) => {
+            if (c.id) map[c.id] = c.class_name;
+          });
+          setAllClassesMap(map);
+        }
+      });
     }
   }, [effectiveInstitutionId]);
 
@@ -505,66 +520,88 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
     try {
       // 1. Prepare fields
       const extraFieldsStr = 'gender, nationality, religion, father_name, father_occupation, mother_occupation, guardian_relation, permanent_address, previous_institution, previous_class, ';
-      const baseFields = `id, institution_id, student_name, name_en, guardian_phone, guardian_phone_2, roll, guardian_name, mother_name, registration_number, class_id, admission_number, date_of_birth, blood_group, address, academic_year_id, section, is_active, photo_url, notes, ${(window as any)._hasExtraCols !== false ? extraFieldsStr : ''}classes(class_name)`;
+      const baseFields = `id, institution_id, student_name, name_en, guardian_phone, guardian_phone_2, roll, guardian_name, mother_name, registration_number, class_id, sub_class_id, admission_number, date_of_birth, blood_group, address, academic_year_id, section, is_active, photo_url, notes, ${(window as any)._hasExtraCols !== false ? extraFieldsStr : ''}classes(class_name)`;
       let selectFields = (window as any)._hasMotherName === false ? baseFields.replace('mother_name, ', '') : baseFields;
+      if ((window as any)._hasSubClassId === false) selectFields = selectFields.replace('sub_class_id, ', '');
       if ((window as any)._hasSection === false) selectFields = selectFields.replace('section, ', '');
       if ((window as any)._hasIsActive === false) selectFields = selectFields.replace('is_active, ', '');
       if ((window as any)._hasNameEn === false) selectFields = selectFields.replace('name_en, ', '');
 
       const targetYearId = selectedYear?.id || activeYearId || activeYear?.id;
-      const isAdvanceOrHistorical = Boolean(activeYear && activeYear.status !== 'active') || Boolean(selectedYear && selectedYear.status !== 'active');
 
       const hasSearch = Boolean(searchQuery.trim());
       const queryFrom = hasSearch ? 0 : from;
       const queryTo = hasSearch ? 499 : to;
 
-      // 2. Fetch via RequestManager (Cache key includes page, class, search pool, sessionFilter, and target year)
-      const cacheKey = hasSearch
-        ? `v9_students:${selectedClass.id}:search_pool:${showInactive}:${sessionFilter}:${targetYearId || 'default'}`
-        : `v8_students:${selectedClass.id}:p${currentPage}:all:${showInactive}:${sessionFilter}:${targetYearId || 'default'}`;
-      
-      const { data, error } = await requestManager.cachedFetch(
-        'students',
-        (q) => {
-          let query = q.select(selectFields)
-            .eq('institution_id', effectiveInstitutionId)
-            .eq('class_id', selectedClass.id)
-            .order('roll', { ascending: true, nullsFirst: false })
-            .order('id', { ascending: true })
-            .range(queryFrom, queryTo);
+      const applyFilters = (q: any, filterCol: 'class_id' | 'sub_class_id', rFrom: number, rTo: number) => {
+        let query = q.select(selectFields)
+          .eq('institution_id', effectiveInstitutionId)
+          .eq(filterCol, selectedClass.id)
+          .order('roll', { ascending: true, nullsFirst: false })
+          .order('id', { ascending: true })
+          .range(rFrom, rTo);
 
-          const advanceYears = academicYears.filter(y => y.id !== activeYearId && y.status !== 'archived');
-          const advanceIds = advanceYears.map(y => y.id).filter(isValidUUID);
+        const advanceYears = academicYears.filter(y => y.id !== activeYearId && y.status !== 'archived');
+        const advanceIds = advanceYears.map(y => y.id).filter(isValidUUID);
 
-          if (selectedYear?.id && isValidUUID(selectedYear.id) && selectedYear.status !== 'active') {
-            query = query.eq('academic_year_id', selectedYear.id);
-          } else if (sessionFilter === 'current' && activeYearId) {
+        if (selectedYear?.id && isValidUUID(selectedYear.id) && selectedYear.status !== 'active') {
+          query = query.eq('academic_year_id', selectedYear.id);
+        } else if (sessionFilter === 'current' && activeYearId) {
+          query = query.or(`academic_year_id.eq.${activeYearId},academic_year_id.is.null`);
+        } else if (sessionFilter === 'advance') {
+          if (advanceIds.length > 0) {
+            query = query.in('academic_year_id', advanceIds);
+          } else if (activeYearId) {
+            query = query.neq('academic_year_id', activeYearId);
+          }
+        } else if (activeYearId && isValidUUID(activeYearId)) {
+          if (advanceIds.length > 0) {
+            query = query.or(`academic_year_id.eq.${activeYearId},academic_year_id.is.null,academic_year_id.in.(${advanceIds.map(id => `"${id}"`).join(',')})`);
+          } else {
             query = query.or(`academic_year_id.eq.${activeYearId},academic_year_id.is.null`);
-          } else if (sessionFilter === 'advance') {
-            if (advanceIds.length > 0) {
-              query = query.in('academic_year_id', advanceIds);
-            } else if (activeYearId) {
-              query = query.neq('academic_year_id', activeYearId);
-            }
-          } else if (activeYearId && isValidUUID(activeYearId)) {
-            if (advanceIds.length > 0) {
-              query = query.or(`academic_year_id.eq.${activeYearId},academic_year_id.is.null,academic_year_id.in.(${advanceIds.map(id => `"${id}"`).join(',')})`);
-            } else {
-              query = query.or(`academic_year_id.eq.${activeYearId},academic_year_id.is.null`);
-            }
           }
+        }
 
-          if (!showInactive && (window as any)._hasIsActive !== false) {
-            query = query.eq('is_active', true);
-          }
+        if (!showInactive && (window as any)._hasIsActive !== false) {
+          query = query.eq('is_active', true);
+        }
 
-          return query;
-        },
-        cacheKey,
-        CACHE_TTLS.LONG // 1 hour TTL for student list pages
-      );
+        return query;
+      };
+
+      // 2. Fetch main class students + parallel sub-class students
+      const cacheKey = hasSearch
+        ? `v10_students:${selectedClass.id}:search_pool:${showInactive}:${sessionFilter}:${targetYearId || 'default'}`
+        : `v10_students:${selectedClass.id}:p${currentPage}:all:${showInactive}:${sessionFilter}:${targetYearId || 'default'}`;
+
+      const subCacheKey = `v10_sub_students:${selectedClass.id}:${showInactive}:${sessionFilter}:${targetYearId || 'default'}`;
+      const shouldFetchSubClass = (reset || hasSearch) && (window as any)._hasSubClassId !== false;
+
+      const [mainRes, subRes] = await Promise.all([
+        requestManager.cachedFetch(
+          'students',
+          (q) => applyFilters(q, 'class_id', queryFrom, queryTo),
+          cacheKey,
+          CACHE_TTLS.LONG
+        ),
+        shouldFetchSubClass
+          ? requestManager.cachedFetch(
+              'students',
+              (q) => applyFilters(q, 'sub_class_id', 0, 999),
+              subCacheKey,
+              CACHE_TTLS.LONG
+            ).catch((e) => ({ data: null, error: e }))
+          : Promise.resolve({ data: null, error: null })
+      ]);
+
+      const { data, error } = mainRes;
       
       if (error && isOnline) {
+        // Handle missing sub_class_id column
+        if ((window as any)._hasSubClassId === undefined && (error.code === 'PGRST204' || error.message?.includes('sub_class_id'))) {
+          (window as any)._hasSubClassId = false;
+          return fetchStudents(reset);
+        }
         // Handle missing extra columns
         if ((window as any)._hasExtraCols === undefined && (error.code === 'PGRST204' || error.message?.includes('gender') || error.message?.includes('father_name') || error.message?.includes('does not exist'))) {
           (window as any)._hasExtraCols = false;
@@ -593,6 +630,11 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
         throw error;
       }
 
+      if (subRes?.error && (subRes.error.code === 'PGRST204' || subRes.error.message?.includes('sub_class_id'))) {
+        (window as any)._hasSubClassId = false;
+      } else if ((window as any)._hasSubClassId === undefined) {
+        (window as any)._hasSubClassId = true;
+      }
       if ((window as any)._hasMotherName === undefined) {
         (window as any)._hasMotherName = true;
       }
@@ -609,31 +651,49 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
         (window as any)._hasExtraCols = true;
       }
 
-      if (data) {
-        let formattedData = (data as any[]).map(s => {
-          const extra = extractStudentExtraFields(s);
-          return {
-            ...s,
-            ...extra,
-            classes: Array.isArray(s.classes) ? s.classes[0] : s.classes
-          };
-        }) as Student[];
-        
-        // Ensure robust numeric sorting in case database sorting is lexicographical
-        formattedData.sort((a, b) => {
-          const rollA = a.roll != null ? Number(a.roll) : 999999;
-          const rollB = b.roll != null ? Number(b.roll) : 999999;
-          return rollA - rollB;
-        });
+      if (data || subRes?.data) {
+        const formatRows = (rows: any[]) =>
+          rows.map(s => {
+            const extra = extractStudentExtraFields(s);
+            return {
+              ...s,
+              ...extra,
+              classes: Array.isArray(s.classes) ? s.classes[0] : s.classes
+            };
+          }) as Student[];
+
+        const mainFormatted = formatRows((data as any[]) || []);
+        const subFormatted = (!subRes?.error && Array.isArray(subRes?.data)) ? formatRows(subRes.data as any[]) : [];
+
+        const mergeAndSort = (listA: Student[], listB: Student[]) => {
+          const map = new Map<string, Student>();
+          listA.forEach(s => map.set(s.id, s));
+          listB.forEach(s => {
+            if (!map.has(s.id)) map.set(s.id, s);
+          });
+          const merged = Array.from(map.values());
+          merged.sort((a, b) => {
+            const rollA = a.roll != null ? Number(a.roll) : 999999;
+            const rollB = b.roll != null ? Number(b.roll) : 999999;
+            return rollA - rollB;
+          });
+          return merged;
+        };
 
         if (hasSearch) {
-          const matched = filterAndRankStudents(formattedData, searchQuery);
+          const mergedAll = mergeAndSort(mainFormatted, subFormatted);
+          const matched = filterAndRankStudents(mergedAll, searchQuery);
           setStudents(matched);
           setHasMore(false);
           setPage(1);
         } else {
-          setStudents(prev => reset ? formattedData : [...prev, ...formattedData]);
-          setHasMore(data.length === PAGE_SIZE);
+          if (reset) {
+            const merged = mergeAndSort(mainFormatted, subFormatted);
+            setStudents(merged);
+          } else {
+            setStudents(prev => mergeAndSort(prev, mainFormatted));
+          }
+          setHasMore(mainFormatted.length === PAGE_SIZE);
           setPage(currentPage + 1);
         }
       } else if (!isOnline && reset) {
@@ -645,7 +705,7 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
       setLoading(false);
       setLoadingMore(false);
     }
-  }, [effectiveInstitutionId, selectedClass.id, page, searchQuery, activeYearId, readOnly, selectedYear?.id, sessionFilter, academicYears]);
+  }, [effectiveInstitutionId, selectedClass.id, page, searchQuery, activeYearId, readOnly, selectedYear?.id, sessionFilter, academicYears, showInactive, isOnline]);
 
   useEffect(() => {
     fetchStudents(true);
@@ -728,9 +788,15 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
                 </h1>
                 <div className="flex items-center gap-2 mt-1">
                   <div className="w-1.5 h-1.5 bg-emerald-400 rounded-full animate-pulse" />
-                  <p className="text-white/80 text-[10px] font-black uppercase tracking-[0.2em]">
-                    {students.length} {t('students', lang)}
-                  </p>
+                  {(() => {
+                    const subClassCount = students.filter(s => s.class_id !== selectedClass.id && s.sub_class_id === selectedClass.id).length;
+                    return (
+                      <p className="text-white/80 text-[10px] font-black uppercase tracking-[0.2em]">
+                        {students.length} {t('students', lang)}
+                        {subClassCount > 0 ? ` (${subClassCount} ${lang === 'bn' ? 'সাব-ক্লাস' : 'Sub-Class'})` : ''}
+                      </p>
+                    );
+                  })()}
                 </div>
               </div>
             </div>
@@ -864,7 +930,10 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
               : '';
           const sectionText = student.section?.trim() || '';
           const regText = student.registration_number?.trim() || '';
-          const hasSubtitle = Boolean(guardianText || sectionText || regText);
+          const isSubClassStudent = student.class_id !== selectedClass.id && student.sub_class_id === selectedClass.id;
+          const mainClassName = student.classes?.class_name || allClassesMap[student.class_id] || '';
+          const subClassName = student.sub_class_id && student.sub_class_id !== student.class_id ? (allClassesMap[student.sub_class_id] || '') : '';
+          const hasSubtitle = Boolean(guardianText || sectionText || regText || isSubClassStudent || subClassName);
 
           return (
             <div 
@@ -932,6 +1001,22 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
                               {lang === 'bn' ? 'রেজিঃ' : 'Reg:'} {regText}
                             </p>
                           </>
+                        )}
+                        {isSubClassStudent && (
+                          <span className={`text-[9px] font-black px-2 py-0.5 rounded-md border font-noto whitespace-nowrap ${
+                            isDark ? 'bg-indigo-900/40 text-indigo-300 border-indigo-700/50' : 'bg-indigo-50 text-indigo-600 border-indigo-200/70'
+                          }`}>
+                            {lang === 'bn'
+                              ? `সাব-ক্লাস • মূল: ${mainClassName || '...'}`
+                              : `Sub-Class • Main: ${mainClassName || '...'}`}
+                          </span>
+                        )}
+                        {!isSubClassStudent && subClassName && (
+                          <span className={`text-[9px] font-black px-2 py-0.5 rounded-md border font-noto whitespace-nowrap ${
+                            isDark ? 'bg-emerald-900/30 text-emerald-300 border-emerald-700/40' : 'bg-emerald-50 text-emerald-700 border-emerald-200/70'
+                          }`}>
+                            {lang === 'bn' ? `+ সাব: ${subClassName}` : `+ Sub: ${subClassName}`}
+                          </span>
                         )}
                       </div>
                     )}

@@ -167,6 +167,7 @@ const Home: React.FC<HomeProps> = ({ onStudentClick, lang, dataVersion, triggerR
 
       // 1. Students Count (Strict per-year isolation for advance/historical years like 2027)
       const isAdvanceOrHistoricalYear = Boolean(activeYear && activeYear.status !== 'active');
+      const isRestrictedTeacher = Boolean(isTeacher && allowedClasses?.length);
       const stdProm = requestManager.cachedFetch(
         'students',
         (q) => {
@@ -178,19 +179,47 @@ const Home: React.FC<HomeProps> = ({ onStudentClick, lang, dataVersion, triggerR
               query = query.or(`academic_year_id.eq.${activeYearId},academic_year_id.is.null`);
             }
           }
-          if (isTeacher && allowedClasses?.length) query = query.in('class_id', allowedClasses);
+          if (isRestrictedTeacher) query = query.in('class_id', allowedClasses);
           return query;
         },
         `dashboard_students:${institutionId}:${activeYearId || 'all'}:${isAdvanceOrHistoricalYear ? 'strict' : 'active'}`,
         0 // Always fresh count on dashboard
       );
 
+      // Parallel Sub-Class students query for teachers with restricted allowedClasses
+      const subStdProm = (isRestrictedTeacher && (window as any)._hasSubClassId !== false)
+        ? (() => {
+            let subQuery = supabase
+              .from('students')
+              .select('id, class_id, sub_class_id')
+              .eq('institution_id', institutionId)
+              .eq('is_active', true)
+              .not('class_id', 'is', null)
+              .in('sub_class_id', allowedClasses)
+              .range(0, 9999);
+            if (activeYearId) {
+              if (isAdvanceOrHistoricalYear) {
+                subQuery = subQuery.eq('academic_year_id', activeYearId);
+              } else {
+                subQuery = subQuery.or(`academic_year_id.eq.${activeYearId},academic_year_id.is.null`);
+              }
+            }
+            return Promise.resolve(subQuery).then((res) => {
+              if (res.error && (res.error.code === 'PGRST204' || res.error.message?.includes('sub_class_id'))) {
+                (window as any)._hasSubClassId = false;
+                return { data: null, error: null };
+              }
+              return res;
+            }).catch(() => ({ data: null, error: null }));
+          })()
+        : Promise.resolve({ data: null, error: null });
+
       // 2. Classes Count (Cached)
       const clsProm = requestManager.cachedFetch(
         'classes',
         (q) => {
           let query = q.select('id, class_name', { count: 'exact' }).eq('institution_id', institutionId);
-          if (isTeacher && allowedClasses?.length) query = query.in('id', allowedClasses);
+          if (isRestrictedTeacher) query = query.in('id', allowedClasses);
           return query;
         },
         `dashboard_classes:${institutionId}`,
@@ -242,19 +271,32 @@ const Home: React.FC<HomeProps> = ({ onStudentClick, lang, dataVersion, triggerR
           }
         }
         
-        if (isTeacher && allowedClasses?.length) {
+        if (isRestrictedTeacher) {
           attQuery = attQuery.in('class_id', allowedClasses);
         }
         return attQuery;
       })() : Promise.resolve({ data: null, error: null });
 
-      const [stdRes, clsRes, teacherRes, mRes, ledgerRes, attRes] = await Promise.all([
-        stdProm, clsProm, teacherProm, instProm, ledgerProm, attProm
+      const [stdRes, subStdRes, clsRes, teacherRes, mRes, ledgerRes, attRes] = await Promise.all([
+        stdProm, subStdProm, clsProm, teacherProm, instProm, ledgerProm, attProm
       ]);
 
       const allClasses = Array.isArray(clsRes.data) ? clsRes.data : [];
-      const allStudents: Array<{ id: string; class_id: string }> = (Array.isArray(stdRes.data) ? stdRes.data : []).filter((s: any) => Boolean(s.class_id));
-      let totalStudents = (!clsRes.error && allClasses.length === 0) ? 0 : (stdRes.count ?? allStudents.length);
+      const studentDedupMap = new Map<string, { id: string; class_id: string; sub_class_id?: string | null }>();
+      (Array.isArray(stdRes.data) ? stdRes.data : []).forEach((s: any) => {
+        if (s?.id && s?.class_id) studentDedupMap.set(s.id, s);
+      });
+      if (Array.isArray(subStdRes?.data)) {
+        subStdRes.data.forEach((s: any) => {
+          if (s?.id && s?.class_id && !studentDedupMap.has(s.id)) {
+            studentDedupMap.set(s.id, s);
+          }
+        });
+      }
+      const allStudents = Array.from(studentDedupMap.values());
+      let totalStudents = (!clsRes.error && allClasses.length === 0)
+        ? 0
+        : (isRestrictedTeacher ? allStudents.length : (stdRes.count ?? allStudents.length));
 
       let attendanceTodayCount = 0;
       let attendanceTodayStrictCount = 0;
@@ -268,10 +310,27 @@ const Home: React.FC<HomeProps> = ({ onStudentClick, lang, dataVersion, triggerR
       if (totalStudents > 0) {
         const studentAttMap = new Map<string, string[]>();
         const recordedClassIds = new Set<string>();
+        const studentEffectiveClassMap = new Map<string, string>();
+
+        allStudents.forEach((s) => {
+          if (!s.id) return;
+          if (isRestrictedTeacher && allowedClasses) {
+            const eff = allowedClasses.includes(s.class_id)
+              ? s.class_id
+              : (s.sub_class_id && allowedClasses.includes(s.sub_class_id) ? s.sub_class_id : s.class_id);
+            studentEffectiveClassMap.set(s.id, eff);
+          } else {
+            studentEffectiveClassMap.set(s.id, s.class_id);
+          }
+        });
 
         if (attData && attData.length > 0) {
           attData.forEach((a: any) => {
             if (a.class_id) recordedClassIds.add(a.class_id);
+            const expectedClassId = studentEffectiveClassMap.get(a.student_id);
+            if (a.class_id && expectedClassId && a.class_id !== expectedClassId) {
+              return; // Keep sub-class attendance isolated from Main Class summary
+            }
             if (!studentAttMap.has(a.student_id)) {
               studentAttMap.set(a.student_id, []);
             }
@@ -279,16 +338,18 @@ const Home: React.FC<HomeProps> = ({ onStudentClick, lang, dataVersion, triggerR
           });
         }
 
-        // Also add class IDs of students who have attendance entries
+        // Also add class IDs of students who have matched attendance entries
         allStudents.forEach((s) => {
-          if (s.id && studentAttMap.has(s.id) && s.class_id) {
-            recordedClassIds.add(s.class_id);
+          const effClassId = studentEffectiveClassMap.get(s.id) || s.class_id;
+          if (s.id && studentAttMap.has(s.id) && effClassId) {
+            recordedClassIds.add(effClassId);
           }
         });
 
         // Calculate attendance using the EXACT SAME finalStatus precedence logic as Attendance.tsx (Daily Report)
         allStudents.forEach((s) => {
-          const classHasTakenAttendance = s.class_id ? recordedClassIds.has(s.class_id) : false;
+          const effClassId = studentEffectiveClassMap.get(s.id) || s.class_id;
+          const classHasTakenAttendance = effClassId ? recordedClassIds.has(effClassId) : false;
           if (!classHasTakenAttendance) return;
 
           const statuses = studentAttMap.get(s.id) || [];

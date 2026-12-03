@@ -292,6 +292,7 @@ export interface Student {
   id: string;
   institution_id: string;
   class_id: string;
+  sub_class_id?: string | null;
   biometric_id?: string;
   student_name: string;
   name_en?: string;

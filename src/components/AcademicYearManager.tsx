@@ -645,70 +645,12 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
     ]);
 
     try {
-      // Step 1: Ensure new academic year record exists and is set to active
-      let newYearId = "";
-      
-      const { data: existingYears } = await supabase
-        .from("academic_years")
-        .select("*")
-        .eq("institution_id", institution.id)
-        .eq("year_name", newYearName);
-
-      if (existingYears && existingYears.length > 0) {
-        newYearId = existingYears[0].id;
-        // Archive all other years
-        await supabase
-          .from("academic_years")
-          .update({ status: "archived" })
-          .eq("institution_id", institution.id);
-
-        // Activate matching year
-        await supabase
-          .from("academic_years")
-          .update({
-            status: "active",
-            start_date: startDate,
-            end_date: endDate,
-            hijri_start_date: hijriStartDate || null,
-            hijri_end_date: hijriEndDate || null,
-          })
-          .eq("id", newYearId);
-      } else {
-        // Archive all existing years first
-        await supabase
-          .from("academic_years")
-          .update({ status: "archived" })
-          .eq("institution_id", institution.id);
-
-        // Insert new active year
-        const { data: createdYear, error: createError } = await supabase
-          .from("academic_years")
-          .insert({
-            institution_id: institution.id,
-            year_name: newYearName,
-            start_date: startDate,
-            end_date: endDate,
-            hijri_start_date: hijriStartDate || null,
-            hijri_end_date: hijriEndDate || null,
-            status: "active",
-          })
-          .select()
-          .single();
-
-        if (createError) throw createError;
-        if (createdYear) newYearId = createdYear.id;
-      }
-
-      setExecutingLog((prev) => [
-        ...prev,
-        lang === "bn"
-          ? `নতুন শিক্ষাবর্ষ "${newYearName}" তৈরি ও সক্রিয় করা হয়েছে।`
-          : `New academic year "${newYearName}" created and activated.`,
-      ]);
-
-      // Step 2: Prepare promotions payload (filter non-graduated)
+      // Step 1: Prepare promotions payload (separate active promotions from graduated students)
       const validPromotions = previewData.filter(
         (p) => p.next_class_id !== "graduated",
+      );
+      const graduatedPromotions = previewData.filter(
+        (p) => p.next_class_id === "graduated",
       );
 
       const payload = validPromotions.map((p) => ({
@@ -718,17 +660,45 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
         next_class_name: p.next_class_name,
       }));
 
+      const markGraduatedStudents = async () => {
+        if (graduatedPromotions.length === 0) return;
+        const noteText =
+          lang === "bn"
+            ? `বিদায়ী শিক্ষার্থী (${newYearName})`
+            : `Graduated (${newYearName})`;
+
+        for (const promo of graduatedPromotions) {
+          const { error: gradErr } = await supabase
+            .from("students")
+            .update({ is_active: false, notes: noteText })
+            .eq("id", promo.student_id)
+            .eq("institution_id", institution.id);
+
+          if (
+            gradErr &&
+            (gradErr.code === "PGRST204" || gradErr.message?.includes("is_active"))
+          ) {
+            await supabase
+              .from("students")
+              .update({ notes: noteText })
+              .eq("id", promo.student_id)
+              .eq("institution_id", institution.id);
+          }
+        }
+      };
+
       setExecutingLog((prev) => [
         ...prev,
         lang === "bn"
-          ? `${payload.length} জন শিক্ষার্থীর তথ্য আপডেট করা হচ্ছে...`
-          : `Updating ${payload.length} students...`,
+          ? `${payload.length} জন শিক্ষার্থীর প্রমোশন ও নতুন শিক্ষাবর্ষ "${newYearName}" প্রক্রিয়া করা হচ্ছে...`
+          : `Processing promotion for ${payload.length} students into "${newYearName}"...`,
       ]);
 
-      // Attempt RPC first
-      let rpcSuccess = false;
+      // Step 2: Call atomic promote_students RPC FIRST (do not pre-create academic_years rows)
+      let rpcYearId: any = null;
+      let rpcErr: any = null;
       try {
-        const { error: rpcErr } = await supabase.rpc("promote_students", {
+        const res = await supabase.rpc("promote_students", {
           p_institution_id: institution.id,
           p_new_year_name: newYearName,
           p_start_date: startDate,
@@ -737,57 +707,143 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
           p_hijri_end_date: hijriEndDate || null,
           p_promotions: payload,
         });
-
-        if (!rpcErr) {
-          rpcSuccess = true;
-        } else {
-          console.warn("promote_students RPC error, using direct table updates:", rpcErr);
-        }
+        rpcYearId = res.data;
+        rpcErr = res.error;
       } catch (e) {
-        console.warn("promote_students RPC call failed, using direct table updates:", e);
+        rpcErr = e;
       }
 
-      // Direct fallback update if RPC didn't process
-      if (!rpcSuccess) {
-        // Update promoted students class_id & academic_year_id
-        for (const promo of validPromotions) {
-          const updateObj: any = { class_id: promo.next_class_id };
-          if (newYearId) updateObj.academic_year_id = newYearId;
+      let newYearId = "";
 
+      if (!rpcErr) {
+        newYearId = typeof rpcYearId === "string" ? rpcYearId : "";
+        if (!newYearId) {
+          const { data: activeYearRow } = await supabase
+            .from("academic_years")
+            .select("id")
+            .eq("institution_id", institution.id)
+            .eq("year_name", newYearName)
+            .eq("status", "active")
+            .order("created_at", { ascending: false })
+            .limit(1)
+            .maybeSingle();
+          if (activeYearRow?.id) {
+            newYearId = activeYearRow.id;
+          }
+        }
+
+        // Mark graduated students inactive so they don't appear in the new year's attendance or fees
+        await markGraduatedStudents();
+
+        setExecutingLog((prev) => [
+          ...prev,
+          lang === "bn"
+            ? `নতুন শিক্ষাবর্ষ "${newYearName}" সক্রিয় ও প্রমোশন সম্পন্ন হয়েছে।`
+            : `Academic year "${newYearName}" activated and promotion completed.`,
+        ]);
+      } else {
+        // Fallback path ONLY when promote_students RPC fails
+        console.warn("promote_students RPC error, using fallback updates:", rpcErr);
+
+        const { data: existingYears } = await supabase
+          .from("academic_years")
+          .select("*")
+          .eq("institution_id", institution.id)
+          .eq("year_name", newYearName)
+          .order("created_at", { ascending: false });
+
+        // Archive all existing years first so strictly ONE year remains active
+        await supabase
+          .from("academic_years")
+          .update({ status: "archived" })
+          .eq("institution_id", institution.id);
+
+        if (existingYears && existingYears.length > 0) {
+          newYearId = existingYears[0].id;
+          const { error: activateErr } = await supabase
+            .from("academic_years")
+            .update({
+              status: "active",
+              start_date: startDate,
+              end_date: endDate,
+              hijri_start_date: hijriStartDate || null,
+              hijri_end_date: hijriEndDate || null,
+            })
+            .eq("id", newYearId);
+          if (activateErr) throw activateErr;
+        } else {
+          const { data: createdYear, error: createError } = await supabase
+            .from("academic_years")
+            .insert({
+              institution_id: institution.id,
+              year_name: newYearName,
+              start_date: startDate,
+              end_date: endDate,
+              hijri_start_date: hijriStartDate || null,
+              hijri_end_date: hijriEndDate || null,
+              status: "active",
+            })
+            .select()
+            .single();
+
+          if (createError) throw createError;
+          if (createdYear) newYearId = createdYear.id;
+        }
+
+        setExecutingLog((prev) => [
+          ...prev,
+          lang === "bn"
+            ? `নতুন শিক্ষাবর্ষ "${newYearName}" তৈরি ও সক্রিয় করা হয়েছে।`
+            : `New academic year "${newYearName}" created and activated.`,
+        ]);
+
+        // Update promoted students' BOTH class_id AND academic_year_id
+        for (const promo of validPromotions) {
+          const updateObj: Record<string, any> = {
+            class_id: promo.next_class_id,
+            ...(newYearId ? { academic_year_id: newYearId } : {}),
+          };
           await supabase
             .from("students")
             .update(updateObj)
-            .eq("id", promo.student_id);
+            .eq("id", promo.student_id)
+            .eq("institution_id", institution.id);
         }
 
         // Handle graduated students
-        const graduatedPromotions = previewData.filter(
-          (p) => p.next_class_id === "graduated",
-        );
-        for (const promo of graduatedPromotions) {
-          const noteText = lang === "bn" ? `বিদায়ী শিক্ষার্থী (${newYearName})` : `Graduated (${newYearName})`;
-          await supabase
-            .from("students")
-            .update({ notes: noteText })
-            .eq("id", promo.student_id);
+        await markGraduatedStudents();
+
+        // Update institution config_json with active_academic_year_id & academic_year_start
+        let baseConfig: Record<string, any> = {};
+        if (institution.config_json) {
+          if (typeof institution.config_json === "string") {
+            try {
+              baseConfig = JSON.parse(institution.config_json);
+            } catch {
+              baseConfig = {};
+            }
+          } else {
+            baseConfig = { ...institution.config_json };
+          }
+        }
+
+        const updatedConfig = {
+          ...baseConfig,
+          academic_year_start: startDate,
+          ...(newYearId ? { active_academic_year_id: newYearId } : {}),
+        };
+
+        const { error: configError } = await supabase
+          .from("institutions")
+          .update({ config_json: updatedConfig })
+          .eq("id", institution.id);
+
+        if (configError) {
+          console.warn("Error updating institution config:", configError);
         }
       }
 
-      // Step 3: Update institution config_json with active_academic_year_id & academic_year_start
-      const updatedConfig = {
-        ...(institution.config_json || {}),
-        academic_year_start: startDate,
-        ...(newYearId ? { active_academic_year_id: newYearId } : {}),
-      };
-
-      const { error: configError } = await supabase
-        .from("institutions")
-        .update({ config_json: updatedConfig })
-        .eq("id", institution.id);
-
-      if (configError) console.warn("Error updating institution config:", configError);
-
-      // Step 4: Clear caches
+      // Step 3: Clear caches
       requestManager.invalidatePattern(`academic_years:${institution.id}`);
       requestManager.invalidatePattern(`students:${institution.id}`);
       requestManager.invalidatePattern(`fees:${institution.id}`);
