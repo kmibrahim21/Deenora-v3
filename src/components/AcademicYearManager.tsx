@@ -72,6 +72,7 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
   >("status");
 
   // Config State
+  const [targetYearId, setTargetYearId] = useState<string>("");
   const [newYearName, setNewYearName] = useState("");
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
@@ -112,6 +113,42 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
   const [viewConfirmYear, setViewConfirmYear] = useState<AcademicYear | null>(null);
   const [reportData, setReportData] = useState<any>(null);
   const [fetchingReport, setFetchingReport] = useState(false);
+
+  const availableTargetYears = React.useMemo(() => {
+    return academicYears
+      .filter((y) => y.id !== currentYear?.id)
+      .sort((a, b) => {
+        const dateCmp = (b.start_date || "").localeCompare(a.start_date || "");
+        if (dateCmp !== 0) return dateCmp;
+        return (b.year_name || "").localeCompare(a.year_name || "");
+      });
+  }, [academicYears, currentYear?.id]);
+
+  const selectedTargetYear = React.useMemo(
+    () => availableTargetYears.find((y) => y.id === targetYearId) || null,
+    [availableTargetYears, targetYearId],
+  );
+
+  useEffect(() => {
+    if (availableTargetYears.length === 0) {
+      if (targetYearId) setTargetYearId("");
+      return;
+    }
+    if (!targetYearId || !availableTargetYears.some((y) => y.id === targetYearId)) {
+      setTargetYearId(availableTargetYears[0].id);
+    }
+  }, [availableTargetYears, targetYearId]);
+
+  useEffect(() => {
+    if (showNewYearModal) return;
+    if (selectedTargetYear && (step === "config" || activeTab === "promotion")) {
+      setNewYearName(selectedTargetYear.year_name || "");
+      setStartDate(selectedTargetYear.start_date || "");
+      setEndDate(selectedTargetYear.end_date || "");
+      setHijriStartDate(selectedTargetYear.hijri_start_date || "");
+      setHijriEndDate(selectedTargetYear.hijri_end_date || "");
+    }
+  }, [selectedTargetYear, step, activeTab, showNewYearModal]);
 
   useEffect(() => {
     fetchData();
@@ -472,14 +509,20 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
 
   const handleGeneratePreview = async () => {
     if (!isPromotionActive) return;
-    if (!newYearName || !startDate || !endDate) {
+    if (!selectedTargetYear) {
       alert(
         lang === "bn"
-          ? "অনুগ্রহ করে নতুন শিক্ষাবর্ষের নাম, শুরুর তারিখ এবং শেষের তারিখ লিখুন।"
-          : "Please enter new year name, start date, and end date.",
+          ? "অনুগ্রহ করে প্রথমে একটি টার্গেট শিক্ষাবর্ষ নির্বাচন করুন।"
+          : "Please select a valid target academic year first.",
       );
       return;
     }
+
+    setNewYearName(selectedTargetYear.year_name || "");
+    setStartDate(selectedTargetYear.start_date || "");
+    setEndDate(selectedTargetYear.end_date || "");
+    setHijriStartDate(selectedTargetYear.hijri_start_date || "");
+    setHijriEndDate(selectedTargetYear.hijri_end_date || "");
 
     setLoading(true);
     try {
@@ -645,6 +688,13 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
     ]);
 
     try {
+      // Resolve target academic year details from selectedTargetYear (fallback to synced state)
+      const promoYearName = selectedTargetYear?.year_name || newYearName;
+      const promoStartDate = selectedTargetYear?.start_date || startDate;
+      const promoEndDate = selectedTargetYear?.end_date || endDate;
+      const promoHijriStart = selectedTargetYear?.hijri_start_date || hijriStartDate || null;
+      const promoHijriEnd = selectedTargetYear?.hijri_end_date || hijriEndDate || null;
+
       // Step 1: Prepare promotions payload (separate active promotions from graduated students)
       const validPromotions = previewData.filter(
         (p) => p.next_class_id !== "graduated",
@@ -664,8 +714,8 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
         if (graduatedPromotions.length === 0) return;
         const noteText =
           lang === "bn"
-            ? `বিদায়ী শিক্ষার্থী (${newYearName})`
-            : `Graduated (${newYearName})`;
+            ? `বিদায়ী শিক্ষার্থী (${promoYearName})`
+            : `Graduated (${promoYearName})`;
 
         for (const promo of graduatedPromotions) {
           const { error: gradErr } = await supabase
@@ -690,8 +740,8 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
       setExecutingLog((prev) => [
         ...prev,
         lang === "bn"
-          ? `${payload.length} জন শিক্ষার্থীর প্রমোশন ও নতুন শিক্ষাবর্ষ "${newYearName}" প্রক্রিয়া করা হচ্ছে...`
-          : `Processing promotion for ${payload.length} students into "${newYearName}"...`,
+          ? `${payload.length} জন শিক্ষার্থীর প্রমোশন ও নতুন শিক্ষাবর্ষ "${promoYearName}" প্রক্রিয়া করা হচ্ছে...`
+          : `Processing promotion for ${payload.length} students into "${promoYearName}"...`,
       ]);
 
       // Step 2: Call atomic promote_students RPC FIRST (do not pre-create academic_years rows)
@@ -700,11 +750,11 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
       try {
         const res = await supabase.rpc("promote_students", {
           p_institution_id: institution.id,
-          p_new_year_name: newYearName,
-          p_start_date: startDate,
-          p_end_date: endDate,
-          p_hijri_start_date: hijriStartDate || null,
-          p_hijri_end_date: hijriEndDate || null,
+          p_new_year_name: promoYearName,
+          p_start_date: promoStartDate,
+          p_end_date: promoEndDate,
+          p_hijri_start_date: promoHijriStart,
+          p_hijri_end_date: promoHijriEnd,
           p_promotions: payload,
         });
         rpcYearId = res.data;
@@ -722,7 +772,7 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
             .from("academic_years")
             .select("id")
             .eq("institution_id", institution.id)
-            .eq("year_name", newYearName)
+            .eq("year_name", promoYearName)
             .eq("status", "active")
             .order("created_at", { ascending: false })
             .limit(1)
@@ -738,8 +788,8 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
         setExecutingLog((prev) => [
           ...prev,
           lang === "bn"
-            ? `নতুন শিক্ষাবর্ষ "${newYearName}" সক্রিয় ও প্রমোশন সম্পন্ন হয়েছে।`
-            : `Academic year "${newYearName}" activated and promotion completed.`,
+            ? `নতুন শিক্ষাবর্ষ "${promoYearName}" সক্রিয় ও প্রমোশন সম্পন্ন হয়েছে।`
+            : `Academic year "${promoYearName}" activated and promotion completed.`,
         ]);
       } else {
         // Fallback path ONLY when promote_students RPC fails
@@ -749,7 +799,7 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
           .from("academic_years")
           .select("*")
           .eq("institution_id", institution.id)
-          .eq("year_name", newYearName)
+          .eq("year_name", promoYearName)
           .order("created_at", { ascending: false });
 
         // Archive all existing years first so strictly ONE year remains active
@@ -758,16 +808,17 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
           .update({ status: "archived" })
           .eq("institution_id", institution.id);
 
-        if (existingYears && existingYears.length > 0) {
-          newYearId = existingYears[0].id;
+        const reuseYearId = selectedTargetYear?.id || existingYears?.[0]?.id;
+        if (reuseYearId) {
+          newYearId = reuseYearId;
           const { error: activateErr } = await supabase
             .from("academic_years")
             .update({
               status: "active",
-              start_date: startDate,
-              end_date: endDate,
-              hijri_start_date: hijriStartDate || null,
-              hijri_end_date: hijriEndDate || null,
+              start_date: promoStartDate,
+              end_date: promoEndDate,
+              hijri_start_date: promoHijriStart,
+              hijri_end_date: promoHijriEnd,
             })
             .eq("id", newYearId);
           if (activateErr) throw activateErr;
@@ -776,11 +827,11 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
             .from("academic_years")
             .insert({
               institution_id: institution.id,
-              year_name: newYearName,
-              start_date: startDate,
-              end_date: endDate,
-              hijri_start_date: hijriStartDate || null,
-              hijri_end_date: hijriEndDate || null,
+              year_name: promoYearName,
+              start_date: promoStartDate,
+              end_date: promoEndDate,
+              hijri_start_date: promoHijriStart,
+              hijri_end_date: promoHijriEnd,
               status: "active",
             })
             .select()
@@ -793,8 +844,8 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
         setExecutingLog((prev) => [
           ...prev,
           lang === "bn"
-            ? `নতুন শিক্ষাবর্ষ "${newYearName}" তৈরি ও সক্রিয় করা হয়েছে।`
-            : `New academic year "${newYearName}" created and activated.`,
+            ? `নতুন শিক্ষাবর্ষ "${promoYearName}" তৈরি ও সক্রিয় করা হয়েছে।`
+            : `New academic year "${promoYearName}" created and activated.`,
         ]);
 
         // Update promoted students' BOTH class_id AND academic_year_id
@@ -829,7 +880,7 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
 
         const updatedConfig = {
           ...baseConfig,
-          academic_year_start: startDate,
+          academic_year_start: promoStartDate,
           ...(newYearId ? { active_academic_year_id: newYearId } : {}),
         };
 
@@ -910,7 +961,10 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
           >
             <button
               type="button"
-              onClick={() => setActiveTab("years")}
+              onClick={() => {
+                setStep("status");
+                setActiveTab("years");
+              }}
               className={`px-3 md:px-4 py-2 rounded-lg md:rounded-xl text-[10px] font-black transition-all touch-manipulation flex items-center gap-2 ${activeTab === "years" ? (isDark ? "bg-slate-800 text-blue-400 shadow-sm" : "bg-white text-[#2563EB] shadow-sm") : "text-slate-400"}`}
             >
               <List size={14} />{" "}
@@ -926,7 +980,10 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setActiveTab("reports")}
+              onClick={() => {
+                setStep("status");
+                setActiveTab("reports");
+              }}
               className={`px-3 md:px-4 py-2 rounded-lg md:rounded-xl text-[10px] font-black transition-all touch-manipulation flex items-center gap-2 ${activeTab === "reports" ? (isDark ? "bg-slate-800 text-blue-400 shadow-sm" : "bg-white text-[#2563EB] shadow-sm") : "text-slate-400"}`}
             >
               <BarChart3 size={14} /> {lang === "bn" ? "রিপোর্ট" : "Reports"}
@@ -964,6 +1021,11 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
               <button
                 onClick={() => {
                   if (!isPromotionActive) return;
+                  setNewYearName("");
+                  setStartDate("");
+                  setEndDate("");
+                  setHijriStartDate("");
+                  setHijriEndDate("");
                   setShowNewYearModal(true);
                 }}
                 disabled={!isPromotionActive}
@@ -1440,64 +1502,144 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
 
         {step === "config" && (
           <div className="space-y-8">
-            <div className="grid grid-cols-1 gap-6">
-              <div className="space-y-4">
-                <div className="space-y-2 max-w-sm">
-                  <label
-                    className={`text-[10px] font-black uppercase tracking-widest px-2 ${isDark ? "text-slate-500" : "text-slate-400"}`}
+            <div className="space-y-3">
+              {availableTargetYears.length === 0 ? (
+                <div
+                  className={`p-5 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+                    isDark
+                      ? "bg-amber-950/20 border-amber-900/40 text-amber-300"
+                      : "bg-amber-50 border-amber-200 text-amber-800"
+                  }`}
+                >
+                  <div className="flex items-start gap-3">
+                    <AlertTriangle className="shrink-0 mt-0.5" size={20} />
+                    <div className="space-y-1">
+                      <h4 className="font-black text-xs uppercase tracking-widest">
+                        {lang === "bn"
+                          ? "কোনো টার্গেট শিক্ষাবর্ষ পাওয়া যায়নি"
+                          : "No Target Academic Year Found"}
+                      </h4>
+                      <p className="text-xs font-semibold leading-relaxed">
+                        {lang === "bn"
+                          ? "প্রমোশন শুরু করার আগে অনুগ্রহ করে শিক্ষাবর্ষ তালিকা থেকে নতুন শিক্ষাবর্ষ তৈরি করুন।"
+                          : "Please create a new target academic year in the Academic Years tab before running promotion."}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStep("status");
+                      setActiveTab("years");
+                    }}
+                    className="px-4 py-2.5 bg-[#2563EB] text-white font-black rounded-xl text-xs shrink-0 flex items-center justify-center gap-1.5 shadow-sm hover:bg-blue-700 transition-colors"
                   >
-                    {lang === "bn" ? "নতুন শিক্ষাবর্ষের নাম" : "New Year Name"}
-                  </label>
-                  <input
-                    type="text"
-                    className={`w-full h-12 border rounded-xl px-4 font-black text-sm outline-none ${
-                      isDark
-                        ? "bg-slate-800 border-slate-700 text-slate-300"
-                        : "bg-slate-50 border-slate-100 text-slate-700"
-                    }`}
-                    placeholder="e.g. 2026"
-                    value={newYearName}
-                    onChange={(e) => setNewYearName(e.target.value)}
-                  />
+                    <Plus size={14} />
+                    {lang === "bn" ? "নতুন শিক্ষাবর্ষ যোগ করুন" : "Add New Academic Year"}
+                  </button>
                 </div>
-                
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                  <ModernDatePicker
-                    label={lang === "bn" ? "ইংরেজি শুরুর তারিখ" : "English Start Date"}
-                    value={startDate}
-                    onChange={setStartDate}
-                    lang={lang}
-                    isDark={isDark}
-                  />
-                  <ModernDatePicker
-                    label={lang === "bn" ? "ইংরেজি শেষের তারিখ" : "English End Date"}
-                    value={endDate}
-                    onChange={setEndDate}
-                    lang={lang}
-                    isDark={isDark}
-                  />
-                  {!(institution?.institution_type === "school" || institution?.institution_type === "choching" || institution?.institution_type === "kindergarten") && (
-                    <>
-                      <HijriDatePicker
-                        label={lang === "bn" ? "আরবি শুরুর তারিখ (ঐচ্ছিক)" : "Arabic Start Date (Optional)"}
-                        value={hijriStartDate}
-                        onChange={setHijriStartDate}
-                        lang={lang}
-                        isDark={isDark}
-                        placeholder={lang === "bn" ? "যেমন: ০১ মুহাররম ১৪৪৬" : "e.g. 01 Muharram 1446"}
-                      />
-                      <HijriDatePicker
-                        label={lang === "bn" ? "আরবি শেষের তারিখ (ঐচ্ছিক)" : "Arabic End Date (Optional)"}
-                        value={hijriEndDate}
-                        onChange={setHijriEndDate}
-                        lang={lang}
-                        isDark={isDark}
-                        placeholder={lang === "bn" ? "যেমন: ৩০ জিলহজ ১৪৪৬" : "e.g. 30 Dhul Hijjah 1446"}
-                      />
-                    </>
-                  )}
+              ) : availableTargetYears.length === 1 && selectedTargetYear ? (
+                <div
+                  className={`p-4 md:p-5 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                    isDark
+                      ? "bg-blue-950/20 border-blue-900/40"
+                      : "bg-blue-50/70 border-blue-100"
+                  }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-[#2563EB] text-white flex items-center justify-center shrink-0 shadow-sm">
+                      <Calendar size={18} />
+                    </div>
+                    <div>
+                      <div
+                        className={`text-[10px] font-black uppercase tracking-widest ${
+                          isDark ? "text-slate-400" : "text-slate-500"
+                        }`}
+                      >
+                        {lang === "bn" ? "টার্গেট শিক্ষাবর্ষ" : "Target Academic Year"}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 mt-0.5">
+                        <span
+                          className={`text-base font-black ${
+                            isDark ? "text-blue-300" : "text-[#1E3A8A]"
+                          }`}
+                        >
+                          {selectedTargetYear.year_name}
+                        </span>
+                        <span
+                          className={`text-xs font-bold ${
+                            isDark ? "text-slate-400" : "text-slate-500"
+                          }`}
+                        >
+                          ({selectedTargetYear.start_date} → {selectedTargetYear.end_date})
+                        </span>
+                      </div>
+                      {(selectedTargetYear.hijri_start_date ||
+                        selectedTargetYear.hijri_end_date) && (
+                        <div className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">
+                          {selectedTargetYear.hijri_start_date || "—"} →{" "}
+                          {selectedTargetYear.hijri_end_date || "—"}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <span className="px-3 py-1 rounded-lg text-[10px] font-black uppercase tracking-widest bg-blue-100 text-[#2563EB] dark:bg-blue-900/40 dark:text-blue-300 self-start sm:self-center">
+                    {lang === "bn" ? "স্বয়ংক্রিয়ভাবে নির্বাচিত" : "Auto-Selected"}
+                  </span>
                 </div>
-              </div>
+              ) : (
+                <div
+                  className={`p-4 md:p-5 rounded-2xl border flex flex-col md:flex-row md:items-center justify-between gap-4 ${
+                    isDark
+                      ? "bg-blue-950/20 border-blue-900/40"
+                      : "bg-blue-50/70 border-blue-100"
+                  }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-[#2563EB] text-white flex items-center justify-center shrink-0 shadow-sm">
+                      <Calendar size={18} />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="target-academic-year-select"
+                        className={`block text-[10px] font-black uppercase tracking-widest ${
+                          isDark ? "text-slate-400" : "text-slate-500"
+                        }`}
+                      >
+                        {lang === "bn" ? "টার্গেট শিক্ষাবর্ষ" : "Target Academic Year"}
+                      </label>
+                      {selectedTargetYear && (
+                        <div
+                          className={`text-xs font-bold mt-0.5 ${
+                            isDark ? "text-blue-300" : "text-[#1E3A8A]"
+                          }`}
+                        >
+                          {selectedTargetYear.year_name} ({selectedTargetYear.start_date} →{" "}
+                          {selectedTargetYear.end_date})
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <div className="w-full md:w-72">
+                    <select
+                      id="target-academic-year-select"
+                      value={targetYearId}
+                      onChange={(e) => setTargetYearId(e.target.value)}
+                      className={`w-full h-11 border rounded-xl px-3 text-xs font-black outline-none ${
+                        isDark
+                          ? "bg-slate-900 border-slate-700 text-slate-200"
+                          : "bg-white border-blue-200 text-[#1E3A8A]"
+                      }`}
+                    >
+                      {availableTargetYears.map((y) => (
+                        <option key={y.id} value={y.id}>
+                          {y.year_name} ({y.start_date} → {y.end_date})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="space-y-4">
@@ -1637,9 +1779,9 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
             <div className="flex justify-end pt-4">
               <button
                 onClick={handleGeneratePreview}
-                disabled={loading || !isPromotionActive}
+                disabled={loading || !isPromotionActive || !selectedTargetYear}
                 className={`px-8 py-4 text-white font-black rounded-2xl shadow-premium flex items-center gap-2 ${
-                  !isPromotionActive
+                  !isPromotionActive || !selectedTargetYear
                     ? "bg-slate-400 cursor-not-allowed opacity-50"
                     : "bg-[#2563EB] hover:scale-105 transition-transform"
                 } disabled:opacity-50`}
