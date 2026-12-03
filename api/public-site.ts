@@ -273,6 +273,7 @@ export default async function handler(req: any, res: any) {
 
       const institution_id = sanitizeText(body.institution_id, 60);
       const class_id = sanitizeText(body.class_id, 60);
+      const academic_year_id = sanitizeText(body.academic_year_id, 60);
       const student_name = sanitizeText(body.student_name, 140);
       const student_name_en = sanitizeText(body.student_name_en, 140);
       const date_of_birth = sanitizeText(body.date_of_birth, 20);
@@ -330,10 +331,16 @@ export default async function handler(req: any, res: any) {
         }
       }
 
-      // Verify institution is active, has public_website enabled, and class belongs to this institution (tenant isolation)
-      const [{ data: instRow }, { data: classRow }] = await Promise.all([
+      // Verify institution is active, has public_website enabled, class belongs to this institution, and fetch non-archived academic years
+      const [{ data: instRow }, { data: classRow }, { data: openAcademicYears }] = await Promise.all([
         supabase.from('institutions').select('id, is_active, config_json').eq('id', institution_id).maybeSingle(),
         supabase.from('classes').select('id, institution_id').eq('id', class_id).eq('institution_id', institution_id).maybeSingle(),
+        supabase
+          .from('academic_years')
+          .select('id, year_name, status, start_date')
+          .eq('institution_id', institution_id)
+          .neq('status', 'archived')
+          .order('start_date', { ascending: true }),
       ]);
 
       if (!instRow || instRow.is_active === false) {
@@ -355,9 +362,27 @@ export default async function handler(req: any, res: any) {
         return res.status(400).json({ error: 'নির্বাচিত শ্রেণিটি এই প্রতিষ্ঠানের নয়।' });
       }
 
+      // STRICT VALIDATION: When non-archived academic years exist, applicant MUST explicitly select a valid one
+      const availableYears = openAcademicYears || [];
+      let validatedAcademicYearId: string | null = null;
+      if (availableYears.length > 0) {
+        if (
+          !UUID_REGEX.test(academic_year_id) ||
+          !availableYears.some((y: any) => y.id === academic_year_id)
+        ) {
+          return res.status(400).json({
+            error: 'অনুগ্রহ করে ভর্তিচ্ছু শিক্ষাবর্ষ (সেশন) নির্বাচন করুন।',
+          });
+        }
+        validatedAcademicYearId = academic_year_id;
+      } else if (academic_year_id && UUID_REGEX.test(academic_year_id)) {
+        validatedAcademicYearId = academic_year_id;
+      }
+
       const insertPayload: Record<string, any> = {
         institution_id,
         class_id,
+        academic_year_id: validatedAcademicYearId,
         student_name,
         name_en: student_name_en || null,
         date_of_birth: date_of_birth || null,
@@ -419,6 +444,14 @@ export default async function handler(req: any, res: any) {
         ) {
           const colMatch = extractMissingColumn(msg);
           if (colMatch && Object.prototype.hasOwnProperty.call(attemptPayload, colMatch)) {
+            if (colMatch === 'academic_year_id' && validatedAcademicYearId) {
+              const sessionMarker = `[SESSION_ID:${validatedAcademicYearId}]`;
+              const existingNotes =
+                typeof attemptPayload.notes === 'string' ? attemptPayload.notes.trim() : '';
+              attemptPayload.notes = existingNotes
+                ? `${existingNotes}\n${sessionMarker}`
+                : sessionMarker;
+            }
             delete attemptPayload[colMatch];
             continue;
           }
@@ -608,6 +641,7 @@ export default async function handler(req: any, res: any) {
       studentCountRes,
       teacherCountRes,
       teachersListRes,
+      academicYearsRes,
     ] = await Promise.all([
       supabase
         .from('classes')
@@ -649,11 +683,24 @@ export default async function handler(req: any, res: any) {
         .select('id, teacher_name, designation, photo_url')
         .eq('institution_id', inst.id)
         .limit(8),
+      supabase
+        .from('academic_years')
+        .select('id, year_name, status, start_date')
+        .eq('institution_id', inst.id)
+        .neq('status', 'archived')
+        .order('start_date', { ascending: true }),
     ]);
 
     const classes = (classesRes.data || []).map((c: any) => ({
       id: c.id,
       class_name: c.class_name,
+    }));
+
+    const academicYears = (academicYearsRes.data || []).map((y: any) => ({
+      id: y.id,
+      year_name: y.year_name || '',
+      status: y.status || '',
+      start_date: y.start_date || null,
     }));
 
     const notices = (noticesRes.data || []).map((n: any) => ({
@@ -689,6 +736,7 @@ export default async function handler(req: any, res: any) {
     return res.status(200).json({
       institution: buildPublicInstitution(inst),
       classes,
+      academic_years: academicYears,
       notices,
       exams: publishedExams,
       teachers: teachersList,

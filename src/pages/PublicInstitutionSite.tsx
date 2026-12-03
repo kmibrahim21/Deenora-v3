@@ -76,6 +76,13 @@ interface PublicClass {
   class_name: string;
 }
 
+interface PublicAcademicYear {
+  id: string;
+  year_name: string;
+  status?: string;
+  start_date?: string | null;
+}
+
 interface PublicNotice {
   id: string;
   title: string;
@@ -100,6 +107,7 @@ interface PublicTeacher {
 interface PublicSitePayload {
   institution: PublicInstitution;
   classes: PublicClass[];
+  academic_years?: PublicAcademicYear[];
   notices: PublicNotice[];
   exams: PublicExam[];
   teachers?: PublicTeacher[];
@@ -760,6 +768,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
   // Online Admission Form state
   const [studentName, setStudentName] = useState('');
   const [studentNameEn, setStudentNameEn] = useState('');
+  const [admissionAcademicYearId, setAdmissionAcademicYearId] = useState('');
   const [admissionClassId, setAdmissionClassId] = useState('');
   const [dateOfBirth, setDateOfBirth] = useState('');
   const [gender, setGender] = useState<'male' | 'female' | ''>('male');
@@ -778,6 +787,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
     applicationId: string;
     studentName: string;
     className: string;
+    academicYearName?: string;
   } | null>(null);
 
   const photoInputRef = useRef<HTMLInputElement | null>(null);
@@ -905,6 +915,11 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
     if (!siteData?.institution?.id) return;
     setSubmitError(null);
 
+    const availableAcademicYears = siteData.academic_years || [];
+    if (availableAcademicYears.length > 0 && !admissionAcademicYearId) {
+      setSubmitError('অনুগ্রহ করে ভর্তিচ্ছু শিক্ষাবর্ষ (সেশন) নির্বাচন করুন।');
+      return;
+    }
     if (!studentName.trim() || studentName.trim().length < 2) {
       setSubmitError('শিক্ষার্থীর নাম সঠিকভাবে লিখুন।');
       return;
@@ -931,6 +946,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
         body: JSON.stringify({
           action: 'submit_admission',
           institution_id: siteData.institution.id,
+          academic_year_id: admissionAcademicYearId || '',
           class_id: admissionClassId,
           student_name: studentName.trim(),
           student_name_en: studentNameEn.trim(),
@@ -952,10 +968,12 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
       }
 
       const matchedClass = siteData.classes.find((c) => c.id === admissionClassId);
+      const matchedYear = availableAcademicYears.find((y) => y.id === admissionAcademicYearId);
       setSubmittedApplication({
         applicationId: json.applicationId || '',
         studentName: studentName.trim(),
         className: matchedClass?.class_name || '',
+        academicYearName: matchedYear?.year_name || '',
       });
     } catch (err: any) {
       setSubmitError(err?.message || 'আবেদন জমা দিতে সমস্যা হয়েছে। আবার চেষ্টা করুন।');
@@ -968,6 +986,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
 
   const resetAdmissionForm = () => {
     setSubmittedApplication(null);
+    setAdmissionAcademicYearId('');
     setStudentName('');
     setStudentNameEn('');
     setDateOfBirth('');
@@ -1038,7 +1057,15 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
     );
   }
 
-  const { institution, classes, notices, exams, teachers = [], stats } = siteData;
+  const {
+    institution,
+    classes,
+    academic_years: academicYears = [],
+    notices,
+    exams,
+    teachers = [],
+    stats,
+  } = siteData;
   const ps = institution.public_site || {};
   const instType = institution.institution_type || 'madrasah';
   const activeTheme: ThemePreset =
@@ -2557,6 +2584,9 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                   </h3>
                   <p className="text-sm text-emerald-800 font-medium">
                     শিক্ষার্থী: <span className="font-black">{submittedApplication.studentName}</span>
+                    {submittedApplication.academicYearName
+                      ? ` · শিক্ষাবর্ষ: ${submittedApplication.academicYearName}`
+                      : ''}
                     {submittedApplication.className ? ` · ${copy.resultClassLabel}: ${submittedApplication.className}` : ''}
                   </p>
                 </div>
@@ -2707,6 +2737,37 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                         className={`w-full h-11 px-3.5 rounded-xl border border-slate-200 bg-slate-50 text-sm font-bold text-slate-900 outline-none focus:ring-2 ${tokens.focusRing} focus:bg-white transition-all`}
                       />
                     </div>
+
+                    {academicYears.length > 0 && (
+                      <div className="sm:col-span-2">
+                        <label className="text-xs font-bold text-slate-700 block mb-1.5">
+                          ভর্তিচ্ছু শিক্ষাবর্ষ / সেশন <span className="text-rose-600">*</span>
+                        </label>
+                        <select
+                          required
+                          value={admissionAcademicYearId}
+                          onChange={(e) => setAdmissionAcademicYearId(e.target.value)}
+                          className={`w-full h-11 px-3.5 rounded-xl border text-sm font-bold outline-none focus:ring-2 ${tokens.focusRing} focus:bg-white transition-all ${
+                            !admissionAcademicYearId
+                              ? 'border-amber-300 bg-amber-50/50 text-slate-700'
+                              : 'border-slate-200 bg-slate-50 text-slate-900'
+                          }`}
+                        >
+                          <option value="">-- শিক্ষাবর্ষ (সেশন) নির্বাচন করুন --</option>
+                          {academicYears.map((yr) => (
+                            <option key={yr.id} value={yr.id}>
+                              {yr.year_name}{' '}
+                              {yr.status === 'active'
+                                ? '(চলমান শিক্ষাবর্ষ)'
+                                : '(আসন্ন / অগ্রিম সেশন)'}
+                            </option>
+                          ))}
+                        </select>
+                        <p className="mt-1 text-[11px] font-medium text-slate-500">
+                          অনুগ্রহ করে আপনি কোন শিক্ষাবর্ষে ভর্তি হতে চান তা নিশ্চিত হয়ে নির্বাচন করুন।
+                        </p>
+                      </div>
+                    )}
 
                     <div>
                       <label className="text-xs font-bold text-slate-700 block mb-1.5">

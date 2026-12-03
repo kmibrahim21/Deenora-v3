@@ -311,6 +311,7 @@ export interface OnlineAdmissionRow {
   id: string;
   institution_id: string;
   class_id: string;
+  academic_year_id?: string | null;
   student_name: string;
   name_en?: string | null;
   student_name_en?: string | null;
@@ -322,8 +323,22 @@ export interface OnlineAdmissionRow {
   address?: string | null;
   previous_institution?: string | null;
   photo_url?: string | null;
+  notes?: string | null;
   status: 'pending' | 'approved' | 'rejected';
   created_at?: string;
+}
+
+function extractAdmissionSessionId(app: OnlineAdmissionRow): string | null {
+  if (app.academic_year_id && isValidUUID(app.academic_year_id)) {
+    return app.academic_year_id;
+  }
+  if (typeof app.notes === 'string' && app.notes) {
+    const match = app.notes.match(/\[SESSION_ID:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\]/i);
+    if (match?.[1] && isValidUUID(match[1])) {
+      return match[1];
+    }
+  }
+  return null;
 }
 
 interface PublicSiteManagerProps {
@@ -564,6 +579,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
   const [applications, setApplications] = useState<OnlineAdmissionRow[]>([]);
   const [statusFilter, setStatusFilter] = useState<'pending' | 'rejected' | 'all'>('pending');
   const [classesMap, setClassesMap] = useState<Record<string, string>>({});
+  const [yearsMap, setYearsMap] = useState<Record<string, { year_name: string; status?: string }>>({});
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
@@ -659,7 +675,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [appsRes, clsRes] = await Promise.all([
+      const [appsRes, clsRes, yearsRes] = await Promise.all([
         supabase
           .from('online_admissions')
           .select('*')
@@ -672,6 +688,10 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
               .from('classes')
               .select('id, class_name')
               .eq('institution_id', madrasah.id),
+        supabase
+          .from('academic_years')
+          .select('id, year_name, status')
+          .eq('institution_id', madrasah.id),
       ]);
 
       if (appsRes.error) throw appsRes.error;
@@ -685,6 +705,12 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
         map[c.id] = c.class_name;
       });
       setClassesMap(map);
+
+      const yMap: Record<string, { year_name: string; status?: string }> = {};
+      (yearsRes.data || []).forEach((y: any) => {
+        yMap[y.id] = { year_name: y.year_name || '', status: y.status };
+      });
+      setYearsMap(yMap);
     } catch (err: any) {
       console.error('[PublicSiteManager] fetch error:', err);
       const raw = String(err?.message || '');
@@ -1017,8 +1043,12 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
     setConfirmRejectId(null);
 
     try {
+      const requestedYearId = extractAdmissionSessionId(app);
       const targetYearId =
-        activeYear?.id || (madrasah.config_json as any)?.active_academic_year_id || null;
+        requestedYearId ||
+        activeYear?.id ||
+        (madrasah.config_json as any)?.active_academic_year_id ||
+        null;
       const validYearId = targetYearId && isValidUUID(targetYearId) ? targetYearId : null;
 
       let nextRoll = await getNextAvailableRoll(app.class_id);
@@ -1120,6 +1150,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
       requestManager.invalidatePattern('fetch:students:');
       requestManager.invalidatePattern('v6_students:');
       requestManager.invalidatePattern('students');
+      requestManager.invalidatePattern(`academic_years:${madrasah.id}`);
       requestManager.invalidatePattern(`stats:${madrasah.id}`);
       requestManager.invalidatePattern('dashboard_');
 
@@ -1132,10 +1163,11 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
       });
 
       const clsLabel = classesMap[app.class_id] || '';
+      const sessionName = validYearId ? yearsMap[validYearId]?.year_name || '' : '';
       showNotice(
         isBn
-          ? `${app.student_name}-কে ${clsLabel ? `${clsLabel} শ্রেণিতে ` : ''}রোল ${toBnDigit(attemptPayload.roll ?? nextRoll)} হিসেবে ভর্তি করা হয়েছে!`
-          : `Admitted ${app.student_name}${clsLabel ? ` to ${clsLabel}` : ''} with Roll #${attemptPayload.roll ?? nextRoll}.`
+          ? `${app.student_name}-কে ${sessionName ? `${sessionName} সেশনে ` : ''}${clsLabel ? `${clsLabel} শ্রেণিতে ` : ''}রোল ${toBnDigit(attemptPayload.roll ?? nextRoll)} হিসেবে ভর্তি করা হয়েছে!`
+          : `Admitted ${app.student_name}${sessionName ? ` (${sessionName})` : ''}${clsLabel ? ` to ${clsLabel}` : ''} with Roll #${attemptPayload.roll ?? nextRoll}.`
       );
       onApproved?.(app.class_id);
     } catch (err: any) {
@@ -2291,6 +2323,8 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                 const isConfirmingReject = confirmRejectId === app.id;
                 const isConfirmingDelete = confirmDeleteId === app.id;
                 const className = classesMap[app.class_id] || (isBn ? 'অনির্ধারিত শ্রেণি' : 'Unknown Class');
+                const requestedYearId = extractAdmissionSessionId(app);
+                const requestedYear = requestedYearId ? yearsMap[requestedYearId] : undefined;
 
                 return (
                   <div
@@ -2335,6 +2369,17 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                             <span className="text-[11px] font-black text-[#2563EB] dark:text-blue-400 block">
                               {className}
                             </span>
+                            {requestedYear?.year_name && (
+                              <span
+                                className={`text-[10px] font-black block ${
+                                  requestedYear.status && requestedYear.status !== 'active'
+                                    ? 'text-amber-600 dark:text-amber-400'
+                                    : 'text-emerald-600 dark:text-emerald-400'
+                                }`}
+                              >
+                                {isBn ? `সেশন: ${requestedYear.year_name}` : `Session: ${requestedYear.year_name}`}
+                              </span>
+                            )}
                             {app.status !== 'pending' && (
                               <span
                                 className={`text-[10px] font-black ${
