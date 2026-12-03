@@ -1,16 +1,16 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
+  ArrowLeft,
   Check,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
   Copy,
-  Edit3,
   ExternalLink,
   Globe,
+  Layout,
   Link2,
   Loader2,
   MapPin,
+  Palette,
   Phone,
   RefreshCw,
   RotateCcw,
@@ -19,6 +19,7 @@ import {
   Trash2,
   User,
   UserCheck,
+  Users,
   X,
   XCircle,
   AlertCircle,
@@ -38,7 +39,14 @@ import { isValidUUID } from 'utils/validation';
 import { toBnDigit } from 'utils/calendarUtils';
 import { requestManager } from 'services/RequestManager';
 
+export type PublicSiteThemePreset =
+  | 'madrasah_classic'
+  | 'madrasah_noor'
+  | 'academic_modern'
+  | 'academic_vibrant';
+
 interface PublicSiteFormState {
+  theme_preset: PublicSiteThemePreset;
   admission_open: boolean;
   admission_note: string;
   hero_image_url: string;
@@ -57,24 +65,39 @@ interface PublicSiteFormState {
   map_url: string;
 }
 
-const DEFAULT_PUBLIC_SITE_FORM: PublicSiteFormState = {
-  admission_open: true,
-  admission_note: '',
-  hero_image_url: '',
-  ticker_text: '',
-  tagline: '',
-  about: '',
-  established_year: '',
-  office_hours: '',
-  principal_name: '',
-  principal_title: '',
-  principal_message: '',
-  principal_photo_url: '',
-  gallery_urls: [],
-  facebook_url: '',
-  youtube_url: '',
-  map_url: '',
-};
+function getDefaultThemePreset(institutionType?: string): PublicSiteThemePreset {
+  return institutionType === 'madrasah' || !institutionType ? 'madrasah_classic' : 'academic_modern';
+}
+
+function resolveThemePreset(raw: any, institutionType?: string): PublicSiteThemePreset {
+  const isMadrasah = institutionType === 'madrasah' || !institutionType;
+  if (isMadrasah) {
+    return raw === 'madrasah_noor' ? 'madrasah_noor' : 'madrasah_classic';
+  }
+  return raw === 'academic_vibrant' ? 'academic_vibrant' : 'academic_modern';
+}
+
+function createDefaultForm(institutionType?: string): PublicSiteFormState {
+  return {
+    theme_preset: getDefaultThemePreset(institutionType),
+    admission_open: true,
+    admission_note: '',
+    hero_image_url: '',
+    ticker_text: '',
+    tagline: '',
+    about: '',
+    established_year: '',
+    office_hours: '',
+    principal_name: '',
+    principal_title: '',
+    principal_message: '',
+    principal_photo_url: '',
+    gallery_urls: [],
+    facebook_url: '',
+    youtube_url: '',
+    map_url: '',
+  };
+}
 
 function parseConfigJson(raw: any): Record<string, any> {
   if (!raw) return {};
@@ -89,7 +112,7 @@ function parseConfigJson(raw: any): Record<string, any> {
   return typeof raw === 'object' ? raw : {};
 }
 
-function extractPublicSiteForm(rawConfig: any): PublicSiteFormState {
+function extractPublicSiteForm(rawConfig: any, institutionType?: string): PublicSiteFormState {
   const cfg = parseConfigJson(rawConfig);
   const ps = cfg?.public_site && typeof cfg.public_site === 'object' ? cfg.public_site : {};
   const gallery = Array.isArray(ps.gallery_urls)
@@ -99,6 +122,7 @@ function extractPublicSiteForm(rawConfig: any): PublicSiteFormState {
         .slice(0, 4)
     : [];
   return {
+    theme_preset: resolveThemePreset(ps.theme_preset, institutionType),
     admission_open: ps.admission_open !== false,
     admission_note: typeof ps.admission_note === 'string' ? ps.admission_note : '',
     hero_image_url: typeof ps.hero_image_url === 'string' ? ps.hero_image_url : '',
@@ -115,6 +139,101 @@ function extractPublicSiteForm(rawConfig: any): PublicSiteFormState {
     facebook_url: typeof ps.facebook_url === 'string' ? ps.facebook_url : '',
     youtube_url: typeof ps.youtube_url === 'string' ? ps.youtube_url : '',
     map_url: typeof ps.map_url === 'string' ? ps.map_url : '',
+  };
+}
+
+function getEditorCopy(institutionType?: string, isBn = true) {
+  if (institutionType === 'choching') {
+    return {
+      principalSection: isBn ? 'পরিচালকের বাণী ও ছবি' : "Director's Message & Photo",
+      principalNameLabel: isBn ? 'পরিচালকের নাম' : 'Director Name',
+      principalNamePlaceholder: isBn ? 'যেমন: মোঃ তানভীর আহমেদ' : 'e.g., Tanvir Ahmed',
+      principalTitleLabel: isBn ? 'পদবী' : 'Title / Designation',
+      principalTitlePlaceholder: isBn ? 'যেমন: পরিচালক / চিফ মেন্টর' : 'e.g., Director / Chief Mentor',
+      principalMsgLabel: isBn ? 'পরিচালকের বাণী' : 'Director Message',
+      principalMsgPlaceholder: isBn
+        ? 'শিক্ষার্থী ও অভিভাবকদের উদ্দেশ্যে পরিচালকের গাইডলাইন ও শুভেচ্ছা বাণী লিখুন...'
+        : 'Inspiring message from the Director...',
+      principalPhotoToast: isBn ? 'পরিচালকের ছবি প্রস্তুত' : 'Director photo ready',
+      taglinePlaceholder: isBn
+        ? 'যেমন: সঠিক গাইডলাইন ও নিয়মিত মডেল টেস্টের মাধ্যমে কাঙ্ক্ষিত সাফল্যের বিশ্বস্ত ঠিকানা'
+        : 'Short tagline displayed in hero section',
+      aboutPlaceholder: isBn
+        ? 'কোচিং সেন্টারের লক্ষ্য, ব্যাচ পদ্ধতি, লেকচার ও মডেল টেস্ট ব্যবস্থা সম্পর্কে লিখুন...'
+        : 'Write about your batches, mentorship & test system...',
+      galleryHint: isBn
+        ? 'ক্লাসরুম, সেমিনার বা সফল শিক্ষার্থীদের সর্বোচ্চ ৪টি ছবি আপলোড করতে পারেন।'
+        : 'Upload up to 4 classroom or seminar photos.',
+      tickerPlaceholder: isBn
+        ? 'যেমন: নতুন ব্যাচে ভর্তি চলছে — ঘরে বসেই অনলাইন আবেদন করুন!'
+        : 'Announcement shown in the top notice bar',
+    };
+  }
+
+  if (institutionType === 'school' || institutionType === 'kindergarten') {
+    return {
+      principalSection: isBn
+        ? 'প্রধান শিক্ষক / অধ্যক্ষের বাণী ও ছবি'
+        : "Head Teacher / Principal's Message & Photo",
+      principalNameLabel: isBn ? 'প্রধান শিক্ষক / অধ্যক্ষের নাম' : 'Head Teacher / Principal Name',
+      principalNamePlaceholder: isBn ? 'যেমন: মোঃ আব্দুর রহমান' : 'e.g., Abdur Rahman',
+      principalTitleLabel: isBn ? 'পদবী' : 'Title / Designation',
+      principalTitlePlaceholder:
+        institutionType === 'kindergarten'
+          ? isBn
+            ? 'যেমন: অধ্যক্ষ'
+            : 'e.g., Principal'
+          : isBn
+            ? 'যেমন: প্রধান শিক্ষক / অধ্যক্ষ'
+            : 'e.g., Head Teacher / Principal',
+      principalMsgLabel: isBn ? 'প্রধান শিক্ষক / অধ্যক্ষের বাণী' : 'Principal Message',
+      principalMsgPlaceholder: isBn
+        ? 'শিক্ষার্থী ও অভিভাবকদের উদ্দেশ্যে প্রতিষ্ঠান প্রধানের শুভেচ্ছা বাণী লিখুন...'
+        : 'Inspiring message from the Principal...',
+      principalPhotoToast: isBn ? 'অধ্যক্ষের ছবি প্রস্তুত' : 'Principal photo ready',
+      taglinePlaceholder:
+        institutionType === 'kindergarten'
+          ? isBn
+            ? 'যেমন: আনন্দঘন ও নিরাপদ পরিবেশে শিশুদের মেধা বিকাশের আদর্শ শিক্ষালয়'
+            : 'Short tagline displayed in hero section'
+          : isBn
+            ? 'যেমন: আধুনিক ও মানসম্মত শিক্ষার মাধ্যমে মেধাবী ও সুনাগরিক গড়ার বিদ্যাপীঠ'
+            : 'Short tagline displayed in hero section',
+      aboutPlaceholder: isBn
+        ? 'প্রতিষ্ঠানের লক্ষ্য, শিক্ষা ব্যবস্থা, বিজ্ঞান ল্যাব ও সহ-শিক্ষা কার্যক্রম সম্পর্কে লিখুন...'
+        : 'Write a short introduction about your school...',
+      galleryHint: isBn
+        ? 'ক্লাসরুম, ক্যাম্পাস ভবন বা শিক্ষা কার্যক্রমের সর্বোচ্চ ৪টি ছবি আপলোড করতে পারেন।'
+        : 'Upload up to 4 campus or activity photos.',
+      tickerPlaceholder: isBn
+        ? 'যেমন: ২০২৬ শিক্ষাবর্ষের সকল শ্রেণিতে অনলাইন ভর্তি আবেদন চলছে!'
+        : 'Announcement shown in the top notice bar',
+    };
+  }
+
+  return {
+    principalSection: isBn ? 'মুহতামিম / অধ্যক্ষের বাণী ও ছবি' : "Muhtamim / Principal's Message & Photo",
+    principalNameLabel: isBn ? 'মুহতামিম / অধ্যক্ষের নাম' : 'Muhtamim / Principal Name',
+    principalNamePlaceholder: isBn ? 'যেমন: মাওলানা মুফতি আব্দুল্লাহ' : 'e.g., Maulana Mufti Abdullah',
+    principalTitleLabel: isBn ? 'পদবী' : 'Title / Designation',
+    principalTitlePlaceholder: isBn ? 'যেমন: মুহতামিম / অধ্যক্ষ' : 'e.g., Muhtamim / Principal',
+    principalMsgLabel: isBn ? 'মুহতামিম / অধ্যক্ষের বাণী' : 'Muhtamim / Principal Message',
+    principalMsgPlaceholder: isBn
+      ? 'শিক্ষার্থী ও অভিভাবকদের উদ্দেশ্যে প্রতিষ্ঠান প্রধানের শুভেচ্ছা বাণী লিখুন...'
+      : 'Inspiring message from the Muhtamim / Principal...',
+    principalPhotoToast: isBn ? 'মুহতামিমের ছবি প্রস্তুত' : 'Principal photo ready',
+    taglinePlaceholder: isBn
+      ? 'যেমন: দ্বীনি ও আধুনিক শিক্ষার সমন্বয়ে আদর্শ মানুষ গড়ার নির্ভরযোগ্য প্রতিষ্ঠান'
+      : 'Short tagline displayed in hero section',
+    aboutPlaceholder: isBn
+      ? 'প্রতিষ্ঠানের লক্ষ্য, শিক্ষা ব্যবস্থা ও আবাসিক সুযোগ-সুবিধা সম্পর্কে লিখুন...'
+      : 'Write a short introduction about your institution...',
+    galleryHint: isBn
+      ? 'ক্লাসরুম, মাদরাসা ভবন বা অনুষ্ঠানের সর্বোচ্চ ৪টি ছবি আপলোড করতে পারেন।'
+      : 'Upload up to 4 campus or event photos.',
+    tickerPlaceholder: isBn
+      ? 'যেমন: ২০২৬ শিক্ষাবর্ষের সকল বিভাগে অনলাইন ভর্তি আবেদন চলছে!'
+      : 'Announcement shown in the top notice bar',
   };
 }
 
@@ -214,6 +333,8 @@ interface PublicSiteManagerProps {
   classesList?: Array<{ id: string; class_name: string }>;
   onApproved?: (admittedClassId: string) => void;
   onPendingCountChange?: (count: number) => void;
+  onBack?: () => void;
+  isPageMode?: boolean;
 }
 
 function isSafeImageSrc(src?: string | null): boolean {
@@ -236,6 +357,192 @@ function formatDateBn(iso?: string | null, isBn = true): string {
   }
 }
 
+interface TemplateOption {
+  id: PublicSiteThemePreset;
+  nameBn: string;
+  nameEn: string;
+  subtitleBn: string;
+  subtitleEn: string;
+}
+
+const MADRASAH_TEMPLATES: TemplateOption[] = [
+  {
+    id: 'madrasah_classic',
+    nameBn: 'মাদ্রাসা ক্লাসিক (Classic Royal & Arch)',
+    nameEn: 'Madrasah Classic (Royal & Arch)',
+    subtitleBn: 'ঐতিহ্যবাহী দ্বীনি ও আধুনিক এডিটোরিয়াল ডিজাইন',
+    subtitleEn: 'Traditional Islamic & modern split editorial layout',
+  },
+  {
+    id: 'madrasah_noor',
+    nameBn: 'মাদ্রাসা নূর (Modern Emerald & Gold)',
+    nameEn: 'Madrasah Noor (Emerald & Gold)',
+    subtitleBn: 'আধুনিক এমেরাল্ড ও সোনালি প্রিমিয়াম ইসলামিক লেআউট',
+    subtitleEn: 'Deep emerald & warm gold architectural banner layout',
+  },
+];
+
+const ACADEMIC_TEMPLATES: TemplateOption[] = [
+  {
+    id: 'academic_modern',
+    nameBn: 'মডার্ন একাডেমিক (Modern Clean Blue)',
+    nameEn: 'Modern Academic (Clean Blue)',
+    subtitleBn: 'আধুনিক ও পরিচ্ছন্ন প্রফেশনাল স্কুল/একাডেমি ডিজাইন',
+    subtitleEn: 'Clean navy & royal blue geometric institutional layout',
+  },
+  {
+    id: 'academic_vibrant',
+    nameBn: 'ভাইব্র্যান্ট ক্যাম্পাস (Vibrant Indigo & Amber)',
+    nameEn: 'Vibrant Campus (Indigo & Amber)',
+    subtitleBn: 'আকর্ষণীয় ফুল-ব্যানার ও প্রাণবন্ত আধুনিক ক্যাম্পাস ডিজাইন',
+    subtitleEn: 'Full-width indigo-sky hero with floating stat & result bar',
+  },
+];
+
+const TemplateWireframePreview: React.FC<{ preset: PublicSiteThemePreset }> = ({ preset }) => {
+  if (preset === 'madrasah_classic') {
+    return (
+      <div className="relative h-32 w-full rounded-2xl overflow-hidden border border-slate-200 bg-gradient-to-br from-slate-50 via-blue-50 to-indigo-50 p-3 flex flex-col justify-between">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-1.5">
+            <span className="w-4 h-4 rounded-full bg-[#1E3A8A]" />
+            <span className="h-2 w-16 rounded bg-[#1E3A8A]/80" />
+          </div>
+          <span className="h-4 w-12 rounded-full bg-[#2563EB]" />
+        </div>
+        <div className="grid grid-cols-12 gap-2.5 items-center">
+          <div className="col-span-7 space-y-1.5">
+            <div className="h-2.5 w-4/5 rounded bg-[#0F172A]" />
+            <div className="h-1.5 w-3/4 rounded bg-slate-400/70" />
+            <div className="flex gap-1.5 pt-1">
+              <span className="h-4 w-12 rounded-md bg-[#2563EB]" />
+              <span className="h-4 w-10 rounded-md bg-white border border-slate-200" />
+            </div>
+            <div className="grid grid-cols-3 gap-1 pt-1">
+              <span className="h-4 rounded bg-white border border-slate-200" />
+              <span className="h-4 rounded bg-white border border-slate-200" />
+              <span className="h-4 rounded bg-white border border-slate-200" />
+            </div>
+          </div>
+          <div className="col-span-5 h-20 rounded-xl bg-gradient-to-br from-[#1E3A8A] via-[#2563EB] to-[#059669] relative overflow-hidden p-2 flex flex-col justify-end">
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 80 80"
+              className="absolute inset-0 w-full h-full opacity-25 text-white"
+            >
+              <path
+                d="M40 8 C58 22 68 42 68 76 L12 76 C12 42 22 22 40 8 Z"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.5"
+              />
+            </svg>
+            <div className="relative z-10 h-1.5 w-10 rounded bg-emerald-200/90" />
+            <div className="relative z-10 h-2 w-14 rounded bg-white/90 mt-1" />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (preset === 'madrasah_noor') {
+    return (
+      <div className="relative h-32 w-full rounded-2xl overflow-hidden border border-emerald-900/20 bg-[#FAFAF7] flex flex-col">
+        <div className="relative flex-1 bg-gradient-to-br from-[#064E3B] via-[#065F46] to-[#047857] p-3 flex flex-col items-center justify-center text-center overflow-hidden">
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 120 80"
+            className="absolute inset-0 w-full h-full opacity-15 text-amber-300"
+          >
+            <polygon points="60,8 70,30 92,40 70,50 60,72 50,50 28,40 50,30" fill="none" stroke="currentColor" strokeWidth="1.8" />
+            <rect x="44" y="24" width="32" height="32" fill="none" stroke="currentColor" strokeWidth="1.2" />
+          </svg>
+          <span className="relative z-10 h-1.5 w-14 rounded-full bg-amber-400/90 mb-1.5" />
+          <span className="relative z-10 h-2.5 w-32 rounded bg-white/95" />
+          <span className="relative z-10 h-1.5 w-24 rounded bg-emerald-100/80 mt-1.5" />
+          <div className="relative z-10 flex gap-1.5 mt-2">
+            <span className="h-4 w-14 rounded-md bg-[#D97706]" />
+            <span className="h-4 w-12 rounded-md bg-white/15 border border-white/25" />
+          </div>
+        </div>
+        <div className="px-4 -mt-3 pb-2 relative z-10">
+          <div className="grid grid-cols-3 gap-1.5 p-1.5 rounded-xl bg-white/95 border border-amber-200/80 shadow-sm">
+            <div className="h-4 rounded bg-emerald-50 border border-emerald-100" />
+            <div className="h-4 rounded bg-amber-50 border border-amber-100" />
+            <div className="h-4 rounded bg-emerald-50 border border-emerald-100" />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (preset === 'academic_modern') {
+    return (
+      <div
+        className="relative h-32 w-full rounded-2xl overflow-hidden border border-slate-200 bg-[#F8FAFC] p-3 flex flex-col justify-between"
+        style={{
+          backgroundImage: 'radial-gradient(rgba(37,99,235,0.14) 1px, transparent 1px)',
+          backgroundSize: '12px 12px',
+        }}
+      >
+        <div className="flex items-center justify-between bg-white/90 px-2 py-1 rounded-lg border border-slate-200/80">
+          <div className="flex items-center gap-1.5">
+            <span className="w-3.5 h-3.5 rounded-md bg-[#0F172A]" />
+            <span className="h-2 w-14 rounded bg-[#0F172A]/85" />
+          </div>
+          <span className="h-3.5 w-10 rounded bg-[#2563EB]" />
+        </div>
+        <div className="grid grid-cols-12 gap-2.5 items-stretch">
+          <div className="col-span-7 space-y-1.5 flex flex-col justify-center">
+            <div className="h-2.5 w-4/5 rounded bg-[#0F172A]" />
+            <div className="h-1.5 w-3/4 rounded bg-slate-400" />
+            <div className="flex gap-1.5 pt-1">
+              <span className="h-4 w-14 rounded bg-[#0284C7]" />
+              <span className="h-4 w-10 rounded bg-white border border-slate-300" />
+            </div>
+          </div>
+          <div className="col-span-5 rounded-xl bg-gradient-to-br from-[#0F172A] via-[#1E293B] to-[#0284C7] p-2 flex flex-col justify-between">
+            <div className="flex justify-between">
+              <span className="h-2 w-8 rounded bg-sky-300/90" />
+              <span className="h-2 w-4 rounded bg-white/30" />
+            </div>
+            <div className="grid grid-cols-2 gap-1">
+              <span className="h-5 rounded bg-white/15" />
+              <span className="h-5 rounded bg-white/15" />
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="relative h-32 w-full rounded-2xl overflow-hidden border border-indigo-200 bg-slate-50 flex flex-col">
+      <div className="relative flex-1 bg-gradient-to-r from-[#312E81] via-[#2563EB] to-[#0EA5E9] p-3 flex flex-col items-center justify-center overflow-hidden">
+        <span className="h-2 w-16 rounded-full bg-[#F59E0B] mb-1.5" />
+        <span className="h-2.5 w-36 rounded bg-white" />
+        <span className="h-1.5 w-24 rounded bg-sky-100/85 mt-1.5" />
+        <div className="flex gap-1.5 mt-2">
+          <span className="h-4 w-14 rounded-lg bg-[#F59E0B]" />
+          <span className="h-4 w-12 rounded-lg bg-white/20 border border-white/30" />
+        </div>
+      </div>
+      <div className="px-3 -mt-3 pb-2 relative z-10">
+        <div className="grid grid-cols-12 gap-1.5 p-1.5 rounded-xl bg-white border border-indigo-100 shadow-sm">
+          <div className="col-span-5 grid grid-cols-3 gap-1">
+            <span className="h-5 rounded bg-indigo-50" />
+            <span className="h-5 rounded bg-sky-50" />
+            <span className="h-5 rounded bg-amber-50" />
+          </div>
+          <div className="col-span-7 h-5 rounded bg-slate-100 flex items-center justify-end px-1">
+            <span className="h-3.5 w-10 rounded bg-[#2563EB]" />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
   madrasah,
   lang,
@@ -243,10 +550,17 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
   classesList,
   onApproved,
   onPendingCountChange,
+  onBack,
+  isPageMode = false,
 }) => {
   const isBn = lang === 'bn';
   const isDark = madrasah?.theme === 'dark';
+  const instType = madrasah?.institution_type || 'madrasah';
+  const isMadrasah = instType === 'madrasah';
+  const editorCopy = useMemo(() => getEditorCopy(instType, isBn), [instType, isBn]);
+  const templates = isMadrasah ? MADRASAH_TEMPLATES : ACADEMIC_TEMPLATES;
 
+  const [activeTab, setActiveTab] = useState<'design' | 'admissions'>('design');
   const [applications, setApplications] = useState<OnlineAdmissionRow[]>([]);
   const [statusFilter, setStatusFilter] = useState<'pending' | 'rejected' | 'all'>('pending');
   const [classesMap, setClassesMap] = useState<Record<string, string>>({});
@@ -259,17 +573,17 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   // Editable Public Website Content State (slug is strictly Super Admin only)
-  const [editorExpanded, setEditorExpanded] = useState<boolean>(false);
   const [siteForm, setSiteForm] = useState<PublicSiteFormState>(() =>
-    extractPublicSiteForm(madrasah?.config_json)
+    extractPublicSiteForm(madrasah?.config_json, instType)
   );
   const [savingSiteInfo, setSavingSiteInfo] = useState<boolean>(false);
+  const [savingThemeId, setSavingThemeId] = useState<PublicSiteThemePreset | null>(null);
   const [confirmResetSite, setConfirmResetSite] = useState<boolean>(false);
   const [uploadingTarget, setUploadingTarget] = useState<'hero' | 'principal' | 'gallery' | null>(null);
 
   useEffect(() => {
-    setSiteForm(extractPublicSiteForm(madrasah?.config_json));
-  }, [madrasah?.id, madrasah?.config_json]);
+    setSiteForm(extractPublicSiteForm(madrasah?.config_json, instType));
+  }, [madrasah?.id, madrasah?.config_json, instType]);
 
   useEffect(() => {
     if (!madrasah?.id) return;
@@ -282,7 +596,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
           .eq('id', madrasah.id)
           .maybeSingle();
         if (active && data?.config_json) {
-          setSiteForm(extractPublicSiteForm(data.config_json));
+          setSiteForm(extractPublicSiteForm(data.config_json, instType));
         }
       } catch {
         // Fallback to prop config_json silently
@@ -291,7 +605,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
     return () => {
       active = false;
     };
-  }, [madrasah?.id]);
+  }, [madrasah?.id, instType]);
 
   const publicCode = useMemo(() => {
     if (!madrasah) return '';
@@ -305,15 +619,17 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
     ).trim();
   }, [madrasah]);
 
+  const urlPrefix = isMadrasah ? 'm' : 's';
+
   const shareableUrl = useMemo(() => {
     if (!publicCode) return '';
-    return `https://deenora.app/m/${encodeURIComponent(publicCode)}`;
-  }, [publicCode]);
+    return `https://deenora.app/${urlPrefix}/${encodeURIComponent(publicCode)}`;
+  }, [publicCode, urlPrefix]);
 
   const previewHref = useMemo(() => {
     if (!publicCode) return '#';
-    return `/m/${encodeURIComponent(publicCode)}`;
-  }, [publicCode]);
+    return `/${urlPrefix}/${encodeURIComponent(publicCode)}`;
+  }, [publicCode, urlPrefix]);
 
   const whatsappHref = useMemo(() => {
     if (!shareableUrl || !madrasah) return '#';
@@ -409,12 +725,20 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
     return applications.filter((a) => a.status === statusFilter);
   }, [applications, statusFilter]);
 
-  const persistPublicSiteConfig = async (nextFields: PublicSiteFormState, successMessage: string) => {
+  const persistPublicSiteConfig = async (
+    nextFields: PublicSiteFormState,
+    successMessage: string,
+    onlyTheme = false
+  ) => {
     if (!madrasah?.id) return;
-    setSavingSiteInfo(true);
+    if (onlyTheme) {
+      setSavingThemeId(nextFields.theme_preset);
+    } else {
+      setSavingSiteInfo(true);
+    }
     try {
       const fbCheck = validateOptionalHttpUrl(nextFields.facebook_url);
-      if (!fbCheck.valid) {
+      if (!onlyTheme && !fbCheck.valid) {
         throw new Error(
           isBn
             ? 'ফেসবুক লিংকটি https:// দিয়ে শুরু হতে হবে।'
@@ -422,7 +746,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
         );
       }
       const ytCheck = validateOptionalHttpUrl(nextFields.youtube_url);
-      if (!ytCheck.valid) {
+      if (!onlyTheme && !ytCheck.valid) {
         throw new Error(
           isBn
             ? 'ইউটিউব লিংকটি https:// দিয়ে শুরু হতে হবে।'
@@ -430,7 +754,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
         );
       }
       const mapCheck = validateOptionalHttpUrl(nextFields.map_url);
-      if (!mapCheck.valid) {
+      if (!onlyTheme && !mapCheck.valid) {
         throw new Error(
           isBn
             ? 'গুগল ম্যাপ লিংকটি https:// দিয়ে শুরু হতে হবে।'
@@ -452,7 +776,10 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
           : {};
       const preservedSlug = latestPublicSite.slug;
 
+      const resolvedPreset = resolveThemePreset(nextFields.theme_preset, instType);
+
       const sanitizedForm: PublicSiteFormState = {
+        theme_preset: resolvedPreset,
         admission_open: Boolean(nextFields.admission_open),
         admission_note: nextFields.admission_note.trim().slice(0, 240),
         hero_image_url: nextFields.hero_image_url.trim(),
@@ -468,15 +795,15 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
         gallery_urls: (nextFields.gallery_urls || [])
           .filter((u) => typeof u === 'string' && u.trim())
           .slice(0, 4),
-        facebook_url: fbCheck.cleaned,
-        youtube_url: ytCheck.cleaned,
-        map_url: mapCheck.cleaned,
+        facebook_url: fbCheck.valid ? fbCheck.cleaned : latestPublicSite.facebook_url || '',
+        youtube_url: ytCheck.valid ? ytCheck.cleaned : latestPublicSite.youtube_url || '',
+        map_url: mapCheck.valid ? mapCheck.cleaned : latestPublicSite.map_url || '',
       };
 
-      const mergedPublicSite: Record<string, any> = {
-        ...latestPublicSite,
-        ...sanitizedForm,
-      };
+      const mergedPublicSite: Record<string, any> = onlyTheme
+        ? { ...latestPublicSite, theme_preset: resolvedPreset }
+        : { ...latestPublicSite, ...sanitizedForm };
+
       if (preservedSlug !== undefined) {
         mergedPublicSite.slug = preservedSlug;
       } else {
@@ -514,8 +841,12 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
         (madrasah as any).config_json = nextConfig;
       }
       requestManager.invalidatePattern(`institution:${madrasah.id}`);
-      setSiteForm(sanitizedForm);
-      setConfirmResetSite(false);
+      if (onlyTheme) {
+        setSiteForm((prev) => ({ ...prev, theme_preset: resolvedPreset }));
+      } else {
+        setSiteForm(sanitizedForm);
+        setConfirmResetSite(false);
+      }
       showNotice(successMessage, 'success');
     } catch (err: any) {
       console.error('[PublicSiteManager] Save website info error:', err);
@@ -525,8 +856,27 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
         'error'
       );
     } finally {
-      setSavingSiteInfo(false);
+      if (onlyTheme) {
+        setSavingThemeId(null);
+      } else {
+        setSavingSiteInfo(false);
+      }
     }
+  };
+
+  const handleSelectThemePreset = async (preset: PublicSiteThemePreset) => {
+    if (savingThemeId || savingSiteInfo) return;
+    if (siteForm.theme_preset === preset) return;
+    const nextState: PublicSiteFormState = { ...siteForm, theme_preset: preset };
+    setSiteForm(nextState);
+    const matched = templates.find((t) => t.id === preset);
+    await persistPublicSiteConfig(
+      nextState,
+      isBn
+        ? `ডিজাইন আপডেট হয়েছে: ${matched?.nameBn || preset}`
+        : `Design updated: ${matched?.nameEn || preset}`,
+      true
+    );
   };
 
   const handleSaveSiteInfo = async (e: React.FormEvent) => {
@@ -541,7 +891,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
 
   const handleResetSiteInfo = async () => {
     await persistPublicSiteConfig(
-      { ...DEFAULT_PUBLIC_SITE_FORM },
+      createDefaultForm(instType),
       isBn
         ? 'ওয়েবসাইটের কাস্টম তথ্য ও ছবি মুছে ডিফল্ট করা হয়েছে।'
         : 'Website content and photos reset to defaults.'
@@ -587,8 +937,8 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
       setSiteForm((prev) => ({ ...prev, principal_photo_url: dataUrl }));
       showNotice(
         isBn
-          ? `মুহতামিমের ছবি প্রস্তুত (${toBnDigit(sizeKB)} KB) — সংরক্ষণ করুন বাটনে চাপ দিন`
-          : `Principal photo ready (${sizeKB} KB) — click Save`,
+          ? `${editorCopy.principalPhotoToast} (${toBnDigit(sizeKB)} KB) — সংরক্ষণ করুন বাটনে চাপ দিন`
+          : `${editorCopy.principalPhotoToast} (${sizeKB} KB) — click Save`,
         'success'
       );
     } catch (err: any) {
@@ -874,11 +1224,150 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
 
   if (!madrasah) return null;
 
+  const inputBaseClass = `w-full h-11 px-3.5 rounded-xl border text-xs sm:text-sm font-bold outline-none focus:ring-2 focus:ring-[#2563EB] transition-all ${
+    isDark
+      ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500'
+      : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white placeholder:text-slate-400'
+  }`;
+
+  const textareaBaseClass = `w-full p-3.5 rounded-xl border text-xs sm:text-sm font-medium leading-relaxed outline-none focus:ring-2 focus:ring-[#2563EB] transition-all resize-y ${
+    isDark
+      ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500'
+      : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white placeholder:text-slate-400'
+  }`;
+
   return (
-    <div className="space-y-5 font-noto">
+    <div
+      className={`${
+        isPageMode ? 'w-full max-w-7xl mx-auto px-3 sm:px-6 pb-28 pt-2' : 'w-full'
+      } space-y-6 font-noto ${isDark ? 'text-white' : 'text-slate-900'}`}
+    >
+      {/* Top Studio Header */}
+      <div
+        className={`p-4 md:p-5 rounded-3xl border shadow-sm space-y-4 ${
+          isDark ? 'bg-slate-900/95 border-slate-800' : 'bg-white border-slate-200'
+        }`}
+      >
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex items-center gap-3 md:gap-4 min-w-0">
+            {onBack && (
+              <button
+                type="button"
+                onClick={onBack}
+                aria-label={isBn ? 'ফিরে যান' : 'Back'}
+                className={`w-10 h-10 shrink-0 rounded-full flex items-center justify-center transition-colors shadow-xs border touch-manipulation cursor-pointer ${
+                  isDark
+                    ? 'bg-slate-800 text-slate-300 hover:text-white border-slate-700'
+                    : 'bg-white text-slate-600 hover:text-slate-900 border-slate-200'
+                }`}
+              >
+                <ArrowLeft size={20} />
+              </button>
+            )}
+            <div className="w-11 h-11 md:w-12 md:h-12 bg-[#2563EB] text-white rounded-2xl flex items-center justify-center shadow-lg shadow-blue-600/20 shrink-0">
+              <Globe size={22} />
+            </div>
+            <div className="min-w-0">
+              <h1
+                className={`text-base sm:text-lg md:text-xl font-black truncate ${
+                  isDark ? 'text-white' : 'text-[#1E3A8A]'
+                }`}
+              >
+                {isBn ? 'পাবলিক ওয়েবসাইট ও অনলাইন আবেদন' : 'Public Website & Online Admissions'}
+              </h1>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] sm:text-xs font-bold text-slate-500 dark:text-slate-400 mt-0.5">
+                <span className="truncate">{madrasah.name}</span>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono text-[#2563EB] dark:text-blue-400 truncate">
+                  {shareableUrl.replace(/^https?:\/\//, '')}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Direct Action Buttons */}
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <a
+              href={previewHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="h-10 px-4 rounded-xl bg-[#2563EB] hover:bg-[#1E3A8A] text-white text-xs font-black inline-flex items-center justify-center gap-1.5 shadow-sm transition-colors whitespace-nowrap"
+            >
+              <ExternalLink size={14} />
+              <span>{isBn ? 'ভিজিট করুন' : 'Visit Site'}</span>
+            </a>
+            <button
+              type="button"
+              onClick={handleCopyLink}
+              className={`h-10 px-4 rounded-xl border text-xs font-black inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+                copied
+                  ? 'bg-emerald-600 border-emerald-600 text-white'
+                  : isDark
+                    ? 'bg-slate-800 border-slate-700 text-blue-300 hover:bg-slate-700'
+                    : 'bg-slate-50 border-slate-200 text-[#1E3A8A] hover:bg-blue-50'
+              }`}
+            >
+              {copied ? <Check size={14} /> : <Copy size={14} />}
+              <span>{copied ? (isBn ? 'কপি হয়েছে' : 'Copied') : isBn ? 'লিংক কপি' : 'Copy Link'}</span>
+            </button>
+            <a
+              href={whatsappHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="h-10 px-4 rounded-xl bg-[#059669] hover:bg-emerald-700 text-white text-xs font-black inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+            >
+              <Share2 size={14} />
+              <span>{isBn ? 'WhatsApp শেয়ার' : 'WhatsApp Share'}</span>
+            </a>
+          </div>
+        </div>
+
+        {/* Clean Top Navigation Tabs */}
+        <div
+          className={`flex items-center gap-1.5 p-1 rounded-2xl border w-full sm:w-fit ${
+            isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-100/90 border-slate-200/80'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => setActiveTab('design')}
+            className={`flex-1 sm:flex-initial h-10 px-4 sm:px-5 rounded-xl text-xs sm:text-sm font-black inline-flex items-center justify-center gap-2 transition-all cursor-pointer whitespace-nowrap ${
+              activeTab === 'design'
+                ? isDark
+                  ? 'bg-slate-800 text-blue-400 shadow-sm'
+                  : 'bg-white text-[#1E3A8A] shadow-sm'
+                : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+            }`}
+          >
+            <Palette size={15} />
+            <span>{isBn ? 'ডিজাইন ও তথ্য' : 'Design & Content'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('admissions')}
+            className={`flex-1 sm:flex-initial h-10 px-4 sm:px-5 rounded-xl text-xs sm:text-sm font-black inline-flex items-center justify-center gap-2 transition-all cursor-pointer whitespace-nowrap ${
+              activeTab === 'admissions'
+                ? isDark
+                  ? 'bg-slate-800 text-blue-400 shadow-sm'
+                  : 'bg-white text-[#1E3A8A] shadow-sm'
+                : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+            }`}
+          >
+            <Users size={15} />
+            <span>{isBn ? 'অনলাইন ভর্তি আবেদন' : 'Online Admissions'}</span>
+            {pendingCount > 0 && (
+              <span className="px-2 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-black tabular-nums leading-none">
+                {isBn ? toBnDigit(pendingCount) : pendingCount}
+              </span>
+            )}
+          </button>
+        </div>
+      </div>
+
+      {/* Live Toast Feedback */}
       {feedback && (
         <div
-          className={`p-3.5 rounded-2xl border flex items-center gap-2.5 text-xs sm:text-sm font-bold animate-in fade-in duration-200 ${
+          className={`p-3.5 sm:p-4 rounded-2xl border flex items-center gap-2.5 text-xs sm:text-sm font-bold animate-in fade-in duration-200 ${
             feedback.type === 'success'
               ? isDark
                 ? 'bg-emerald-950/40 border-emerald-800 text-emerald-300'
@@ -889,805 +1378,753 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
           }`}
         >
           {feedback.type === 'success' ? (
-            <CheckCircle2 size={17} className="shrink-0 text-emerald-500" />
+            <CheckCircle2 size={18} className="shrink-0 text-emerald-500" />
           ) : (
-            <AlertCircle size={17} className="shrink-0 text-rose-500" />
+            <AlertCircle size={18} className="shrink-0 text-rose-500" />
           )}
           <span>{feedback.message}</span>
         </div>
       )}
 
-      {/* Shareable Public Website Link Card */}
-      <div
-        className={`p-4 sm:p-5 rounded-3xl border space-y-3.5 ${
-          isDark
-            ? 'bg-slate-800/80 border-slate-700'
-            : 'bg-gradient-to-br from-blue-50/80 via-white to-emerald-50/40 border-blue-100'
-        }`}
-      >
-        <div className="flex items-start justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-2xl bg-[#2563EB] text-white flex items-center justify-center shrink-0 shadow-sm">
-              <Globe size={20} />
-            </div>
-            <div className="min-w-0">
-              <h3 className={`text-sm sm:text-base font-black ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>
-                {isBn ? 'প্রতিষ্ঠানের পাবলিক ওয়েবসাইট লিংক' : 'Public Institution Website'}
-              </h3>
-              <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
-                {isBn
-                  ? 'অভিভাবকদের সাথে শেয়ার করুন — নোটিশ, রেজাল্ট ও অনলাইন ভর্তির জন্য'
-                  : 'Share with parents for notices, results & online admission'}
-              </p>
-            </div>
-          </div>
-        </div>
-
-        {/* Live Shareable URL */}
-        <div
-          className={`px-3.5 py-2.5 rounded-2xl border flex items-center justify-between gap-2 ${
-            isDark
-              ? 'bg-slate-900 border-slate-700 text-blue-300'
-              : 'bg-white border-slate-200 text-[#1E3A8A]'
-          }`}
-        >
-          <span className="text-xs sm:text-sm font-bold truncate font-mono">{shareableUrl}</span>
-          <button
-            type="button"
-            onClick={handleCopyLink}
-            className={`h-8 px-3 rounded-xl text-[11px] font-black inline-flex items-center gap-1.5 shrink-0 transition-all cursor-pointer ${
-              copied
-                ? 'bg-emerald-600 text-white'
-                : 'bg-[#2563EB] hover:bg-[#1E3A8A] text-white'
+      {/* TAB 1: DESIGN & CONTENT */}
+      {activeTab === 'design' && (
+        <div className="space-y-6">
+          {/* Visual 2-Design Template Picker */}
+          <section
+            className={`p-5 sm:p-6 rounded-3xl border space-y-4 ${
+              isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200/90 shadow-xs'
             }`}
           >
-            {copied ? <Check size={13} /> : <Copy size={13} />}
-            <span>{copied ? (isBn ? 'কপি হয়েছে' : 'Copied') : isBn ? 'কপি লিংক' : 'Copy Link'}</span>
-          </button>
-        </div>
-
-        {/* Action Buttons */}
-        <div className="grid grid-cols-2 gap-2">
-          <a
-            href={whatsappHref}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="h-10 px-3.5 rounded-xl bg-[#059669] hover:bg-emerald-700 text-white text-xs font-black inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
-          >
-            <Share2 size={14} />
-            <span>{isBn ? 'WhatsApp শেয়ার' : 'WhatsApp Share'}</span>
-          </a>
-          <a
-            href={previewHref}
-            target="_blank"
-            rel="noopener noreferrer"
-            className={`h-10 px-3.5 rounded-xl border text-xs font-black inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
-              isDark
-                ? 'bg-slate-900 border-slate-700 text-blue-300 hover:bg-slate-700'
-                : 'bg-white border-slate-200 text-[#1E3A8A] hover:bg-blue-50'
-            }`}
-          >
-            <ExternalLink size={14} />
-            <span>{isBn ? 'প্রিভিউ দেখুন' : 'Open Preview'}</span>
-          </a>
-        </div>
-      </div>
-
-      {/* Expandable Edit Website Info Section */}
-      <div
-        className={`rounded-3xl border overflow-hidden transition-all ${
-          isDark ? 'bg-slate-800/80 border-slate-700' : 'bg-white border-slate-200/90 shadow-sm'
-        }`}
-      >
-        <button
-          type="button"
-          onClick={() => setEditorExpanded((prev) => !prev)}
-          aria-expanded={editorExpanded}
-          className={`w-full p-4 sm:p-5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
-            isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-50/80'
-          }`}
-        >
-          <div className="flex items-center gap-3 min-w-0">
-            <div
-              className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
-                isDark ? 'bg-blue-500/15 text-blue-400' : 'bg-blue-50 text-[#2563EB]'
-              }`}
-            >
-              <Edit3 size={18} />
-            </div>
-            <div className="min-w-0">
-              <h4 className={`text-sm sm:text-base font-black ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>
-                {isBn ? 'ওয়েবসাইটের তথ্য ও ছবি এডিট করুন' : 'Edit Website Content & Photos'}
-              </h4>
-              <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 truncate">
-                {siteForm.admission_open
-                  ? isBn
-                    ? 'ভর্তি চালু · হিরো ছবি, টিকার, মুহতামিমের বাণী ও গ্যালারি আপডেট করুন'
-                    : 'Admissions open · Update hero photo, ticker, principal message & gallery'
-                  : isBn
-                    ? 'ভর্তি বন্ধ · এখান থেকে স্ট্যাটাস, ছবি ও ওয়েবসাইটের তথ্য পরিবর্তন করুন'
-                    : 'Admissions closed · Update status, photos & website content'}
-              </p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <span
-              className={`hidden sm:inline-block text-[11px] font-black ${
-                siteForm.admission_open
-                  ? 'text-emerald-600 dark:text-emerald-400'
-                  : 'text-amber-600 dark:text-amber-400'
-              }`}
-            >
-              {siteForm.admission_open
-                ? isBn
-                  ? 'ভর্তি চালু'
-                  : 'Open'
-                : isBn
-                  ? 'ভর্তি বন্ধ'
-                  : 'Closed'}
-            </span>
-            <div
-              className={`w-8 h-8 rounded-xl flex items-center justify-center ${
-                isDark ? 'bg-slate-900 text-slate-300' : 'bg-slate-100 text-slate-600'
-              }`}
-            >
-              {editorExpanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-            </div>
-          </div>
-        </button>
-
-        {editorExpanded && (
-          <form
-            onSubmit={handleSaveSiteInfo}
-            className={`px-4 sm:px-5 pb-5 pt-4 border-t space-y-4 ${
-              isDark ? 'border-slate-700' : 'border-slate-100'
-            }`}
-          >
-            {/* 1. Admission Open Toggle */}
-            <div
-              className={`p-3.5 rounded-2xl border flex items-center justify-between gap-3 ${
-                isDark
-                  ? 'bg-slate-900/70 border-slate-700'
-                  : siteForm.admission_open
-                    ? 'bg-emerald-50/50 border-emerald-200/80'
-                    : 'bg-amber-50/60 border-amber-200/80'
-              }`}
-            >
-              <div className="min-w-0">
-                <div className={`text-xs sm:text-sm font-black ${isDark ? 'text-white' : 'text-slate-900'}`}>
-                  {isBn ? 'ভর্তি স্ট্যাটাস' : 'Admission Status'}
-                </div>
-                <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 mt-0.5">
-                  {siteForm.admission_open
-                    ? isBn
-                      ? 'অনলাইন ভর্তি চালু — অভিভাবকরা ওয়েবসাইট থেকে আবেদন করতে পারবেন'
-                      : 'Online admission is open for parents'
-                    : isBn
-                      ? 'অনলাইন ভর্তি বন্ধ — ওয়েবসাইটে ভর্তি ফরমের বদলে বন্ধের নোটিশ দেখাবে'
-                      : 'Online admission form is paused on the public site'}
-                </p>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={siteForm.admission_open}
-                onClick={() =>
-                  setSiteForm((prev) => ({ ...prev, admission_open: !prev.admission_open }))
-                }
-                className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-                  siteForm.admission_open ? 'bg-[#059669]' : 'bg-slate-300 dark:bg-slate-600'
-                }`}
-              >
-                <span
-                  className={`inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition-transform ${
-                    siteForm.admission_open ? 'translate-x-6' : 'translate-x-1'
-                  }`}
-                />
-              </button>
-            </div>
-
-            {/* 2. Admission Note */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <label className="text-xs font-black text-slate-700 dark:text-slate-300">
-                  {isBn ? 'ভর্তি সংক্রান্ত নোট (ঐচ্ছিক)' : 'Admission Note (Optional)'}
-                </label>
-                {siteForm.admission_note && (
-                  <button
-                    type="button"
-                    onClick={() => setSiteForm((prev) => ({ ...prev, admission_note: '' }))}
-                    className="text-[11px] font-bold text-rose-500 hover:underline inline-flex items-center gap-0.5 cursor-pointer"
-                  >
-                    <X size={12} />
-                    <span>{isBn ? 'মুছুন' : 'Clear'}</span>
-                  </button>
-                )}
-              </div>
-              <input
-                type="text"
-                value={siteForm.admission_note}
-                onChange={(e) => setSiteForm((prev) => ({ ...prev, admission_note: e.target.value }))}
-                placeholder={isBn ? 'যেমন: ২০২৬ শিক্ষাবর্ষের ভর্তি চলছে' : 'e.g., 2026 admissions are open'}
-                className={`w-full h-10 px-3.5 rounded-xl border text-xs sm:text-sm font-bold outline-none focus:ring-2 focus:ring-[#2563EB] transition-all ${
-                  isDark
-                    ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500'
-                    : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white placeholder:text-slate-400'
-                }`}
-              />
-            </div>
-
-            {/* 3. Hero Campus Photo */}
-            <div
-              className={`p-3.5 rounded-2xl border space-y-2.5 ${
-                isDark ? 'bg-slate-900/60 border-slate-700' : 'bg-slate-50/80 border-slate-200/80'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-xs font-black text-slate-700 dark:text-slate-200">
-                  <ImageIcon size={14} className="text-[#2563EB]" />
-                  <span>{isBn ? 'হিরো ক্যাম্পাস ছবি' : 'Hero Campus Photo'}</span>
-                </div>
-                <span className="text-[10px] font-bold text-slate-400">
-                  {isBn ? 'অটো কমপ্রেস (<= ৭৫ KB)' : 'Auto <= 75KB'}
-                </span>
-              </div>
-              <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-3">
                 <div
-                  className={`w-full sm:w-32 h-20 rounded-xl border overflow-hidden flex items-center justify-center shrink-0 ${
-                    isDark ? 'bg-slate-950 border-slate-700' : 'bg-white border-slate-200'
+                  className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
+                    isDark ? 'bg-blue-500/15 text-blue-400' : 'bg-blue-50 text-[#2563EB]'
                   }`}
                 >
-                  {siteForm.hero_image_url && isSafeImageSrc(siteForm.hero_image_url) ? (
-                    <img
-                      src={siteForm.hero_image_url}
-                      alt="Hero Preview"
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    <Camera size={20} className="text-slate-400" />
-                  )}
+                  <Layout size={20} />
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    type="file"
-                    accept="image/*"
-                    onChange={handleUploadHeroImage}
-                    className="hidden"
-                    id="public-site-hero-upload"
-                  />
-                  <label
-                    htmlFor="public-site-hero-upload"
-                    className={`h-9 px-3.5 rounded-xl border text-xs font-black inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
-                      isDark
-                        ? 'bg-slate-800 border-slate-700 text-blue-300 hover:bg-slate-700'
-                        : 'bg-white border-slate-200 text-[#1E3A8A] hover:border-[#2563EB]'
+                <div>
+                  <h2
+                    className={`text-sm sm:text-base font-black ${
+                      isDark ? 'text-white' : 'text-[#1E3A8A]'
                     }`}
                   >
-                    {uploadingTarget === 'hero' ? (
-                      <Loader2 size={14} className="animate-spin" />
-                    ) : (
-                      <Upload size={14} />
-                    )}
-                    <span>
-                      {siteForm.hero_image_url
-                        ? isBn
-                          ? 'ছবি পরিবর্তন করুন'
-                          : 'Change Photo'
-                        : isBn
-                          ? 'হিরো ছবি আপলোড'
-                          : 'Upload Hero Photo'}
-                    </span>
-                  </label>
-                  {siteForm.hero_image_url && (
-                    <button
-                      type="button"
-                      onClick={() => setSiteForm((prev) => ({ ...prev, hero_image_url: '' }))}
-                      className="h-9 px-3 rounded-xl border border-rose-200 dark:border-rose-800/60 bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-300 text-xs font-black inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <Trash2 size={13} />
-                      <span>{isBn ? 'ছবি ডিলিট' : 'Delete Photo'}</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            {/* 4. Top Notice Ticker */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <label className="text-xs font-black text-slate-700 dark:text-slate-300 inline-flex items-center gap-1.5">
-                  <Megaphone size={13} className="text-[#059669]" />
-                  <span>{isBn ? 'টপ নোটিশ টিকার (ঐচ্ছিক)' : 'Top Notice Ticker'}</span>
-                </label>
-                {siteForm.ticker_text && (
-                  <button
-                    type="button"
-                    onClick={() => setSiteForm((prev) => ({ ...prev, ticker_text: '' }))}
-                    className="text-[11px] font-bold text-rose-500 hover:underline inline-flex items-center gap-0.5 cursor-pointer"
-                  >
-                    <X size={12} />
-                    <span>{isBn ? 'মুছুন' : 'Clear'}</span>
-                  </button>
-                )}
-              </div>
-              <input
-                type="text"
-                value={siteForm.ticker_text}
-                onChange={(e) => setSiteForm((prev) => ({ ...prev, ticker_text: e.target.value }))}
-                placeholder={
-                  isBn
-                    ? 'যেমন: ২০২৬ শিক্ষাবর্ষের সকল বিভাগে অনলাইন ভর্তি আবেদন চলছে!'
-                    : 'Announcement shown in the top marquee bar'
-                }
-                className={`w-full h-10 px-3.5 rounded-xl border text-xs sm:text-sm font-bold outline-none focus:ring-2 focus:ring-[#2563EB] transition-all ${
-                  isDark
-                    ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500'
-                    : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white placeholder:text-slate-400'
-                }`}
-              />
-            </div>
-
-            {/* 5. Tagline */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <label className="text-xs font-black text-slate-700 dark:text-slate-300">
-                  {isBn ? 'প্রতিষ্ঠানের স্লোগান / ট্যাগলাইন' : 'Institution Tagline'}
-                </label>
-                {siteForm.tagline && (
-                  <button
-                    type="button"
-                    onClick={() => setSiteForm((prev) => ({ ...prev, tagline: '' }))}
-                    className="text-[11px] font-bold text-rose-500 hover:underline inline-flex items-center gap-0.5 cursor-pointer"
-                  >
-                    <X size={12} />
-                    <span>{isBn ? 'মুছুন' : 'Clear'}</span>
-                  </button>
-                )}
-              </div>
-              <input
-                type="text"
-                value={siteForm.tagline}
-                onChange={(e) => setSiteForm((prev) => ({ ...prev, tagline: e.target.value }))}
-                placeholder={
-                  isBn
-                    ? 'যেমন: দ্বীনি ও আধুনিক শিক্ষার সমন্বয়ে আদর্শ মানুষ গড়ার নির্ভরযোগ্য প্রতিষ্ঠান'
-                    : 'Short tagline displayed in hero section'
-                }
-                className={`w-full h-10 px-3.5 rounded-xl border text-xs sm:text-sm font-bold outline-none focus:ring-2 focus:ring-[#2563EB] transition-all ${
-                  isDark
-                    ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500'
-                    : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white placeholder:text-slate-400'
-                }`}
-              />
-            </div>
-
-            {/* 6. Established Year & Office Hours */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <label className="text-xs font-black text-slate-700 dark:text-slate-300">
-                    {isBn ? 'স্থাপিত সাল' : 'Established Year'}
-                  </label>
-                  {siteForm.established_year && (
-                    <button
-                      type="button"
-                      onClick={() => setSiteForm((prev) => ({ ...prev, established_year: '' }))}
-                      className="text-[11px] font-bold text-rose-500 hover:underline inline-flex items-center gap-0.5 cursor-pointer"
-                    >
-                      <X size={12} />
-                    </button>
-                  )}
-                </div>
-                <input
-                  type="text"
-                  value={siteForm.established_year}
-                  onChange={(e) =>
-                    setSiteForm((prev) => ({ ...prev, established_year: e.target.value }))
-                  }
-                  placeholder={isBn ? 'যেমন: ২০১০' : 'e.g., 2010'}
-                  className={`w-full h-10 px-3.5 rounded-xl border text-xs sm:text-sm font-bold outline-none focus:ring-2 focus:ring-[#2563EB] transition-all ${
-                    isDark
-                      ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500'
-                      : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white placeholder:text-slate-400'
-                  }`}
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <label className="text-xs font-black text-slate-700 dark:text-slate-300 inline-flex items-center gap-1">
-                    <Clock size={12} className="text-slate-400" />
-                    <span>{isBn ? 'অফিস সময়' : 'Office Hours'}</span>
-                  </label>
-                  {siteForm.office_hours && (
-                    <button
-                      type="button"
-                      onClick={() => setSiteForm((prev) => ({ ...prev, office_hours: '' }))}
-                      className="text-[11px] font-bold text-rose-500 hover:underline inline-flex items-center gap-0.5 cursor-pointer"
-                    >
-                      <X size={12} />
-                    </button>
-                  )}
-                </div>
-                <input
-                  type="text"
-                  value={siteForm.office_hours}
-                  onChange={(e) => setSiteForm((prev) => ({ ...prev, office_hours: e.target.value }))}
-                  placeholder={isBn ? 'সকাল ৮:০০ – বিকাল ৪:০০' : '8:00 AM – 4:00 PM'}
-                  className={`w-full h-10 px-3.5 rounded-xl border text-xs sm:text-sm font-bold outline-none focus:ring-2 focus:ring-[#2563EB] transition-all ${
-                    isDark
-                      ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500'
-                      : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white placeholder:text-slate-400'
-                  }`}
-                />
-              </div>
-            </div>
-
-            {/* 7. About Institution */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <label className="text-xs font-black text-slate-700 dark:text-slate-300">
-                  {isBn ? 'প্রতিষ্ঠান পরিচিতি' : 'About Institution'}
-                </label>
-                {siteForm.about && (
-                  <button
-                    type="button"
-                    onClick={() => setSiteForm((prev) => ({ ...prev, about: '' }))}
-                    className="text-[11px] font-bold text-rose-500 hover:underline inline-flex items-center gap-0.5 cursor-pointer"
-                  >
-                    <X size={12} />
-                    <span>{isBn ? 'মুছুন' : 'Clear'}</span>
-                  </button>
-                )}
-              </div>
-              <textarea
-                rows={4}
-                value={siteForm.about}
-                onChange={(e) => setSiteForm((prev) => ({ ...prev, about: e.target.value }))}
-                placeholder={
-                  isBn
-                    ? 'প্রতিষ্ঠানের লক্ষ্য, শিক্ষা ব্যবস্থা ও আবাসিক সুযোগ-সুবিধা সম্পর্কে লিখুন...'
-                    : 'Write a short introduction about your institution...'
-                }
-                className={`w-full p-3.5 rounded-xl border text-xs sm:text-sm font-medium leading-relaxed outline-none focus:ring-2 focus:ring-[#2563EB] transition-all resize-y ${
-                  isDark
-                    ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500'
-                    : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white placeholder:text-slate-400'
-                }`}
-              />
-            </div>
-
-            {/* 8. Principal / Muhtamim Message & Photo */}
-            <div
-              className={`p-3.5 sm:p-4 rounded-2xl border space-y-3 ${
-                isDark ? 'bg-slate-900/60 border-slate-700' : 'bg-blue-50/40 border-blue-100'
-              }`}
-            >
-              <div className="flex items-center gap-1.5 text-xs font-black text-[#1E3A8A] dark:text-blue-300">
-                <Quote size={14} className="text-[#2563EB]" />
-                <span>{isBn ? 'মুহতামিম / প্রতিষ্ঠান প্রধানের বাণী ও ছবি' : "Principal's Message & Photo"}</span>
-              </div>
-
-              <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3">
-                <div
-                  className={`w-16 h-16 rounded-2xl border overflow-hidden flex items-center justify-center shrink-0 ${
-                    isDark ? 'bg-slate-950 border-slate-700' : 'bg-white border-slate-200'
-                  }`}
-                >
-                  {siteForm.principal_photo_url && isSafeImageSrc(siteForm.principal_photo_url) ? (
-                    <img
-                      src={siteForm.principal_photo_url}
-                      alt="Principal"
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    <User size={22} className="text-slate-400" />
-                  )}
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    type="file"
-                    accept="image/*"
-                    onChange={handleUploadPrincipalPhoto}
-                    className="hidden"
-                    id="public-site-principal-upload"
-                  />
-                  <label
-                    htmlFor="public-site-principal-upload"
-                    className={`h-9 px-3 rounded-xl border text-xs font-black inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
-                      isDark
-                        ? 'bg-slate-800 border-slate-700 text-blue-300 hover:bg-slate-700'
-                        : 'bg-white border-slate-200 text-[#1E3A8A] hover:border-[#2563EB]'
-                    }`}
-                  >
-                    {uploadingTarget === 'principal' ? (
-                      <Loader2 size={14} className="animate-spin" />
-                    ) : (
-                      <Camera size={14} />
-                    )}
-                    <span>
-                      {siteForm.principal_photo_url
-                        ? isBn
-                          ? 'ছবি পরিবর্তন'
-                          : 'Change Photo'
-                        : isBn
-                          ? 'প্রধানের ছবি আপলোড'
-                          : 'Upload Photo'}
-                    </span>
-                  </label>
-                  {siteForm.principal_photo_url && (
-                    <button
-                      type="button"
-                      onClick={() => setSiteForm((prev) => ({ ...prev, principal_photo_url: '' }))}
-                      className="h-9 px-3 rounded-xl border border-rose-200 dark:border-rose-800/60 bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-300 text-xs font-black inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <Trash2 size={13} />
-                      <span>{isBn ? 'ছবি ডিলিট' : 'Delete Photo'}</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <label className="text-[11px] font-bold text-slate-600 dark:text-slate-400">
-                    {isBn ? 'প্রতিষ্ঠান প্রধানের নাম' : 'Principal Name'}
-                  </label>
-                  <input
-                    type="text"
-                    value={siteForm.principal_name}
-                    onChange={(e) =>
-                      setSiteForm((prev) => ({ ...prev, principal_name: e.target.value }))
-                    }
-                    placeholder={isBn ? 'যেমন: মাওলানা মুফতি আব্দুল্লাহ' : 'Principal Name'}
-                    className={`w-full h-10 px-3 rounded-xl border text-xs font-bold outline-none focus:ring-2 focus:ring-[#2563EB] transition-all ${
-                      isDark
-                        ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500'
-                        : 'bg-white border-slate-200 text-slate-900 placeholder:text-slate-400'
-                    }`}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-[11px] font-bold text-slate-600 dark:text-slate-400">
-                    {isBn ? 'পদবী' : 'Title / Designation'}
-                  </label>
-                  <input
-                    type="text"
-                    value={siteForm.principal_title}
-                    onChange={(e) =>
-                      setSiteForm((prev) => ({ ...prev, principal_title: e.target.value }))
-                    }
-                    placeholder={isBn ? 'যেমন: মুহতামিম / অধ্যক্ষ' : 'Principal / Muhtamim'}
-                    className={`w-full h-10 px-3 rounded-xl border text-xs font-bold outline-none focus:ring-2 focus:ring-[#2563EB] transition-all ${
-                      isDark
-                        ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500'
-                        : 'bg-white border-slate-200 text-slate-900 placeholder:text-slate-400'
-                    }`}
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-1">
-                <div className="flex items-center justify-between gap-2">
-                  <label className="text-[11px] font-bold text-slate-600 dark:text-slate-400">
-                    {isBn ? 'মুহতামিম / অধ্যক্ষের বাণী' : 'Principal Message'}
-                  </label>
-                  {siteForm.principal_message && (
-                    <button
-                      type="button"
-                      onClick={() => setSiteForm((prev) => ({ ...prev, principal_message: '' }))}
-                      className="text-[11px] font-bold text-rose-500 hover:underline inline-flex items-center gap-0.5 cursor-pointer"
-                    >
-                      <X size={11} />
-                      <span>{isBn ? 'মুছুন' : 'Clear'}</span>
-                    </button>
-                  )}
-                </div>
-                <textarea
-                  rows={3}
-                  value={siteForm.principal_message}
-                  onChange={(e) =>
-                    setSiteForm((prev) => ({ ...prev, principal_message: e.target.value }))
-                  }
-                  placeholder={
-                    isBn
-                      ? 'শিক্ষার্থী ও অভিভাবকদের উদ্দেশ্যে প্রতিষ্ঠান প্রধানের শুভেচ্ছা বাণী লিখুন...'
-                      : 'Inspiring message from the Principal...'
-                  }
-                  className={`w-full p-3 rounded-xl border text-xs font-medium leading-relaxed outline-none focus:ring-2 focus:ring-[#2563EB] transition-all resize-y ${
-                    isDark
-                      ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500'
-                      : 'bg-white border-slate-200 text-slate-900 placeholder:text-slate-400'
-                  }`}
-                />
-              </div>
-            </div>
-
-            {/* 9. Campus Photo Gallery (up to 4 photos <= 60KB each) */}
-            <div
-              className={`p-3.5 sm:p-4 rounded-2xl border space-y-3 ${
-                isDark ? 'bg-slate-900/60 border-slate-700' : 'bg-slate-50/80 border-slate-200/80'
-              }`}
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-xs font-black text-slate-700 dark:text-slate-200">
-                  <ImageIcon size={14} className="text-[#059669]" />
-                  <span>
+                    {isBn ? 'ওয়েবসাইট ডিজাইন টেমপ্লেট নির্বাচন করুন' : 'Choose Website Design Template'}
+                  </h2>
+                  <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
                     {isBn
-                      ? `ক্যাম্পাস ফটো গ্যালারি (${toBnDigit(siteForm.gallery_urls.length)}/৪)`
-                      : `Campus Photo Gallery (${siteForm.gallery_urls.length}/4)`}
-                  </span>
+                      ? 'যেকোনো একটি ডিজাইনে ক্লিক করলেই সাথে সাথে আপনার পাবলিক ওয়েবসাইটে লাইভ হয়ে যাবে'
+                      : 'Click any template to apply it live to your public website immediately'}
+                  </p>
                 </div>
-                {siteForm.gallery_urls.length < 4 && (
-                  <>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      multiple
-                      onChange={handleUploadGalleryPhotos}
-                      className="hidden"
-                      id="public-site-gallery-upload"
-                    />
-                    <label
-                      htmlFor="public-site-gallery-upload"
-                      className="h-8 px-3 rounded-xl bg-[#2563EB] hover:bg-[#1E3A8A] text-white text-[11px] font-black inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+              </div>
+              <span className="text-xs font-bold text-slate-500 dark:text-slate-400">
+                {isMadrasah
+                  ? isBn
+                    ? 'মাদ্রাসা স্পেশাল ২টি ডিজাইন'
+                    : '2 Dedicated Madrasah Designs'
+                  : isBn
+                    ? 'একাডেমিক স্পেশাল ২টি ডিজাইন'
+                    : '2 Dedicated Academic Designs'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {templates.map((tpl) => {
+                const isSelected = siteForm.theme_preset === tpl.id;
+                const isSavingThis = savingThemeId === tpl.id;
+                return (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    disabled={Boolean(savingThemeId) || savingSiteInfo}
+                    onClick={() => handleSelectThemePreset(tpl.id)}
+                    className={`text-left p-4 rounded-3xl border-2 transition-all cursor-pointer space-y-3.5 group disabled:opacity-70 ${
+                      isSelected
+                        ? isDark
+                          ? 'border-[#2563EB] bg-blue-950/25 ring-2 ring-[#2563EB]/30'
+                          : 'border-[#2563EB] bg-blue-50/40 ring-2 ring-[#2563EB]/20 shadow-sm'
+                        : isDark
+                          ? 'border-slate-800 bg-slate-950/60 hover:border-slate-700'
+                          : 'border-slate-200 bg-slate-50/50 hover:border-blue-300 hover:bg-white'
+                    }`}
+                  >
+                    <TemplateWireframePreview preset={tpl.id} />
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0 space-y-0.5">
+                        <div
+                          className={`text-sm sm:text-[15px] font-black leading-snug ${
+                            isDark ? 'text-white' : 'text-slate-900'
+                          }`}
+                        >
+                          {isBn ? tpl.nameBn : tpl.nameEn}
+                        </div>
+                        <p className="text-xs font-medium text-slate-500 dark:text-slate-400 leading-relaxed">
+                          {isBn ? tpl.subtitleBn : tpl.subtitleEn}
+                        </p>
+                      </div>
+                      <div className="shrink-0">
+                        {isSavingThis ? (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-[#2563EB] text-white text-[11px] font-black whitespace-nowrap">
+                            <Loader2 size={12} className="animate-spin" />
+                            <span>{isBn ? 'সেভ হচ্ছে' : 'Saving'}</span>
+                          </span>
+                        ) : isSelected ? (
+                          <span className="inline-flex items-center gap-1 px-3 py-1 rounded-xl bg-emerald-600 text-white text-[11px] font-black whitespace-nowrap shadow-xs">
+                            <Check size={13} />
+                            <span>{isBn ? 'সক্রিয় ডিজাইন' : 'Active Design'}</span>
+                          </span>
+                        ) : (
+                          <span
+                            className={`inline-flex items-center px-3 py-1 rounded-xl border text-[11px] font-black whitespace-nowrap ${
+                              isDark
+                                ? 'border-slate-700 text-slate-300 group-hover:border-blue-500 group-hover:text-blue-400'
+                                : 'border-slate-200 bg-white text-slate-600 group-hover:border-[#2563EB] group-hover:text-[#2563EB]'
+                            }`}
+                          >
+                            {isBn ? 'নির্বাচন করুন' : 'Select'}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Spacious 2-Column Content & Media Editor Form */}
+          <form onSubmit={handleSaveSiteInfo} className="space-y-6">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+              {/* LEFT COLUMN: Admission Status, Core Info & Social Links */}
+              <div className="space-y-6">
+                {/* Admission & Announcement Card */}
+                <div
+                  className={`p-5 sm:p-6 rounded-3xl border space-y-4 ${
+                    isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200/90 shadow-xs'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
+                    <div>
+                      <h3 className={`text-sm sm:text-base font-black ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>
+                        {isBn ? 'ভর্তি স্ট্যাটাস ও পরিচিতি তথ্য' : 'Admission Status & Core Info'}
+                      </h3>
+                      <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mt-0.5">
+                        {isBn ? 'ওয়েবসাইটের মূল তথ্য ও টপ নোটিশ বার নিয়ন্ত্রণ করুন' : 'Control admission form, ticker and core info'}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Admission Open Toggle */}
+                  <div
+                    className={`p-4 rounded-2xl border flex items-center justify-between gap-3 ${
+                      isDark
+                        ? 'bg-slate-950/70 border-slate-800'
+                        : siteForm.admission_open
+                          ? 'bg-emerald-50/60 border-emerald-200/80'
+                          : 'bg-amber-50/70 border-amber-200/80'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className={`text-xs sm:text-sm font-black ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                        {isBn ? 'অনলাইন ভর্তি স্ট্যাটাস' : 'Online Admission Status'}
+                      </div>
+                      <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 mt-0.5">
+                        {siteForm.admission_open
+                          ? isBn
+                            ? 'চালু রয়েছে — অভিভাবকরা ওয়েবসাইট থেকে আবেদন করতে পারবেন'
+                            : 'Open — parents can submit online admission forms'
+                          : isBn
+                            ? 'বন্ধ রয়েছে — ভর্তি ফরমের বদলে বন্ধের নোটিশ দেখাবে'
+                            : 'Paused — displays admission closed notice'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={siteForm.admission_open}
+                      onClick={() =>
+                        setSiteForm((prev) => ({ ...prev, admission_open: !prev.admission_open }))
+                      }
+                      className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                        siteForm.admission_open ? 'bg-[#059669]' : 'bg-slate-300 dark:bg-slate-600'
+                      }`}
                     >
-                      {uploadingTarget === 'gallery' ? (
-                        <Loader2 size={13} className="animate-spin" />
-                      ) : (
-                        <Upload size={13} />
+                      <span
+                        className={`inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition-transform ${
+                          siteForm.admission_open ? 'translate-x-6' : 'translate-x-1'
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  {/* Admission Note */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-xs font-black text-slate-700 dark:text-slate-300">
+                        {isBn ? 'ভর্তি সংক্রান্ত নোট (ঐচ্ছিক)' : 'Admission Note (Optional)'}
+                      </label>
+                      {siteForm.admission_note && (
+                        <button
+                          type="button"
+                          onClick={() => setSiteForm((prev) => ({ ...prev, admission_note: '' }))}
+                          className="text-[11px] font-bold text-rose-500 hover:underline inline-flex items-center gap-0.5 cursor-pointer"
+                        >
+                          <X size={12} />
+                          <span>{isBn ? 'মুছুন' : 'Clear'}</span>
+                        </button>
                       )}
-                      <span>{isBn ? 'গ্যালারি ছবি যোগ করুন' : 'Add Gallery Photos'}</span>
-                    </label>
-                  </>
-                )}
+                    </div>
+                    <input
+                      type="text"
+                      value={siteForm.admission_note}
+                      onChange={(e) => setSiteForm((prev) => ({ ...prev, admission_note: e.target.value }))}
+                      placeholder={isBn ? 'যেমন: ২০২৬ শিক্ষাবর্ষের ভর্তি চলছে' : 'e.g., 2026 admissions are open'}
+                      className={inputBaseClass}
+                    />
+                  </div>
+
+                  {/* Top Notice Ticker */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-xs font-black text-slate-700 dark:text-slate-300 inline-flex items-center gap-1.5">
+                        <Megaphone size={13} className="text-[#059669]" />
+                        <span>{isBn ? 'টপ নোটিশ টিকার (ঐচ্ছিক)' : 'Top Notice Ticker'}</span>
+                      </label>
+                      {siteForm.ticker_text && (
+                        <button
+                          type="button"
+                          onClick={() => setSiteForm((prev) => ({ ...prev, ticker_text: '' }))}
+                          className="text-[11px] font-bold text-rose-500 hover:underline inline-flex items-center gap-0.5 cursor-pointer"
+                        >
+                          <X size={12} />
+                          <span>{isBn ? 'মুছুন' : 'Clear'}</span>
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      value={siteForm.ticker_text}
+                      onChange={(e) => setSiteForm((prev) => ({ ...prev, ticker_text: e.target.value }))}
+                      placeholder={editorCopy.tickerPlaceholder}
+                      className={inputBaseClass}
+                    />
+                  </div>
+
+                  {/* Tagline */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-xs font-black text-slate-700 dark:text-slate-300">
+                        {isBn ? 'প্রতিষ্ঠানের স্লোগান / ট্যাগলাইন' : 'Institution Tagline'}
+                      </label>
+                      {siteForm.tagline && (
+                        <button
+                          type="button"
+                          onClick={() => setSiteForm((prev) => ({ ...prev, tagline: '' }))}
+                          className="text-[11px] font-bold text-rose-500 hover:underline inline-flex items-center gap-0.5 cursor-pointer"
+                        >
+                          <X size={12} />
+                          <span>{isBn ? 'মুছুন' : 'Clear'}</span>
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      value={siteForm.tagline}
+                      onChange={(e) => setSiteForm((prev) => ({ ...prev, tagline: e.target.value }))}
+                      placeholder={editorCopy.taglinePlaceholder}
+                      className={inputBaseClass}
+                    />
+                  </div>
+
+                  {/* Established Year & Office Hours */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-xs font-black text-slate-700 dark:text-slate-300">
+                          {isBn ? 'স্থাপিত সাল' : 'Established Year'}
+                        </label>
+                        {siteForm.established_year && (
+                          <button
+                            type="button"
+                            onClick={() => setSiteForm((prev) => ({ ...prev, established_year: '' }))}
+                            className="text-[11px] font-bold text-rose-500 cursor-pointer"
+                          >
+                            <X size={12} />
+                          </button>
+                        )}
+                      </div>
+                      <input
+                        type="text"
+                        value={siteForm.established_year}
+                        onChange={(e) =>
+                          setSiteForm((prev) => ({ ...prev, established_year: e.target.value }))
+                        }
+                        placeholder={isBn ? 'যেমন: ২০১০' : 'e.g., 2010'}
+                        className={inputBaseClass}
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-xs font-black text-slate-700 dark:text-slate-300 inline-flex items-center gap-1">
+                          <Clock size={12} className="text-slate-400" />
+                          <span>{isBn ? 'অফিস সময়' : 'Office Hours'}</span>
+                        </label>
+                        {siteForm.office_hours && (
+                          <button
+                            type="button"
+                            onClick={() => setSiteForm((prev) => ({ ...prev, office_hours: '' }))}
+                            className="text-[11px] font-bold text-rose-500 cursor-pointer"
+                          >
+                            <X size={12} />
+                          </button>
+                        )}
+                      </div>
+                      <input
+                        type="text"
+                        value={siteForm.office_hours}
+                        onChange={(e) => setSiteForm((prev) => ({ ...prev, office_hours: e.target.value }))}
+                        placeholder={isBn ? 'সকাল ৮:০০ – বিকাল ৪:০০' : '8:00 AM – 4:00 PM'}
+                        className={inputBaseClass}
+                      />
+                    </div>
+                  </div>
+
+                  {/* About Institution */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-xs font-black text-slate-700 dark:text-slate-300">
+                        {isBn ? 'প্রতিষ্ঠান পরিচিতি' : 'About Institution'}
+                      </label>
+                      {siteForm.about && (
+                        <button
+                          type="button"
+                          onClick={() => setSiteForm((prev) => ({ ...prev, about: '' }))}
+                          className="text-[11px] font-bold text-rose-500 hover:underline inline-flex items-center gap-0.5 cursor-pointer"
+                        >
+                          <X size={12} />
+                          <span>{isBn ? 'মুছুন' : 'Clear'}</span>
+                        </button>
+                      )}
+                    </div>
+                    <textarea
+                      rows={4}
+                      value={siteForm.about}
+                      onChange={(e) => setSiteForm((prev) => ({ ...prev, about: e.target.value }))}
+                      placeholder={editorCopy.aboutPlaceholder}
+                      className={textareaBaseClass}
+                    />
+                  </div>
+                </div>
+
+                {/* Social & Map Links Card */}
+                <div
+                  className={`p-5 sm:p-6 rounded-3xl border space-y-4 ${
+                    isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200/90 shadow-xs'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+                    <Link2 size={16} className="text-[#2563EB]" />
+                    <h3 className={`text-sm sm:text-base font-black ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>
+                      {isBn ? 'সোশ্যাল ও গুগল ম্যাপ লিংক (ঐচ্ছিক)' : 'Social & Map Links (Optional)'}
+                    </h3>
+                  </div>
+
+                  <div className="space-y-3.5">
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <label className="text-xs font-bold text-slate-600 dark:text-slate-400">
+                          {isBn ? 'ফেসবুক পেজ লিংক' : 'Facebook URL'}
+                        </label>
+                        {siteForm.facebook_url && (
+                          <button
+                            type="button"
+                            onClick={() => setSiteForm((prev) => ({ ...prev, facebook_url: '' }))}
+                            className="text-[11px] font-bold text-rose-500 cursor-pointer"
+                          >
+                            <X size={12} />
+                          </button>
+                        )}
+                      </div>
+                      <input
+                        type="url"
+                        value={siteForm.facebook_url}
+                        onChange={(e) => setSiteForm((prev) => ({ ...prev, facebook_url: e.target.value }))}
+                        placeholder="https://facebook.com/..."
+                        className={inputBaseClass}
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <label className="text-xs font-bold text-slate-600 dark:text-slate-400">
+                          {isBn ? 'ইউটিউব চ্যানেল লিংক' : 'YouTube URL'}
+                        </label>
+                        {siteForm.youtube_url && (
+                          <button
+                            type="button"
+                            onClick={() => setSiteForm((prev) => ({ ...prev, youtube_url: '' }))}
+                            className="text-[11px] font-bold text-rose-500 cursor-pointer"
+                          >
+                            <X size={12} />
+                          </button>
+                        )}
+                      </div>
+                      <input
+                        type="url"
+                        value={siteForm.youtube_url}
+                        onChange={(e) => setSiteForm((prev) => ({ ...prev, youtube_url: e.target.value }))}
+                        placeholder="https://youtube.com/..."
+                        className={inputBaseClass}
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <label className="text-xs font-bold text-slate-600 dark:text-slate-400">
+                          {isBn ? 'গুগল ম্যাপ লোকেশন লিংক' : 'Google Maps URL'}
+                        </label>
+                        {siteForm.map_url && (
+                          <button
+                            type="button"
+                            onClick={() => setSiteForm((prev) => ({ ...prev, map_url: '' }))}
+                            className="text-[11px] font-bold text-rose-500 cursor-pointer"
+                          >
+                            <X size={12} />
+                          </button>
+                        )}
+                      </div>
+                      <input
+                        type="url"
+                        value={siteForm.map_url}
+                        onChange={(e) => setSiteForm((prev) => ({ ...prev, map_url: e.target.value }))}
+                        placeholder="https://maps.google.com/..."
+                        className={inputBaseClass}
+                      />
+                    </div>
+                  </div>
+                </div>
               </div>
 
-              {siteForm.gallery_urls.length > 0 ? (
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                  {siteForm.gallery_urls.map((imgUrl, idx) => (
+              {/* RIGHT COLUMN: Hero Photo, Principal Message & Photo Gallery */}
+              <div className="space-y-6">
+                {/* Hero Campus Photo Card */}
+                <div
+                  className={`p-5 sm:p-6 rounded-3xl border space-y-4 ${
+                    isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200/90 shadow-xs'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+                    <div className="flex items-center gap-2">
+                      <ImageIcon size={16} className="text-[#2563EB]" />
+                      <h3 className={`text-sm sm:text-base font-black ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>
+                        {isBn ? 'হিরো ক্যাম্পাস ছবি' : 'Hero Campus Photo'}
+                      </h3>
+                    </div>
+                    <span className="text-[11px] font-bold text-slate-400">
+                      {isBn ? 'অটো কমপ্রেস (<= ৭৫ KB)' : 'Auto <= 75KB'}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4">
                     <div
-                      key={idx}
-                      className="relative group aspect-[4/3] rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      className={`w-full sm:w-44 h-28 rounded-2xl border overflow-hidden flex items-center justify-center shrink-0 ${
+                        isDark ? 'bg-slate-950 border-slate-700' : 'bg-slate-50 border-slate-200'
+                      }`}
                     >
-                      {isSafeImageSrc(imgUrl) && (
+                      {siteForm.hero_image_url && isSafeImageSrc(siteForm.hero_image_url) ? (
                         <img
-                          src={imgUrl}
-                          alt={`Gallery ${idx + 1}`}
+                          src={siteForm.hero_image_url}
+                          alt="Hero Preview"
                           className="w-full h-full object-cover"
                         />
+                      ) : (
+                        <div className="text-center space-y-1 text-slate-400">
+                          <Camera size={24} className="mx-auto" />
+                          <span className="text-[10px] font-bold block">
+                            {isBn ? 'কোনো ছবি নেই' : 'No Photo'}
+                          </span>
+                        </div>
                       )}
-                      <button
-                        type="button"
-                        aria-label={isBn ? 'ছবি ডিলিট করুন' : 'Delete photo'}
-                        onClick={() =>
-                          setSiteForm((prev) => ({
-                            ...prev,
-                            gallery_urls: prev.gallery_urls.filter((_, i) => i !== idx),
-                          }))
-                        }
-                        className="absolute top-1.5 right-1.5 w-7 h-7 rounded-lg bg-rose-600/90 hover:bg-rose-700 text-white flex items-center justify-center shadow-sm cursor-pointer"
-                      >
-                        <Trash2 size={13} />
-                      </button>
                     </div>
-                  ))}
+                    <div className="space-y-2.5 flex-1">
+                      <p className="text-xs font-medium text-slate-500 dark:text-slate-400 leading-relaxed">
+                        {isBn
+                          ? 'ওয়েবসাইটের উপরের হিরো ব্যানারে প্রতিষ্ঠানের সুন্দর ক্যাম্পাস ছবি যোগ করুন।'
+                          : 'Upload a wide campus photo for your website hero section.'}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="file"
+                          accept="image/*"
+                          onChange={handleUploadHeroImage}
+                          className="hidden"
+                          id="public-site-hero-upload"
+                        />
+                        <label
+                          htmlFor="public-site-hero-upload"
+                          className={`h-9 px-3.5 rounded-xl border text-xs font-black inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                            isDark
+                              ? 'bg-slate-800 border-slate-700 text-blue-300 hover:bg-slate-700'
+                              : 'bg-slate-50 border-slate-200 text-[#1E3A8A] hover:border-[#2563EB] hover:bg-white'
+                          }`}
+                        >
+                          {uploadingTarget === 'hero' ? (
+                            <Loader2 size={14} className="animate-spin" />
+                          ) : (
+                            <Upload size={14} />
+                          )}
+                          <span>
+                            {siteForm.hero_image_url
+                              ? isBn
+                                ? 'ছবি পরিবর্তন করুন'
+                                : 'Change Photo'
+                              : isBn
+                                ? 'হিরো ছবি আপলোড'
+                                : 'Upload Hero Photo'}
+                          </span>
+                        </label>
+                        {siteForm.hero_image_url && (
+                          <button
+                            type="button"
+                            onClick={() => setSiteForm((prev) => ({ ...prev, hero_image_url: '' }))}
+                            className="h-9 px-3 rounded-xl border border-rose-200 dark:border-rose-800/60 bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-300 text-xs font-black inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Trash2 size={13} />
+                            <span>{isBn ? 'ছবি ডিলিট' : 'Delete Photo'}</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
                 </div>
-              ) : (
-                <p className="text-[11px] font-bold text-slate-400">
-                  {isBn
-                    ? 'ক্লাসরুম, মাদরাসা ভবন বা অনুষ্ঠানের সর্বোচ্চ ৪টি ছবি আপলোড করতে পারেন।'
-                    : 'Upload up to 4 campus or event photos.'}
-                </p>
-              )}
+
+                {/* Principal / Head Teacher / Director Message Card */}
+                <div
+                  className={`p-5 sm:p-6 rounded-3xl border space-y-4 ${
+                    isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200/90 shadow-xs'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+                    <Quote size={16} className="text-[#2563EB]" />
+                    <h3 className={`text-sm sm:text-base font-black ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>
+                      {editorCopy.principalSection}
+                    </h3>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3.5">
+                    <div
+                      className={`w-18 h-18 rounded-2xl border overflow-hidden flex items-center justify-center shrink-0 ${
+                        isDark ? 'bg-slate-950 border-slate-700' : 'bg-slate-50 border-slate-200'
+                      }`}
+                    >
+                      {siteForm.principal_photo_url && isSafeImageSrc(siteForm.principal_photo_url) ? (
+                        <img
+                          src={siteForm.principal_photo_url}
+                          alt="Principal"
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <User size={24} className="text-slate-400" />
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={handleUploadPrincipalPhoto}
+                        className="hidden"
+                        id="public-site-principal-upload"
+                      />
+                      <label
+                        htmlFor="public-site-principal-upload"
+                        className={`h-9 px-3.5 rounded-xl border text-xs font-black inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                          isDark
+                            ? 'bg-slate-800 border-slate-700 text-blue-300 hover:bg-slate-700'
+                            : 'bg-slate-50 border-slate-200 text-[#1E3A8A] hover:border-[#2563EB] hover:bg-white'
+                        }`}
+                      >
+                        {uploadingTarget === 'principal' ? (
+                          <Loader2 size={14} className="animate-spin" />
+                        ) : (
+                          <Camera size={14} />
+                        )}
+                        <span>
+                          {siteForm.principal_photo_url
+                            ? isBn
+                              ? 'ছবি পরিবর্তন'
+                              : 'Change Photo'
+                            : isBn
+                              ? 'ছবি আপলোড করুন'
+                              : 'Upload Photo'}
+                        </span>
+                      </label>
+                      {siteForm.principal_photo_url && (
+                        <button
+                          type="button"
+                          onClick={() => setSiteForm((prev) => ({ ...prev, principal_photo_url: '' }))}
+                          className="h-9 px-3 rounded-xl border border-rose-200 dark:border-rose-800/60 bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-300 text-xs font-black inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Trash2 size={13} />
+                          <span>{isBn ? 'ছবি ডিলিট' : 'Delete Photo'}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-bold text-slate-600 dark:text-slate-400">
+                        {editorCopy.principalNameLabel}
+                      </label>
+                      <input
+                        type="text"
+                        value={siteForm.principal_name}
+                        onChange={(e) =>
+                          setSiteForm((prev) => ({ ...prev, principal_name: e.target.value }))
+                        }
+                        placeholder={editorCopy.principalNamePlaceholder}
+                        className={inputBaseClass}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-bold text-slate-600 dark:text-slate-400">
+                        {editorCopy.principalTitleLabel}
+                      </label>
+                      <input
+                        type="text"
+                        value={siteForm.principal_title}
+                        onChange={(e) =>
+                          setSiteForm((prev) => ({ ...prev, principal_title: e.target.value }))
+                        }
+                        placeholder={editorCopy.principalTitlePlaceholder}
+                        className={inputBaseClass}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-xs font-bold text-slate-600 dark:text-slate-400">
+                        {editorCopy.principalMsgLabel}
+                      </label>
+                      {siteForm.principal_message && (
+                        <button
+                          type="button"
+                          onClick={() => setSiteForm((prev) => ({ ...prev, principal_message: '' }))}
+                          className="text-[11px] font-bold text-rose-500 hover:underline inline-flex items-center gap-0.5 cursor-pointer"
+                        >
+                          <X size={11} />
+                          <span>{isBn ? 'মুছুন' : 'Clear'}</span>
+                        </button>
+                      )}
+                    </div>
+                    <textarea
+                      rows={3}
+                      value={siteForm.principal_message}
+                      onChange={(e) =>
+                        setSiteForm((prev) => ({ ...prev, principal_message: e.target.value }))
+                      }
+                      placeholder={editorCopy.principalMsgPlaceholder}
+                      className={textareaBaseClass}
+                    />
+                  </div>
+                </div>
+
+                {/* Campus Photo Gallery Card */}
+                <div
+                  className={`p-5 sm:p-6 rounded-3xl border space-y-4 ${
+                    isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200/90 shadow-xs'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+                    <div className="flex items-center gap-2">
+                      <ImageIcon size={16} className="text-[#059669]" />
+                      <h3 className={`text-sm sm:text-base font-black ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>
+                        {isBn
+                          ? `ক্যাম্পাস ফটো গ্যালারি (${toBnDigit(siteForm.gallery_urls.length)}/৪)`
+                          : `Campus Photo Gallery (${siteForm.gallery_urls.length}/4)`}
+                      </h3>
+                    </div>
+                    {siteForm.gallery_urls.length < 4 && (
+                      <>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          multiple
+                          onChange={handleUploadGalleryPhotos}
+                          className="hidden"
+                          id="public-site-gallery-upload"
+                        />
+                        <label
+                          htmlFor="public-site-gallery-upload"
+                          className="h-9 px-3.5 rounded-xl bg-[#2563EB] hover:bg-[#1E3A8A] text-white text-xs font-black inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                        >
+                          {uploadingTarget === 'gallery' ? (
+                            <Loader2 size={13} className="animate-spin" />
+                          ) : (
+                            <Upload size={13} />
+                          )}
+                          <span>{isBn ? 'গ্যালারি ছবি যোগ করুন' : 'Add Gallery Photos'}</span>
+                        </label>
+                      </>
+                    )}
+                  </div>
+
+                  {siteForm.gallery_urls.length > 0 ? (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      {siteForm.gallery_urls.map((imgUrl, idx) => (
+                        <div
+                          key={idx}
+                          className="relative group aspect-[4/3] rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                        >
+                          {isSafeImageSrc(imgUrl) && (
+                            <img
+                              src={imgUrl}
+                              alt={`Gallery ${idx + 1}`}
+                              className="w-full h-full object-cover"
+                            />
+                          )}
+                          <button
+                            type="button"
+                            aria-label={isBn ? 'ছবি ডিলিট করুন' : 'Delete photo'}
+                            onClick={() =>
+                              setSiteForm((prev) => ({
+                                ...prev,
+                                gallery_urls: prev.gallery_urls.filter((_, i) => i !== idx),
+                              }))
+                            }
+                            className="absolute top-1.5 right-1.5 w-7 h-7 rounded-lg bg-rose-600/90 hover:bg-rose-700 text-white flex items-center justify-center shadow-sm cursor-pointer"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                      {editorCopy.galleryHint}
+                    </p>
+                  )}
+                </div>
+              </div>
             </div>
 
-            {/* 7. Social & Map Links */}
-            <div className="space-y-2.5 pt-1">
-              <div className="flex items-center gap-1.5 text-xs font-black text-slate-700 dark:text-slate-300">
-                <Link2 size={13} className="text-[#2563EB]" />
-                <span>{isBn ? 'সোশ্যাল ও ম্যাপ লিংক (ঐচ্ছিক)' : 'Social & Map Links (Optional)'}</span>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between">
-                    <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
-                      {isBn ? 'ফেসবুক পেজ লিংক' : 'Facebook URL'}
-                    </label>
-                    {siteForm.facebook_url && (
-                      <button
-                        type="button"
-                        onClick={() => setSiteForm((prev) => ({ ...prev, facebook_url: '' }))}
-                        className="text-[10px] font-bold text-rose-500 cursor-pointer"
-                      >
-                        <X size={11} />
-                      </button>
-                    )}
-                  </div>
-                  <input
-                    type="url"
-                    value={siteForm.facebook_url}
-                    onChange={(e) =>
-                      setSiteForm((prev) => ({ ...prev, facebook_url: e.target.value }))
-                    }
-                    placeholder="https://facebook.com/..."
-                    className={`w-full h-10 px-3 rounded-xl border text-xs font-bold outline-none focus:ring-2 focus:ring-[#2563EB] transition-all ${
-                      isDark
-                        ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500'
-                        : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white placeholder:text-slate-400'
-                    }`}
-                  />
-                </div>
-
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between">
-                    <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
-                      {isBn ? 'ইউটিউব লিংক' : 'YouTube URL'}
-                    </label>
-                    {siteForm.youtube_url && (
-                      <button
-                        type="button"
-                        onClick={() => setSiteForm((prev) => ({ ...prev, youtube_url: '' }))}
-                        className="text-[10px] font-bold text-rose-500 cursor-pointer"
-                      >
-                        <X size={11} />
-                      </button>
-                    )}
-                  </div>
-                  <input
-                    type="url"
-                    value={siteForm.youtube_url}
-                    onChange={(e) =>
-                      setSiteForm((prev) => ({ ...prev, youtube_url: e.target.value }))
-                    }
-                    placeholder="https://youtube.com/..."
-                    className={`w-full h-10 px-3 rounded-xl border text-xs font-bold outline-none focus:ring-2 focus:ring-[#2563EB] transition-all ${
-                      isDark
-                        ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500'
-                        : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white placeholder:text-slate-400'
-                    }`}
-                  />
-                </div>
-
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between">
-                    <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
-                      {isBn ? 'গুগল ম্যাপ লিংক' : 'Google Maps URL'}
-                    </label>
-                    {siteForm.map_url && (
-                      <button
-                        type="button"
-                        onClick={() => setSiteForm((prev) => ({ ...prev, map_url: '' }))}
-                        className="text-[10px] font-bold text-rose-500 cursor-pointer"
-                      >
-                        <X size={11} />
-                      </button>
-                    )}
-                  </div>
-                  <input
-                    type="url"
-                    value={siteForm.map_url}
-                    onChange={(e) => setSiteForm((prev) => ({ ...prev, map_url: e.target.value }))}
-                    placeholder="https://maps.google.com/..."
-                    className={`w-full h-10 px-3 rounded-xl border text-xs font-bold outline-none focus:ring-2 focus:ring-[#2563EB] transition-all ${
-                      isDark
-                        ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500'
-                        : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white placeholder:text-slate-400'
-                    }`}
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* Save & Reset Actions */}
-            <div className="pt-3 border-t border-slate-100 dark:border-slate-700/80 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
+            {/* Bottom Save & Reset Action Bar */}
+            <div
+              className={`p-4 sm:p-5 rounded-3xl border flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 ${
+                isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200/90 shadow-xs'
+              }`}
+            >
               <button
                 type="submit"
                 disabled={savingSiteInfo}
-                className="h-10 px-5 rounded-xl bg-[#2563EB] hover:bg-[#1E3A8A] text-white text-xs sm:text-sm font-black inline-flex items-center justify-center gap-2 shadow-sm active:scale-[0.98] transition-all disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                className="h-11 px-6 rounded-xl bg-[#2563EB] hover:bg-[#1E3A8A] text-white text-xs sm:text-sm font-black inline-flex items-center justify-center gap-2 shadow-sm active:scale-[0.98] transition-all disabled:opacity-50 cursor-pointer whitespace-nowrap"
               >
-                {savingSiteInfo ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />}
-                <span>{isBn ? 'তথ্য সংরক্ষণ করুন' : 'Save Website Info'}</span>
+                {savingSiteInfo ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
+                <span>{isBn ? 'সকল তথ্য সংরক্ষণ করুন' : 'Save Website Info'}</span>
               </button>
 
               {confirmResetSite ? (
@@ -1696,7 +2133,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                     type="button"
                     disabled={savingSiteInfo}
                     onClick={handleResetSiteInfo}
-                    className="h-10 px-3.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black cursor-pointer whitespace-nowrap"
+                    className="h-10 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black cursor-pointer whitespace-nowrap"
                   >
                     {isBn ? 'নিশ্চিত মুছুন' : 'Confirm Reset'}
                   </button>
@@ -1704,9 +2141,9 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                     type="button"
                     disabled={savingSiteInfo}
                     onClick={() => setConfirmResetSite(false)}
-                    className={`h-10 px-3 rounded-xl border text-xs font-bold cursor-pointer ${
+                    className={`h-10 px-4 rounded-xl border text-xs font-bold cursor-pointer ${
                       isDark
-                        ? 'bg-slate-900 border-slate-700 text-slate-300'
+                        ? 'bg-slate-800 border-slate-700 text-slate-300'
                         : 'bg-slate-100 border-slate-200 text-slate-600'
                     }`}
                   >
@@ -1718,7 +2155,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                   type="button"
                   disabled={savingSiteInfo}
                   onClick={() => setConfirmResetSite(true)}
-                  className={`h-10 px-3.5 rounded-xl border text-xs font-black inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`h-10 px-4 rounded-xl border text-xs font-black inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
                     isDark
                       ? 'bg-rose-950/30 border-rose-800/60 text-rose-300 hover:bg-rose-950/60'
                       : 'bg-rose-50/70 border-rose-200 text-rose-600 hover:bg-rose-100'
@@ -1730,342 +2167,356 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
               )}
             </div>
           </form>
-        )}
-      </div>
-
-      {/* Online Admissions List */}
-      <div className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-          <div className="flex items-center gap-2">
-            <h4 className={`text-sm sm:text-base font-black ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>
-              {isBn ? 'অনলাইন ভর্তি আবেদনসমূহ' : 'Online Admission Applications'}
-            </h4>
-            <span className="text-xs font-black text-amber-600 dark:text-amber-400 tabular-nums">
-              ({isBn ? toBnDigit(pendingCount) : pendingCount} {isBn ? 'অপেক্ষমাণ' : 'pending'})
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={fetchApplications}
-            disabled={loading}
-            className={`h-8 px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer ${
-              isDark
-                ? 'bg-slate-800 border-slate-700 text-slate-300'
-                : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
-            }`}
-          >
-            <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
-            <span>{isBn ? 'রিফ্রেশ' : 'Refresh'}</span>
-          </button>
         </div>
+      )}
 
-        {/* Status Filter Segmented Bar */}
+      {/* TAB 2: ONLINE ADMISSIONS */}
+      {activeTab === 'admissions' && (
         <div
-          className={`inline-flex items-center gap-1 p-1 rounded-xl border ${
-            isDark ? 'bg-slate-900 border-slate-700' : 'bg-slate-100/90 border-slate-200/80'
+          className={`p-5 sm:p-6 rounded-3xl border space-y-5 ${
+            isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200/90 shadow-xs'
           }`}
         >
-          {[
-            { id: 'pending' as const, label: isBn ? `অপেক্ষমাণ (${toBnDigit(pendingCount)})` : `Pending (${pendingCount})` },
-            { id: 'rejected' as const, label: isBn ? `বাতিলকৃত (${toBnDigit(rejectedCount)})` : `Rejected (${rejectedCount})` },
-            { id: 'all' as const, label: isBn ? `সকল (${toBnDigit(applications.length)})` : `All (${applications.length})` },
-          ].map((tab) => (
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <h2 className={`text-base sm:text-lg font-black ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>
+                {isBn ? 'অনলাইন ভর্তি আবেদনসমূহ' : 'Online Admission Applications'}
+              </h2>
+              <span className="text-xs font-black text-amber-600 dark:text-amber-400 tabular-nums">
+                ({isBn ? toBnDigit(pendingCount) : pendingCount} {isBn ? 'অপেক্ষমাণ' : 'pending'})
+              </span>
+            </div>
             <button
-              key={tab.id}
               type="button"
-              onClick={() => setStatusFilter(tab.id)}
-              className={`h-8 px-3 rounded-lg text-xs font-black transition-all cursor-pointer whitespace-nowrap tabular-nums ${
-                statusFilter === tab.id
-                  ? isDark
-                    ? 'bg-[#2563EB] text-white shadow-sm'
-                    : 'bg-white text-[#1E3A8A] shadow-sm'
-                  : isDark
-                    ? 'text-slate-400 hover:text-slate-200'
-                    : 'text-slate-600 hover:text-slate-900'
+              onClick={fetchApplications}
+              disabled={loading}
+              className={`h-9 px-3.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer ${
+                isDark
+                  ? 'bg-slate-800 border-slate-700 text-slate-300'
+                  : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
               }`}
             >
-              {tab.label}
+              <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
+              <span>{isBn ? 'রিফ্রেশ' : 'Refresh'}</span>
             </button>
-          ))}
-        </div>
+          </div>
 
-        {loading ? (
-          <div className="py-10 flex flex-col items-center justify-center gap-2">
-            <Loader2 size={24} className="animate-spin text-[#2563EB]" />
-            <span className="text-xs font-bold text-slate-400">
-              {isBn ? 'আবেদনগুলো লোড হচ্ছে...' : 'Loading applications...'}
-            </span>
-          </div>
-        ) : errorMsg ? (
+          {/* Status Filter Segmented Bar */}
           <div
-            className={`p-4 rounded-2xl border text-xs font-bold flex items-center gap-2 ${
-              isDark
-                ? 'bg-rose-950/30 border-rose-800 text-rose-300'
-                : 'bg-rose-50 border-rose-200 text-rose-700'
+            className={`inline-flex items-center gap-1 p-1 rounded-xl border ${
+              isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-100/90 border-slate-200/80'
             }`}
           >
-            <AlertCircle size={16} className="shrink-0" />
-            <span>{errorMsg}</span>
+            {[
+              {
+                id: 'pending' as const,
+                label: isBn ? `অপেক্ষমাণ (${toBnDigit(pendingCount)})` : `Pending (${pendingCount})`,
+              },
+              {
+                id: 'rejected' as const,
+                label: isBn ? `বাতিলকৃত (${toBnDigit(rejectedCount)})` : `Rejected (${rejectedCount})`,
+              },
+              {
+                id: 'all' as const,
+                label: isBn ? `সকল (${toBnDigit(applications.length)})` : `All (${applications.length})`,
+              },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setStatusFilter(tab.id)}
+                className={`h-9 px-3.5 rounded-lg text-xs font-black transition-all cursor-pointer whitespace-nowrap tabular-nums ${
+                  statusFilter === tab.id
+                    ? isDark
+                      ? 'bg-[#2563EB] text-white shadow-sm'
+                      : 'bg-white text-[#1E3A8A] shadow-sm'
+                    : isDark
+                      ? 'text-slate-400 hover:text-slate-200'
+                      : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
           </div>
-        ) : filteredApplications.length === 0 ? (
-          <div
-            className={`p-8 rounded-3xl border border-dashed text-center space-y-2 ${
-              isDark ? 'border-slate-700 bg-slate-800/30' : 'border-slate-200 bg-slate-50/60'
-            }`}
-          >
-            <UserCheck size={28} className="mx-auto text-slate-400" />
-            <p className={`text-sm font-black ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>
-              {statusFilter === 'pending'
-                ? isBn
-                  ? 'কোনো পেন্ডিং অনলাইন আবেদন নেই'
-                  : 'No pending online applications'
-                : statusFilter === 'rejected'
+
+          {loading ? (
+            <div className="py-12 flex flex-col items-center justify-center gap-2">
+              <Loader2 size={26} className="animate-spin text-[#2563EB]" />
+              <span className="text-xs font-bold text-slate-400">
+                {isBn ? 'আবেদনগুলো লোড হচ্ছে...' : 'Loading applications...'}
+              </span>
+            </div>
+          ) : errorMsg ? (
+            <div
+              className={`p-4 rounded-2xl border text-xs font-bold flex items-center gap-2 ${
+                isDark
+                  ? 'bg-rose-950/30 border-rose-800 text-rose-300'
+                  : 'bg-rose-50 border-rose-200 text-rose-700'
+              }`}
+            >
+              <AlertCircle size={16} className="shrink-0" />
+              <span>{errorMsg}</span>
+            </div>
+          ) : filteredApplications.length === 0 ? (
+            <div
+              className={`p-10 rounded-3xl border border-dashed text-center space-y-2 ${
+                isDark ? 'border-slate-700 bg-slate-800/30' : 'border-slate-200 bg-slate-50/60'
+              }`}
+            >
+              <UserCheck size={30} className="mx-auto text-slate-400" />
+              <p className={`text-sm font-black ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>
+                {statusFilter === 'pending'
                   ? isBn
-                    ? 'কোনো বাতিলকৃত আবেদন নেই'
-                    : 'No rejected applications'
-                  : isBn
-                    ? 'কোনো অনলাইন আবেদন পাওয়া যায়নি'
-                    : 'No online applications found'}
-            </p>
-            <p className="text-xs text-slate-400 font-medium">
-              {isBn
-                ? 'উপরের পাবলিক ওয়েবসাইট লিংক শেয়ার করলে নতুন ভর্তি আবেদনগুলো এখানে দেখাবে।'
-                : 'Share your public portal link above to start receiving online applications here.'}
-            </p>
-          </div>
-        ) : (
-          <div className="space-y-3">
-            {filteredApplications.map((app) => {
-              const isBusy = processingId === app.id;
-              const isConfirmingReject = confirmRejectId === app.id;
-              const isConfirmingDelete = confirmDeleteId === app.id;
-              const className = classesMap[app.class_id] || (isBn ? 'অনির্ধারিত শ্রেণি' : 'Unknown Class');
+                    ? 'কোনো পেন্ডিং অনলাইন আবেদন নেই'
+                    : 'No pending online applications'
+                  : statusFilter === 'rejected'
+                    ? isBn
+                      ? 'কোনো বাতিলকৃত আবেদন নেই'
+                      : 'No rejected applications'
+                    : isBn
+                      ? 'কোনো অনলাইন আবেদন পাওয়া যায়নি'
+                      : 'No online applications found'}
+              </p>
+              <p className="text-xs text-slate-400 font-medium">
+                {isBn
+                  ? 'উপরের পাবলিক ওয়েবসাইট লিংক শেয়ার করলে নতুন ভর্তি আবেদনগুলো এখানে দেখাবে।'
+                  : 'Share your public portal link above to start receiving online applications here.'}
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {filteredApplications.map((app) => {
+                const isBusy = processingId === app.id;
+                const isConfirmingReject = confirmRejectId === app.id;
+                const isConfirmingDelete = confirmDeleteId === app.id;
+                const className = classesMap[app.class_id] || (isBn ? 'অনির্ধারিত শ্রেণি' : 'Unknown Class');
 
-              return (
-                <div
-                  key={app.id}
-                  className={`p-4 rounded-3xl border space-y-3 transition-all ${
-                    isDark
-                      ? 'bg-slate-800/70 border-slate-700'
-                      : 'bg-white border-slate-200/80 shadow-sm'
-                  }`}
-                >
-                  <div className="flex items-start gap-3">
-                    {isSafeImageSrc(app.photo_url) ? (
-                      <img
-                        src={app.photo_url!}
-                        alt={app.student_name}
-                        referrerPolicy="no-referrer"
-                        className="w-12 h-12 rounded-2xl object-cover border border-slate-200 dark:border-slate-700 shrink-0"
-                      />
-                    ) : (
-                      <div
-                        className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 ${
-                          isDark ? 'bg-slate-700 text-slate-300' : 'bg-blue-50 text-[#2563EB]'
-                        }`}
-                      >
-                        <User size={20} />
-                      </div>
-                    )}
-
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <h5 className={`text-sm font-black truncate ${isDark ? 'text-white' : 'text-slate-900'}`}>
-                            {app.student_name}
-                          </h5>
-                          {(app.name_en || app.student_name_en) && (
-                            <p className="text-[11px] font-bold text-slate-400 truncate">
-                              {app.name_en || app.student_name_en}
-                            </p>
-                          )}
+                return (
+                  <div
+                    key={app.id}
+                    className={`p-4 sm:p-5 rounded-3xl border space-y-3.5 transition-all flex flex-col justify-between ${
+                      isDark
+                        ? 'bg-slate-800/70 border-slate-700'
+                        : 'bg-slate-50/60 border-slate-200/80'
+                    }`}
+                  >
+                    <div className="flex items-start gap-3.5">
+                      {isSafeImageSrc(app.photo_url) ? (
+                        <img
+                          src={app.photo_url!}
+                          alt={app.student_name}
+                          referrerPolicy="no-referrer"
+                          className="w-13 h-13 rounded-2xl object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                        />
+                      ) : (
+                        <div
+                          className={`w-13 h-13 rounded-2xl flex items-center justify-center shrink-0 ${
+                            isDark ? 'bg-slate-700 text-slate-300' : 'bg-blue-50 text-[#2563EB]'
+                          }`}
+                        >
+                          <User size={22} />
                         </div>
-                        <div className="text-right shrink-0">
-                          <span className="text-[11px] font-black text-[#2563EB] dark:text-blue-400 block">
-                            {className}
-                          </span>
-                          {app.status !== 'pending' && (
-                            <span
-                              className={`text-[10px] font-black ${
-                                app.status === 'approved'
-                                  ? 'text-emerald-600 dark:text-emerald-400'
-                                  : 'text-rose-600 dark:text-rose-400'
-                              }`}
-                            >
-                              {app.status === 'approved'
-                                ? isBn
-                                  ? 'ভর্তি অনুমোদিত'
-                                  : 'Approved'
-                                : isBn
-                                  ? 'বাতিলকৃত'
-                                  : 'Rejected'}
+                      )}
+
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <h5 className={`text-sm font-black truncate ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                              {app.student_name}
+                            </h5>
+                            {(app.name_en || app.student_name_en) && (
+                              <p className="text-[11px] font-bold text-slate-400 truncate">
+                                {app.name_en || app.student_name_en}
+                              </p>
+                            )}
+                          </div>
+                          <div className="text-right shrink-0">
+                            <span className="text-[11px] font-black text-[#2563EB] dark:text-blue-400 block">
+                              {className}
+                            </span>
+                            {app.status !== 'pending' && (
+                              <span
+                                className={`text-[10px] font-black ${
+                                  app.status === 'approved'
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-rose-600 dark:text-rose-400'
+                                }`}
+                              >
+                                {app.status === 'approved'
+                                  ? isBn
+                                    ? 'ভর্তি অনুমোদিত'
+                                    : 'Approved'
+                                  : isBn
+                                    ? 'বাতিলকৃত'
+                                    : 'Rejected'}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                          {app.father_name && (
+                            <span>
+                              {isBn ? 'পিতা:' : 'Father:'} {app.father_name}
+                            </span>
+                          )}
+                          <a
+                            href={`tel:${app.guardian_phone}`}
+                            className="inline-flex items-center gap-1 text-[#059669] dark:text-emerald-400 hover:underline tabular-nums"
+                          >
+                            <Phone size={12} />
+                            <span>{app.guardian_phone}</span>
+                          </a>
+                          {app.date_of_birth && (
+                            <span className="inline-flex items-center gap-1 tabular-nums">
+                              <Calendar size={12} />
+                              <span>{isBn ? toBnDigit(app.date_of_birth) : app.date_of_birth}</span>
                             </span>
                           )}
                         </div>
-                      </div>
 
-                      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-bold text-slate-500 dark:text-slate-400">
-                        {app.father_name && (
-                          <span>
-                            {isBn ? 'পিতা:' : 'Father:'} {app.father_name}
-                          </span>
-                        )}
-                        <a
-                          href={`tel:${app.guardian_phone}`}
-                          className="inline-flex items-center gap-1 text-[#059669] dark:text-emerald-400 hover:underline tabular-nums"
-                        >
-                          <Phone size={12} />
-                          <span>{app.guardian_phone}</span>
-                        </a>
-                        {app.date_of_birth && (
-                          <span className="inline-flex items-center gap-1 tabular-nums">
-                            <Calendar size={12} />
-                            <span>{isBn ? toBnDigit(app.date_of_birth) : app.date_of_birth}</span>
-                          </span>
-                        )}
-                      </div>
-
-                      {(app.address || app.previous_institution) && (
-                        <div className="mt-1.5 space-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                          {app.address && (
-                            <div className="flex items-center gap-1">
-                              <MapPin size={11} className="shrink-0 text-slate-400" />
-                              <span className="truncate">{app.address}</span>
-                            </div>
-                          )}
-                          {app.previous_institution && (
-                            <div className="flex items-center gap-1">
-                              <Building2 size={11} className="shrink-0 text-slate-400" />
-                              <span className="truncate">
-                                {isBn ? 'পূর্ববর্তী প্রতিষ্ঠান:' : 'Previous:'} {app.previous_institution}
-                              </span>
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      {app.created_at && (
-                        <div className="mt-1.5 text-[10px] font-bold text-slate-400 tabular-nums">
-                          {isBn ? 'আবেদনের তারিখ:' : 'Applied:'} {formatDateBn(app.created_at, isBn)}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Action Buttons */}
-                  <div className="pt-2 border-t border-slate-100 dark:border-slate-700/70 flex flex-wrap items-center gap-2">
-                    {app.status === 'pending' && (
-                      <>
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => handleApprove(app)}
-                          className="flex-1 min-w-[140px] h-10 px-3.5 rounded-xl bg-[#059669] hover:bg-emerald-700 text-white text-xs font-black inline-flex items-center justify-center gap-1.5 shadow-sm active:scale-[0.98] transition-all disabled:opacity-50 cursor-pointer whitespace-nowrap"
-                        >
-                          {isBusy ? (
-                            <Loader2 size={15} className="animate-spin" />
-                          ) : (
-                            <UserCheck size={15} />
-                          )}
-                          <span>{isBn ? '১-ক্লিকে ভর্তি অ্যাপ্রুভ' : 'Approve & Admit'}</span>
-                        </button>
-
-                        {isConfirmingReject ? (
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => handleReject(app)}
-                              className="h-10 px-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-black cursor-pointer whitespace-nowrap"
-                            >
-                              {isBn ? 'নিশ্চিত বাতিল' : 'Confirm'}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => setConfirmRejectId(null)}
-                              className={`h-10 px-3 rounded-xl border text-xs font-bold cursor-pointer ${
-                                isDark
-                                  ? 'bg-slate-900 border-slate-700 text-slate-300'
-                                  : 'bg-slate-100 border-slate-200 text-slate-600'
-                              }`}
-                            >
-                              {isBn ? 'না' : 'No'}
-                            </button>
+                        {(app.address || app.previous_institution) && (
+                          <div className="mt-1.5 space-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                            {app.address && (
+                              <div className="flex items-center gap-1">
+                                <MapPin size={11} className="shrink-0 text-slate-400" />
+                                <span className="truncate">{app.address}</span>
+                              </div>
+                            )}
+                            {app.previous_institution && (
+                              <div className="flex items-center gap-1">
+                                <Building2 size={11} className="shrink-0 text-slate-400" />
+                                <span className="truncate">
+                                  {isBn ? 'পূর্ববর্তী প্রতিষ্ঠান:' : 'Previous:'} {app.previous_institution}
+                                </span>
+                              </div>
+                            )}
                           </div>
-                        ) : (
+                        )}
+
+                        {app.created_at && (
+                          <div className="mt-1.5 text-[10px] font-bold text-slate-400 tabular-nums">
+                            {isBn ? 'আবেদনের তারিখ:' : 'Applied:'} {formatDateBn(app.created_at, isBn)}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Action Buttons */}
+                    <div className="pt-3 border-t border-slate-200/70 dark:border-slate-700/70 flex flex-wrap items-center gap-2">
+                      {app.status === 'pending' && (
+                        <>
                           <button
                             type="button"
                             disabled={isBusy}
-                            onClick={() => {
-                              setConfirmDeleteId(null);
-                              setConfirmRejectId(app.id);
-                            }}
-                            className={`h-10 px-3 rounded-xl border text-xs font-black inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap ${
+                            onClick={() => handleApprove(app)}
+                            className="flex-1 min-w-[140px] h-10 px-3.5 rounded-xl bg-[#059669] hover:bg-emerald-700 text-white text-xs font-black inline-flex items-center justify-center gap-1.5 shadow-sm active:scale-[0.98] transition-all disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                          >
+                            {isBusy ? (
+                              <Loader2 size={15} className="animate-spin" />
+                            ) : (
+                              <UserCheck size={15} />
+                            )}
+                            <span>{isBn ? '১-ক্লিকে ভর্তি অ্যাপ্রুভ' : 'Approve & Admit'}</span>
+                          </button>
+
+                          {isConfirmingReject ? (
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleReject(app)}
+                                className="h-10 px-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-black cursor-pointer whitespace-nowrap"
+                              >
+                                {isBn ? 'নিশ্চিত বাতিল' : 'Confirm'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => setConfirmRejectId(null)}
+                                className={`h-10 px-3 rounded-xl border text-xs font-bold cursor-pointer ${
+                                  isDark
+                                    ? 'bg-slate-900 border-slate-700 text-slate-300'
+                                    : 'bg-slate-100 border-slate-200 text-slate-600'
+                                }`}
+                              >
+                                {isBn ? 'না' : 'No'}
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => {
+                                setConfirmDeleteId(null);
+                                setConfirmRejectId(app.id);
+                              }}
+                              className={`h-10 px-3 rounded-xl border text-xs font-black inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap ${
+                                isDark
+                                  ? 'bg-amber-950/30 border-amber-800/60 text-amber-300 hover:bg-amber-950/60'
+                                  : 'bg-amber-50 border-amber-200 text-amber-700 hover:bg-amber-100'
+                              }`}
+                            >
+                              <XCircle size={15} />
+                              <span>{isBn ? 'বাতিল' : 'Reject'}</span>
+                            </button>
+                          )}
+                        </>
+                      )}
+
+                      {/* Permanent Delete Button */}
+                      {isConfirmingDelete ? (
+                        <div className={`flex items-center gap-1.5 ${app.status !== 'pending' ? 'ml-auto' : ''}`}>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleDeleteApplication(app)}
+                            className="h-10 px-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black cursor-pointer whitespace-nowrap"
+                          >
+                            {isBn ? 'নিশ্চিত ডিলিট' : 'Confirm Delete'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => setConfirmDeleteId(null)}
+                            className={`h-10 px-3 rounded-xl border text-xs font-bold cursor-pointer ${
                               isDark
-                                ? 'bg-amber-950/30 border-amber-800/60 text-amber-300 hover:bg-amber-950/60'
-                                : 'bg-amber-50 border-amber-200 text-amber-700 hover:bg-amber-100'
+                                ? 'bg-slate-900 border-slate-700 text-slate-300'
+                                : 'bg-slate-100 border-slate-200 text-slate-600'
                             }`}
                           >
-                            <XCircle size={15} />
-                            <span>{isBn ? 'বাতিল' : 'Reject'}</span>
+                            {isBn ? 'না' : 'No'}
                           </button>
-                        )}
-                      </>
-                    )}
-
-                    {/* Permanent Delete Button (Available on all cards) */}
-                    {isConfirmingDelete ? (
-                      <div className={`flex items-center gap-1.5 ${app.status !== 'pending' ? 'ml-auto' : ''}`}>
+                        </div>
+                      ) : (
                         <button
                           type="button"
                           disabled={isBusy}
-                          onClick={() => handleDeleteApplication(app)}
-                          className="h-10 px-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black cursor-pointer whitespace-nowrap"
-                        >
-                          {isBn ? 'নিশ্চিত ডিলিট' : 'Confirm Delete'}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => setConfirmDeleteId(null)}
-                          className={`h-10 px-3 rounded-xl border text-xs font-bold cursor-pointer ${
+                          onClick={() => {
+                            setConfirmRejectId(null);
+                            setConfirmDeleteId(app.id);
+                          }}
+                          className={`h-10 px-3 rounded-xl border text-xs font-black inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap ${
+                            app.status !== 'pending' ? 'ml-auto' : ''
+                          } ${
                             isDark
-                              ? 'bg-slate-900 border-slate-700 text-slate-300'
-                              : 'bg-slate-100 border-slate-200 text-slate-600'
+                              ? 'bg-rose-950/30 border-rose-800/60 text-rose-300 hover:bg-rose-950/60'
+                              : 'bg-rose-50 border-rose-200 text-rose-600 hover:bg-rose-100'
                           }`}
                         >
-                          {isBn ? 'না' : 'No'}
+                          <Trash2 size={14} />
+                          <span>{isBn ? 'ডিলিট' : 'Delete'}</span>
                         </button>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        title={isBn ? 'স্থায়ীভাবে ডিলিট করুন' : 'Delete permanently'}
-                        onClick={() => {
-                          setConfirmRejectId(null);
-                          setConfirmDeleteId(app.id);
-                        }}
-                        className={`h-10 px-3 rounded-xl border text-xs font-black inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap ${
-                          app.status !== 'pending' ? 'ml-auto' : ''
-                        } ${
-                          isDark
-                            ? 'bg-rose-950/30 border-rose-800/60 text-rose-300 hover:bg-rose-950/60'
-                            : 'bg-rose-50 border-rose-200 text-rose-600 hover:bg-rose-100'
-                        }`}
-                      >
-                        <Trash2 size={14} />
-                        <span>{isBn ? 'ডিলিট' : 'Delete'}</span>
-                      </button>
-                    )}
+                      )}
+                    </div>
                   </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 };

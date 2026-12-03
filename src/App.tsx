@@ -87,11 +87,14 @@ const MarketerPortal = React.lazy(() =>
 const HifzTracker = React.lazy(() => import("pages/HifzTracker"));
 const HostelManagement = React.lazy(() => import("pages/HostelManagement"));
 const PublicInstitutionSite = React.lazy(() => import("pages/PublicInstitutionSite"));
+const PublicSiteManager = React.lazy(() =>
+  import("components/PublicSiteManager").then((m) => ({ default: m.PublicSiteManager }))
+);
 
 function getPublicSiteCode(): string | null {
   if (typeof window === 'undefined') return null;
   const path = window.location.pathname || '';
-  if (path.startsWith('/m/')) {
+  if (path.startsWith('/m/') || path.startsWith('/s/')) {
     const seg = path.slice(3).split('/')[0]?.trim();
     if (seg) {
       try {
@@ -101,7 +104,8 @@ function getPublicSiteCode(): string | null {
       }
     }
   }
-  const param = new URLSearchParams(window.location.search).get('m')?.trim();
+  const searchParams = new URLSearchParams(window.location.search);
+  const param = (searchParams.get('m') || searchParams.get('s'))?.trim();
   return param || null;
 }
 
@@ -127,6 +131,7 @@ const VIEW_PARENT_MAP: Partial<Record<View, View>> = {
   "messages": "account",
   "hifz-tracker": "account",
   "hostel-management": "account",
+  "public-website": "account",
 
   // Students & Classes hierarchy
   "student-form": "students",
@@ -775,7 +780,8 @@ const AuthenticatedApp: React.FC = () => {
       "academic-year",
       "profile-settings",
       "automation-permissions",
-      "hostel-management"
+      "hostel-management",
+      "public-website"
     ];
 
     if (
@@ -1015,6 +1021,17 @@ const AuthenticatedApp: React.FC = () => {
             selectedViewingYear={selectedYear}
             onSelectViewingYear={setSelectedYear}
             onResetViewingYear={resetToActiveYear}
+          />
+        );
+      case "public-website":
+        return (
+          <PublicSiteManager
+            madrasah={madrasah}
+            lang={lang}
+            activeYear={selectedYear || activeYear}
+            onApproved={() => triggerRefresh()}
+            onBack={() => setView('account')}
+            isPageMode={true}
           />
         );
       case "super-account":

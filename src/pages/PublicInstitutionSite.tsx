@@ -36,6 +36,8 @@ import {
 } from 'lucide-react';
 import { toBnDigit } from 'utils/calendarUtils';
 
+type ThemePreset = 'madrasah_classic' | 'madrasah_noor' | 'academic_modern' | 'academic_vibrant';
+
 interface PublicInstitution {
   id: string;
   name: string;
@@ -47,6 +49,7 @@ interface PublicInstitution {
   institution_type: string;
   public_site: {
     slug?: string;
+    theme_preset?: ThemePreset;
     tagline?: string;
     about?: string;
     ticker_text?: string;
@@ -125,74 +128,519 @@ interface PublicInstitutionSiteProps {
   code: string;
 }
 
-const NAV_ITEMS = [
-  { id: 'home', label: 'হোম' },
-  { id: 'about', label: 'পরিচিতি' },
-  { id: 'departments', label: 'বিভাগসমূহ' },
-  { id: 'teachers', label: 'শিক্ষকমণ্ডলী' },
-  { id: 'gallery', label: 'গ্যালারি' },
-  { id: 'contact', label: 'যোগাযোগ' },
-];
+interface SiteCopy {
+  defaultTagline: string;
+  defaultAbout: string;
+  defaultPrincipalTitle: string;
+  principalHeading: string;
+  teachersHeading: string;
+  teachersSubtitle: string;
+  teacherFallbackRole: string;
+  classesNavLabel: string;
+  classesHeading: string;
+  classesSubtitle: string;
+  classesStatLabel: string;
+  classesCountSuffix: string;
+  resultClassLabel: string;
+  resultSubtitle: string;
+  admissionClassLabel: string;
+  admissionClassPlaceholder: string;
+  previousInstPlaceholder: string;
+  gallerySubtitle: string;
+  footerFallbackDesc: string;
+  campusTag: string;
+  classBadges: string[];
+  highlights: Array<{
+    title: string;
+    description: string;
+    icon: React.ComponentType<{ size?: number; className?: string }>;
+  }>;
+  fallbackCampusCards: Array<{
+    title: string;
+    subtitle: string;
+    icon: React.ComponentType<{ size?: number; className?: string }>;
+  }>;
+}
 
-const HIGHLIGHTS = [
-  {
-    title: 'মানসম্মত পাঠদান',
-    description: 'অভিজ্ঞ আলেম-ওলামা ও দক্ষ শিক্ষকমণ্ডলীর নিবিড় তত্ত্বাবধানে আধুনিক ও দ্বীনি শিক্ষা।',
-    icon: GraduationCap,
-    accent: 'bg-blue-50 text-[#2563EB] border-blue-100',
-  },
-  {
-    title: 'আবাসিক ও অনাবাসিক',
-    description: 'শৃঙ্খলাবদ্ধ, নিরাপদ ও মনোরম পরিবেশে আবাসিক ও অনাবাসিক পড়াশোনার সুব্যবস্থা।',
-    icon: Home,
-    accent: 'bg-emerald-50 text-[#059669] border-emerald-100',
-  },
-  {
-    title: 'ডিজিটাল হাজিরা ও অ্যাপ',
-    description: 'অভিভাবকদের জন্য দৈনিক উপস্থিতি, নোটিশ ও ফলাফলের রিয়েল-টাইম আপডেট।',
-    icon: Smartphone,
-    accent: 'bg-indigo-50 text-[#4F46E5] border-indigo-100',
-  },
-  {
-    title: 'হিফজ ও নিয়মিত মূল্যায়ন',
-    description: 'প্রতিটি শিক্ষার্থীর সাপ্তাহিক ও মাসিক পাঠ-অগ্রগতি এবং নিয়মিত পরীক্ষার মূল্যায়ন।',
-    icon: BookOpen,
-    accent: 'bg-amber-50 text-amber-700 border-amber-100',
-  },
-];
+function getSiteCopy(instType: string, institutionName: string): SiteCopy {
+  if (instType === 'school') {
+    return {
+      defaultTagline:
+        'আধুনিক ও মানসম্মত শিক্ষার মাধ্যমে মেধাবী ও সুনাগরিক গড়ে তোলার নির্ভরযোগ্য বিদ্যাপীঠ।',
+      defaultAbout: `${institutionName} একটি আধুনিক ও যুগোপযোগী শিক্ষা প্রতিষ্ঠান। অভিজ্ঞ শিক্ষকমণ্ডলীর তত্ত্বাবধানে এখানে সৃজনশীল পাঠদান, বিজ্ঞানচর্চা ও নৈতিক শিক্ষার সমন্বয় ঘটানো হয়।`,
+      defaultPrincipalTitle: 'প্রধান শিক্ষক / অধ্যক্ষ',
+      principalHeading: 'প্রধান শিক্ষক / অধ্যক্ষের বাণী',
+      teachersHeading: 'সম্মানিত শিক্ষকমণ্ডলী',
+      teachersSubtitle: 'অভিজ্ঞ ও নিবেদিতপ্রাণ শিক্ষকদের তত্ত্বাবধানে পরিচালিত সৃজনশীল পাঠদান।',
+      teacherFallbackRole: 'শিক্ষক',
+      classesNavLabel: 'শ্রেণিসমূহ',
+      classesHeading: 'শ্রেণি ও শাখাসমূহ',
+      classesSubtitle:
+        'আমাদের প্রতিষ্ঠানে চালু থাকা সকল শ্রেণি ও শাখা। পছন্দসই শ্রেণিতে ১-ক্লিকে ভর্তি আবেদন করুন।',
+      classesStatLabel: 'শ্রেণি ও শাখা',
+      classesCountSuffix: 'টি শ্রেণি চালু রয়েছে',
+      resultClassLabel: 'শ্রেণি',
+      resultSubtitle: 'শ্রেণি, পরীক্ষা ও রোল দিয়ে তাৎক্ষণিক ফলাফল',
+      admissionClassLabel: 'ভর্তিচ্ছু শ্রেণি',
+      admissionClassPlaceholder: 'শ্রেণি নির্বাচন করুন',
+      previousInstPlaceholder: 'পূর্ববর্তী স্কুল বা প্রতিষ্ঠানের নাম',
+      gallerySubtitle: 'আমাদের স্কুল ক্যাম্পাস, শ্রেণিকক্ষ ও সহ-শিক্ষা কার্যক্রমের এক ঝলক।',
+      footerFallbackDesc: 'আধুনিক ও মানসম্মত শিক্ষার প্রসারে নিবেদিত একটি আদর্শ বিদ্যাপীঠ।',
+      campusTag: 'আধুনিক বিদ্যাপীঠ',
+      classBadges: ['শ্রেণি', 'একাডেমিক', 'চলমান'],
+      highlights: [
+        {
+          title: 'অভিজ্ঞ শিক্ষকমণ্ডলী',
+          description: 'বিষয়ভিত্তিক দক্ষ ও অভিজ্ঞ শিক্ষকদের তত্ত্বাবধানে মানসম্মত ও সৃজনশীল পাঠদান।',
+          icon: GraduationCap,
+        },
+        {
+          title: 'আধুনিক শ্রেণিকক্ষ ও বিজ্ঞান ল্যাব',
+          description: 'পরিচ্ছন্ন, আলোকিত শ্রেণিকক্ষ এবং ব্যবহারিক বিজ্ঞান ও কম্পিউটার চর্চার সুব্যবস্থা।',
+          icon: Building2,
+        },
+        {
+          title: 'ডিজিটাল হাজিরা ও অভিভাবক অ্যাপ',
+          description: 'অভিভাবকদের জন্য দৈনিক উপস্থিতি, নোটিশ ও ফলাফলের রিয়েল-টাইম আপডেট।',
+          icon: Smartphone,
+        },
+        {
+          title: 'নিয়মিত মূল্যায়ন ও বোর্ড প্রস্তুতি',
+          description: 'সাপ্তাহিক ও সাময়িক পরীক্ষার মাধ্যমে প্রতিটি শিক্ষার্থীর ধারাবাহিক অগ্রগতি যাচাই।',
+          icon: Award,
+        },
+      ],
+      fallbackCampusCards: [
+        {
+          title: 'আধুনিক শ্রেণিকক্ষ ও পাঠদান',
+          subtitle: 'সৃজনশীল ও মানসম্মত একাডেমিক পরিবেশ',
+          icon: BookOpen,
+        },
+        {
+          title: 'বিজ্ঞান ও কম্পিউটার চর্চা',
+          subtitle: 'যুগোপযোগী প্রযুক্তি ও ব্যবহারিক শিক্ষা',
+          icon: Sparkles,
+        },
+        {
+          title: 'সহ-শিক্ষা ও ক্রীড়া কার্যক্রম',
+          subtitle: 'মেধা, সংস্কৃতি ও নেতৃত্বের বিকাশ',
+          icon: Award,
+        },
+        {
+          title: 'ডিজিটাল রেজাল্ট ও অভিভাবক পোর্টাল',
+          subtitle: 'যেকোনো সময় উপস্থিতি ও ফলাফল যাচাই',
+          icon: Smartphone,
+        },
+      ],
+    };
+  }
 
-const DEPARTMENT_BADGES = [
-  { label: 'বিভাগ', cls: 'bg-blue-50 text-[#2563EB] border-blue-100' },
-  { label: 'জামাত', cls: 'bg-indigo-50 text-[#4F46E5] border-indigo-100' },
-  { label: 'চলমান', cls: 'bg-emerald-50 text-[#059669] border-emerald-100' },
-];
+  if (instType === 'kindergarten') {
+    return {
+      defaultTagline:
+        'আনন্দঘন ও নিরাপদ পরিবেশে শিশুদের মেধা, সৃজনশীলতা ও সুপ্ত প্রতিভা বিকাশের আদর্শ শিক্ষালয়।',
+      defaultAbout: `${institutionName} শিশুদের মেধা, সৃজনশীলতা ও নৈতিক বিকাশের একটি নিরাপদ ও আনন্দঘন শিক্ষালয়। যত্নশীল শিক্ষকমণ্ডলীর স্নেহময় তত্ত্বাবধানে এখানে আধুনিক পাঠদানের পাশাপাশি সৃজনশীল ও সহ-শিক্ষা কার্যক্রম পরিচালিত হয়।`,
+      defaultPrincipalTitle: 'অধ্যক্ষ',
+      principalHeading: 'অধ্যক্ষের বাণী',
+      teachersHeading: 'যত্নশীল শিক্ষকমণ্ডলী',
+      teachersSubtitle: 'স্নেহময় ও দক্ষ শিক্ষকদের নিবিড় যত্নে পরিচালিত শিশুবান্ধব পাঠদান।',
+      teacherFallbackRole: 'শিক্ষক',
+      classesNavLabel: 'শ্রেণিসমূহ',
+      classesHeading: 'প্লে থেকে প্রাথমিক শ্রেণিসমূহ',
+      classesSubtitle:
+        'শিশুদের উপযোগী সকল শ্রেণি। পছন্দসই শ্রেণিতে ১-ক্লিকে অনলাইন ভর্তি আবেদন করুন।',
+      classesStatLabel: 'শ্রেণি',
+      classesCountSuffix: 'টি শ্রেণি চালু রয়েছে',
+      resultClassLabel: 'শ্রেণি',
+      resultSubtitle: 'শ্রেণি, পরীক্ষা ও রোল দিয়ে তাৎক্ষণিক ফলাফল',
+      admissionClassLabel: 'ভর্তিচ্ছু শ্রেণি',
+      admissionClassPlaceholder: 'শ্রেণি নির্বাচন করুন',
+      previousInstPlaceholder: 'পূর্ববর্তী স্কুল বা প্রতিষ্ঠানের নাম',
+      gallerySubtitle: 'আমাদের শিশুবান্ধব ক্যাম্পাস ও আনন্দঘন শিক্ষা কার্যক্রমের এক ঝলক।',
+      footerFallbackDesc: 'আনন্দঘন ও নিরাপদ পরিবেশে শিশুদের মেধা বিকাশে নিবেদিত একটি আদর্শ শিক্ষালয়।',
+      campusTag: 'শিশুবান্ধব শিক্ষালয়',
+      classBadges: ['শ্রেণি', 'শিশুবান্ধব', 'চলমান'],
+      highlights: [
+        {
+          title: 'শিশুবান্ধব পাঠদান',
+          description: 'খেলাধুলা ও আনন্দঘন পদ্ধতির মাধ্যমে শিশুদের শেখার আগ্রহ তৈরি ও মেধা বিকাশ।',
+          icon: GraduationCap,
+        },
+        {
+          title: 'নিরাপদ ও পরিচ্ছন্ন ক্যাম্পাস',
+          description: 'শিশুদের জন্য সম্পূর্ণ নিরাপদ, স্বাস্থ্যসম্মত ও সুশৃঙ্খল শিক্ষার পরিবেশ।',
+          icon: ShieldCheck,
+        },
+        {
+          title: 'অভিভাবক রিয়েল-টাইম আপডেট',
+          description: 'শিশুর দৈনিক উপস্থিতি, নোটিশ ও মূল্যায়ন রিপোর্ট সরাসরি অভিভাবকের মোবাইলে।',
+          icon: Smartphone,
+        },
+        {
+          title: 'সৃজনশীল ও সহ-শিক্ষা কার্যক্রম',
+          description: 'চিত্রাঙ্কন, আবৃত্তি, হাতের লেখা ও নৈতিক আদব-কায়দার নিয়মিত অনুশীলন।',
+          icon: Sparkles,
+        },
+      ],
+      fallbackCampusCards: [
+        {
+          title: 'শিশুবান্ধব শ্রেণিকক্ষ',
+          subtitle: 'আনন্দঘন ও যত্নশীল প্রাথমিক পাঠদান',
+          icon: BookOpen,
+        },
+        {
+          title: 'নিরাপদ ও পরিচ্ছন্ন ক্যাম্পাস',
+          subtitle: 'শিশুদের সার্বিক নিরাপত্তা ও তত্ত্বাবধান',
+          icon: ShieldCheck,
+        },
+        {
+          title: 'সৃজনশীল ও সহ-শিক্ষা কার্যক্রম',
+          subtitle: 'চিত্রাঙ্কন, আবৃত্তি ও প্রতিভা বিকাশ',
+          icon: Sparkles,
+        },
+        {
+          title: 'অভিভাবক ডিজিটাল পোর্টাল',
+          subtitle: 'দৈনিক হাজিরা ও ফলাফলের তাৎক্ষণিক খবর',
+          icon: Smartphone,
+        },
+      ],
+    };
+  }
 
-const FALLBACK_CAMPUS_CARDS = [
-  {
-    title: 'মনোরম শ্রেণিকক্ষ ও পাঠদান',
-    subtitle: 'নিরিবিলি ও পরিচ্ছন্ন একাডেমিক পরিবেশ',
-    gradient: 'from-[#1E3A8A] to-[#2563EB]',
-    icon: BookOpen,
-  },
-  {
-    title: 'আবাসিক ও নৈতিক চরিত্র গঠন',
-    subtitle: 'সুন্নাহসম্মত ও শৃঙ্খলাবদ্ধ জীবনযাপন',
-    gradient: 'from-[#059669] to-teal-700',
-    icon: Home,
-  },
-  {
-    title: 'হিফজুল কুরআন ও তাজবীদ',
-    subtitle: 'দক্ষ হাফেজ ও কারীদের সরাসরি তত্ত্বাবধান',
-    gradient: 'from-[#4F46E5] to-indigo-800',
-    icon: Sparkles,
-  },
-  {
-    title: 'ডিজিটাল রেজাল্ট ও অভিভাবক পোর্টাল',
-    subtitle: 'যেকোনো সময় উপস্থিতি ও ফলাফল যাচাই',
-    gradient: 'from-[#0F172A] to-slate-800',
-    icon: Smartphone,
-  },
-];
+  if (instType === 'choching') {
+    return {
+      defaultTagline:
+        'সঠিক গাইডলাইন, নিয়মিত মডেল টেস্ট ও মানসম্মত লেকচারের মাধ্যমে কাঙ্ক্ষিত সাফল্যের বিশ্বস্ত ঠিকানা।',
+      defaultAbout: `${institutionName} শিক্ষার্থীদের একাডেমিক ও ভর্তি প্রস্তুতিতে সঠিক গাইডলাইন প্রদানের একটি বিশ্বস্ত একাডেমি। অভিজ্ঞ মেন্টরদের নিয়মিত লেকচার, সাপ্তাহিক মডেল টেস্ট ও ব্যক্তিগত কেয়ারের মাধ্যমে প্রতিটি শিক্ষার্থীর সাফল্য নিশ্চিত করা হয়।`,
+      defaultPrincipalTitle: 'পরিচালক',
+      principalHeading: 'পরিচালকের বাণী',
+      teachersHeading: 'দক্ষ মেন্টর ও শিক্ষকমণ্ডলী',
+      teachersSubtitle: 'অভিজ্ঞ মেন্টর ও বিষয়ভিত্তিক দক্ষ শিক্ষকদের সরাসরি তত্ত্বাবধান ও গাইডলাইন।',
+      teacherFallbackRole: 'মেন্টর / শিক্ষক',
+      classesNavLabel: 'ব্যাচ ও কোর্স',
+      classesHeading: 'চালু ব্যাচ ও কোর্সসমূহ',
+      classesSubtitle:
+        'আমাদের চলমান সকল একাডেমিক ও প্রস্তুতিমূলক ব্যাচ। পছন্দের ব্যাচে ১-ক্লিকে ভর্তি আবেদন করুন।',
+      classesStatLabel: 'ব্যাচ ও কোর্স',
+      classesCountSuffix: 'টি ব্যাচ / কোর্স চালু রয়েছে',
+      resultClassLabel: 'ব্যাচ / কোর্স',
+      resultSubtitle: 'ব্যাচ, পরীক্ষা ও রোল দিয়ে তাৎক্ষণিক ফলাফল',
+      admissionClassLabel: 'ভর্তিচ্ছু ব্যাচ / কোর্স',
+      admissionClassPlaceholder: 'ব্যাচ / কোর্স নির্বাচন করুন',
+      previousInstPlaceholder: 'বর্তমান স্কুল বা কলেজের নাম',
+      gallerySubtitle: 'আমাদের ক্লাসরুম, সেমিনার ও সফল শিক্ষার্থীদের এক ঝলক।',
+      footerFallbackDesc: 'সঠিক গাইডলাইন ও নিয়মিত মূল্যায়নের মাধ্যমে সাফল্য গড়ার বিশ্বস্ত ঠিকানা।',
+      campusTag: 'স্মার্ট একাডেমি',
+      classBadges: ['ব্যাচ', 'কোর্স', 'ভর্তি চলছে'],
+      highlights: [
+        {
+          title: 'অভিজ্ঞ মেন্টর ও লেকচার',
+          description: 'বিষয়ভিত্তিক দক্ষ মেন্টরদের সহজবোধ্য লেকচার ও মানসম্মত লেকচার শিট।',
+          icon: GraduationCap,
+        },
+        {
+          title: 'নিয়মিত মডেল টেস্ট ও সল্যুশন',
+          description: 'সাপ্তাহিক ও অধ্যায়ভিত্তিক মডেল টেস্ট এবং প্রতিটি প্রশ্নের পূর্ণাঙ্গ সল্যুশন ক্লাস।',
+          icon: Award,
+        },
+        {
+          title: 'ডিজিটাল হাজিরা ও SMS রেজাল্ট',
+          description: 'প্রতিটি ক্লাসের উপস্থিতি ও পরীক্ষার নম্বর সরাসরি অভিভাবকের মোবাইলে পৌঁছে যায়।',
+          icon: Smartphone,
+        },
+        {
+          title: 'ব্যক্তিগত কেয়ার ও গাইডলাইন',
+          description: 'দুর্বল শিক্ষার্থীদের জন্য বিশেষ কেয়ার ক্লাস ও একক দিকনির্দেশনা।',
+          icon: BookOpen,
+        },
+      ],
+      fallbackCampusCards: [
+        {
+          title: 'অভিজ্ঞ মেন্টর ও লেকচার',
+          subtitle: 'সহজবোধ্য ক্লাস ও সাজানো লেকচার শিট',
+          icon: BookOpen,
+        },
+        {
+          title: 'নিয়মিত মডেল টেস্ট ও সল্যুশন',
+          subtitle: 'ধারাবাহিক পরীক্ষা ও দুর্বলতা নির্ণয়',
+          icon: Award,
+        },
+        {
+          title: 'ব্যক্তিগত কেয়ার ও গাইডলাইন',
+          subtitle: 'প্রতিটি শিক্ষার্থীর জন্য নিবিড় তত্ত্বাবধান',
+          icon: Sparkles,
+        },
+        {
+          title: 'ডিজিটাল হাজিরা ও SMS রেজাল্ট',
+          subtitle: 'অভিভাবকদের জন্য তাৎক্ষণিক অগ্রগতির আপডেট',
+          icon: Smartphone,
+        },
+      ],
+    };
+  }
+
+  // Default: Madrasah
+  return {
+    defaultTagline: 'দ্বীনি ও আধুনিক শিক্ষার সমন্বয়ে নৈতিক ও আদর্শ মানুষ গড়ার নির্ভরযোগ্য প্রতিষ্ঠান।',
+    defaultAbout: `${institutionName} একটি আদর্শ দ্বীনি ও আধুনিক শিক্ষা প্রতিষ্ঠান। যোগ্য ও অভিজ্ঞ শিক্ষকমণ্ডলীর নিবিড় তত্ত্বাবধানে এখানে কুরআন-হাদিসের সহিহ তালিমের পাশাপাশি সময়োপযোগী সাধারণ শিক্ষা প্রদান করা হয়।`,
+    defaultPrincipalTitle: 'মুহতামিম / অধ্যক্ষ',
+    principalHeading: 'মুহতামিম / অধ্যক্ষের বাণী',
+    teachersHeading: 'সম্মানিত শিক্ষকমণ্ডলী / উস্তাদবৃন্দ',
+    teachersSubtitle: 'অভিজ্ঞ আলেম-ওলামা ও নিবেদিতপ্রাণ শিক্ষকদের তত্ত্বাবধানে পরিচালিত পাঠদান।',
+    teacherFallbackRole: 'শিক্ষক / উস্তাদ',
+    classesNavLabel: 'বিভাগসমূহ',
+    classesHeading: 'বিভাগ ও শ্রেণিসমূহ',
+    classesSubtitle:
+      'আমাদের প্রতিষ্ঠানে চালু থাকা সকল শ্রেণি ও বিভাগ। পছন্দসই বিভাগে ১-ক্লিকে ভর্তি আবেদন করুন।',
+    classesStatLabel: 'বিভাগ ও শ্রেণি',
+    classesCountSuffix: 'টি শ্রেণি চালু রয়েছে',
+    resultClassLabel: 'শ্রেণি / জামাত',
+    resultSubtitle: 'শ্রেণি, পরীক্ষা ও রোল দিয়ে তাৎক্ষণিক ফলাফল',
+    admissionClassLabel: 'ভর্তিচ্ছু শ্রেণি',
+    admissionClassPlaceholder: 'শ্রেণি নির্বাচন করুন',
+    previousInstPlaceholder: 'পূর্ববর্তী মাদরাসা বা স্কুলের নাম',
+    gallerySubtitle: 'আমাদের মাদরাসা ভবন, শ্রেণিকক্ষ ও শিক্ষা কার্যক্রমের এক ঝলক।',
+    footerFallbackDesc: 'দ্বীনি ও আধুনিক শিক্ষার মানোন্নয়নে নিবেদিত একটি আদর্শ শিক্ষা প্রতিষ্ঠান।',
+    campusTag: 'ডিজিটাল শিক্ষাঙ্গন',
+    classBadges: ['বিভাগ', 'জামাত', 'চলমান'],
+    highlights: [
+      {
+        title: 'মানসম্মত পাঠদান',
+        description: 'অভিজ্ঞ আলেম-ওলামা ও দক্ষ শিক্ষকমণ্ডলীর নিবিড় তত্ত্বাবধানে আধুনিক ও দ্বীনি শিক্ষা।',
+        icon: GraduationCap,
+      },
+      {
+        title: 'আবাসিক ও অনাবাসিক',
+        description: 'শৃঙ্খলাবদ্ধ, নিরাপদ ও মনোরম পরিবেশে আবাসিক ও অনাবাসিক পড়াশোনার সুব্যবস্থা।',
+        icon: Home,
+      },
+      {
+        title: 'ডিজিটাল হাজিরা ও অ্যাপ',
+        description: 'অভিভাবকদের জন্য দৈনিক উপস্থিতি, নোটিশ ও ফলাফলের রিয়েল-টাইম আপডেট।',
+        icon: Smartphone,
+      },
+      {
+        title: 'হিফজ ও নিয়মিত মূল্যায়ন',
+        description: 'প্রতিটি শিক্ষার্থীর সাপ্তাহিক ও মাসিক পাঠ-অগ্রগতি এবং নিয়মিত পরীক্ষার মূল্যায়ন।',
+        icon: BookOpen,
+      },
+    ],
+    fallbackCampusCards: [
+      {
+        title: 'মনোরম শ্রেণিকক্ষ ও পাঠদান',
+        subtitle: 'নিরিবিলি ও পরিচ্ছন্ন একাডেমিক পরিবেশ',
+        icon: BookOpen,
+      },
+      {
+        title: 'আবাসিক ও নৈতিক চরিত্র গঠন',
+        subtitle: 'সুন্নাহসম্মত ও শৃঙ্খলাবদ্ধ জীবনযাপন',
+        icon: Home,
+      },
+      {
+        title: 'হিফজুল কুরআন ও তাজবীদ',
+        subtitle: 'দক্ষ হাফেজ ও কারীদের সরাসরি তত্ত্বাবধান',
+        icon: Sparkles,
+      },
+      {
+        title: 'ডিজিটাল রেজাল্ট ও অভিভাবক পোর্টাল',
+        subtitle: 'যেকোনো সময় উপস্থিতি ও ফলাফল যাচাই',
+        icon: Smartphone,
+      },
+    ],
+  };
+}
+
+interface ThemeTokens {
+  pageBg: string;
+  sectionAltBg: string;
+  tickerBg: string;
+  tickerBadge: string;
+  headerBg: string;
+  headerActiveNav: string;
+  headerHoverNav: string;
+  headerCta: string;
+  logoFallbackBg: string;
+  headingColor: string;
+  accentText: string;
+  secondaryAccentText: string;
+  highlightIconClasses: string[];
+  classIconBg: string;
+  classHoverBorder: string;
+  classBtn: string;
+  classBadgeClasses: string[];
+  principalCardBg: string;
+  admissionBanner: string;
+  admissionSubmitBtn: string;
+  fallbackGradients: string[];
+  footerBg: string;
+  footerChevron: string;
+  focusRing: string;
+}
+
+function getThemeTokens(theme: ThemePreset): ThemeTokens {
+  if (theme === 'madrasah_noor') {
+    return {
+      pageBg: 'bg-[#FAFAF7] text-slate-900',
+      sectionAltBg: 'bg-[#F3F5F0]',
+      tickerBg: 'bg-[#022C22] border-emerald-900/70',
+      tickerBadge: 'bg-[#D97706] text-white',
+      headerBg: 'bg-[#FAFAF7]/95 border-emerald-900/10',
+      headerActiveNav: 'text-[#047857]',
+      headerHoverNav: 'hover:text-[#047857]',
+      headerCta: 'bg-[#065F46] hover:bg-[#064E3B] text-white shadow-emerald-900/20',
+      logoFallbackBg: 'from-[#064E3B] to-[#047857]',
+      headingColor: 'text-[#064E3B]',
+      accentText: 'text-[#047857]',
+      secondaryAccentText: 'text-[#B45309]',
+      highlightIconClasses: [
+        'bg-emerald-50 text-[#047857] border-emerald-200/70',
+        'bg-amber-50 text-[#B45309] border-amber-200/70',
+        'bg-teal-50 text-teal-700 border-teal-200/70',
+        'bg-emerald-50 text-[#065F46] border-emerald-200/70',
+      ],
+      classIconBg: 'bg-emerald-50 text-[#047857] group-hover:bg-[#047857] group-hover:text-white',
+      classHoverBorder: 'hover:border-[#059669]',
+      classBtn:
+        'bg-[#FAFAF7] border-emerald-200/80 group-hover:border-[#059669] group-hover:bg-emerald-50 text-[#065F46]',
+      classBadgeClasses: [
+        'text-[#047857]',
+        'text-[#B45309]',
+        'text-teal-700',
+      ],
+      principalCardBg: 'bg-gradient-to-br from-[#FFFBEB] via-white to-emerald-50/40 border-amber-200/80',
+      admissionBanner: 'from-[#064E3B] via-[#065F46] to-[#047857]',
+      admissionSubmitBtn: 'from-[#065F46] to-[#059669] hover:from-[#064E3B] hover:to-[#047857] shadow-emerald-700/20',
+      fallbackGradients: [
+        'from-[#064E3B] to-[#047857]',
+        'from-[#92400E] to-[#D97706]',
+        'from-[#0F766E] to-[#065F46]',
+        'from-[#1E293B] to-[#064E3B]',
+      ],
+      footerBg: 'bg-[#022C22]',
+      footerChevron: 'text-amber-400',
+      focusRing: 'focus:ring-[#059669]',
+    };
+  }
+
+  if (theme === 'academic_modern') {
+    return {
+      pageBg: 'bg-[#F8FAFC] text-slate-900',
+      sectionAltBg: 'bg-[#F1F5F9]/75',
+      tickerBg: 'bg-[#0F172A] border-slate-800',
+      tickerBadge: 'bg-[#0284C7] text-white',
+      headerBg: 'bg-white/95 border-slate-200/90',
+      headerActiveNav: 'text-[#0284C7]',
+      headerHoverNav: 'hover:text-[#0284C7]',
+      headerCta: 'bg-[#0F172A] hover:bg-[#1E293B] text-white shadow-slate-900/20',
+      logoFallbackBg: 'from-[#0F172A] to-[#0284C7]',
+      headingColor: 'text-[#0F172A]',
+      accentText: 'text-[#0284C7]',
+      secondaryAccentText: 'text-[#2563EB]',
+      highlightIconClasses: [
+        'bg-sky-50 text-[#0284C7] border-sky-200/70',
+        'bg-slate-100 text-[#0F172A] border-slate-200',
+        'bg-blue-50 text-[#2563EB] border-blue-200/70',
+        'bg-cyan-50 text-cyan-700 border-cyan-200/70',
+      ],
+      classIconBg: 'bg-sky-50 text-[#0284C7] group-hover:bg-[#0284C7] group-hover:text-white',
+      classHoverBorder: 'hover:border-[#0284C7]',
+      classBtn:
+        'bg-slate-50 border-slate-200 group-hover:border-sky-300 group-hover:bg-sky-50 text-[#0284C7]',
+      classBadgeClasses: ['text-[#0284C7]', 'text-[#2563EB]', 'text-slate-600'],
+      principalCardBg: 'bg-gradient-to-br from-slate-50 via-white to-sky-50/50 border-slate-200',
+      admissionBanner: 'from-[#0F172A] via-[#1E293B] to-[#0284C7]',
+      admissionSubmitBtn: 'from-[#0284C7] to-[#2563EB] hover:from-[#0369A1] hover:to-[#1D4ED8] shadow-sky-600/20',
+      fallbackGradients: [
+        'from-[#0F172A] to-[#1E293B]',
+        'from-[#0369A1] to-[#0284C7]',
+        'from-[#1E3A8A] to-[#2563EB]',
+        'from-[#334155] to-[#0F172A]',
+      ],
+      footerBg: 'bg-[#0F172A]',
+      footerChevron: 'text-sky-400',
+      focusRing: 'focus:ring-[#0284C7]',
+    };
+  }
+
+  if (theme === 'academic_vibrant') {
+    return {
+      pageBg: 'bg-[#F8FAFC] text-slate-900',
+      sectionAltBg: 'bg-indigo-50/40',
+      tickerBg: 'bg-[#1E1B4B] border-indigo-900/70',
+      tickerBadge: 'bg-[#F59E0B] text-slate-950',
+      headerBg: 'bg-white/95 border-indigo-100',
+      headerActiveNav: 'text-[#4338CA]',
+      headerHoverNav: 'hover:text-[#4338CA]',
+      headerCta: 'bg-[#4338CA] hover:bg-[#312E81] text-white shadow-indigo-700/25',
+      logoFallbackBg: 'from-[#312E81] to-[#0EA5E9]',
+      headingColor: 'text-[#1E1B4B]',
+      accentText: 'text-[#4338CA]',
+      secondaryAccentText: 'text-[#D97706]',
+      highlightIconClasses: [
+        'bg-indigo-50 text-[#4338CA] border-indigo-200/80',
+        'bg-sky-50 text-[#0284C7] border-sky-200/80',
+        'bg-amber-50 text-[#D97706] border-amber-200/80',
+        'bg-emerald-50 text-[#059669] border-emerald-200/80',
+      ],
+      classIconBg: 'bg-indigo-50 text-[#4338CA] group-hover:bg-[#4338CA] group-hover:text-white',
+      classHoverBorder: 'hover:border-[#4338CA]',
+      classBtn:
+        'bg-indigo-50/60 border-indigo-100 group-hover:border-indigo-300 group-hover:bg-indigo-100/70 text-[#312E81]',
+      classBadgeClasses: ['text-[#4338CA]', 'text-[#0284C7]', 'text-[#D97706]'],
+      principalCardBg: 'bg-gradient-to-br from-indigo-50/70 via-white to-amber-50/50 border-indigo-200/70',
+      admissionBanner: 'from-[#312E81] via-[#2563EB] to-[#0EA5E9]',
+      admissionSubmitBtn: 'from-[#312E81] to-[#2563EB] hover:from-[#1E1B4B] hover:to-[#1D4ED8] shadow-indigo-600/20',
+      fallbackGradients: [
+        'from-[#312E81] to-[#4338CA]',
+        'from-[#0284C7] to-[#0EA5E9]',
+        'from-[#B45309] to-[#F59E0B]',
+        'from-[#047857] to-[#10B981]',
+      ],
+      footerBg: 'bg-[#1E1B4B]',
+      footerChevron: 'text-amber-400',
+      focusRing: 'focus:ring-[#4338CA]',
+    };
+  }
+
+  // Default: madrasah_classic
+  return {
+    pageBg: 'bg-[#F8FAFC] text-slate-900',
+    sectionAltBg: 'bg-[#F8FAFC]',
+    tickerBg: 'bg-[#0B1736] border-slate-800/80',
+    tickerBadge: 'bg-[#0F9D6E] text-white',
+    headerBg: 'bg-white/95 border-slate-200/80',
+    headerActiveNav: 'text-[#1D4ED8]',
+    headerHoverNav: 'hover:text-[#1D4ED8]',
+    headerCta: 'bg-[#1D4ED8] hover:bg-[#1E3A8A] text-white shadow-blue-700/25',
+    logoFallbackBg: 'from-[#1E3A8A] to-[#1D4ED8]',
+    headingColor: 'text-[#1E3A8A]',
+    accentText: 'text-[#2563EB]',
+    secondaryAccentText: 'text-[#059669]',
+    highlightIconClasses: [
+      'bg-blue-50 text-[#2563EB] border-blue-100',
+      'bg-emerald-50 text-[#059669] border-emerald-100',
+      'bg-indigo-50 text-[#4F46E5] border-indigo-100',
+      'bg-amber-50 text-amber-700 border-amber-100',
+    ],
+    classIconBg: 'bg-blue-50 text-[#2563EB] group-hover:bg-[#2563EB] group-hover:text-white',
+    classHoverBorder: 'hover:border-[#2563EB]',
+    classBtn:
+      'bg-slate-50 border-slate-200 group-hover:border-blue-200 group-hover:bg-blue-50 text-[#2563EB]',
+    classBadgeClasses: ['text-[#2563EB]', 'text-[#4F46E5]', 'text-[#059669]'],
+    principalCardBg: 'bg-gradient-to-br from-slate-50 via-white to-blue-50/50 border-blue-100',
+    admissionBanner: 'from-[#1E3A8A] via-[#2563EB] to-[#4F46E5]',
+    admissionSubmitBtn: 'from-[#059669] to-[#10B981] hover:from-emerald-700 hover:to-emerald-600 shadow-emerald-600/20',
+    fallbackGradients: [
+      'from-[#1E3A8A] to-[#2563EB]',
+      'from-[#059669] to-teal-700',
+      'from-[#4F46E5] to-indigo-800',
+      'from-[#0F172A] to-slate-800',
+    ],
+    footerBg: 'bg-[#0F172A]',
+    footerChevron: 'text-[#2563EB]',
+    focusRing: 'focus:ring-[#2563EB]',
+  };
+}
 
 function isSafeImageSrc(src?: string | null): boolean {
   if (!src) return false;
@@ -389,14 +837,6 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
       setSelectedExamId(filteredExams[0].id);
     }
   }, [filteredExams, selectedExamId]);
-
-  const visibleNavItems = useMemo(
-    () =>
-      NAV_ITEMS.filter(
-        (item) => item.id !== 'teachers' || (siteData?.teachers?.length ?? 0) > 0
-      ),
-    [siteData?.teachers?.length]
-  );
 
   const scrollToSection = useCallback((id: string) => {
     setMobileMenuOpen(false);
@@ -600,6 +1040,28 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
 
   const { institution, classes, notices, exams, teachers = [], stats } = siteData;
   const ps = institution.public_site || {};
+  const instType = institution.institution_type || 'madrasah';
+  const activeTheme: ThemePreset =
+    instType === 'madrasah'
+      ? ps.theme_preset === 'madrasah_noor'
+        ? 'madrasah_noor'
+        : 'madrasah_classic'
+      : ps.theme_preset === 'academic_vibrant'
+        ? 'academic_vibrant'
+        : 'academic_modern';
+
+  const copy = getSiteCopy(instType, institution.name);
+  const tokens = getThemeTokens(activeTheme);
+
+  const navItems = [
+    { id: 'home', label: 'হোম' },
+    { id: 'about', label: 'পরিচিতি' },
+    { id: 'departments', label: copy.classesNavLabel },
+    ...(teachers.length > 0 ? [{ id: 'teachers', label: 'শিক্ষকমণ্ডলী' }] : []),
+    { id: 'gallery', label: 'গ্যালারি' },
+    { id: 'contact', label: 'যোগাযোগ' },
+  ];
+
   const hasSafeLogo = isSafeImageSrc(institution.logo_url) && !logoError;
   const headerAddress = (institution.address || '').trim();
   const isAdmissionOpen = ps.admission_open !== false;
@@ -616,7 +1078,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
 
   const heroImageUrl = isSafeImageSrc(ps.hero_image_url) ? ps.hero_image_url!.trim() : '';
   const principalName = (ps.principal_name || '').trim();
-  const principalTitle = (ps.principal_title || '').trim() || 'মুহতামিম / অধ্যক্ষ';
+  const principalTitle = (ps.principal_title || '').trim() || copy.defaultPrincipalTitle;
   const principalMessage = (ps.principal_message || '').trim();
   const principalPhotoUrl = isSafeImageSrc(ps.principal_photo_url)
     ? ps.principal_photo_url!.trim()
@@ -639,17 +1101,192 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
       ? Math.round((resultData.total_marks / resultData.max_total) * 100)
       : 0;
 
+  // Shared Instant Result Checker Widget (compact mode for split hero, wide mode for banner templates)
+  const renderResultChecker = (layout: 'compact' | 'wide') => {
+    const isNoor = activeTheme === 'madrasah_noor';
+    const isVibrant = activeTheme === 'academic_vibrant';
+    const isModern = activeTheme === 'academic_modern';
+
+    const btnClass = isNoor
+      ? 'bg-[#065F46] hover:bg-[#064E3B] text-white'
+      : isVibrant
+        ? 'bg-[#4338CA] hover:bg-[#312E81] text-white'
+        : isModern
+          ? 'bg-[#0284C7] hover:bg-[#0369A1] text-white'
+          : 'bg-[#059669] hover:bg-emerald-700 text-white';
+
+    const iconWrapClass = isNoor
+      ? 'bg-amber-50 border-amber-200/80 text-[#B45309]'
+      : isVibrant
+        ? 'bg-indigo-50 border-indigo-200/80 text-[#4338CA]'
+        : isModern
+          ? 'bg-sky-50 border-sky-200/80 text-[#0284C7]'
+          : 'bg-emerald-50 border-emerald-100 text-[#059669]';
+
+    return (
+      <div
+        id="results"
+        className={`scroll-mt-20 bg-white rounded-3xl border shadow-lg shadow-slate-900/5 p-5 sm:p-6 space-y-4 ${
+          isNoor
+            ? 'border-emerald-900/15'
+            : isVibrant
+              ? 'border-indigo-200/80'
+              : 'border-slate-200/90'
+        }`}
+      >
+        <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
+          <div className="flex items-center gap-2.5">
+            <div className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${iconWrapClass}`}>
+              <Award size={18} />
+            </div>
+            <div>
+              <h2 className={`text-sm sm:text-base font-black ${tokens.headingColor}`}>
+                অনলাইন রেজাল্ট চেকার
+              </h2>
+              <p className="text-[11px] text-slate-500 font-medium">{copy.resultSubtitle}</p>
+            </div>
+          </div>
+        </div>
+
+        <form
+          onSubmit={handleCheckResult}
+          className={
+            layout === 'wide'
+              ? 'grid grid-cols-1 md:grid-cols-12 gap-3 items-end'
+              : 'space-y-3'
+          }
+        >
+          <div className={layout === 'wide' ? 'md:col-span-4' : ''}>
+            <label className="text-[11px] font-bold text-slate-600 block mb-1">
+              {copy.resultClassLabel}
+            </label>
+            <select
+              value={selectedResultClassId}
+              onChange={(e) => {
+                setSelectedResultClassId(e.target.value);
+                setResultData(null);
+                setResultError(null);
+              }}
+              className={`w-full h-10 px-3 rounded-xl border border-slate-200 bg-slate-50 text-xs sm:text-sm font-bold text-slate-800 outline-none focus:ring-2 ${tokens.focusRing} focus:bg-white transition-all`}
+            >
+              {classes.length === 0 ? (
+                <option value="">কোনো শ্রেণি পাওয়া যায়নি</option>
+              ) : (
+                classes.map((cls) => (
+                  <option key={cls.id} value={cls.id}>
+                    {cls.class_name}
+                  </option>
+                ))
+              )}
+            </select>
+          </div>
+
+          <div className={layout === 'wide' ? 'md:col-span-4' : ''}>
+            <label className="text-[11px] font-bold text-slate-600 block mb-1">
+              পরীক্ষা নির্বাচন করুন
+            </label>
+            <select
+              value={selectedExamId}
+              onChange={(e) => {
+                setSelectedExamId(e.target.value);
+                setResultData(null);
+                setResultError(null);
+              }}
+              disabled={filteredExams.length === 0}
+              className={`w-full h-10 px-3 rounded-xl border border-slate-200 bg-slate-50 text-xs sm:text-sm font-bold text-slate-800 outline-none focus:ring-2 ${tokens.focusRing} focus:bg-white transition-all disabled:opacity-60`}
+            >
+              {filteredExams.length === 0 ? (
+                <option value="">পরীক্ষা প্রকাশিত নয়</option>
+              ) : (
+                filteredExams.map((ex) => (
+                  <option key={ex.id} value={ex.id}>
+                    {ex.exam_name}
+                    {ex.exam_year ? ` (${toBnDigit(ex.exam_year)})` : ''}
+                  </option>
+                ))
+              )}
+            </select>
+          </div>
+
+          <div className={layout === 'wide' ? 'md:col-span-4 flex gap-2' : 'flex gap-2'}>
+            <input
+              type="text"
+              inputMode="numeric"
+              value={rollInput}
+              onChange={(e) => setRollInput(e.target.value)}
+              placeholder="রোল নম্বর (যেমন: ১)"
+              className={`flex-1 min-w-0 h-10 px-3.5 rounded-xl border border-slate-200 bg-slate-50 text-xs sm:text-sm font-bold text-slate-800 outline-none focus:ring-2 ${tokens.focusRing} focus:bg-white tabular-nums transition-all`}
+            />
+            <button
+              type="submit"
+              disabled={checkingResult || exams.length === 0}
+              className={`h-10 px-4 rounded-xl text-xs sm:text-sm font-black inline-flex items-center gap-1.5 shadow-sm active:scale-[0.98] transition-all disabled:opacity-50 cursor-pointer shrink-0 whitespace-nowrap ${btnClass}`}
+            >
+              {checkingResult ? <Loader2 size={15} className="animate-spin" /> : <Search size={15} />}
+              <span>রেজাল্ট</span>
+            </button>
+          </div>
+        </form>
+
+        {resultError && (
+          <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold flex items-center gap-2">
+            <AlertCircle size={15} className="shrink-0" />
+            <span>{resultError}</span>
+          </div>
+        )}
+
+        {resultData && (
+          <div className="pt-3 border-t border-slate-100 space-y-3 animate-in fade-in duration-200">
+            <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h4 className={`text-sm font-black truncate ${tokens.headingColor}`}>
+                  {resultData.student_name}
+                </h4>
+                <p className="text-[11px] text-slate-600 font-bold tabular-nums mt-0.5">
+                  {resultData.class_name} · রোল: {toBnDigit(resultData.roll)}
+                  {resultData.exam_name ? ` · ${resultData.exam_name}` : ''}
+                </p>
+              </div>
+              <div className="text-right shrink-0">
+                <div className={`text-sm sm:text-base font-black tabular-nums leading-tight ${tokens.secondaryAccentText}`}>
+                  {toBnDigit(resultData.total_marks)} / {toBnDigit(resultData.max_total)}
+                </div>
+                <div className="text-[11px] font-bold text-slate-500 tabular-nums">
+                  {toBnDigit(resultPercentage)}% নম্বর
+                </div>
+              </div>
+            </div>
+
+            <div className="max-h-52 overflow-y-auto rounded-2xl border border-slate-200/80 divide-y divide-slate-100">
+              {resultData.marks.map((m, idx) => (
+                <div
+                  key={`${m.subject_name}-${idx}`}
+                  className="px-3.5 py-2 flex items-center justify-between text-xs bg-white odd:bg-slate-50/60"
+                >
+                  <span className="font-bold text-slate-700 truncate pr-3">{m.subject_name}</span>
+                  <span className="font-black text-slate-900 tabular-nums shrink-0">
+                    {toBnDigit(m.marks_obtained)} / {toBnDigit(m.full_marks)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
   return (
-    <div className="min-h-screen w-full bg-[#F8FAFC] text-slate-900 font-noto overflow-x-clip selection:bg-[#2563EB]/15 selection:text-[#1E3A8A]">
+    <div className={`min-h-screen w-full font-noto overflow-x-clip ${tokens.pageBg}`}>
       {/* Section 1A — Slim Dark Notice Ticker Bar */}
-      <div className="w-full bg-[#0B1736] text-white text-xs py-2 px-3 sm:px-6 border-b border-slate-800/80">
+      <div className={`w-full text-white text-xs py-2 px-3 sm:px-6 border-b ${tokens.tickerBg}`}>
         <div className="max-w-6xl mx-auto flex items-center justify-center">
           <button
             type="button"
             onClick={() => (notices[0] ? setActiveNotice(notices[0]) : scrollToSection('notices'))}
             className="inline-flex items-center justify-center gap-2 sm:gap-2.5 min-w-0 max-w-full group cursor-pointer"
           >
-            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-[#0F9D6E] text-white text-[11px] font-bold shrink-0 shadow-xs">
+            <span className={`inline-flex items-center px-2.5 py-0.5 rounded-md text-[11px] font-black shrink-0 ${tokens.tickerBadge}`}>
               নোটিশ
             </span>
             <span className="truncate text-[12px] sm:text-[13px] font-medium text-white/95 group-hover:text-white transition-colors">
@@ -659,10 +1296,10 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
         </div>
       </div>
 
-      {/* Section 1B — Minimal Premium Single-Row Glass Navbar */}
-      <header className="sticky top-0 z-50 bg-white/95 backdrop-blur-md border-b border-slate-200/80 shadow-[0_6px_24px_-12px_rgba(15,23,42,0.14)]">
+      {/* Section 1B — Minimal Clean Single-Row Glass Navbar */}
+      <header className={`sticky top-0 z-50 backdrop-blur-md border-b shadow-[0_6px_24px_-12px_rgba(15,23,42,0.12)] ${tokens.headerBg}`}>
         <div className="max-w-6xl mx-auto px-3.5 sm:px-6 py-2.5 lg:py-3 flex items-center justify-between gap-2.5 lg:gap-6">
-          {/* Brand Zone — Circular Logo + 2-Line Title + Green Address */}
+          {/* Brand Zone */}
           <a
             href="#home"
             onClick={(e) => {
@@ -680,7 +1317,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                 className="w-10 h-10 sm:w-11 sm:h-11 rounded-full object-cover border border-slate-200/90 bg-white shrink-0 shadow-xs"
               />
             ) : (
-              <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-gradient-to-br from-[#1E3A8A] to-[#1D4ED8] text-white flex items-center justify-center shrink-0 shadow-xs">
+              <div className={`w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-gradient-to-br ${tokens.logoFallbackBg} text-white flex items-center justify-center shrink-0 shadow-xs`}>
                 <GraduationCap size={20} />
               </div>
             )}
@@ -689,7 +1326,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                 {institution.name}
               </span>
               {headerAddress && (
-                <span className="mt-0.5 block text-[10.5px] sm:text-[11.5px] font-bold text-[#059669] leading-tight truncate">
+                <span className={`mt-0.5 block text-[10.5px] sm:text-[11.5px] font-bold leading-tight truncate ${tokens.secondaryAccentText}`}>
                   {headerAddress}
                 </span>
               )}
@@ -698,7 +1335,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
 
           {/* Desktop Navigation Links */}
           <nav className="hidden lg:flex items-center gap-6 text-[14px] font-bold">
-            {visibleNavItems.map((item) => (
+            {navItems.map((item) => (
               <a
                 key={item.id}
                 href={`#${item.id}`}
@@ -708,8 +1345,8 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                 }}
                 className={`transition-colors whitespace-nowrap shrink-0 py-1 ${
                   activeNav === item.id
-                    ? 'text-[#1D4ED8]'
-                    : 'text-slate-800 hover:text-[#1D4ED8]'
+                    ? tokens.headerActiveNav
+                    : `text-slate-800 ${tokens.headerHoverNav}`
                 }`}
               >
                 {item.label}
@@ -717,12 +1354,12 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
             ))}
           </nav>
 
-          {/* Primary Pill CTA + Mobile Hamburger Menu */}
+          {/* Primary CTA + Mobile Hamburger Menu */}
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => scrollToSection('admission')}
-              className="h-9 sm:h-10 px-4 sm:px-5 rounded-full bg-[#1D4ED8] hover:bg-[#1E3A8A] text-white text-[13px] sm:text-sm font-bold shadow-sm shadow-blue-700/25 active:scale-[0.98] transition-all whitespace-nowrap cursor-pointer inline-flex items-center justify-center"
+              className={`h-9 sm:h-10 px-4 sm:px-5 rounded-xl text-[13px] sm:text-sm font-bold shadow-sm active:scale-[0.98] transition-all whitespace-nowrap cursor-pointer inline-flex items-center justify-center ${tokens.headerCta}`}
             >
               <span className="sm:hidden">ভর্তি</span>
               <span className="hidden sm:inline">অনলাইন ভর্তি</span>
@@ -732,7 +1369,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
               onClick={() => setMobileMenuOpen((prev) => !prev)}
               aria-label="মেনু"
               aria-expanded={mobileMenuOpen}
-              className="lg:hidden w-9 h-9 rounded-xl border border-slate-200/90 bg-white text-slate-700 hover:text-[#1D4ED8] hover:border-blue-200 shadow-2xs inline-flex items-center justify-center transition-colors cursor-pointer shrink-0"
+              className="lg:hidden w-9 h-9 rounded-xl border border-slate-200/90 bg-white text-slate-700 hover:text-slate-900 shadow-2xs inline-flex items-center justify-center transition-colors cursor-pointer shrink-0"
             >
               {mobileMenuOpen ? <X size={18} /> : <Menu size={18} />}
             </button>
@@ -743,7 +1380,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
         {mobileMenuOpen && (
           <div className="lg:hidden border-t border-slate-200/80 bg-white/95 backdrop-blur-md">
             <div className="max-w-6xl mx-auto px-4 py-3 grid grid-cols-3 gap-2">
-              {visibleNavItems.map((item) => (
+              {navItems.map((item) => (
                 <a
                   key={item.id}
                   href={`#${item.id}`}
@@ -753,8 +1390,8 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                   }}
                   className={`h-10 px-3 rounded-xl text-xs font-black flex items-center justify-center transition-colors whitespace-nowrap ${
                     activeNav === item.id
-                      ? 'bg-blue-50 text-[#1D4ED8]'
-                      : 'bg-slate-50 hover:bg-blue-50 text-slate-700 hover:text-[#1D4ED8]'
+                      ? `bg-slate-100 ${tokens.headerActiveNav}`
+                      : 'bg-slate-50 hover:bg-slate-100 text-slate-700'
                   }`}
                 >
                   {item.label}
@@ -765,73 +1402,292 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
         )}
       </header>
 
-      {/* Section 2 — Split Editorial Hero (#home) + Live Quick Result Checker Widget (#results) */}
-      <section
-        id="home"
-        className="relative w-full overflow-hidden bg-gradient-to-br from-slate-50 via-blue-50/60 to-indigo-50/70 border-b border-slate-200/70 scroll-mt-16"
-      >
-        {/* Subtle decorative background accents */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute -top-24 -right-24 w-96 h-96 rounded-full bg-blue-200/30 blur-3xl"
-        />
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute -bottom-24 -left-24 w-80 h-80 rounded-full bg-emerald-200/25 blur-3xl"
-        />
+      {/* ===================================================================== */}
+      {/* SECTION 2: 4 DISTINCT TEMPLATE HEROES + INSTANT RESULT CHECKER        */}
+      {/* ===================================================================== */}
 
-        <div className="relative z-10 max-w-6xl mx-auto px-4 sm:px-6 py-10 sm:py-14 lg:py-16">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
-            {/* Left Column — Editorial Pitch & KPI Stats */}
-            <div className="lg:col-span-7 space-y-5 sm:space-y-6">
-              {/* Top Meta Pills */}
-              <div className="flex flex-wrap items-center justify-center lg:justify-start gap-2 text-xs font-bold">
-                {isAdmissionOpen ? (
-                  <span className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-emerald-50 border border-emerald-200 text-[#059669] shadow-xs">
-                    <span className="w-2 h-2 rounded-full bg-[#10B981] animate-pulse" />
-                    <span>অনলাইন ভর্তি চলছে</span>
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-amber-50 border border-amber-200 text-amber-700 shadow-xs">
-                    <Lock size={12} className="shrink-0" />
-                    <span>ভর্তি বর্তমানে বন্ধ</span>
-                  </span>
-                )}
+      {/* TEMPLATE 1: MADRASAH CLASSIC (Royal Blue + Emerald Split Hero + Arch Motif) */}
+      {activeTheme === 'madrasah_classic' && (
+        <section
+          id="home"
+          className="relative w-full overflow-hidden bg-gradient-to-br from-slate-50 via-blue-50/60 to-indigo-50/70 border-b border-slate-200/70 scroll-mt-16"
+        >
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -top-24 -right-24 w-96 h-96 rounded-full bg-blue-200/30 blur-3xl"
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -bottom-24 -left-24 w-80 h-80 rounded-full bg-emerald-200/25 blur-3xl"
+          />
 
+          <div className="relative z-10 max-w-6xl mx-auto px-4 sm:px-6 py-10 sm:py-14 lg:py-16">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
+              {/* Left Column */}
+              <div className="lg:col-span-7 space-y-5 sm:space-y-6">
+                <div className="flex flex-wrap items-center justify-center lg:justify-start gap-x-3 gap-y-1.5 text-xs font-bold text-slate-600">
+                  <span className={isAdmissionOpen ? 'text-[#059669] font-black' : 'text-amber-700 font-black'}>
+                    {isAdmissionOpen ? 'অনলাইন ভর্তি চলছে' : 'ভর্তি বর্তমানে বন্ধ'}
+                  </span>
+                  {establishedYear && (
+                    <>
+                      <span aria-hidden="true" className="text-slate-300">·</span>
+                      <span className="text-[#1E3A8A]">স্থাপিত: {toBnDigit(establishedYear)}</span>
+                    </>
+                  )}
+                  {institution.address && (
+                    <>
+                      <span aria-hidden="true" className="text-slate-300">·</span>
+                      <span className="inline-flex items-center gap-1 truncate max-w-xs">
+                        <MapPin size={13} className="text-[#2563EB] shrink-0" />
+                        <span className="truncate">{institution.address}</span>
+                      </span>
+                    </>
+                  )}
+                </div>
+
+                <h1
+                  className="text-center lg:text-left text-3xl sm:text-4xl lg:text-[2.75rem] font-black leading-[1.18] tracking-tight text-[#0F172A]"
+                  style={{ textWrap: 'balance' }}
+                >
+                  {institution.name}
+                </h1>
+
+                <p className="text-center lg:text-left mx-auto lg:mx-0 text-sm sm:text-base lg:text-lg text-slate-600 leading-relaxed max-w-2xl font-medium">
+                  {ps.tagline || copy.defaultTagline}
+                </p>
+
+                <div className="flex flex-col sm:flex-row sm:flex-wrap items-center justify-center lg:justify-start gap-3 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => scrollToSection('admission')}
+                    className="w-full sm:w-auto justify-center h-12 px-6 rounded-xl bg-[#2563EB] hover:bg-[#1E3A8A] text-white font-black text-sm inline-flex items-center gap-2 shadow-lg shadow-blue-600/20 active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
+                  >
+                    <UserPlus size={18} />
+                    <span>{isAdmissionOpen ? 'অনলাইন ভর্তি আবেদন' : 'ভর্তি তথ্য দেখুন'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => scrollToSection('notices')}
+                    className="w-full sm:w-auto justify-center h-12 px-6 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-[#1E3A8A] font-black text-sm inline-flex items-center gap-2 shadow-xs active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
+                  >
+                    <Bell size={18} className="text-[#059669]" />
+                    <span>নোটিশ দেখুন</span>
+                  </button>
+                </div>
+
+                {/* 3 Compact Stats */}
+                <div className="pt-2 grid grid-cols-3 gap-2.5 sm:gap-4 max-w-xl mx-auto lg:mx-0">
+                  <div className="rounded-2xl bg-white border border-slate-200/80 p-3 sm:p-4 shadow-xs text-center sm:text-left">
+                    <div className="flex items-center justify-center sm:justify-between gap-2">
+                      <span className="text-lg sm:text-2xl font-black tabular-nums leading-none text-[#1E3A8A]">
+                        {toBnDigit(stats.student_count)}+
+                      </span>
+                      <Users size={17} className="hidden sm:block text-[#2563EB] shrink-0" />
+                    </div>
+                    <div className="text-[11px] sm:text-xs font-bold text-slate-500 mt-1.5">
+                      মোট শিক্ষার্থী
+                    </div>
+                  </div>
+                  <div className="rounded-2xl bg-white border border-slate-200/80 p-3 sm:p-4 shadow-xs text-center sm:text-left">
+                    <div className="flex items-center justify-center sm:justify-between gap-2">
+                      <span className="text-lg sm:text-2xl font-black tabular-nums leading-none text-[#059669]">
+                        {toBnDigit(stats.teacher_count)}+
+                      </span>
+                      <GraduationCap size={17} className="hidden sm:block text-[#10B981] shrink-0" />
+                    </div>
+                    <div className="text-[11px] sm:text-xs font-bold text-slate-500 mt-1.5">
+                      অভিজ্ঞ শিক্ষক
+                    </div>
+                  </div>
+                  <div className="rounded-2xl bg-white border border-slate-200/80 p-3 sm:p-4 shadow-xs text-center sm:text-left">
+                    <div className="flex items-center justify-center sm:justify-between gap-2">
+                      <span className="text-lg sm:text-2xl font-black tabular-nums leading-none text-[#4F46E5]">
+                        {toBnDigit(classes.length)}
+                      </span>
+                      <BookOpen size={17} className="hidden sm:block text-[#4F46E5] shrink-0" />
+                    </div>
+                    <div className="text-[11px] sm:text-xs font-bold text-slate-500 mt-1.5">
+                      {copy.classesStatLabel}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Right Column: Campus Card (Islamic Arch SVG) + Result Checker */}
+              <div className="lg:col-span-5 space-y-4">
+                <div className="relative rounded-3xl overflow-hidden border border-slate-200/80 shadow-xl shadow-blue-950/10 bg-white">
+                  {heroImageUrl ? (
+                    <div className="relative aspect-[16/10] w-full bg-slate-100">
+                      <img
+                        src={heroImageUrl}
+                        alt={institution.name}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                      <div className="absolute inset-0 bg-gradient-to-t from-[#0F172A]/85 via-[#0F172A]/25 to-transparent" />
+                      <div className="absolute bottom-3.5 left-4 right-4 flex flex-col sm:flex-row sm:items-end sm:justify-between gap-2 text-white">
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-emerald-300">অফিসিয়াল ক্যাম্পাস</p>
+                          <p className="text-sm font-black leading-snug line-clamp-2 sm:truncate">
+                            {institution.name}
+                          </p>
+                        </div>
+                        {institution.phone && (
+                          <a
+                            href={`tel:${institution.phone}`}
+                            className="self-start sm:self-auto h-8 px-3 rounded-xl bg-white/95 hover:bg-white text-[#1E3A8A] text-xs font-black inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap shadow-sm"
+                          >
+                            <Phone size={12} className="text-[#059669]" />
+                            <span className="tabular-nums">কল করুন</span>
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="relative p-6 sm:p-7 bg-gradient-to-br from-[#1E3A8A] via-[#2563EB] to-[#059669] text-white overflow-hidden">
+                      <svg
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 w-full h-full opacity-[0.14]"
+                        xmlns="http://www.w3.org/2000/svg"
+                        preserveAspectRatio="xMidYMid slice"
+                        viewBox="0 0 400 240"
+                      >
+                        <defs>
+                          <pattern id="hero-card-arch" width="80" height="100" patternUnits="userSpaceOnUse">
+                            <path
+                              d="M40 10 C60 28 72 50 72 95 L8 95 C8 50 20 28 40 10 Z"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="1.2"
+                            />
+                          </pattern>
+                        </defs>
+                        <rect width="100%" height="100%" fill="url(#hero-card-arch)" />
+                      </svg>
+                      <div className="relative z-10 space-y-4">
+                        <div className="text-xs font-black text-emerald-200 inline-flex items-center gap-1.5">
+                          <ShieldCheck size={14} />
+                          <span>{copy.campusTag}</span>
+                        </div>
+                        <div>
+                          <h2 className="text-lg sm:text-xl font-black leading-snug">{institution.name}</h2>
+                          {institution.address && (
+                            <p className="text-xs text-blue-100/90 mt-1 flex items-start gap-1.5 leading-relaxed">
+                              <MapPin size={13} className="shrink-0 mt-0.5 text-emerald-300" />
+                              <span>{institution.address}</span>
+                            </p>
+                          )}
+                        </div>
+                        {institution.phone && (
+                          <div className="pt-1 flex flex-wrap items-center gap-2.5">
+                            <a
+                              href={`tel:${institution.phone}`}
+                              className="h-9 px-4 rounded-xl bg-white hover:bg-emerald-50 text-[#1E3A8A] text-xs font-black inline-flex items-center gap-1.5 shadow-sm transition-colors"
+                            >
+                              <Phone size={13} className="text-[#059669]" />
+                              <span className="tabular-nums">{institution.phone}</span>
+                            </a>
+                            {officeHours && (
+                              <span className="text-[11px] font-bold text-blue-100 inline-flex items-center gap-1">
+                                <Clock size={12} className="text-emerald-300" />
+                                <span>{officeHours}</span>
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {renderResultChecker('compact')}
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* TEMPLATE 2: MADRASAH NOOR (Deep Emerald & Warm Gold Centered Architectural Banner + Floating Stats + Result Bar) */}
+      {activeTheme === 'madrasah_noor' && (
+        <section id="home" className="relative w-full scroll-mt-16 pb-10 sm:pb-12">
+          <div className="relative w-full overflow-hidden bg-gradient-to-br from-[#064E3B] via-[#065F46] to-[#047857] text-white pt-12 pb-20 sm:pt-16 sm:pb-24">
+            {heroImageUrl && (
+              <>
+                <img
+                  src={heroImageUrl}
+                  alt={institution.name}
+                  referrerPolicy="no-referrer"
+                  className="absolute inset-0 w-full h-full object-cover opacity-25"
+                />
+                <div className="absolute inset-0 bg-gradient-to-b from-[#022C22]/80 via-[#064E3B]/75 to-[#064E3B]/95" />
+              </>
+            )}
+
+            {/* Geometric 8-Point Islamic Star Lattice SVG */}
+            <svg
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 w-full h-full opacity-[0.11] text-amber-300"
+              xmlns="http://www.w3.org/2000/svg"
+            >
+              <defs>
+                <pattern id="noor-star-lattice" width="96" height="96" patternUnits="userSpaceOnUse">
+                  <polygon
+                    points="48,10 59,37 86,48 59,59 48,86 37,59 10,48 37,37"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1"
+                  />
+                  <rect
+                    x="28"
+                    y="28"
+                    width="40"
+                    height="40"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="0.7"
+                  />
+                </pattern>
+              </defs>
+              <rect width="100%" height="100%" fill="url(#noor-star-lattice)" />
+            </svg>
+
+            <div className="relative z-10 max-w-4xl mx-auto px-4 sm:px-6 text-center space-y-5">
+              <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs font-bold text-amber-200">
+                <span>{isAdmissionOpen ? 'অনলাইন ভর্তি চলছে' : 'ভর্তি বর্তমানে বন্ধ'}</span>
                 {establishedYear && (
-                  <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white border border-slate-200 text-[#1E3A8A] shadow-xs">
+                  <>
+                    <span aria-hidden="true" className="text-emerald-400/60">·</span>
                     <span>স্থাপিত: {toBnDigit(establishedYear)}</span>
-                  </span>
+                  </>
                 )}
-
                 {institution.address && (
-                  <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/80 border border-slate-200/80 text-slate-600 max-w-full">
-                    <MapPin size={13} className="text-[#2563EB] shrink-0" />
-                    <span className="truncate">{institution.address}</span>
-                  </span>
+                  <>
+                    <span aria-hidden="true" className="text-emerald-400/60">·</span>
+                    <span className="inline-flex items-center gap-1 text-emerald-100">
+                      <MapPin size={12} className="text-amber-300 shrink-0" />
+                      <span>{institution.address}</span>
+                    </span>
+                  </>
                 )}
               </div>
 
-              {/* Bold Headline */}
               <h1
-                className="text-center lg:text-left text-3xl sm:text-4xl lg:text-[2.75rem] font-black leading-[1.18] tracking-tight text-[#0F172A]"
+                className="text-3xl sm:text-4xl lg:text-5xl font-black leading-[1.18] tracking-tight text-white mx-auto max-w-3xl"
                 style={{ textWrap: 'balance' }}
               >
                 {institution.name}
               </h1>
 
-              {/* Tagline */}
-              <p className="text-center lg:text-left mx-auto lg:mx-0 text-sm sm:text-base lg:text-lg text-slate-600 leading-relaxed max-w-2xl font-medium">
-                {ps.tagline ||
-                  'দ্বীনি ও আধুনিক শিক্ষার সমন্বয়ে নৈতিক ও আদর্শ মানুষ গড়ার নির্ভরযোগ্য প্রতিষ্ঠান। অনলাইনে ভর্তি আবেদন, সর্বশেষ নোটিশ ও পরীক্ষার ফলাফল জানুন মুহূর্তেই।'}
+              <p className="text-sm sm:text-base lg:text-lg text-emerald-50/90 leading-relaxed max-w-2xl mx-auto font-medium">
+                {ps.tagline || copy.defaultTagline}
               </p>
 
-              {/* Action Buttons */}
-              <div className="flex flex-col sm:flex-row sm:flex-wrap items-center justify-center lg:justify-start gap-3 pt-1">
+              <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
                 <button
                   type="button"
                   onClick={() => scrollToSection('admission')}
-                  className="w-full sm:w-auto justify-center h-12 px-6 rounded-xl bg-[#2563EB] hover:bg-[#1E3A8A] text-white font-black text-sm inline-flex items-center gap-2 shadow-lg shadow-blue-600/20 active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
+                  className="w-full sm:w-auto justify-center h-12 px-7 rounded-xl bg-[#D97706] hover:bg-[#B45309] text-white font-black text-sm inline-flex items-center gap-2 shadow-lg shadow-black/20 active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
                 >
                   <UserPlus size={18} />
                   <span>{isAdmissionOpen ? 'অনলাইন ভর্তি আবেদন' : 'ভর্তি তথ্য দেখুন'}</span>
@@ -839,299 +1695,388 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                 <button
                   type="button"
                   onClick={() => scrollToSection('notices')}
-                  className="w-full sm:w-auto justify-center h-12 px-6 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-[#1E3A8A] font-black text-sm inline-flex items-center gap-2 shadow-xs active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
+                  className="w-full sm:w-auto justify-center h-12 px-6 rounded-xl bg-white/10 hover:bg-white/20 border border-white/25 text-white font-black text-sm inline-flex items-center gap-2 backdrop-blur-sm active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
                 >
-                  <Bell size={18} className="text-[#059669]" />
-                  <span>নোটিশ দেখুন</span>
+                  <Bell size={17} className="text-amber-300" />
+                  <span>নোটিশ বোর্ড</span>
                 </button>
-              </div>
-
-              {/* 3 Compact Stat Pills */}
-              <div className="pt-2 grid grid-cols-3 gap-2.5 sm:gap-4 max-w-xl mx-auto lg:mx-0">
-                <div className="rounded-2xl bg-white border border-slate-200/80 p-3 sm:p-4 shadow-xs text-center sm:text-left">
-                  <div className="flex items-center justify-center sm:justify-between gap-2">
-                    <span className="text-lg sm:text-2xl font-black tabular-nums leading-none text-[#1E3A8A]">
-                      {toBnDigit(stats.student_count)}+
-                    </span>
-                    <Users size={17} className="hidden sm:block text-[#2563EB] shrink-0" />
-                  </div>
-                  <div className="text-[11px] sm:text-xs font-bold text-slate-500 mt-1.5">
-                    মোট শিক্ষার্থী
-                  </div>
-                </div>
-
-                <div className="rounded-2xl bg-white border border-slate-200/80 p-3 sm:p-4 shadow-xs text-center sm:text-left">
-                  <div className="flex items-center justify-center sm:justify-between gap-2">
-                    <span className="text-lg sm:text-2xl font-black tabular-nums leading-none text-[#059669]">
-                      {toBnDigit(stats.teacher_count)}+
-                    </span>
-                    <GraduationCap size={17} className="hidden sm:block text-[#10B981] shrink-0" />
-                  </div>
-                  <div className="text-[11px] sm:text-xs font-bold text-slate-500 mt-1.5">
-                    অভিজ্ঞ শিক্ষক
-                  </div>
-                </div>
-
-                <div className="rounded-2xl bg-white border border-slate-200/80 p-3 sm:p-4 shadow-xs text-center sm:text-left">
-                  <div className="flex items-center justify-center sm:justify-between gap-2">
-                    <span className="text-lg sm:text-2xl font-black tabular-nums leading-none text-[#4F46E5]">
-                      {toBnDigit(classes.length)}
-                    </span>
-                    <BookOpen size={17} className="hidden sm:block text-[#4F46E5] shrink-0" />
-                  </div>
-                  <div className="text-[11px] sm:text-xs font-bold text-slate-500 mt-1.5">
-                    বিভাগ ও শ্রেণি
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Right Column — Campus Visual Card + Live Quick Result Checker Widget */}
-            <div className="lg:col-span-5 space-y-4">
-              {/* Campus Visual Card */}
-              <div className="relative rounded-3xl overflow-hidden border border-slate-200/80 shadow-xl shadow-blue-950/10 bg-white">
-                {heroImageUrl ? (
-                  <div className="relative aspect-[16/10] w-full bg-slate-100">
-                    <img
-                      src={heroImageUrl}
-                      alt={institution.name}
-                      className="w-full h-full object-cover"
-                    />
-                    <div className="absolute inset-0 bg-gradient-to-t from-[#0F172A]/85 via-[#0F172A]/20 to-transparent" />
-                    <div className="absolute bottom-3.5 left-4 right-4 flex flex-col sm:flex-row sm:items-end sm:justify-between gap-2 text-white">
-                      <div className="min-w-0">
-                        <p className="text-xs font-bold text-emerald-300">অফিসিয়াল ক্যাম্পাস</p>
-                        <p className="text-sm font-black leading-snug line-clamp-2 sm:truncate">{institution.name}</p>
-                      </div>
-                      {institution.phone && (
-                        <a
-                          href={`tel:${institution.phone}`}
-                          className="self-start sm:self-auto h-8 px-3 rounded-xl bg-white/95 hover:bg-white text-[#1E3A8A] text-xs font-black inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap shadow-sm"
-                        >
-                          <Phone size={12} className="text-[#059669]" />
-                          <span className="tabular-nums">কল করুন</span>
-                        </a>
-                      )}
-                    </div>
-                  </div>
-                ) : (
-                  <div className="relative p-6 sm:p-7 bg-gradient-to-br from-[#1E3A8A] via-[#2563EB] to-[#4F46E5] text-white overflow-hidden">
-                    <svg
-                      aria-hidden="true"
-                      className="pointer-events-none absolute inset-0 w-full h-full opacity-[0.12]"
-                      xmlns="http://www.w3.org/2000/svg"
-                      preserveAspectRatio="xMidYMid slice"
-                      viewBox="0 0 400 240"
-                    >
-                      <defs>
-                        <pattern id="hero-card-arch" width="80" height="100" patternUnits="userSpaceOnUse">
-                          <path
-                            d="M40 10 C60 28 72 50 72 95 L8 95 C8 50 20 28 40 10 Z"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="1.2"
-                          />
-                        </pattern>
-                      </defs>
-                      <rect width="100%" height="100%" fill="url(#hero-card-arch)" />
-                    </svg>
-                    <div className="relative z-10 space-y-4">
-                      <div className="flex items-center justify-between gap-3">
-                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/15 border border-white/20 text-[11px] font-black text-emerald-200">
-                          <ShieldCheck size={13} />
-                          <span>ডিজিটাল শিক্ষাঙ্গন</span>
-                        </span>
-                      </div>
-                      <div>
-                        <h2 className="text-lg sm:text-xl font-black leading-snug">
-                          {institution.name}
-                        </h2>
-                        {institution.address && (
-                          <p className="text-xs text-blue-100/90 mt-1 flex items-start gap-1.5 leading-relaxed">
-                            <MapPin size={13} className="shrink-0 mt-0.5 text-emerald-300" />
-                            <span>{institution.address}</span>
-                          </p>
-                        )}
-                      </div>
-                      {institution.phone && (
-                        <div className="pt-1 flex flex-wrap items-center gap-2.5">
-                          <a
-                            href={`tel:${institution.phone}`}
-                            className="h-9 px-4 rounded-xl bg-white hover:bg-emerald-50 text-[#1E3A8A] text-xs font-black inline-flex items-center gap-1.5 shadow-sm transition-colors"
-                          >
-                            <Phone size={13} className="text-[#059669]" />
-                            <span className="tabular-nums">{institution.phone}</span>
-                          </a>
-                          {officeHours && (
-                            <span className="text-[11px] font-bold text-blue-100 inline-flex items-center gap-1">
-                              <Clock size={12} className="text-emerald-300" />
-                              <span>{officeHours}</span>
-                            </span>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Live Quick Result Checker Widget (#results) */}
-              <div
-                id="results"
-                className="scroll-mt-20 bg-white rounded-3xl border border-slate-200/90 shadow-lg shadow-slate-900/5 p-5 sm:p-6 space-y-4"
-              >
-                <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
-                  <div className="flex items-center gap-2.5">
-                    <div className="w-9 h-9 rounded-xl bg-emerald-50 border border-emerald-100 text-[#059669] flex items-center justify-center shrink-0">
-                      <Award size={18} />
-                    </div>
-                    <div>
-                      <h2 className="text-sm sm:text-base font-black text-[#1E3A8A]">
-                        অনলাইন রেজাল্ট চেকার
-                      </h2>
-                      <p className="text-[11px] text-slate-500 font-medium">
-                        শ্রেণি, পরীক্ষা ও রোল দিয়ে তাৎক্ষণিক ফলাফল
-                      </p>
-                    </div>
-                  </div>
-                </div>
-
-                <form onSubmit={handleCheckResult} className="space-y-3">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <div>
-                      <label className="text-[11px] font-bold text-slate-600 block mb-1">
-                        শ্রেণি / জামাত
-                      </label>
-                      <select
-                        value={selectedResultClassId}
-                        onChange={(e) => {
-                          setSelectedResultClassId(e.target.value);
-                          setResultData(null);
-                          setResultError(null);
-                        }}
-                        className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-slate-50 text-xs sm:text-sm font-bold text-slate-800 outline-none focus:ring-2 focus:ring-[#2563EB] focus:bg-white transition-all"
-                      >
-                        {classes.length === 0 ? (
-                          <option value="">কোনো শ্রেণি পাওয়া যায়নি</option>
-                        ) : (
-                          classes.map((cls) => (
-                            <option key={cls.id} value={cls.id}>
-                              {cls.class_name}
-                            </option>
-                          ))
-                        )}
-                      </select>
-                    </div>
-
-                    <div>
-                      <label className="text-[11px] font-bold text-slate-600 block mb-1">
-                        পরীক্ষা নির্বাচন করুন
-                      </label>
-                      <select
-                        value={selectedExamId}
-                        onChange={(e) => {
-                          setSelectedExamId(e.target.value);
-                          setResultData(null);
-                          setResultError(null);
-                        }}
-                        disabled={filteredExams.length === 0}
-                        className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-slate-50 text-xs sm:text-sm font-bold text-slate-800 outline-none focus:ring-2 focus:ring-[#2563EB] focus:bg-white transition-all disabled:opacity-60"
-                      >
-                        {filteredExams.length === 0 ? (
-                          <option value="">পরীক্ষা প্রকাশিত নয়</option>
-                        ) : (
-                          filteredExams.map((ex) => (
-                            <option key={ex.id} value={ex.id}>
-                              {ex.exam_name}
-                              {ex.exam_year ? ` (${toBnDigit(ex.exam_year)})` : ''}
-                            </option>
-                          ))
-                        )}
-                      </select>
-                    </div>
-                  </div>
-
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      value={rollInput}
-                      onChange={(e) => setRollInput(e.target.value)}
-                      placeholder="রোল নম্বর লিখুন (যেমন: ১)"
-                      className="flex-1 min-w-0 h-10 px-3.5 rounded-xl border border-slate-200 bg-slate-50 text-xs sm:text-sm font-bold text-slate-800 outline-none focus:ring-2 focus:ring-[#2563EB] focus:bg-white tabular-nums transition-all"
-                    />
-                    <button
-                      type="submit"
-                      disabled={checkingResult || exams.length === 0}
-                      className="h-10 px-4 rounded-xl bg-[#059669] hover:bg-emerald-700 text-white text-xs sm:text-sm font-black inline-flex items-center gap-1.5 shadow-sm active:scale-[0.98] transition-all disabled:opacity-50 cursor-pointer shrink-0 whitespace-nowrap"
-                    >
-                      {checkingResult ? (
-                        <Loader2 size={15} className="animate-spin" />
-                      ) : (
-                        <Search size={15} />
-                      )}
-                      <span>রেজাল্ট দেখুন</span>
-                    </button>
-                  </div>
-                </form>
-
-                {resultError && (
-                  <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold flex items-center gap-2">
-                    <AlertCircle size={15} className="shrink-0" />
-                    <span>{resultError}</span>
-                  </div>
-                )}
-
-                {resultData && (
-                  <div className="pt-3 border-t border-slate-100 space-y-3 animate-in fade-in duration-200">
-                    <div className="p-3.5 rounded-2xl bg-gradient-to-r from-blue-50 to-emerald-50/70 border border-blue-100 flex items-center justify-between gap-3">
-                      <div className="min-w-0">
-                        <h4 className="text-sm font-black text-[#1E3A8A] truncate">
-                          {resultData.student_name}
-                        </h4>
-                        <p className="text-[11px] text-slate-600 font-bold tabular-nums mt-0.5">
-                          {resultData.class_name} · রোল: {toBnDigit(resultData.roll)}
-                          {resultData.exam_name ? ` · ${resultData.exam_name}` : ''}
-                        </p>
-                      </div>
-                      <div className="text-right shrink-0">
-                        <div className="text-sm sm:text-base font-black text-[#059669] tabular-nums leading-tight">
-                          {toBnDigit(resultData.total_marks)} / {toBnDigit(resultData.max_total)}
-                        </div>
-                        <div className="text-[11px] font-bold text-slate-500 tabular-nums">
-                          {toBnDigit(resultPercentage)}% নম্বর
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="max-h-52 overflow-y-auto rounded-2xl border border-slate-200/80 divide-y divide-slate-100">
-                      {resultData.marks.map((m, idx) => (
-                        <div
-                          key={`${m.subject_name}-${idx}`}
-                          className="px-3.5 py-2 flex items-center justify-between text-xs bg-white odd:bg-slate-50/60"
-                        >
-                          <span className="font-bold text-slate-700 truncate pr-3">{m.subject_name}</span>
-                          <span className="font-black text-slate-900 tabular-nums shrink-0">
-                            {toBnDigit(m.marks_obtained)} / {toBnDigit(m.full_marks)}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
+                {institution.phone && (
+                  <a
+                    href={`tel:${institution.phone}`}
+                    className="w-full sm:w-auto justify-center h-12 px-5 rounded-xl bg-white text-[#064E3B] hover:bg-amber-50 font-black text-sm inline-flex items-center gap-2 shadow-sm transition-colors whitespace-nowrap"
+                  >
+                    <Phone size={15} className="text-[#D97706]" />
+                    <span className="tabular-nums">{institution.phone}</span>
+                  </a>
                 )}
               </div>
             </div>
           </div>
-        </div>
-      </section>
 
-      {/* Section 3 — Why Choose Us (4 Pillars) + About & Principal's Message (#features & #about) */}
-      <section id="features" className="w-full bg-white border-b border-slate-200/70 py-14 sm:py-18 scroll-mt-16">
+          {/* Overlapping Floating Glass 3-Stat Strip + Sleek Wide Result Checker */}
+          <div className="relative z-20 max-w-5xl mx-auto px-4 sm:px-6 -mt-12 space-y-5">
+            <div className="grid grid-cols-3 gap-2.5 sm:gap-4 p-3 sm:p-4 rounded-3xl bg-white/95 backdrop-blur-md border border-amber-200/80 shadow-xl shadow-emerald-950/10">
+              <div className="p-2.5 sm:p-4 rounded-2xl bg-[#FAFAF7] border border-emerald-100 text-center">
+                <div className="text-xl sm:text-3xl font-black text-[#064E3B] tabular-nums leading-none">
+                  {toBnDigit(stats.student_count)}+
+                </div>
+                <div className="text-[11px] sm:text-xs font-bold text-slate-600 mt-1.5">
+                  মোট শিক্ষার্থী
+                </div>
+              </div>
+              <div className="p-2.5 sm:p-4 rounded-2xl bg-[#FFFBEB]/80 border border-amber-200/70 text-center">
+                <div className="text-xl sm:text-3xl font-black text-[#B45309] tabular-nums leading-none">
+                  {toBnDigit(stats.teacher_count)}+
+                </div>
+                <div className="text-[11px] sm:text-xs font-bold text-slate-600 mt-1.5">
+                  অভিজ্ঞ শিক্ষক
+                </div>
+              </div>
+              <div className="p-2.5 sm:p-4 rounded-2xl bg-[#FAFAF7] border border-emerald-100 text-center">
+                <div className="text-xl sm:text-3xl font-black text-[#047857] tabular-nums leading-none">
+                  {toBnDigit(classes.length)}
+                </div>
+                <div className="text-[11px] sm:text-xs font-bold text-slate-600 mt-1.5">
+                  {copy.classesStatLabel}
+                </div>
+              </div>
+            </div>
+
+            {renderResultChecker('wide')}
+          </div>
+        </section>
+      )}
+
+      {/* TEMPLATE 3: ACADEMIC MODERN (Clean Navy & Royal Blue Dot-Grid Split Hero — NO Islamic Arch) */}
+      {activeTheme === 'academic_modern' && (
+        <section
+          id="home"
+          className="relative w-full overflow-hidden bg-[#F8FAFC] border-b border-slate-200/80 scroll-mt-16"
+          style={{
+            backgroundImage: 'radial-gradient(rgba(15, 23, 42, 0.08) 1px, transparent 1px)',
+            backgroundSize: '24px 24px',
+          }}
+        >
+          <div className="relative z-10 max-w-6xl mx-auto px-4 sm:px-6 py-10 sm:py-14 lg:py-16">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
+              {/* Left Column */}
+              <div className="lg:col-span-7 space-y-5 sm:space-y-6">
+                <div className="flex flex-wrap items-center justify-center lg:justify-start gap-x-3 gap-y-1.5 text-xs font-bold text-slate-600">
+                  <span className={isAdmissionOpen ? 'text-[#0284C7] font-black' : 'text-amber-700 font-black'}>
+                    {isAdmissionOpen ? 'অনলাইন ভর্তি চলছে' : 'ভর্তি বর্তমানে বন্ধ'}
+                  </span>
+                  {establishedYear && (
+                    <>
+                      <span aria-hidden="true" className="text-slate-300">/</span>
+                      <span className="text-slate-800">স্থাপিত: {toBnDigit(establishedYear)}</span>
+                    </>
+                  )}
+                  {institution.address && (
+                    <>
+                      <span aria-hidden="true" className="text-slate-300">/</span>
+                      <span className="inline-flex items-center gap-1 truncate max-w-xs">
+                        <MapPin size={13} className="text-[#0284C7] shrink-0" />
+                        <span className="truncate">{institution.address}</span>
+                      </span>
+                    </>
+                  )}
+                </div>
+
+                <h1
+                  className="text-center lg:text-left text-3xl sm:text-4xl lg:text-[2.75rem] font-black leading-[1.16] tracking-tight text-[#0F172A]"
+                  style={{ textWrap: 'balance' }}
+                >
+                  {institution.name}
+                </h1>
+
+                <p className="text-center lg:text-left mx-auto lg:mx-0 text-sm sm:text-base lg:text-lg text-slate-600 leading-relaxed max-w-2xl font-medium">
+                  {ps.tagline || copy.defaultTagline}
+                </p>
+
+                <div className="flex flex-col sm:flex-row sm:flex-wrap items-center justify-center lg:justify-start gap-3 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => scrollToSection('admission')}
+                    className="w-full sm:w-auto justify-center h-12 px-6 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] text-white font-black text-sm inline-flex items-center gap-2 shadow-lg shadow-slate-900/15 active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
+                  >
+                    <UserPlus size={18} />
+                    <span>{isAdmissionOpen ? 'অনলাইন ভর্তি আবেদন' : 'ভর্তি তথ্য দেখুন'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => scrollToSection('notices')}
+                    className="w-full sm:w-auto justify-center h-12 px-6 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-[#0F172A] font-black text-sm inline-flex items-center gap-2 shadow-xs active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
+                  >
+                    <Bell size={18} className="text-[#0284C7]" />
+                    <span>নোটিশ বোর্ড</span>
+                  </button>
+                </div>
+
+                {/* Structured Horizontal KPI Bar */}
+                <div className="pt-2 grid grid-cols-3 divide-x divide-slate-200 rounded-2xl bg-white border border-slate-200/90 shadow-xs max-w-xl mx-auto lg:mx-0 overflow-hidden">
+                  <div className="p-3.5 sm:p-4 text-center sm:text-left">
+                    <div className="text-lg sm:text-2xl font-black tabular-nums leading-none text-[#0F172A]">
+                      {toBnDigit(stats.student_count)}+
+                    </div>
+                    <div className="text-[11px] sm:text-xs font-bold text-slate-500 mt-1.5">
+                      মোট শিক্ষার্থী
+                    </div>
+                  </div>
+                  <div className="p-3.5 sm:p-4 text-center sm:text-left">
+                    <div className="text-lg sm:text-2xl font-black tabular-nums leading-none text-[#0284C7]">
+                      {toBnDigit(stats.teacher_count)}+
+                    </div>
+                    <div className="text-[11px] sm:text-xs font-bold text-slate-500 mt-1.5">
+                      অভিজ্ঞ শিক্ষক
+                    </div>
+                  </div>
+                  <div className="p-3.5 sm:p-4 text-center sm:text-left">
+                    <div className="text-lg sm:text-2xl font-black tabular-nums leading-none text-[#2563EB]">
+                      {toBnDigit(classes.length)}
+                    </div>
+                    <div className="text-[11px] sm:text-xs font-bold text-slate-500 mt-1.5">
+                      {copy.classesStatLabel}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Right Column: Clean Geometric Campus Card + Result Checker */}
+              <div className="lg:col-span-5 space-y-4">
+                <div className="relative rounded-3xl overflow-hidden border border-slate-200/90 shadow-xl shadow-slate-900/10 bg-white">
+                  {heroImageUrl ? (
+                    <div className="relative aspect-[16/10] w-full bg-slate-100">
+                      <img
+                        src={heroImageUrl}
+                        alt={institution.name}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                      <div className="absolute inset-0 bg-gradient-to-t from-[#0F172A]/85 via-[#0F172A]/20 to-transparent" />
+                      <div className="absolute bottom-3.5 left-4 right-4 flex flex-col sm:flex-row sm:items-end sm:justify-between gap-2 text-white">
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-sky-300">{copy.campusTag}</p>
+                          <p className="text-sm font-black leading-snug line-clamp-2 sm:truncate">
+                            {institution.name}
+                          </p>
+                        </div>
+                        {institution.phone && (
+                          <a
+                            href={`tel:${institution.phone}`}
+                            className="self-start sm:self-auto h-8 px-3 rounded-xl bg-white hover:bg-sky-50 text-[#0F172A] text-xs font-black inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap shadow-sm"
+                          >
+                            <Phone size={12} className="text-[#0284C7]" />
+                            <span className="tabular-nums">কল করুন</span>
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="relative p-6 sm:p-7 bg-gradient-to-br from-[#0F172A] via-[#1E293B] to-[#0284C7] text-white overflow-hidden">
+                      <svg
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 w-full h-full opacity-[0.14]"
+                        xmlns="http://www.w3.org/2000/svg"
+                      >
+                        <defs>
+                          <pattern id="academic-grid" width="36" height="36" patternUnits="userSpaceOnUse">
+                            <path
+                              d="M 36 0 L 0 0 0 36"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="0.9"
+                            />
+                          </pattern>
+                        </defs>
+                        <rect width="100%" height="100%" fill="url(#academic-grid)" />
+                      </svg>
+                      <div className="relative z-10 space-y-4">
+                        <div className="text-xs font-black text-sky-300 inline-flex items-center gap-1.5">
+                          <ShieldCheck size={14} />
+                          <span>{copy.campusTag}</span>
+                        </div>
+                        <div>
+                          <h2 className="text-lg sm:text-xl font-black leading-snug">{institution.name}</h2>
+                          {institution.address && (
+                            <p className="text-xs text-slate-200/90 mt-1 flex items-start gap-1.5 leading-relaxed">
+                              <MapPin size={13} className="shrink-0 mt-0.5 text-sky-300" />
+                              <span>{institution.address}</span>
+                            </p>
+                          )}
+                        </div>
+                        {institution.phone && (
+                          <div className="pt-1 flex flex-wrap items-center gap-2.5">
+                            <a
+                              href={`tel:${institution.phone}`}
+                              className="h-9 px-4 rounded-xl bg-white hover:bg-sky-50 text-[#0F172A] text-xs font-black inline-flex items-center gap-1.5 shadow-sm transition-colors"
+                            >
+                              <Phone size={13} className="text-[#0284C7]" />
+                              <span className="tabular-nums">{institution.phone}</span>
+                            </a>
+                            {officeHours && (
+                              <span className="text-[11px] font-bold text-slate-200 inline-flex items-center gap-1">
+                                <Clock size={12} className="text-sky-300" />
+                                <span>{officeHours}</span>
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {renderResultChecker('compact')}
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* TEMPLATE 4: ACADEMIC VIBRANT (Full-Width Indigo-Sky Gradient Hero + Amber Highlights + Overlapping Stats & Result Bar) */}
+      {activeTheme === 'academic_vibrant' && (
+        <section id="home" className="relative w-full scroll-mt-16 pb-10 sm:pb-12">
+          <div className="relative w-full overflow-hidden bg-gradient-to-r from-[#312E81] via-[#2563EB] to-[#0EA5E9] text-white pt-12 pb-20 sm:pt-16 sm:pb-24">
+            {heroImageUrl && (
+              <>
+                <img
+                  src={heroImageUrl}
+                  alt={institution.name}
+                  referrerPolicy="no-referrer"
+                  className="absolute inset-0 w-full h-full object-cover opacity-25"
+                />
+                <div className="absolute inset-0 bg-gradient-to-r from-[#1E1B4B]/90 via-[#2563EB]/80 to-[#0284C7]/85" />
+              </>
+            )}
+
+            {/* Clean Modern Geometric Diagonals SVG */}
+            <svg
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 w-full h-full opacity-[0.1]"
+              xmlns="http://www.w3.org/2000/svg"
+            >
+              <defs>
+                <pattern id="vibrant-geo" width="64" height="64" patternUnits="userSpaceOnUse">
+                  <path d="M0 64 L64 0" stroke="currentColor" strokeWidth="1" />
+                  <circle cx="32" cy="32" r="2.2" fill="currentColor" />
+                </pattern>
+              </defs>
+              <rect width="100%" height="100%" fill="url(#vibrant-geo)" />
+            </svg>
+
+            <div className="relative z-10 max-w-5xl mx-auto px-4 sm:px-6 text-center space-y-5">
+              <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1.5 text-xs font-bold">
+                <span className="px-3 py-1 rounded-lg bg-[#F59E0B] text-slate-950 font-black">
+                  {isAdmissionOpen ? 'অনলাইন ভর্তি চলছে' : 'ভর্তি বর্তমানে বন্ধ'}
+                </span>
+                {establishedYear && (
+                  <span className="text-sky-100 font-bold">স্থাপিত: {toBnDigit(establishedYear)}</span>
+                )}
+                {institution.address && (
+                  <span className="inline-flex items-center gap-1 text-white/90">
+                    <MapPin size={13} className="text-amber-300 shrink-0" />
+                    <span>{institution.address}</span>
+                  </span>
+                )}
+              </div>
+
+              <h1
+                className="text-3xl sm:text-4xl lg:text-5xl font-black leading-[1.16] tracking-tight text-white mx-auto max-w-3xl"
+                style={{ textWrap: 'balance' }}
+              >
+                {institution.name}
+              </h1>
+
+              <p className="text-sm sm:text-base lg:text-lg text-sky-50/95 leading-relaxed max-w-2xl mx-auto font-medium">
+                {ps.tagline || copy.defaultTagline}
+              </p>
+
+              <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => scrollToSection('admission')}
+                  className="w-full sm:w-auto justify-center h-12 px-7 rounded-xl bg-[#F59E0B] hover:bg-amber-400 text-slate-950 font-black text-sm inline-flex items-center gap-2 shadow-lg shadow-indigo-950/25 active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
+                >
+                  <UserPlus size={18} />
+                  <span>{isAdmissionOpen ? 'অনলাইন ভর্তি আবেদন' : 'ভর্তি তথ্য দেখুন'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => scrollToSection('notices')}
+                  className="w-full sm:w-auto justify-center h-12 px-6 rounded-xl bg-white/15 hover:bg-white/25 border border-white/30 text-white font-black text-sm inline-flex items-center gap-2 backdrop-blur-sm active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
+                >
+                  <Bell size={17} className="text-amber-300" />
+                  <span>সর্বশেষ নোটিশ</span>
+                </button>
+                {institution.phone && (
+                  <a
+                    href={`tel:${institution.phone}`}
+                    className="w-full sm:w-auto justify-center h-12 px-5 rounded-xl bg-white text-[#312E81] hover:bg-indigo-50 font-black text-sm inline-flex items-center gap-2 shadow-sm transition-colors whitespace-nowrap"
+                  >
+                    <Phone size={15} className="text-[#2563EB]" />
+                    <span className="tabular-nums">{institution.phone}</span>
+                  </a>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Overlapping Elevated Floating Quick-Stats + Instant Result Checker Bridge */}
+          <div className="relative z-20 max-w-6xl mx-auto px-4 sm:px-6 -mt-12">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+              <div className="lg:col-span-4 grid grid-cols-3 lg:grid-cols-1 gap-2.5 sm:gap-3 bg-white rounded-3xl border border-indigo-200/80 shadow-xl shadow-indigo-950/10 p-3.5 sm:p-5">
+                <div className="flex flex-col lg:flex-row items-center lg:justify-between p-2.5 sm:p-3 rounded-2xl bg-indigo-50/80 text-center lg:text-left">
+                  <div>
+                    <div className="text-lg sm:text-2xl font-black text-[#312E81] tabular-nums leading-none">
+                      {toBnDigit(stats.student_count)}+
+                    </div>
+                    <div className="text-[11px] sm:text-xs font-bold text-slate-600 mt-1">
+                      মোট শিক্ষার্থী
+                    </div>
+                  </div>
+                  <Users size={20} className="hidden lg:block text-[#4338CA]" />
+                </div>
+                <div className="flex flex-col lg:flex-row items-center lg:justify-between p-2.5 sm:p-3 rounded-2xl bg-sky-50/80 text-center lg:text-left">
+                  <div>
+                    <div className="text-lg sm:text-2xl font-black text-[#0284C7] tabular-nums leading-none">
+                      {toBnDigit(stats.teacher_count)}+
+                    </div>
+                    <div className="text-[11px] sm:text-xs font-bold text-slate-600 mt-1">
+                      অভিজ্ঞ শিক্ষক
+                    </div>
+                  </div>
+                  <GraduationCap size={20} className="hidden lg:block text-[#0284C7]" />
+                </div>
+                <div className="flex flex-col lg:flex-row items-center lg:justify-between p-2.5 sm:p-3 rounded-2xl bg-amber-50/80 text-center lg:text-left">
+                  <div>
+                    <div className="text-lg sm:text-2xl font-black text-[#D97706] tabular-nums leading-none">
+                      {toBnDigit(classes.length)}
+                    </div>
+                    <div className="text-[11px] sm:text-xs font-bold text-slate-600 mt-1">
+                      {copy.classesStatLabel}
+                    </div>
+                  </div>
+                  <BookOpen size={20} className="hidden lg:block text-[#D97706]" />
+                </div>
+              </div>
+
+              <div className="lg:col-span-8 flex flex-col justify-center">
+                {renderResultChecker('wide')}
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* ===================================================================== */}
+      {/* SECTION 3 — WHY CHOOSE US (4 PILLARS) + ABOUT & PRINCIPAL'S MESSAGE   */}
+      {/* ===================================================================== */}
+      <section id="features" className="w-full bg-white border-b border-slate-200/70 py-14 sm:py-16 scroll-mt-16">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 space-y-12 sm:space-y-14">
           {/* 4-Pillar Highlights */}
           <div>
             <div className="max-w-2xl mb-7 sm:mb-9">
-              <h2 className="text-2xl sm:text-3xl font-black text-[#1E3A8A] tracking-tight">
+              <h2 className={`text-2xl sm:text-3xl font-black tracking-tight ${tokens.headingColor}`}>
                 আমাদের বৈশিষ্ট্যসমূহ
               </h2>
               <p className="text-sm sm:text-base text-slate-500 font-medium mt-1.5 leading-relaxed">
@@ -1140,16 +2085,21 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
-              {HIGHLIGHTS.map((item) => {
+              {copy.highlights.map((item, idx) => {
                 const Icon = item.icon;
+                const iconAccent = tokens.highlightIconClasses[idx % tokens.highlightIconClasses.length];
                 return (
                   <div
                     key={item.title}
-                    className="p-5 sm:p-6 rounded-3xl bg-[#F8FAFC] border border-slate-200/80 hover:border-blue-200 hover:bg-white hover:shadow-md hover:shadow-blue-900/5 transition-all space-y-3.5"
+                    className={`p-5 sm:p-6 rounded-3xl border border-slate-200/80 hover:bg-white hover:shadow-md transition-all space-y-3.5 ${
+                      activeTheme === 'madrasah_noor'
+                        ? 'bg-[#FAFAF7] hover:border-emerald-200'
+                        : activeTheme === 'academic_vibrant'
+                          ? 'bg-indigo-50/30 hover:border-indigo-200'
+                          : 'bg-[#F8FAFC] hover:border-blue-200'
+                    }`}
                   >
-                    <div
-                      className={`w-11 h-11 rounded-2xl border flex items-center justify-center ${item.accent}`}
-                    >
+                    <div className={`w-11 h-11 rounded-2xl border flex items-center justify-center ${iconAccent}`}>
                       <Icon size={21} />
                     </div>
                     <div className="space-y-1.5">
@@ -1172,21 +2122,26 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                 principalMessage || principalName || principalPhotoUrl
                   ? 'lg:col-span-6'
                   : 'lg:col-span-12'
-              } rounded-3xl bg-[#F8FAFC] border border-slate-200/80 p-6 sm:p-8 flex flex-col justify-between gap-5 relative overflow-hidden`}
+              } rounded-3xl border border-slate-200/80 p-6 sm:p-8 flex flex-col justify-between gap-5 ${
+                activeTheme === 'madrasah_noor' ? 'bg-[#FAFAF7]' : 'bg-[#F8FAFC]'
+              }`}
             >
-              <div className="absolute top-0 left-0 w-1.5 h-full bg-gradient-to-b from-[#1E3A8A] via-[#2563EB] to-[#10B981]" />
-              <div className="pl-2 space-y-3.5">
+              <div className="space-y-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5">
-                    <div className="w-10 h-10 rounded-2xl bg-blue-50 border border-blue-100 text-[#1E3A8A] flex items-center justify-center shrink-0">
+                    <div
+                      className={`w-10 h-10 rounded-2xl border flex items-center justify-center shrink-0 ${
+                        tokens.highlightIconClasses[0]
+                      }`}
+                    >
                       <Building2 size={20} />
                     </div>
                     <div>
-                      <h3 className="text-lg sm:text-xl font-black text-[#1E3A8A]">
+                      <h3 className={`text-lg sm:text-xl font-black ${tokens.headingColor}`}>
                         প্রতিষ্ঠান পরিচিতি
                       </h3>
                       {establishedYear && (
-                        <p className="text-xs font-bold text-[#059669]">
+                        <p className={`text-xs font-bold ${tokens.secondaryAccentText}`}>
                           স্থাপিত: {toBnDigit(establishedYear)}
                         </p>
                       )}
@@ -1194,45 +2149,47 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                   </div>
 
                   {officeHours && (
-                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-600">
-                      <Clock size={13} className="text-[#2563EB]" />
+                    <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600">
+                      <Clock size={13} className={tokens.accentText} />
                       <span>{officeHours}</span>
                     </span>
                   )}
                 </div>
 
                 <p className="text-sm sm:text-[15px] text-slate-600 font-medium leading-relaxed whitespace-pre-line">
-                  {aboutText ||
-                    `${institution.name} একটি আদর্শ দ্বীনি ও আধুনিক শিক্ষা প্রতিষ্ঠান। যোগ্য ও অভিজ্ঞ শিক্ষকমণ্ডলীর নিবিড় তত্ত্বাবধানে এখানে কুরআন-হাদিসের সহিহ তালিমের পাশাপাশি সময়োপযোগী সাধারণ শিক্ষা প্রদান করা হয়।`}
+                  {aboutText || copy.defaultAbout}
                 </p>
               </div>
             </div>
 
-            {/* Principal's Message & Portrait Card */}
+            {/* Principal / Head Teacher / Director Message Card */}
             {(principalMessage || principalName || principalPhotoUrl) && (
-              <div className="lg:col-span-6 rounded-3xl bg-gradient-to-br from-slate-50 via-white to-blue-50/50 border border-blue-100 p-6 sm:p-8 flex flex-col justify-between gap-5 shadow-xs">
+              <div
+                className={`lg:col-span-6 rounded-3xl border p-6 sm:p-8 flex flex-col justify-between gap-5 shadow-xs ${tokens.principalCardBg}`}
+              >
                 <div className="flex flex-col sm:flex-row items-start gap-4 sm:gap-5">
-                  <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl border-2 border-white shadow-md overflow-hidden bg-blue-50 flex items-center justify-center shrink-0">
+                  <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl border-2 border-white shadow-md overflow-hidden bg-slate-100 flex items-center justify-center shrink-0">
                     {principalPhotoUrl ? (
                       <img
                         src={principalPhotoUrl}
                         alt={principalName || principalTitle}
+                        referrerPolicy="no-referrer"
                         className="w-full h-full object-cover"
                       />
                     ) : (
-                      <User size={34} className="text-[#2563EB]" />
+                      <User size={34} className={tokens.accentText} />
                     )}
                   </div>
 
                   <div className="space-y-2 flex-1 min-w-0">
-                    <div className="inline-flex items-center gap-1.5 text-xs font-black text-[#2563EB]">
+                    <div className={`inline-flex items-center gap-1.5 text-xs font-black ${tokens.accentText}`}>
                       <Quote size={14} />
-                      <span>মুহতামিম / অধ্যক্ষের বাণী</span>
+                      <span>{copy.principalHeading}</span>
                     </div>
                     <p className="text-sm text-slate-600 font-medium leading-relaxed whitespace-pre-line">
                       {principalMessage
                         ? `"${principalMessage}"`
-                        : 'জ্ঞান, আমল ও উত্তম চরিত্রের সমন্বয়ে একটি আদর্শ প্রজন্ম গড়ে তোলাই আমাদের মূল লক্ষ্য।'}
+                        : 'জ্ঞান, শৃঙ্খলা ও উত্তম চরিত্রের সমন্বয়ে একটি আদর্শ প্রজন্ম গড়ে তোলাই আমাদের মূল লক্ষ্য।'}
                     </p>
                   </div>
                 </div>
@@ -1241,11 +2198,13 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                   <div className="pt-3 border-t border-slate-200/70 flex items-center justify-between gap-2">
                     <div>
                       {principalName && (
-                        <div className="text-sm sm:text-base font-black text-[#1E3A8A]">
+                        <div className={`text-sm sm:text-base font-black ${tokens.headingColor}`}>
                           {principalName}
                         </div>
                       )}
-                      <div className="text-xs font-bold text-[#059669]">{principalTitle}</div>
+                      <div className={`text-xs font-bold ${tokens.secondaryAccentText}`}>
+                        {principalTitle}
+                      </div>
                     </div>
                     <span className="text-[11px] font-bold text-slate-400 truncate max-w-[180px]">
                       {institution.name}
@@ -1258,51 +2217,54 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
         </div>
       </section>
 
-      {/* Section 4 — Departments Showcase (#departments) + Latest Notice Board (#notices) */}
-      <section className="w-full bg-[#F8FAFC] py-14 sm:py-18 border-b border-slate-200/70">
+      {/* ===================================================================== */}
+      {/* SECTION 4 — CLASSES / BATCHES SHOWCASE + LATEST NOTICE BOARD          */}
+      {/* ===================================================================== */}
+      <section className={`w-full py-14 sm:py-16 border-b border-slate-200/70 ${tokens.sectionAltBg}`}>
         <div className="max-w-6xl mx-auto px-4 sm:px-6 space-y-12 sm:space-y-14">
-          {/* Departments & Classes Showcase (#departments) */}
+          {/* Classes / Departments / Batches Showcase */}
           <div id="departments" className="scroll-mt-20">
             <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 mb-7 sm:mb-9">
               <div className="max-w-2xl">
-                <h2 className="text-2xl sm:text-3xl font-black text-[#1E3A8A] tracking-tight">
-                  বিভাগ ও শ্রেণিসমূহ
+                <h2 className={`text-2xl sm:text-3xl font-black tracking-tight ${tokens.headingColor}`}>
+                  {copy.classesHeading}
                 </h2>
                 <p className="text-sm sm:text-base text-slate-500 font-medium mt-1.5 leading-relaxed">
-                  আমাদের প্রতিষ্ঠানে চালু থাকা সকল শ্রেণি ও বিভাগ। পছন্দসই বিভাগে ১-ক্লিকে ভর্তি আবেদন করুন।
+                  {copy.classesSubtitle}
                 </p>
               </div>
               <div className="text-xs sm:text-sm font-bold text-slate-500 tabular-nums shrink-0">
-                মোট {toBnDigit(classes.length)} টি শ্রেণি চালু রয়েছে
+                মোট {toBnDigit(classes.length)} {copy.classesCountSuffix}
               </div>
             </div>
 
             {classes.length === 0 ? (
               <div className="py-12 rounded-3xl border border-dashed border-slate-200 bg-white text-center space-y-2">
                 <BookOpen size={28} className="mx-auto text-slate-300" />
-                <p className="text-sm font-bold text-slate-500">শ্রেণির তালিকা এখনো যুক্ত করা হয়নি।</p>
+                <p className="text-sm font-bold text-slate-500">তালিকা এখনো যুক্ত করা হয়নি।</p>
               </div>
             ) : (
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
                 {classes.map((cls, idx) => {
-                  const badge = DEPARTMENT_BADGES[idx % DEPARTMENT_BADGES.length];
+                  const badgeLabel = copy.classBadges[idx % copy.classBadges.length];
+                  const badgeColor = tokens.classBadgeClasses[idx % tokens.classBadgeClasses.length];
                   return (
                     <div
                       key={cls.id}
-                      className="p-4 sm:p-5 rounded-3xl bg-white border border-slate-200/80 hover:border-[#2563EB] hover:shadow-md hover:shadow-blue-900/5 transition-all flex flex-col justify-between gap-4 group"
+                      className={`p-4 sm:p-5 rounded-3xl bg-white border border-slate-200/80 ${tokens.classHoverBorder} hover:shadow-md transition-all flex flex-col justify-between gap-4 group`}
                     >
                       <div className="space-y-2.5">
                         <div className="flex items-center justify-between gap-2">
-                          <div className="w-9 h-9 rounded-xl bg-blue-50 text-[#2563EB] group-hover:bg-[#2563EB] group-hover:text-white flex items-center justify-center shrink-0 transition-colors">
+                          <div
+                            className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 transition-colors ${tokens.classIconBg}`}
+                          >
                             <BookOpen size={17} />
                           </div>
-                          <span
-                            className={`px-2.5 py-0.5 rounded-full border text-[10px] font-black ${badge.cls}`}
-                          >
-                            {badge.label}
+                          <span className={`text-[11px] font-black ${badgeColor}`}>
+                            {badgeLabel}
                           </span>
                         </div>
-                        <h3 className="text-sm sm:text-base font-black text-slate-800 group-hover:text-[#1E3A8A] leading-snug">
+                        <h3 className="text-sm sm:text-base font-black text-slate-800 leading-snug">
                           {cls.class_name}
                         </h3>
                       </div>
@@ -1313,7 +2275,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                           setAdmissionClassId(cls.id);
                           scrollToSection('admission');
                         }}
-                        className="w-full h-9 px-3 rounded-xl bg-slate-50 border border-slate-200 group-hover:border-blue-200 group-hover:bg-blue-50 text-[#2563EB] text-xs font-black inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap"
+                        className={`w-full h-9 px-3 rounded-xl border text-xs font-black inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${tokens.classBtn}`}
                       >
                         <span>ভর্তি আবেদন</span>
                         <ArrowRight size={13} />
@@ -1332,11 +2294,17 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
           >
             <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-100">
               <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-2xl bg-blue-50 text-[#2563EB] flex items-center justify-center shrink-0">
+                <div
+                  className={`w-10 h-10 rounded-2xl border flex items-center justify-center shrink-0 ${
+                    tokens.highlightIconClasses[0]
+                  }`}
+                >
                   <Megaphone size={20} />
                 </div>
                 <div>
-                  <h2 className="text-lg sm:text-xl font-black text-[#1E3A8A]">সর্বশেষ নোটিশ বোর্ড</h2>
+                  <h2 className={`text-lg sm:text-xl font-black ${tokens.headingColor}`}>
+                    সর্বশেষ নোটিশ বোর্ড
+                  </h2>
                   <p className="text-xs text-slate-500 font-medium">
                     বিস্তারিত পড়তে যেকোনো নোটিশে ক্লিক করুন
                   </p>
@@ -1360,23 +2328,23 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                     key={notice.id}
                     type="button"
                     onClick={() => setActiveNotice(notice)}
-                    className="w-full text-left p-4 rounded-2xl border border-slate-200/70 bg-[#F8FAFC] hover:bg-blue-50/50 hover:border-blue-200 transition-all group cursor-pointer flex flex-col justify-between gap-2"
+                    className="w-full text-left p-4 rounded-2xl border border-slate-200/70 bg-slate-50/70 hover:bg-white hover:border-slate-300 hover:shadow-xs transition-all group cursor-pointer flex flex-col justify-between gap-2"
                   >
                     <div>
                       <div className="flex items-start justify-between gap-2">
-                        <h3 className="text-sm sm:text-[15px] font-black text-slate-800 group-hover:text-[#1E3A8A] line-clamp-1">
+                        <h3 className="text-sm sm:text-[15px] font-black text-slate-800 line-clamp-1">
                           {notice.title}
                         </h3>
                         <ChevronRight
                           size={16}
-                          className="text-slate-300 group-hover:text-[#2563EB] shrink-0 mt-0.5 transition-transform group-hover:translate-x-0.5"
+                          className="text-slate-300 group-hover:text-slate-600 shrink-0 mt-0.5 transition-transform group-hover:translate-x-0.5"
                         />
                       </div>
                       <p className="text-xs text-slate-500 line-clamp-2 mt-1 leading-relaxed">
                         {notice.message}
                       </p>
                     </div>
-                    <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#059669] tabular-nums pt-1">
+                    <div className={`flex items-center gap-1.5 text-[11px] font-bold tabular-nums pt-1 ${tokens.secondaryAccentText}`}>
                       <Clock size={12} />
                       <span>{formatBnDate(notice.created_at)}</span>
                     </div>
@@ -1388,19 +2356,21 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
         </div>
       </section>
 
-      {/* Section 5 — Teachers / Ustad Row (#teachers) + Campus Photo Gallery (#gallery) */}
-      <section className="w-full bg-white border-b border-slate-200/70 py-14 sm:py-18">
+      {/* ===================================================================== */}
+      {/* SECTION 5 — TEACHERS + CAMPUS PHOTO GALLERY                           */}
+      {/* ===================================================================== */}
+      <section className="w-full bg-white border-b border-slate-200/70 py-14 sm:py-16">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 space-y-12 sm:space-y-14">
-          {/* Teachers / Ustad Row (#teachers) */}
+          {/* Teachers Row (#teachers) */}
           {teachers.length > 0 && (
             <div id="teachers" className="scroll-mt-20">
               <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 mb-7">
                 <div>
-                  <h2 className="text-2xl sm:text-3xl font-black text-[#1E3A8A] tracking-tight">
-                    সম্মানিত শিক্ষকমণ্ডলী / উস্তাদবৃন্দ
+                  <h2 className={`text-2xl sm:text-3xl font-black tracking-tight ${tokens.headingColor}`}>
+                    {copy.teachersHeading}
                   </h2>
                   <p className="text-sm sm:text-base text-slate-500 font-medium mt-1.5">
-                    অভিজ্ঞ ও নিবেদিতপ্রাণ শিক্ষকদের তত্ত্বাবধানে পরিচালিত পাঠদান।
+                    {copy.teachersSubtitle}
                   </p>
                 </div>
                 <span className="text-xs sm:text-sm font-bold text-slate-500 tabular-nums shrink-0">
@@ -1412,9 +2382,11 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                 {teachers.map((teacher) => (
                   <div
                     key={teacher.id}
-                    className="p-4 sm:p-5 rounded-3xl bg-[#F8FAFC] border border-slate-200/80 hover:border-blue-200 hover:bg-white hover:shadow-md hover:shadow-blue-900/5 transition-all text-center space-y-3"
+                    className={`p-4 sm:p-5 rounded-3xl border border-slate-200/80 hover:bg-white hover:shadow-md transition-all text-center space-y-3 ${
+                      activeTheme === 'madrasah_noor' ? 'bg-[#FAFAF7]' : 'bg-[#F8FAFC]'
+                    }`}
                   >
-                    <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-full mx-auto overflow-hidden border-2 border-white shadow-sm bg-blue-50 flex items-center justify-center">
+                    <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-full mx-auto overflow-hidden border-2 border-white shadow-sm bg-slate-100 flex items-center justify-center">
                       {teacher.photo_url && isSafeImageSrc(teacher.photo_url) ? (
                         <img
                           src={teacher.photo_url}
@@ -1423,15 +2395,15 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                           className="w-full h-full object-cover"
                         />
                       ) : (
-                        <User size={26} className="text-[#2563EB]" />
+                        <User size={26} className={tokens.accentText} />
                       )}
                     </div>
                     <div className="min-w-0">
                       <h3 className="text-sm sm:text-base font-black text-slate-900 line-clamp-1">
                         {teacher.teacher_name}
                       </h3>
-                      <p className="text-xs font-bold text-[#059669] mt-0.5 line-clamp-1">
-                        {teacher.designation || 'শিক্ষক'}
+                      <p className={`text-xs font-bold mt-0.5 line-clamp-1 ${tokens.secondaryAccentText}`}>
+                        {teacher.designation || copy.teacherFallbackRole}
                       </p>
                     </div>
                   </div>
@@ -1444,11 +2416,11 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
           <div id="gallery" className="scroll-mt-20">
             <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 mb-7">
               <div>
-                <h2 className="text-2xl sm:text-3xl font-black text-[#1E3A8A] tracking-tight">
+                <h2 className={`text-2xl sm:text-3xl font-black tracking-tight ${tokens.headingColor}`}>
                   ক্যাম্পাস ফটো গ্যালারি
                 </h2>
                 <p className="text-sm sm:text-base text-slate-500 font-medium mt-1.5">
-                  আমাদের মাদরাসা ভবন, শ্রেণিকক্ষ ও শিক্ষা কার্যক্রমের এক ঝলক।
+                  {copy.gallerySubtitle}
                 </p>
               </div>
               {galleryUrls.length > 0 && (
@@ -1470,10 +2442,11 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                     <img
                       src={imgUrl}
                       alt={`${institution.name} ক্যাম্পাস ${toBnDigit(idx + 1)}`}
+                      referrerPolicy="no-referrer"
                       className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                     />
                     <div className="absolute inset-0 bg-slate-950/0 group-hover:bg-slate-950/25 transition-colors flex items-center justify-center">
-                      <span className="opacity-0 group-hover:opacity-100 transition-opacity w-9 h-9 rounded-full bg-white/90 text-[#1E3A8A] flex items-center justify-center shadow-sm">
+                      <span className="opacity-0 group-hover:opacity-100 transition-opacity w-9 h-9 rounded-full bg-white/90 text-slate-900 flex items-center justify-center shadow-sm">
                         <ImageIcon size={17} />
                       </span>
                     </div>
@@ -1482,19 +2455,20 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
               </div>
             ) : (
               <div className="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4">
-                {FALLBACK_CAMPUS_CARDS.map((card) => {
+                {copy.fallbackCampusCards.map((card, idx) => {
                   const Icon = card.icon;
+                  const grad = tokens.fallbackGradients[idx % tokens.fallbackGradients.length];
                   return (
                     <div
                       key={card.title}
-                      className={`p-5 rounded-2xl bg-gradient-to-br ${card.gradient} text-white flex flex-col justify-between gap-4 min-h-[140px] shadow-sm`}
+                      className={`p-5 rounded-2xl bg-gradient-to-br ${grad} text-white flex flex-col justify-between gap-4 min-h-[140px] shadow-sm`}
                     >
                       <div className="w-9 h-9 rounded-xl bg-white/15 border border-white/20 flex items-center justify-center">
                         <Icon size={18} />
                       </div>
                       <div>
                         <h3 className="text-sm font-black leading-snug">{card.title}</h3>
-                        <p className="text-[11px] text-white/80 font-medium mt-1 leading-relaxed">
+                        <p className="text-[11px] text-white/85 font-medium mt-1 leading-relaxed">
                           {card.subtitle}
                         </p>
                       </div>
@@ -1507,29 +2481,31 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
         </div>
       </section>
 
-      {/* Section 6 — Online Admission Portal Card (#admission) */}
-      <section id="admission" className="w-full bg-[#F8FAFC] py-14 sm:py-18 scroll-mt-16">
+      {/* ===================================================================== */}
+      {/* SECTION 6 — ONLINE ADMISSION PORTAL CARD (#admission)                 */}
+      {/* ===================================================================== */}
+      <section id="admission" className={`w-full py-14 sm:py-16 scroll-mt-16 ${tokens.sectionAltBg}`}>
         <div className="max-w-4xl mx-auto px-4 sm:px-6 space-y-6">
-          {/* Gradient Banner Header matching Option 3 Design */}
-          <div className="rounded-3xl bg-gradient-to-r from-[#1E3A8A] via-[#2563EB] to-[#4F46E5] text-white p-6 sm:p-8 shadow-lg shadow-blue-950/10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          {/* Gradient Banner Header */}
+          <div
+            className={`rounded-3xl bg-gradient-to-r ${tokens.admissionBanner} text-white p-6 sm:p-8 shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-4`}
+          >
             <div className="space-y-1.5">
-              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/15 border border-white/20 text-[11px] font-black text-emerald-200">
-                <UserPlus size={12} />
+              <div className="inline-flex items-center gap-1.5 text-xs font-black text-amber-200">
+                <UserPlus size={14} />
                 <span>{isAdmissionOpen ? 'অনলাইন ভর্তি আবেদন ফরম' : 'ভর্তি সংক্রান্ত তথ্য'}</span>
               </div>
-              <h2 className="text-xl sm:text-2xl font-black tracking-tight">
-                অনলাইন ভর্তি পোর্টাল
-              </h2>
-              <p className="text-xs sm:text-sm text-blue-100/90 font-medium leading-relaxed">
+              <h2 className="text-xl sm:text-2xl font-black tracking-tight">অনলাইন ভর্তি পোর্টাল</h2>
+              <p className="text-xs sm:text-sm text-white/85 font-medium leading-relaxed">
                 সঠিক তথ্য দিয়ে নিচের ফরমটি পূরণ করুন। অফিস থেকে যাচাই করে আপনার সাথে যোগাযোগ করা হবে।
               </p>
             </div>
             {institution.phone && (
               <a
                 href={`tel:${institution.phone}`}
-                className="h-11 px-5 rounded-xl bg-white hover:bg-emerald-50 text-[#1E3A8A] text-xs sm:text-sm font-black inline-flex items-center justify-center gap-2 shrink-0 shadow-sm transition-colors"
+                className="h-11 px-5 rounded-xl bg-white hover:bg-slate-50 text-slate-900 text-xs sm:text-sm font-black inline-flex items-center justify-center gap-2 shrink-0 shadow-sm transition-colors"
               >
-                <Phone size={15} className="text-[#059669]" />
+                <Phone size={15} className={tokens.secondaryAccentText} />
                 <span className="tabular-nums">{institution.phone}</span>
               </a>
             )}
@@ -1561,7 +2537,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                   <div className="pt-1">
                     <a
                       href={`tel:${institution.phone}`}
-                      className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-[#1E3A8A] hover:bg-[#2563EB] text-white text-sm font-black shadow-sm transition-colors"
+                      className={`inline-flex items-center gap-2 px-5 py-3 rounded-xl text-sm font-black shadow-sm transition-colors ${tokens.headerCta}`}
                     >
                       <Phone size={16} />
                       <span>কল করুন:</span>
@@ -1581,14 +2557,14 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                   </h3>
                   <p className="text-sm text-emerald-800 font-medium">
                     শিক্ষার্থী: <span className="font-black">{submittedApplication.studentName}</span>
-                    {submittedApplication.className ? ` · শ্রেণি: ${submittedApplication.className}` : ''}
+                    {submittedApplication.className ? ` · ${copy.resultClassLabel}: ${submittedApplication.className}` : ''}
                   </p>
                 </div>
 
                 {submittedApplication.applicationId && (
                   <div className="inline-block px-5 py-3 rounded-2xl bg-white border border-emerald-200">
                     <div className="text-[11px] font-bold text-slate-500">আবেদন আইডি (Application ID)</div>
-                    <div className="text-base sm:text-lg font-black text-[#1E3A8A] font-mono tabular-nums mt-0.5">
+                    <div className={`text-base sm:text-lg font-black font-mono tabular-nums mt-0.5 ${tokens.headingColor}`}>
                       {submittedApplication.applicationId.slice(0, 8).toUpperCase()}
                     </div>
                   </div>
@@ -1601,7 +2577,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                     </p>
                     <a
                       href={`tel:${institution.phone}`}
-                      className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#1E3A8A] hover:bg-[#2563EB] text-white text-sm font-black transition-colors"
+                      className={`inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-black transition-colors ${tokens.headerCta}`}
                     >
                       <Phone size={16} />
                       <span className="tabular-nums">{institution.phone}</span>
@@ -1613,7 +2589,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                   <button
                     type="button"
                     onClick={resetAdmissionForm}
-                    className="text-xs sm:text-sm font-black text-[#2563EB] hover:underline cursor-pointer"
+                    className={`text-xs sm:text-sm font-black hover:underline cursor-pointer ${tokens.accentText}`}
                   >
                     আরেকজন শিক্ষার্থীর আবেদন করুন
                   </button>
@@ -1622,8 +2598,8 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
             ) : (
               <form onSubmit={handleSubmitAdmission} className="space-y-7">
                 {admissionNote && (
-                  <div className="p-3.5 sm:p-4 rounded-2xl bg-blue-50/90 border border-blue-200/80 text-[#1E3A8A] text-xs sm:text-sm font-bold flex items-start gap-2.5 leading-relaxed">
-                    <Info size={18} className="text-[#2563EB] shrink-0 mt-0.5" />
+                  <div className="p-3.5 sm:p-4 rounded-2xl bg-blue-50/90 border border-blue-200/80 text-slate-800 text-xs sm:text-sm font-bold flex items-start gap-2.5 leading-relaxed">
+                    <Info size={18} className={`${tokens.accentText} shrink-0 mt-0.5`} />
                     <span>{admissionNote}</span>
                   </div>
                 )}
@@ -1637,7 +2613,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
 
                 {/* Group 1 — ছবি আপলোড */}
                 <div className="space-y-3">
-                  <h3 className="text-sm font-black text-[#1E3A8A] pb-2 border-b border-slate-100">
+                  <h3 className={`text-sm font-black pb-2 border-b border-slate-100 ${tokens.headingColor}`}>
                     ১. শিক্ষার্থীর ছবি (ঐচ্ছিক)
                   </h3>
                   <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4 p-4 rounded-2xl bg-slate-50 border border-slate-200/70">
@@ -1667,7 +2643,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                         />
                         <label
                           htmlFor="public-admission-photo"
-                          className="h-9 px-3.5 rounded-xl bg-white border border-slate-200 hover:border-[#2563EB] text-xs font-black text-slate-700 hover:text-[#2563EB] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                          className="h-9 px-3.5 rounded-xl bg-white border border-slate-200 hover:border-slate-400 text-xs font-black text-slate-700 inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                         >
                           {photoCompressing ? (
                             <Loader2 size={14} className="animate-spin" />
@@ -1701,7 +2677,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
 
                 {/* Group 2 — শিক্ষার্থীর তথ্য */}
                 <div className="space-y-4">
-                  <h3 className="text-sm font-black text-[#1E3A8A] pb-2 border-b border-slate-100">
+                  <h3 className={`text-sm font-black pb-2 border-b border-slate-100 ${tokens.headingColor}`}>
                     ২. শিক্ষার্থীর তথ্য
                   </h3>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1715,7 +2691,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                         value={studentName}
                         onChange={(e) => setStudentName(e.target.value)}
                         placeholder="বাংলায় পূর্ণ নাম লিখুন"
-                        className="w-full h-11 px-3.5 rounded-xl border border-slate-200 bg-slate-50 text-sm font-bold text-slate-900 outline-none focus:ring-2 focus:ring-[#2563EB] focus:bg-white transition-all"
+                        className={`w-full h-11 px-3.5 rounded-xl border border-slate-200 bg-slate-50 text-sm font-bold text-slate-900 outline-none focus:ring-2 ${tokens.focusRing} focus:bg-white transition-all`}
                       />
                     </div>
 
@@ -1728,21 +2704,21 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                         value={studentNameEn}
                         onChange={(e) => setStudentNameEn(e.target.value)}
                         placeholder="Full Name in English"
-                        className="w-full h-11 px-3.5 rounded-xl border border-slate-200 bg-slate-50 text-sm font-bold text-slate-900 outline-none focus:ring-2 focus:ring-[#2563EB] focus:bg-white transition-all"
+                        className={`w-full h-11 px-3.5 rounded-xl border border-slate-200 bg-slate-50 text-sm font-bold text-slate-900 outline-none focus:ring-2 ${tokens.focusRing} focus:bg-white transition-all`}
                       />
                     </div>
 
                     <div>
                       <label className="text-xs font-bold text-slate-700 block mb-1.5">
-                        ভর্তিচ্ছু শ্রেণি <span className="text-rose-600">*</span>
+                        {copy.admissionClassLabel} <span className="text-rose-600">*</span>
                       </label>
                       <select
                         required
                         value={admissionClassId}
                         onChange={(e) => setAdmissionClassId(e.target.value)}
-                        className="w-full h-11 px-3.5 rounded-xl border border-slate-200 bg-slate-50 text-sm font-bold text-slate-900 outline-none focus:ring-2 focus:ring-[#2563EB] focus:bg-white transition-all"
+                        className={`w-full h-11 px-3.5 rounded-xl border border-slate-200 bg-slate-50 text-sm font-bold text-slate-900 outline-none focus:ring-2 ${tokens.focusRing} focus:bg-white transition-all`}
                       >
-                        <option value="">শ্রেণি নির্বাচন করুন</option>
+                        <option value="">{copy.admissionClassPlaceholder}</option>
                         {classes.map((cls) => (
                           <option key={cls.id} value={cls.id}>
                             {cls.class_name}
@@ -1759,7 +2735,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                         type="date"
                         value={dateOfBirth}
                         onChange={(e) => setDateOfBirth(e.target.value)}
-                        className="w-full h-11 px-3.5 rounded-xl border border-slate-200 bg-slate-50 text-sm font-bold text-slate-900 outline-none focus:ring-2 focus:ring-[#2563EB] focus:bg-white tabular-nums transition-all"
+                        className={`w-full h-11 px-3.5 rounded-xl border border-slate-200 bg-slate-50 text-sm font-bold text-slate-900 outline-none focus:ring-2 ${tokens.focusRing} focus:bg-white tabular-nums transition-all`}
                       />
                     </div>
 
@@ -1771,8 +2747,8 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                           onClick={() => setGender('male')}
                           className={`h-10 rounded-xl border text-xs sm:text-sm font-black transition-all cursor-pointer ${
                             gender === 'male'
-                              ? 'bg-[#2563EB] border-[#2563EB] text-white shadow-sm'
-                              : 'bg-slate-50 border-slate-200 text-slate-600 hover:border-blue-200'
+                              ? `${tokens.headerCta} border-transparent`
+                              : 'bg-slate-50 border-slate-200 text-slate-600 hover:border-slate-300'
                           }`}
                         >
                           ছাত্র (পুরুষ)
@@ -1782,8 +2758,8 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                           onClick={() => setGender('female')}
                           className={`h-10 rounded-xl border text-xs sm:text-sm font-black transition-all cursor-pointer ${
                             gender === 'female'
-                              ? 'bg-[#2563EB] border-[#2563EB] text-white shadow-sm'
-                              : 'bg-slate-50 border-slate-200 text-slate-600 hover:border-blue-200'
+                              ? `${tokens.headerCta} border-transparent`
+                              : 'bg-slate-50 border-slate-200 text-slate-600 hover:border-slate-300'
                           }`}
                         >
                           ছাত্রী (মহিলা)
@@ -1795,7 +2771,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
 
                 {/* Group 3 — অভিভাবক ও ঠিকানা */}
                 <div className="space-y-4">
-                  <h3 className="text-sm font-black text-[#1E3A8A] pb-2 border-b border-slate-100">
+                  <h3 className={`text-sm font-black pb-2 border-b border-slate-100 ${tokens.headingColor}`}>
                     ৩. অভিভাবক ও ঠিকানা
                   </h3>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1808,7 +2784,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                         value={fatherName}
                         onChange={(e) => setFatherName(e.target.value)}
                         placeholder="পিতার পূর্ণ নাম"
-                        className="w-full h-11 px-3.5 rounded-xl border border-slate-200 bg-slate-50 text-sm font-bold text-slate-900 outline-none focus:ring-2 focus:ring-[#2563EB] focus:bg-white transition-all"
+                        className={`w-full h-11 px-3.5 rounded-xl border border-slate-200 bg-slate-50 text-sm font-bold text-slate-900 outline-none focus:ring-2 ${tokens.focusRing} focus:bg-white transition-all`}
                       />
                     </div>
 
@@ -1823,7 +2799,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                         value={guardianPhone}
                         onChange={(e) => setGuardianPhone(e.target.value)}
                         placeholder="01XXXXXXXXX"
-                        className="w-full h-11 px-3.5 rounded-xl border border-slate-200 bg-slate-50 text-sm font-bold text-slate-900 outline-none focus:ring-2 focus:ring-[#2563EB] focus:bg-white tabular-nums transition-all"
+                        className={`w-full h-11 px-3.5 rounded-xl border border-slate-200 bg-slate-50 text-sm font-bold text-slate-900 outline-none focus:ring-2 ${tokens.focusRing} focus:bg-white tabular-nums transition-all`}
                       />
                     </div>
 
@@ -1836,7 +2812,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                         value={address}
                         onChange={(e) => setAddress(e.target.value)}
                         placeholder="গ্রাম/মহল্লা, ডাকঘর, উপজেলা, জেলা"
-                        className="w-full h-11 px-3.5 rounded-xl border border-slate-200 bg-slate-50 text-sm font-bold text-slate-900 outline-none focus:ring-2 focus:ring-[#2563EB] focus:bg-white transition-all"
+                        className={`w-full h-11 px-3.5 rounded-xl border border-slate-200 bg-slate-50 text-sm font-bold text-slate-900 outline-none focus:ring-2 ${tokens.focusRing} focus:bg-white transition-all`}
                       />
                     </div>
 
@@ -1848,8 +2824,8 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                         type="text"
                         value={previousInstitution}
                         onChange={(e) => setPreviousInstitution(e.target.value)}
-                        placeholder="পূর্ববর্তী মাদরাসা বা স্কুলের নাম"
-                        className="w-full h-11 px-3.5 rounded-xl border border-slate-200 bg-slate-50 text-sm font-bold text-slate-900 outline-none focus:ring-2 focus:ring-[#2563EB] focus:bg-white transition-all"
+                        placeholder={copy.previousInstPlaceholder}
+                        className={`w-full h-11 px-3.5 rounded-xl border border-slate-200 bg-slate-50 text-sm font-bold text-slate-900 outline-none focus:ring-2 ${tokens.focusRing} focus:bg-white transition-all`}
                       />
                     </div>
                   </div>
@@ -1861,7 +2837,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                     <span className="text-xs font-bold text-slate-600 whitespace-nowrap">
                       নিরাপত্তা যাচাই:
                     </span>
-                    <span className="text-sm font-black text-[#1E3A8A] tabular-nums whitespace-nowrap">
+                    <span className={`text-sm font-black tabular-nums whitespace-nowrap ${tokens.headingColor}`}>
                       {toBnDigit(captcha.a)} + {toBnDigit(captcha.b)} =
                     </span>
                     <input
@@ -1872,7 +2848,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                       onChange={(e) => setCaptchaAnswer(e.target.value)}
                       placeholder="?"
                       aria-label="যোগফল লিখুন"
-                      className="w-16 h-9 px-2.5 rounded-xl border border-slate-300 bg-white text-center text-sm font-black text-slate-900 tabular-nums outline-none focus:ring-2 focus:ring-[#2563EB]"
+                      className={`w-16 h-9 px-2.5 rounded-xl border border-slate-300 bg-white text-center text-sm font-black text-slate-900 tabular-nums outline-none focus:ring-2 ${tokens.focusRing}`}
                     />
                     <button
                       type="button"
@@ -1881,7 +2857,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                         setCaptchaAnswer('');
                       }}
                       title="নতুন প্রশ্ন"
-                      className="p-1.5 rounded-lg text-slate-400 hover:text-[#2563EB] hover:bg-white transition-colors cursor-pointer"
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-white transition-colors cursor-pointer"
                     >
                       <RefreshCw size={15} />
                     </button>
@@ -1890,7 +2866,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                   <button
                     type="submit"
                     disabled={submitting || photoCompressing}
-                    className="h-12 px-7 rounded-xl bg-gradient-to-r from-[#059669] to-[#10B981] hover:from-emerald-700 hover:to-emerald-600 text-white text-sm font-black inline-flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/20 active:scale-[0.98] transition-all disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                    className={`h-12 px-7 rounded-xl bg-gradient-to-r ${tokens.admissionSubmitBtn} text-white text-sm font-black inline-flex items-center justify-center gap-2 shadow-lg active:scale-[0.98] transition-all disabled:opacity-50 cursor-pointer whitespace-nowrap`}
                   >
                     {submitting ? (
                       <>
@@ -1911,11 +2887,13 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
         </div>
       </section>
 
-      {/* Section 7 — Ultra-Compact 2-Column Dark Navy Footer (#contact) */}
-      <footer id="contact" className="w-full bg-[#0F172A] text-slate-300 scroll-mt-16">
+      {/* ===================================================================== */}
+      {/* SECTION 7 — COMPACT 2-COLUMN INSTITUTIONAL FOOTER (#contact)          */}
+      {/* ===================================================================== */}
+      <footer id="contact" className={`w-full text-slate-300 scroll-mt-16 ${tokens.footerBg}`}>
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8 sm:py-10">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-7 lg:gap-10 items-start">
-            {/* Left Zone — Institution Brand, Summary & Action Pills */}
+            {/* Left Zone */}
             <div className="lg:col-span-6 text-center lg:text-left flex flex-col items-center lg:items-start space-y-3.5">
               <div className="flex flex-col sm:flex-row items-center gap-3">
                 {hasSafeLogo ? (
@@ -1924,10 +2902,10 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                     alt={institution.name}
                     referrerPolicy="no-referrer"
                     onError={() => setLogoError(true)}
-                    className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl object-cover border border-slate-700 bg-white shrink-0"
+                    className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl object-cover border border-white/15 bg-white shrink-0"
                   />
                 ) : (
-                  <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-[#2563EB] text-white flex items-center justify-center shrink-0">
+                  <div className={`w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-gradient-to-br ${tokens.logoFallbackBg} text-white flex items-center justify-center shrink-0`}>
                     <GraduationCap size={20} />
                   </div>
                 )}
@@ -1936,10 +2914,8 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                 </h3>
               </div>
 
-              <p className="text-xs sm:text-sm text-slate-400 leading-relaxed line-clamp-2 max-w-lg">
-                {aboutText ||
-                  ps.tagline ||
-                  'দ্বীনি ও আধুনিক শিক্ষার মানোন্নয়নে নিবেদিত একটি আদর্শ শিক্ষা প্রতিষ্ঠান।'}
+              <p className="text-xs sm:text-sm text-slate-300/80 leading-relaxed line-clamp-2 max-w-lg">
+                {aboutText || ps.tagline || copy.footerFallbackDesc}
               </p>
 
               <div className="flex flex-wrap items-center justify-center lg:justify-start gap-2 pt-1">
@@ -1948,7 +2924,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                     href={facebookUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-800/90 hover:bg-[#1877F2] border border-slate-700/80 text-slate-200 hover:text-white text-xs font-bold transition-colors"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-[#1877F2] border border-white/10 text-slate-200 hover:text-white text-xs font-bold transition-colors"
                   >
                     <svg className="w-3.5 h-3.5 fill-current shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                       <path d="M22 12.06C22 6.5 17.52 2 12 2S2 6.5 2 12.06c0 5.02 3.66 9.18 8.44 9.94v-7.03H7.9v-2.91h2.54V9.84c0-2.52 1.49-3.91 3.78-3.91 1.09 0 2.24.2 2.24.2v2.47h-1.26c-1.24 0-1.63.78-1.63 1.57v1.89h2.78l-.44 2.91h-2.34V22c4.78-.76 8.43-4.92 8.43-9.94Z" />
@@ -1961,7 +2937,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                     href={youtubeUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-800/90 hover:bg-[#FF0000] border border-slate-700/80 text-slate-200 hover:text-white text-xs font-bold transition-colors"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-[#FF0000] border border-white/10 text-slate-200 hover:text-white text-xs font-bold transition-colors"
                   >
                     <svg className="w-3.5 h-3.5 fill-current shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                       <path d="M23.5 6.2a3.01 3.01 0 0 0-2.12-2.13C19.5 3.55 12 3.55 12 3.55s-7.5 0-9.38.52A3.01 3.01 0 0 0 .5 6.2 31.3 31.3 0 0 0 0 12a31.3 31.3 0 0 0 .5 5.8 3.01 3.01 0 0 0 2.12 2.13c1.88.52 9.38.52 9.38.52s7.5 0 9.38-.52a3.01 3.01 0 0 0 2.12-2.13A31.3 31.3 0 0 0 24 12a31.3 31.3 0 0 0-.5-5.8ZM9.6 15.6V8.4L15.85 12 9.6 15.6Z" />
@@ -1973,7 +2949,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                   href={googleMapFallbackUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-500/15 hover:bg-emerald-600 border border-emerald-400/30 text-emerald-300 hover:text-white text-xs font-bold transition-colors"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-600 border border-emerald-400/30 text-emerald-300 hover:text-white text-xs font-bold transition-colors"
                 >
                   <MapPin size={13} className="shrink-0" />
                   <span>গুগল ম্যাপ</span>
@@ -1981,12 +2957,11 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
               </div>
             </div>
 
-            {/* Right Zone — Quick Links & Direct Contact Side-by-Side */}
+            {/* Right Zone */}
             <div className="lg:col-span-6 grid grid-cols-2 gap-6">
-              {/* Column A — Quick Links */}
               <div className="space-y-3">
                 <h4 className="text-sm font-black text-white">গুরুত্বপূর্ণ লিংক</h4>
-                <ul className="space-y-2 text-xs sm:text-sm font-medium text-slate-400">
+                <ul className="space-y-2 text-xs sm:text-sm font-medium text-slate-300/80">
                   <li>
                     <a
                       href="#home"
@@ -1996,7 +2971,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                       }}
                       className="hover:text-white transition-colors inline-flex items-center gap-1.5"
                     >
-                      <ChevronRight size={14} className="text-[#2563EB] shrink-0" />
+                      <ChevronRight size={14} className={`${tokens.footerChevron} shrink-0`} />
                       <span>হোম</span>
                     </a>
                   </li>
@@ -2009,7 +2984,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                       }}
                       className="hover:text-white transition-colors inline-flex items-center gap-1.5"
                     >
-                      <ChevronRight size={14} className="text-[#2563EB] shrink-0" />
+                      <ChevronRight size={14} className={`${tokens.footerChevron} shrink-0`} />
                       <span>নোটিশ বোর্ড</span>
                     </a>
                   </li>
@@ -2022,7 +2997,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                       }}
                       className="hover:text-white transition-colors inline-flex items-center gap-1.5"
                     >
-                      <ChevronRight size={14} className="text-[#2563EB] shrink-0" />
+                      <ChevronRight size={14} className={`${tokens.footerChevron} shrink-0`} />
                       <span>ফলাফল</span>
                     </a>
                   </li>
@@ -2042,7 +3017,6 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                 </ul>
               </div>
 
-              {/* Column B — Contact */}
               <div className="space-y-3">
                 <h4 className="text-sm font-black text-white">যোগাযোগ</h4>
                 <div className="space-y-2.5 text-xs sm:text-sm">
@@ -2060,7 +3034,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                       href={`mailto:${institution.contact_email}`}
                       className="flex items-start gap-2 text-slate-300 hover:text-white transition-colors break-all"
                     >
-                      <Mail size={14} className="text-blue-400 shrink-0 mt-0.5" />
+                      <Mail size={14} className="text-sky-400 shrink-0 mt-0.5" />
                       <span>{institution.contact_email}</span>
                     </a>
                   )}
@@ -2071,8 +3045,8 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                     </div>
                   )}
                   {institution.address && (
-                    <div className="flex items-start gap-2 text-slate-400">
-                      <MapPin size={14} className="text-blue-400 shrink-0 mt-0.5" />
+                    <div className="flex items-start gap-2 text-slate-300/80">
+                      <MapPin size={14} className="text-sky-400 shrink-0 mt-0.5" />
                       <span className="leading-snug">{institution.address}</span>
                     </div>
                   )}
@@ -2083,7 +3057,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
         </div>
 
         {/* Bottom Powered By Bar */}
-        <div className="border-t border-slate-800/90">
+        <div className="border-t border-white/10">
           <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3.5 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-400 text-center sm:text-left">
             <span>
               © {toBnDigit(new Date().getFullYear())} {institution.name}। সর্বস্বত্ব সংরক্ষিত।
@@ -2112,7 +3086,9 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
           >
             <div className="px-6 py-4 border-b border-slate-100 flex items-start justify-between gap-3">
               <div>
-                <h3 className="text-base sm:text-lg font-black text-[#1E3A8A]">{activeNotice.title}</h3>
+                <h3 className={`text-base sm:text-lg font-black ${tokens.headingColor}`}>
+                  {activeNotice.title}
+                </h3>
                 <p className="text-xs font-bold text-slate-400 mt-0.5 tabular-nums">
                   {formatBnDate(activeNotice.created_at)}
                 </p>
@@ -2135,7 +3111,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
               <button
                 type="button"
                 onClick={() => setActiveNotice(null)}
-                className="h-10 px-5 rounded-xl bg-[#2563EB] hover:bg-[#1E3A8A] text-white text-xs font-black cursor-pointer"
+                className={`h-10 px-5 rounded-xl text-xs font-black cursor-pointer ${tokens.headerCta}`}
               >
                 বন্ধ করুন
               </button>
@@ -2165,6 +3141,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
             <img
               src={lightboxImage}
               alt={institution.name}
+              referrerPolicy="no-referrer"
               className="w-full max-h-[82vh] object-contain bg-slate-950"
             />
           </div>

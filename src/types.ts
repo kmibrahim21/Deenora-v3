@@ -135,6 +135,7 @@ export interface Institution {
     };
     public_site?: {
       slug?: string;
+      theme_preset?: 'madrasah_classic' | 'madrasah_noor' | 'academic_modern' | 'academic_vibrant';
       tagline?: string;
       about?: string;
       ticker_text?: string;
@@ -619,7 +620,8 @@ export type View =
   | 'chat'
   | 'marketer-portal'
   | 'hifz-tracker'
-  | 'hostel-management';
+  | 'hostel-management'
+  | 'public-website';
 
 export type HostelRoomGender = 'male' | 'female' | 'any';
 export type HostelResidentialType = 'residential' | 'non_residential' | 'day_care';

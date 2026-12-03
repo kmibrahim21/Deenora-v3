@@ -5291,22 +5291,23 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
 
                                   <div className={`flex items-center rounded-2xl border overflow-hidden focus-within:border-blue-500 transition-all ${madrasah?.theme === 'dark' ? 'bg-slate-950 border-slate-700' : 'bg-slate-50 border-slate-200'}`}>
                                     <span className={`px-3.5 py-3 text-xs font-black font-mono select-none border-r shrink-0 ${madrasah?.theme === 'dark' ? 'bg-slate-800/80 border-slate-700 text-slate-300' : 'bg-slate-100 border-slate-200 text-slate-600'}`}>
-                                      deenora.app/m/
+                                      {editInstitutionType === 'madrasah' ? 'deenora.app/m/' : 'deenora.app/s/'}
                                     </span>
                                     <input
                                       type="text"
                                       disabled={!canWrite('permissions')}
                                       value={editPublicSlug}
                                       onChange={(e) => setEditPublicSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''))}
-                                      placeholder="hamidia"
+                                      placeholder={editInstitutionType === 'madrasah' ? 'hamidia' : 'sunrise-school'}
                                       maxLength={60}
                                       className={`w-full px-3.5 py-3 bg-transparent font-mono text-sm font-bold outline-none ${madrasah?.theme === 'dark' ? 'text-white placeholder:text-slate-500' : 'text-slate-900 placeholder:text-slate-400'} ${!canWrite('permissions') ? 'cursor-not-allowed opacity-70' : ''}`}
                                     />
                                   </div>
 
                                   {(() => {
+                                    const pathPrefix = editInstitutionType === 'madrasah' ? 'm' : 's';
                                     const previewSlug = editPublicSlug || editInstituteCode.trim() || selectedUser?.id || '';
-                                    const previewUrl = `https://deenora.app/m/${previewSlug}`;
+                                    const previewUrl = `https://deenora.app/${pathPrefix}/${previewSlug}`;
                                     return (
                                       <div className={`px-3.5 py-2.5 rounded-2xl border flex items-center justify-between gap-2 ${madrasah?.theme === 'dark' ? 'bg-slate-950/70 border-slate-800 text-blue-300' : 'bg-blue-50/60 border-blue-100 text-blue-700'}`}>
                                         <div className="min-w-0">

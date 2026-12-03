@@ -164,6 +164,7 @@ function buildPublicInstitution(inst: any) {
   const safePublicSite: Record<string, any> = {};
   const allowedPublicKeys = [
     'slug',
+    'theme_preset',
     'tagline',
     'about',
     'ticker_text',
