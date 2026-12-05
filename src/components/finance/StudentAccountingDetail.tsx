@@ -901,7 +901,7 @@ const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ stude
                   <span className="text-[7px] sm:text-[9px] font-black text-slate-400 uppercase tracking-[0.1em] whitespace-nowrap">মোট প্রদেয়</span>
                 </div>
                 <div className="space-y-1">
-                  <p className={`text-xs sm:text-xl font-black ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>৳{totalPayableYearToDate.toLocaleString()}</p>
+                  <p className={`text-xs sm:text-xl font-black ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>৳{(Number(totalPayableYearToDate) || 0).toLocaleString()}</p>
                   <div className="h-1 w-6 bg-blue-500/20 rounded-full" />
                 </div>
               </div>
@@ -914,7 +914,7 @@ const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ stude
                   <span className="text-[7px] sm:text-[9px] font-black text-slate-400 uppercase tracking-[0.1em] whitespace-nowrap">মোট পরিশোধ</span>
                 </div>
                 <div className="space-y-1">
-                  <p className={`text-xs sm:text-xl font-black ${isDark ? 'text-white' : 'text-emerald-600'}`}>৳{totalPaid.toLocaleString()}</p>
+                  <p className={`text-xs sm:text-xl font-black ${isDark ? 'text-white' : 'text-emerald-600'}`}>৳{(Number(totalPaid) || 0).toLocaleString()}</p>
                   <div className="h-1 w-6 bg-emerald-500/20 rounded-full" />
                 </div>
               </div>
@@ -927,7 +927,7 @@ const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ stude
                   <span className="text-[7px] sm:text-[9px] font-black text-slate-400 uppercase tracking-[0.1em] whitespace-nowrap">মোট বকেয়া</span>
                 </div>
                 <div className="space-y-1">
-                  <p className={`text-xs sm:text-xl font-black ${isDark ? 'text-white' : 'text-rose-600'}`}>৳{totalDue.toLocaleString()}</p>
+                  <p className={`text-xs sm:text-xl font-black ${isDark ? 'text-white' : 'text-rose-600'}`}>৳{(Number(totalDue) || 0).toLocaleString()}</p>
                   <div className="h-1 w-6 bg-rose-500/20 rounded-full" />
                 </div>
               </div>
@@ -940,7 +940,7 @@ const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ stude
                   <span className="text-[7px] sm:text-[9px] font-black text-slate-400 uppercase tracking-[0.1em] whitespace-nowrap">মোট ছাড়</span>
                 </div>
                 <div className="space-y-1">
-                  <p className={`text-xs sm:text-xl font-black ${isDark ? 'text-white' : 'text-amber-600'}`}>৳{totalDiscount.toLocaleString()}</p>
+                  <p className={`text-xs sm:text-xl font-black ${isDark ? 'text-white' : 'text-amber-600'}`}>৳{(Number(totalDiscount) || 0).toLocaleString()}</p>
                   <div className="h-1 w-6 bg-amber-500/20 rounded-full" />
                 </div>
               </div>
@@ -1213,7 +1213,7 @@ const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ stude
                       <div className="space-y-3">
                         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                           <div>
-                            <p className={`text-lg font-black leading-none ${isDark ? 'text-emerald-400' : 'text-emerald-600'}`}>+ ৳{entry.amount.toLocaleString()}</p>
+                            <p className={`text-lg font-black leading-none ${isDark ? 'text-emerald-400' : 'text-emerald-600'}`}>+ ৳{(Number(entry?.amount) || 0).toLocaleString()}</p>
                             <div className="flex items-center gap-2 mt-2">
                                <Clock size={10} className="text-slate-400" />
                                <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest">

@@ -275,7 +275,7 @@ export const DonationReceiptModal: React.FC<DonationReceiptModalProps> = ({
                   <div className="flex items-center gap-2 bg-white px-4 py-1.5 rounded-lg border border-emerald-400 shadow-sm shrink-0">
                     <span className="text-xs font-bold text-slate-500">মোট টাকা:</span>
                     <span className="text-lg md:text-xl font-black text-emerald-700">
-                      ৳ {donation.amount.toLocaleString()} /-
+                      ৳ {(Number(donation?.amount) || 0).toLocaleString()} /-
                     </span>
                   </div>
                 </div>
@@ -374,7 +374,7 @@ export const DonationReceiptModal: React.FC<DonationReceiptModalProps> = ({
 
               <div className="border-b-2 border-slate-800 pb-2 mb-2 text-center">
                 <div className="text-xs text-slate-600 font-bold mb-1">মোট অনুদান:</div>
-                <div className="text-xl font-black">৳ {donation.amount.toLocaleString()} /-</div>
+                <div className="text-xl font-black">৳ {(Number(donation?.amount) || 0).toLocaleString()} /-</div>
                 <div className="text-[10px] text-slate-600 mt-1">
                   {numberToBanglaWords(donation.amount)}
                 </div>

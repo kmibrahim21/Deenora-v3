@@ -236,7 +236,7 @@ const MadrasahFeeAnalytics: React.FC<MadrasahFeeAnalyticsProps> = ({ madrasah, l
               <ArrowUpCircle size={24} />
             </div>
             <p className={`text-[10px] font-black uppercase tracking-widest mb-1 ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>{localT.totalIncome[lang]}</p>
-            <h3 className={`text-3xl font-black ${isDark ? 'text-blue-400' : 'text-[#1E3A8A]'}`}>৳ {data.summary.totalIncome.toLocaleString(lang === 'bn' ? 'bn-BD' : 'en-US')}</h3>
+            <h3 className={`text-3xl font-black ${isDark ? 'text-blue-400' : 'text-[#1E3A8A]'}`}>৳ {(Number(data?.summary?.totalIncome) || 0).toLocaleString(lang === 'bn' ? 'bn-BD' : 'en-US')}</h3>
           </div>
         </div>
 
@@ -249,7 +249,7 @@ const MadrasahFeeAnalytics: React.FC<MadrasahFeeAnalyticsProps> = ({ madrasah, l
               <ArrowDownCircle size={24} />
             </div>
             <p className={`text-[10px] font-black uppercase tracking-widest mb-1 ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>{localT.totalExpense[lang]}</p>
-            <h3 className="text-3xl font-black text-red-500">৳ {data.summary.totalExpense.toLocaleString(lang === 'bn' ? 'bn-BD' : 'en-US')}</h3>
+            <h3 className="text-3xl font-black text-red-500">৳ {(Number(data?.summary?.totalExpense) || 0).toLocaleString(lang === 'bn' ? 'bn-BD' : 'en-US')}</h3>
           </div>
         </div>
 
@@ -263,7 +263,7 @@ const MadrasahFeeAnalytics: React.FC<MadrasahFeeAnalyticsProps> = ({ madrasah, l
             </div>
             <p className={`text-[10px] font-black uppercase tracking-widest mb-1 ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>{localT.balance[lang]}</p>
             <h3 className={`text-3xl font-black ${data.summary.balance >= 0 ? 'text-emerald-500' : 'text-red-500'}`}>
-              ৳ {data.summary.balance.toLocaleString(lang === 'bn' ? 'bn-BD' : 'en-US')}
+              ৳ {(Number(data?.summary?.balance) || 0).toLocaleString(lang === 'bn' ? 'bn-BD' : 'en-US')}
             </h3>
           </div>
         </div>
@@ -321,7 +321,7 @@ const MadrasahFeeAnalytics: React.FC<MadrasahFeeAnalyticsProps> = ({ madrasah, l
             {data.incomeBreakdown.map((item: any, idx: number) => (
               <div key={idx} className={`p-4 rounded-2xl border ${isDark ? 'bg-slate-900 border-slate-700' : 'bg-slate-50 border-slate-100'}`}>
                 <p className={`text-[9px] font-black uppercase mb-1 ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>{item.name}</p>
-                <p className={`text-lg font-black ${isDark ? 'text-blue-400' : 'text-[#1E3A8A]'}`}>৳{item.value.toLocaleString()}</p>
+                <p className={`text-lg font-black ${isDark ? 'text-blue-400' : 'text-[#1E3A8A]'}`}>৳{(Number(item?.value) || 0).toLocaleString()}</p>
               </div>
             ))}
           </div>
@@ -377,7 +377,7 @@ const MadrasahFeeAnalytics: React.FC<MadrasahFeeAnalyticsProps> = ({ madrasah, l
             {data.expenseBreakdown.map((item: any, idx: number) => (
               <div key={idx} className={`p-4 rounded-2xl border ${isDark ? 'bg-slate-900 border-slate-700' : 'bg-slate-50 border-slate-100'}`}>
                 <p className={`text-[9px] font-black uppercase mb-1 ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>{item.name}</p>
-                <p className="text-lg font-black text-red-500">৳{item.value.toLocaleString()}</p>
+                <p className="text-lg font-black text-red-500">৳{(Number(item?.value) || 0).toLocaleString()}</p>
               </div>
             ))}
           </div>
@@ -491,7 +491,7 @@ const MadrasahFeeAnalytics: React.FC<MadrasahFeeAnalyticsProps> = ({ madrasah, l
                   </div>
                   <p className={`text-sm font-black truncate max-w-[120px] ${isDark ? 'text-blue-400' : 'text-[#1E3A8A]'}`}>{donor.name}</p>
                 </div>
-                <p className="text-sm font-black text-emerald-600">৳{donor.amount.toLocaleString()}</p>
+                <p className="text-sm font-black text-emerald-600">৳{(Number(donor?.amount) || 0).toLocaleString()}</p>
               </div>
             )) : (
               <div className="text-center py-10 text-slate-400 text-xs font-bold">{localT.noDonationData[lang]}</div>

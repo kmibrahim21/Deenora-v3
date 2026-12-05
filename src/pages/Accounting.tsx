@@ -128,6 +128,23 @@ const parseInstitutionConfig = (rawConfig: any): Record<string, any> => {
   return typeof rawConfig === 'object' ? rawConfig : {};
 };
 
+const sanitizeLedgerEntries = (rows: any): LedgerEntry[] => {
+  if (!Array.isArray(rows)) return [];
+  return rows
+    .filter((item): item is Record<string, any> => Boolean(item && typeof item === 'object' && item.id))
+    .map((item) => {
+      const numericAmount = Number(item.amount ?? 0);
+      return {
+        ...(item as LedgerEntry),
+        type: item.type === 'expense' ? 'expense' : 'income',
+        amount: Number.isFinite(numericAmount) ? numericAmount : 0,
+        category: typeof item.category === 'string' ? item.category : '',
+        description: typeof item.description === 'string' ? item.description : '',
+        transaction_date: typeof item.transaction_date === 'string' ? item.transaction_date : '',
+      };
+    });
+};
+
 interface AccountingProps {
   lang: Language;
   madrasah: Institution | null;
@@ -404,13 +421,17 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
       fetchData();
       fetchClasses();
       
-      const unsubscribeLedger = requestManager.subscribe(`fetch:ledger:`, (result) => {
-        if (result.data) setLedger(result.data);
+      const unsubscribeLedger = requestManager.subscribe(`fetch:ledger:ledger:${madrasah.id}:`, (result) => {
+        if (result.data) setLedger(sanitizeLedgerEntries(result.data));
       });
       
-      const unsubscribeClasses = requestManager.subscribe(`fetch:classes:`, (result) => {
+      const unsubscribeClasses = requestManager.subscribe(`fetch:classes:classes:${madrasah.id}`, (result) => {
         if (result.data) {
-          const sorted = sortMadrasahClasses(result.data);
+          let filteredClasses = result.data;
+          if (role === 'teacher' && profile?.permissions?.allowed_classes && profile.permissions.allowed_classes.length > 0) {
+            filteredClasses = result.data.filter((cls: any) => (profile.permissions.allowed_classes || []).includes(cls.id));
+          }
+          const sorted = sortMadrasahClasses(filteredClasses);
           setClasses(sorted);
         }
       });
@@ -464,7 +485,7 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
       try {
         if (!isOnline) {
           const cachedLedger = await CacheService.getCachedData('fees', madrasah.id);
-          setLedger(cachedLedger || []);
+          setLedger(sanitizeLedgerEntries(cachedLedger));
           if (ledger.length === 0) setLoading(false);
           return;
         }
@@ -492,8 +513,9 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
         );
 
         if (data) {
-          setLedger(data);
-          await CacheService.cacheData('fees', madrasah.id, data);
+          const safeLedger = sanitizeLedgerEntries(data);
+          setLedger(safeLedger);
+          await CacheService.cacheData('fees', madrasah.id, safeLedger);
         }
       } catch (e: any) { 
         console.error("Accounting Fetch Error:", e);
@@ -1120,7 +1142,7 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
 
       if (error) throw error;
 
-      const inserted = (data || []) as LedgerEntry[];
+      const inserted = sanitizeLedgerEntries(data);
       setLedger(prev => {
         const merged = [...inserted.reverse(), ...prev];
         CacheService.cacheData('fees', madrasah.id, merged).catch(() => {});
@@ -1750,7 +1772,7 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
                           {formatDate(entry.transaction_date)}
                         </div>
                         <p className={`text-xl sm:text-2xl font-black mt-1 ${entry.type === 'income' ? (isDark ? 'text-emerald-400' : 'text-emerald-600') : (isDark ? 'text-red-400' : 'text-red-600')}`}>
-                          {entry.type === 'income' ? '+' : '-'} ৳{entry.amount.toLocaleString(lang === 'bn' ? 'bn-BD' : 'en-US')}
+                          {entry.type === 'income' ? '+' : '-'} ৳{(Number(entry?.amount) || 0).toLocaleString(lang === 'bn' ? 'bn-BD' : 'en-US')}
                         </p>
                       </div>
                       
@@ -1931,7 +1953,7 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
                                 <span className={`text-[10px] font-mono font-black px-2 py-0.5 rounded-lg shrink-0 ${
                                   isDark ? 'bg-slate-800 text-slate-300' : 'bg-slate-100 text-slate-600'
                                 }`}>
-                                  ৳{catItem.defaultAmount.toLocaleString(lang === 'bn' ? 'bn-BD' : 'en-US')}
+                                  ৳{(Number(catItem.defaultAmount) || 0).toLocaleString(lang === 'bn' ? 'bn-BD' : 'en-US')}
                                 </span>
                               )}
                             </button>
@@ -2049,7 +2071,7 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
                 <span className={`text-base sm:text-lg font-black font-mono tabular-nums ${
                   type === 'income' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
                 }`}>
-                  ৳ {totalSelectedAmount.toLocaleString(lang === 'bn' ? 'bn-BD' : 'en-US')}
+                  ৳ {(Number(totalSelectedAmount) || 0).toLocaleString(lang === 'bn' ? 'bn-BD' : 'en-US')}
                 </span>
               </div>
 
@@ -2483,7 +2505,7 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
                                 ? (isDark ? 'bg-emerald-500/15 text-emerald-400' : 'bg-emerald-50 text-emerald-700')
                                 : (isDark ? 'bg-rose-500/15 text-rose-400' : 'bg-rose-50 text-rose-700')
                             }`}>
-                              ৳{catItem.defaultAmount.toLocaleString(lang === 'bn' ? 'bn-BD' : 'en-US')}
+                              ৳{(Number(catItem.defaultAmount) || 0).toLocaleString(lang === 'bn' ? 'bn-BD' : 'en-US')}
                             </span>
                           )}
                         </div>

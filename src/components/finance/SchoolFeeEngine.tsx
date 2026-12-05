@@ -1639,7 +1639,7 @@ export const SchoolFeeEngine: React.FC<SchoolFeeEngineProps> = ({ activeTab, mad
                           : (lang === 'bn' ? 'ফি সংগ্রহ সফল হয়েছে!' : 'Fee Collected Successfully!')}
                       </p>
                       <p className={`text-sm font-black font-noto truncate mt-0.5 ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>
-                        {recentCollectedReceipt.student?.student_name} · ৳{recentCollectedReceipt.paidAmount.toLocaleString()}
+                        {recentCollectedReceipt.student?.student_name} · ৳{(Number(recentCollectedReceipt.paidAmount) || 0).toLocaleString()}
                       </p>
                       <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 font-noto truncate">
                         {recentCollectedReceipt.feeItems.map(i => i.name).join(', ')}

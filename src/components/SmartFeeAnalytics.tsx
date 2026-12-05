@@ -1308,8 +1308,8 @@ const SmartFeeAnalytics: React.FC<SmartFeeAnalyticsProps> = ({ institutionId, la
                  </div>
                  <div className="text-right">
                     <p className="text-[10px] font-black text-slate-400 uppercase">{localT.expectedCollected[lang]}</p>
-                    <p className={`text-sm font-black ${madrasah?.theme === 'dark' ? 'text-slate-300' : 'text-[#1E3A8A]'}`}>৳{item.expected.toLocaleString(lang === 'bn' ? 'bn-BD' : 'en-US')} / <span className="text-emerald-500">৳{item.collected.toLocaleString(lang === 'bn' ? 'bn-BD' : 'en-US')}</span></p>
-                    <p className="text-[10px] font-bold text-red-400 mt-1">{localT.due[lang]}: ৳{(item.expected - item.collected).toLocaleString(lang === 'bn' ? 'bn-BD' : 'en-US')}</p>
+                    <p className={`text-sm font-black ${madrasah?.theme === 'dark' ? 'text-slate-300' : 'text-[#1E3A8A]'}`}>৳{(Number(item?.expected) || 0).toLocaleString(lang === 'bn' ? 'bn-BD' : 'en-US')} / <span className="text-emerald-500">৳{(Number(item?.collected) || 0).toLocaleString(lang === 'bn' ? 'bn-BD' : 'en-US')}</span></p>
+                    <p className="text-[10px] font-bold text-red-400 mt-1">{localT.due[lang]}: ৳{((Number(item?.expected) || 0) - (Number(item?.collected) || 0)).toLocaleString(lang === 'bn' ? 'bn-BD' : 'en-US')}</p>
                  </div>
               </div>
            )) : (
