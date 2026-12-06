@@ -135,6 +135,7 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
   
   // Wallet state
   const [walletBalance, setWalletBalance] = useState<number>(madrasah?.balance || 0);
+  const [verifyingTrxId, setVerifyingTrxId] = useState<string | null>(null);
   const processingRefundsRef = useRef<Set<string>>(new Set());
   const isFetchingHistoryRef = useRef<boolean>(false);
   const hasFetchedSendersRef = useRef(false);
@@ -710,7 +711,7 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
   }, [madrasah]);
 
   // Error/Status Modal
-  const [statusModal, setStatusModal] = useState<{show: boolean, type: 'error' | 'balance' | 'success', title: string, message: string}>({
+  const [statusModal, setStatusModal] = useState<{show: boolean, type: 'error' | 'balance' | 'success' | 'info', title: string, message: string}>({
     show: false,
     type: 'error',
     title: '',
@@ -916,6 +917,93 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
       console.error('Error fetching transactions:', err);
     } finally {
       setIsFetchingTransactions(false);
+    }
+  };
+
+  const handleVerifyEpsTransaction = async (tr: any) => {
+    if (!tr?.id || verifyingTrxId) return;
+    setVerifyingTrxId(tr.id);
+    try {
+      let { data: { session } } = await supabase.auth.getSession();
+      if (session?.expires_at && session.expires_at * 1000 < Date.now() + 60_000) {
+        const { data: refreshed } = await supabase.auth.refreshSession();
+        if (refreshed?.session) session = refreshed.session;
+      }
+      if (!session?.access_token) {
+        throw new Error(lang === 'bn' ? 'সেশন পাওয়া যায়নি। অনুগ্রহ করে পুনরায় লগইন করুন।' : 'Session expired. Please login again.');
+      }
+
+      const res = await fetch('/api/eps', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${session.access_token}`
+        },
+        body: JSON.stringify({ action: 'verify', trx_id: tr.id })
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || (lang === 'bn' ? 'পেমেন্ট যাচাই করা যায়নি।' : 'Could not verify payment.'));
+      }
+
+      const verifiedStatus = String(data.status || '').toLowerCase();
+      if (verifiedStatus === 'approved') {
+        try { localStorage.removeItem('deenora_eps_return'); } catch {}
+        if (madrasah?.id) {
+          await requestManager.invalidatePattern(`institution:${madrasah.id}`);
+          await requestManager.invalidatePattern(`dashboard_balance:${madrasah.id}`);
+        }
+        await requestManager.invalidatePattern('transactions');
+        await Promise.all([fetchWalletBalance(), fetchUserTransactions()]);
+        if (triggerRefresh) triggerRefresh();
+        setStatusModal({
+          show: true,
+          type: 'success',
+          title: lang === 'bn' ? 'রিচার্জ সফল' : 'Recharge Successful',
+          message: lang === 'bn'
+            ? 'আপনার EPS পেমেন্ট সফলভাবে যাচাই করা হয়েছে এবং ভয়েস ব্যালেন্স যুক্ত হয়েছে।'
+            : 'Your EPS payment has been verified and voice balance has been credited.'
+        });
+      } else if (verifiedStatus === 'cancelled') {
+        await fetchUserTransactions();
+        setStatusModal({
+          show: true,
+          type: 'error',
+          title: lang === 'bn' ? 'পেমেন্ট বাতিল' : 'Payment Cancelled',
+          message: lang === 'bn'
+            ? 'এই পেমেন্টটি বাতিল করা হয়েছিল।'
+            : 'This payment was cancelled.'
+        });
+      } else if (verifiedStatus === 'rejected') {
+        await fetchUserTransactions();
+        setStatusModal({
+          show: true,
+          type: 'error',
+          title: lang === 'bn' ? 'পেমেন্ট সম্পন্ন হয়নি' : 'Payment Not Completed',
+          message: lang === 'bn'
+            ? 'EPS সার্ভারে এই পেমেন্টটি সফল হিসেবে পাওয়া যায়নি।'
+            : 'This payment was not confirmed as successful by EPS.'
+        });
+      } else {
+        await fetchUserTransactions();
+        setStatusModal({
+          show: true,
+          type: 'info',
+          title: lang === 'bn' ? 'এখনও প্রক্রিয়াধীন' : 'Still Processing',
+          message: lang === 'bn'
+            ? 'পেমেন্টটি এখনও প্রক্রিয়াধীন রয়েছে। কিছুক্ষণ পর পুনরায় যাচাই করুন।'
+            : 'The payment is still pending with EPS. Please try verifying again shortly.'
+        });
+      }
+    } catch (err: any) {
+      setStatusModal({
+        show: true,
+        type: 'error',
+        title: lang === 'bn' ? 'যাচাই ব্যর্থ' : 'Verification Failed',
+        message: err?.message || (lang === 'bn' ? 'পেমেন্ট যাচাই করতে সমস্যা হয়েছে।' : 'Failed to verify payment.')
+      });
+    } finally {
+      setVerifyingTrxId(null);
     }
   };
 
@@ -4287,8 +4375,12 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
                             !desc.includes('deducted');
                    });
                    
-                   return rechargeTransactions.length > 0 ? rechargeTransactions.map(tr => (
-                     <div key={tr.id} className="bg-white p-4 rounded-[1.8rem] border border-slate-100 flex items-center justify-between shadow-bubble">
+                   return rechargeTransactions.length > 0 ? rechargeTransactions.map(tr => {
+                     const isEpsTrx = tr.metadata?.payment_gateway === 'eps' || Boolean(tr.metadata?.merchant_transaction_id);
+                     const canVerifyEps = isEpsTrx && (tr.status === 'pending' || tr.status === 'rejected');
+                     const isVerifying = verifyingTrxId === tr.id;
+                     return (
+                     <div key={tr.id} className="bg-white p-4 rounded-[1.8rem] border border-slate-100 flex items-center justify-between gap-3 shadow-bubble">
                        <div className="min-w-0 flex-1">
                          <div className="flex items-center gap-2 flex-wrap">
                            <p className="text-[15px] font-black leading-none text-slate-800">{tr.amount} ৳</p>
@@ -4313,14 +4405,30 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
                             )}
                          </div>
                        </div>
-                       <div className="text-right">
+                       <div className="text-right flex flex-col items-end gap-1.5 shrink-0">
                           <p className="text-[9px] font-black text-emerald-600 uppercase tracking-tighter opacity-70">TrxID: {tr.transaction_id}</p>
                           {tr.sender_phone && tr.sender_phone !== "Admin" && tr.sender_phone !== "SYSTEM" ? (
-                            <p className="text-[8px] font-bold text-slate-400 mt-0.5">{tr.sender_phone}</p>
+                            <p className="text-[8px] font-bold text-slate-400">{tr.sender_phone}</p>
                           ) : null}
+                          {canVerifyEps && (
+                            <button
+                              type="button"
+                              disabled={Boolean(verifyingTrxId)}
+                              onClick={() => handleVerifyEpsTransaction(tr)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[10px] font-black transition-all active:scale-95 disabled:opacity-50"
+                            >
+                              {isVerifying ? (
+                                <Loader2 size={11} className="animate-spin" />
+                              ) : (
+                                <RefreshCw size={11} />
+                              )}
+                              <span>{lang === 'bn' ? 'যাচাই করুন' : 'Verify'}</span>
+                            </button>
+                          )}
                         </div>
                       </div>
-                    )) : (
+                     );
+                   }) : (
                      <div className="text-center py-10 rounded-[2.5rem] border border-dashed bg-slate-50 border-slate-200">
                         <p className="text-slate-400 text-[9px] font-black uppercase tracking-widest">{lang === 'bn' ? 'কোনো রিচার্জ রেকর্ড নেই' : 'No recharge records'}</p>
                      </div>
@@ -4341,15 +4449,17 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
              <div className="relative mb-8">
                 <div className={`w-24 h-24 rounded-full flex items-center justify-center mx-auto border-4 shadow-inner relative z-10 transition-all duration-700 ${
                   statusModal.type === 'balance' ? 'bg-orange-50 text-orange-500 border-orange-100' :
+                  statusModal.type === 'info' ? 'bg-amber-50 text-amber-500 border-amber-100' :
                   statusModal.type === 'success' ? 'bg-green-50 text-green-500 border-green-100' :
                   'bg-red-50 text-red-500 border-red-100'
                 }`}>
                   {statusModal.type === 'balance' ? <Zap size={54} strokeWidth={2.5} fill="currentColor" /> :
+                   statusModal.type === 'info' ? <Clock size={50} strokeWidth={2.5} /> :
                    statusModal.type === 'success' ? <CheckCircle2 size={54} strokeWidth={2.5} /> :
                    <AlertCircle size={54} strokeWidth={2.5} />}
                 </div>
                 {statusModal.type !== 'success' && (
-                  <div className={`absolute inset-0 rounded-full animate-ping opacity-20 mx-auto w-24 h-24 ${statusModal.type === 'balance' ? 'bg-orange-400' : 'bg-red-400'}`}></div>
+                  <div className={`absolute inset-0 rounded-full animate-ping opacity-20 mx-auto w-24 h-24 ${statusModal.type === 'balance' ? 'bg-orange-400' : statusModal.type === 'info' ? 'bg-amber-400' : 'bg-red-400'}`}></div>
                 )}
              </div>
 

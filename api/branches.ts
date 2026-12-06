@@ -763,8 +763,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return res.status(authCheck.status).json({ error: authCheck.error });
       }
 
-      // Fetch Main Account classes & active students
-      const [{ data: sourceClasses, error: scErr }, { data: sourceStudents, error: ssErr }] = await Promise.all([
+      // Fetch Main Account academic years, classes & active students
+      const [
+        { data: sourceYears, error: sayErr },
+        { data: sourceClasses, error: scErr },
+        { data: sourceStudents, error: ssErr }
+      ] = await Promise.all([
+        supabase
+          .from('academic_years')
+          .select('id, year_name, start_date, end_date, status')
+          .eq('institution_id', parent_institution_id)
+          .order('start_date', { ascending: false }),
         supabase
           .from('classes')
           .select('id, class_name, sort_order')
@@ -780,8 +789,18 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           .order('student_name', { ascending: true })
       ]);
 
+      if (sayErr) throw sayErr;
       if (scErr) throw scErr;
       if (ssErr) throw ssErr;
+
+      const sourceAcademicYears = sourceYears || [];
+      const parentCfg = authCheck.parseCfg(authCheck.parentInst.config_json);
+      const activeSourceYear =
+        sourceAcademicYears.find((y: any) => y.status === 'active') ||
+        sourceAcademicYears.find((y: any) => y.id === parentCfg.active_academic_year_id) ||
+        sourceAcademicYears[0] ||
+        null;
+      const sourceActiveYearId = activeSourceYear ? activeSourceYear.id : null;
 
       let targetAcademicYears: any[] = [];
       let targetClasses: any[] = [];
@@ -849,6 +868,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
       return res.status(200).json({
         success: true,
+        sourceAcademicYears,
+        sourceActiveYearId,
         sourceClasses: sourceClasses || [],
         sourceStudents: sourceStudents || [],
         targetAcademicYears,
@@ -1109,7 +1130,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return candidate;
       };
 
-      // Sanitize student notes: strip old [ACC_START:...] & old biometric_id inside [ADM_EXTRA:...], add new zero-balance [ACC_START:YYYY-MM-01]
+      // Sanitize student notes: strip old [ACC_START:...] & old biometric_id/fee fields inside [ADM_EXTRA:...], add new zero-balance [ACC_START:YYYY-MM-01]
       const buildZeroBalanceNotes = (rawNotes: any): string => {
         let cleaned = typeof rawNotes === 'string' ? rawNotes : '';
         cleaned = cleaned.replace(/\[ACC_START:.*?\]/g, '').trim();
@@ -1117,24 +1138,77 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         const admPrefix = '[ADM_EXTRA:';
         const startIdx = cleaned.indexOf(admPrefix);
         if (startIdx !== -1) {
-          const closingObjIdx = cleaned.indexOf('}]', startIdx);
+          const contentStart = startIdx + admPrefix.length;
+          const closingObjIdx = cleaned.indexOf('}]', contentStart);
+          const closingBracketIdx = cleaned.indexOf(']', contentStart);
+
+          let jsonStr = '';
+          let tagEndIdx = -1;
+
           if (closingObjIdx !== -1) {
+            jsonStr = cleaned.slice(contentStart, closingObjIdx + 1).trim();
+            tagEndIdx = closingObjIdx + 2;
+          } else if (closingBracketIdx !== -1) {
+            jsonStr = cleaned.slice(contentStart, closingBracketIdx).trim();
+            tagEndIdx = closingBracketIdx + 1;
+          }
+
+          if (tagEndIdx !== -1) {
+            let parsed: any = null;
             try {
-              const jsonStr = cleaned.substring(startIdx + admPrefix.length, closingObjIdx + 1);
-              const parsed = JSON.parse(jsonStr);
-              if (parsed && typeof parsed === 'object') {
-                delete parsed.biometric_id;
-                delete parsed.admission_fee;
-                delete parsed.monthly_fee;
-                delete parsed.receipt_number;
-                const before = cleaned.slice(0, startIdx).trim();
-                const after = cleaned.slice(closingObjIdx + 2).trim();
-                const hasKeys = Object.keys(parsed).length > 0;
-                const rebuiltTag = hasKeys ? `[ADM_EXTRA:${JSON.stringify(parsed)}]` : '';
-                cleaned = [before, rebuiltTag, after].filter(Boolean).join('\n');
-              }
+              parsed = JSON.parse(jsonStr);
             } catch {
-              // preserve unparseable notes safely
+              // Fallback for nested objects/arrays or whitespace before closing ']'
+              const braceStart = cleaned.indexOf('{', contentStart);
+              if (braceStart !== -1) {
+                let depth = 0;
+                let inString = false;
+                let escaped = false;
+                for (let i = braceStart; i < cleaned.length; i++) {
+                  const ch = cleaned[i];
+                  if (inString) {
+                    if (escaped) {
+                      escaped = false;
+                    } else if (ch === '\\') {
+                      escaped = true;
+                    } else if (ch === '"') {
+                      inString = false;
+                    }
+                  } else {
+                    if (ch === '"') {
+                      inString = true;
+                    } else if (ch === '{') {
+                      depth += 1;
+                    } else if (ch === '}') {
+                      depth -= 1;
+                      if (depth === 0) {
+                        const nextBracket = cleaned.indexOf(']', i + 1);
+                        if (nextBracket !== -1) {
+                          try {
+                            parsed = JSON.parse(cleaned.slice(braceStart, i + 1));
+                            tagEndIdx = nextBracket + 1;
+                          } catch {
+                            parsed = null;
+                          }
+                        }
+                        break;
+                      }
+                    }
+                  }
+                }
+              }
+            }
+
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              delete parsed.biometric_id;
+              delete parsed.admission_fee;
+              delete parsed.monthly_fee;
+              delete parsed.receipt_number;
+              const before = cleaned.slice(0, startIdx).trim();
+              const after = cleaned.slice(tagEndIdx).trim();
+              const hasKeys = Object.keys(parsed).length > 0;
+              const rebuiltTag = hasKeys ? `[ADM_EXTRA:${JSON.stringify(parsed)}]` : '';
+              cleaned = [before, rebuiltTag, after].filter(Boolean).join('\n');
             }
           }
         }
@@ -1249,14 +1323,26 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             continue;
           }
 
-          // Step B: Clean up Main Account dependent student records & permanently delete source student
-          await deleteSourceDependentRecords(srcStudent.id);
-
-          const { error: delErr } = await supabase
+          // Step B: Permanently delete source student from Main Account FIRST (avoids premature operational record deletion on non-FK errors)
+          let { error: delErr } = await supabase
             .from('students')
             .delete()
             .eq('id', srcStudent.id)
             .eq('institution_id', parent_institution_id);
+
+          if (!delErr) {
+            // Sweep any remaining rows in non-FK-constrained operational tables (historical ledger remains untouched)
+            await deleteSourceDependentRecords(srcStudent.id);
+          } else if (delErr.code === '23503') {
+            // FK constraint rejected direct deletion; clean dependent operational records then retry deleting student
+            await deleteSourceDependentRecords(srcStudent.id);
+            const retryResult = await supabase
+              .from('students')
+              .delete()
+              .eq('id', srcStudent.id)
+              .eq('institution_id', parent_institution_id);
+            delErr = retryResult.error;
+          }
 
           if (delErr) {
             // Rollback newly created branch student to avoid duplicates

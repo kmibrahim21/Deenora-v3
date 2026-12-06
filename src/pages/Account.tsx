@@ -173,6 +173,7 @@ const Account: React.FC<AccountProps> = ({
   const [showPackageDetails, setShowPackageDetails] = useState<any>(null);
   const [paymentHistory, setPaymentHistory] = useState<any[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
+  const [verifyingTrxId, setVerifyingTrxId] = useState<string | null>(null);
   const [selectedMonths, setSelectedMonths] = useState<string[]>([]);
 
   const [newName, setNewName] = useState(initialMadrasah?.name || '');
@@ -461,6 +462,13 @@ const Account: React.FC<AccountProps> = ({
   }, [initialMadrasah]);
 
   useEffect(() => {
+    if (dataVersion > 0 && initialMadrasah) {
+      fetchStats();
+      fetchPaymentHistory();
+    }
+  }, [dataVersion]);
+
+  useEffect(() => {
     const isTeacherUser = profile?.role === 'teacher';
     if (isTeacherUser && profile?.id && madrasah?.id) {
       const fetchTeacherDashboardData = async () => {
@@ -643,6 +651,86 @@ const Account: React.FC<AccountProps> = ({
       console.error('Error fetching payment history:', err);
     } finally {
       setLoadingHistory(false);
+    }
+  };
+
+  const handleVerifyEpsTransaction = async (tr: any) => {
+    if (!tr?.id || verifyingTrxId) return;
+    setVerifyingTrxId(tr.id);
+    try {
+      let { data: { session } } = await supabase.auth.getSession();
+      if (session?.expires_at && session.expires_at * 1000 < Date.now() + 60_000) {
+        const { data: refreshed } = await supabase.auth.refreshSession();
+        if (refreshed?.session) session = refreshed.session;
+      }
+      if (!session?.access_token) {
+        throw new Error(lang === 'bn' ? 'সেশন পাওয়া যায়নি। অনুগ্রহ করে পুনরায় লগইন করুন।' : 'Session expired. Please login again.');
+      }
+
+      const res = await fetch('/api/eps', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${session.access_token}`
+        },
+        body: JSON.stringify({ action: 'verify', trx_id: tr.id })
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || (lang === 'bn' ? 'পেমেন্ট যাচাই করা যায়নি।' : 'Could not verify payment.'));
+      }
+
+      const verifiedStatus = String(data.status || '').toLowerCase();
+      if (verifiedStatus === 'approved') {
+        try { localStorage.removeItem('deenora_eps_return'); } catch {}
+        if (madrasah?.id) {
+          await requestManager.invalidatePattern(`institution:${madrasah.id}`);
+          await requestManager.invalidatePattern(`dashboard_balance:${madrasah.id}`);
+        }
+        await requestManager.invalidatePattern('transactions');
+        await Promise.all([fetchStats(), fetchPaymentHistory()]);
+        if (onProfileUpdate) onProfileUpdate();
+        setShowSuccessModal({
+          show: true,
+          title: lang === 'bn' ? 'পেমেন্ট সফল' : 'Payment Successful',
+          message: lang === 'bn'
+            ? 'আপনার EPS পেমেন্ট সফলভাবে যাচাই করা হয়েছে এবং সাবস্ক্রিপশন আপডেট হয়েছে।'
+            : 'Your EPS payment has been verified and your subscription has been updated.'
+        });
+      } else if (verifiedStatus === 'cancelled') {
+        await fetchPaymentHistory();
+        setShowSuccessModal({
+          show: true,
+          title: lang === 'bn' ? 'পেমেন্ট বাতিল' : 'Payment Cancelled',
+          message: lang === 'bn' ? 'এই পেমেন্টটি বাতিল করা হয়েছিল।' : 'This payment was cancelled.'
+        });
+      } else if (verifiedStatus === 'rejected') {
+        await fetchPaymentHistory();
+        setShowSuccessModal({
+          show: true,
+          title: lang === 'bn' ? 'পেমেন্ট সম্পন্ন হয়নি' : 'Payment Not Completed',
+          message: lang === 'bn'
+            ? 'EPS সার্ভারে এই পেমেন্টটি সফল হিসেবে পাওয়া যায়নি।'
+            : 'This payment was not confirmed as successful by EPS.'
+        });
+      } else {
+        await fetchPaymentHistory();
+        setShowSuccessModal({
+          show: true,
+          title: lang === 'bn' ? 'এখনও প্রক্রিয়াধীন' : 'Still Processing',
+          message: lang === 'bn'
+            ? 'পেমেন্টটি এখনও প্রক্রিয়াধীন রয়েছে। কিছুক্ষণ পর পুনরায় যাচাই করুন।'
+            : 'The payment is still pending with EPS. Please try verifying again shortly.'
+        });
+      }
+    } catch (err: any) {
+      setShowSuccessModal({
+        show: true,
+        title: lang === 'bn' ? 'যাচাই ব্যর্থ' : 'Verification Failed',
+        message: err?.message || (lang === 'bn' ? 'পেমেন্ট যাচাই করতে সমস্যা হয়েছে।' : 'Failed to verify payment.')
+      });
+    } finally {
+      setVerifyingTrxId(null);
     }
   };
 
@@ -1253,22 +1341,26 @@ const Account: React.FC<AccountProps> = ({
                   </div>
                 ) : (
                   <div className="divide-y divide-slate-100 dark:divide-slate-700/30">
-                    {paymentHistory.map((tr) => (
-                      <div key={tr.id} className="p-4 flex items-center justify-between group hover:bg-slate-50 dark:hover:bg-slate-700/20 transition-colors">
-                        <div className="flex items-center gap-3">
-                          <div className={`w-9 h-9 rounded-xl flex items-center justify-center ${tr.status === 'approved' ? 'bg-emerald-50 text-emerald-500 dark:bg-emerald-500/10' : tr.status === 'pending' ? 'bg-amber-50 text-amber-500 dark:bg-amber-500/10' : 'bg-red-50 text-red-500 dark:bg-red-500/10'}`}>
+                    {paymentHistory.map((tr) => {
+                      const isEpsTrx = tr.metadata?.payment_gateway === 'eps' || Boolean(tr.metadata?.merchant_transaction_id);
+                      const canVerifyEps = isEpsTrx && (tr.status === 'pending' || tr.status === 'rejected');
+                      const isVerifying = verifyingTrxId === tr.id;
+                      return (
+                      <div key={tr.id} className="p-4 flex items-center justify-between gap-3 group hover:bg-slate-50 dark:hover:bg-slate-700/20 transition-colors">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${tr.status === 'approved' ? 'bg-emerald-50 text-emerald-500 dark:bg-emerald-500/10' : tr.status === 'pending' ? 'bg-amber-50 text-amber-500 dark:bg-amber-500/10' : 'bg-red-50 text-red-500 dark:bg-red-500/10'}`}>
                             <CreditCard size={16} />
                           </div>
-                          <div>
+                          <div className="min-w-0">
                             <h5 className={`text-[11px] sm:text-[13px] font-black font-noto ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E3A8A]'}`}>
                               {tr.amount} ৳
                             </h5>
-                            <p className="text-[9px] font-bold text-slate-400 mt-0.5">
+                            <p className="text-[9px] font-bold text-slate-400 mt-0.5 truncate">
                               {new Date(tr.created_at).toLocaleDateString(lang === 'bn' ? 'bn-BD' : 'en-US', { day: 'numeric', month: 'short', year: 'numeric' })} • {tr.transaction_id}
                             </p>
                           </div>
                         </div>
-                        <div className="text-right">
+                        <div className="text-right flex flex-col items-end gap-1 shrink-0">
                           <span className={`px-2 py-0.5 rounded-full text-[8px] font-black uppercase tracking-widest ${
                             tr.status === 'approved' ? 'bg-emerald-500/10 text-emerald-500' : 
                             tr.status === 'pending' ? 'bg-amber-500/10 text-amber-500' : 
@@ -1279,13 +1371,29 @@ const Account: React.FC<AccountProps> = ({
                              (lang === 'bn' ? 'প্রত্যাখ্যাত' : 'Rejected')}
                           </span>
                           {tr.metadata?.months && (
-                            <p className="text-[8px] font-bold text-slate-400 mt-1 truncate max-w-[80px]">
+                            <p className="text-[8px] font-bold text-slate-400 truncate max-w-[80px]">
                               {tr.metadata.months.join(', ')}
                             </p>
                           )}
+                          {canVerifyEps && (
+                            <button
+                              type="button"
+                              disabled={Boolean(verifyingTrxId)}
+                              onClick={() => handleVerifyEpsTransaction(tr)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-blue-50 hover:bg-blue-100 text-[#2563EB] border border-blue-200 text-[10px] font-black transition-all active:scale-95 disabled:opacity-50"
+                            >
+                              {isVerifying ? (
+                                <Loader2 size={11} className="animate-spin" />
+                              ) : (
+                                <RefreshCw size={11} />
+                              )}
+                              <span>{lang === 'bn' ? 'যাচাই করুন' : 'Verify'}</span>
+                            </button>
+                          )}
                         </div>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>

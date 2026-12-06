@@ -189,7 +189,7 @@ const AuthenticatedApp: React.FC = () => {
   );
   const [statusModal, setStatusModal] = useState<{
     show: boolean;
-    type: "success" | "error";
+    type: "success" | "error" | "info";
     title: string;
     message: string;
   }>({
@@ -384,6 +384,22 @@ const AuthenticatedApp: React.FC = () => {
   };
 
   const epsReturnHandledRef = useRef<string | null>(null);
+  const epsRecoveryCheckedRef = useRef<string | null>(null);
+
+  const invalidateEpsCaches = useCallback(async () => {
+    try {
+      const idsToClear = new Set<string>();
+      if (madrasah?.id) idsToClear.add(madrasah.id);
+      if (profile?.institution_id) idsToClear.add(profile.institution_id);
+      for (const id of idsToClear) {
+        await requestManager.invalidatePattern(`institution:${id}`);
+        await requestManager.invalidatePattern(`dashboard_balance:${id}`);
+      }
+      await requestManager.invalidatePattern('transactions');
+    } catch (err) {
+      console.warn('[App] EPS cache invalidation notice:', err);
+    }
+  }, [madrasah?.id, profile?.institution_id]);
 
   useEffect(() => {
     if (!session?.access_token || !madrasah?.id) return;
@@ -403,12 +419,11 @@ const AuthenticatedApp: React.FC = () => {
     // Clean EPS query parameters from browser URL immediately
     try {
       window.history.replaceState({}, '', window.location.pathname);
-      localStorage.removeItem('deenora_eps_return');
     } catch {}
 
     // Route user to the corresponding module view
     if (epsModule === 'sms') {
-      setWalletTab('history');
+      setWalletTab(epsResult === 'pending' ? 'recharge' : 'history');
       setView('wallet-sms');
     } else if (epsModule === 'voice') {
       setView('voice-broadcast');
@@ -416,33 +431,49 @@ const AuthenticatedApp: React.FC = () => {
       setView('account');
     }
 
+    const verifyOnce = async (id: string): Promise<string | null> => {
+      try {
+        const res = await fetch('/api/eps', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${session.access_token}`
+          },
+          body: JSON.stringify({ action: 'verify', trx_id: id })
+        });
+        const data = await res.json();
+        if (res.ok && data?.success && data?.status) {
+          return String(data.status).toLowerCase();
+        }
+      } catch (err) {
+        console.warn('[App] EPS verify reconciliation notice:', err);
+      }
+      return null;
+    };
+
     const reconcileEpsReturn = async () => {
       let resolvedStatus = epsResult;
       if (trxId) {
-        try {
-          const res = await fetch('/api/eps', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': `Bearer ${session.access_token}`
-            },
-            body: JSON.stringify({ action: 'verify', trx_id: trxId })
-          });
-          const data = await res.json();
-          if (res.ok && data?.success && data?.status) {
-            if (data.status === 'approved') resolvedStatus = 'success';
-            else if (data.status === 'cancelled') resolvedStatus = 'cancelled';
-            else if (data.status === 'rejected') resolvedStatus = 'failed';
-          }
-        } catch (err) {
-          console.warn('[App] EPS verify reconciliation notice:', err);
+        let verifiedStatus = await verifyOnce(trxId);
+        if (verifiedStatus === 'pending' || (!verifiedStatus && epsResult === 'pending')) {
+          await new Promise((resolve) => setTimeout(resolve, 2000));
+          const retriedStatus = await verifyOnce(trxId);
+          if (retriedStatus) verifiedStatus = retriedStatus;
         }
+
+        if (verifiedStatus === 'approved') resolvedStatus = 'success';
+        else if (verifiedStatus === 'cancelled') resolvedStatus = 'cancelled';
+        else if (verifiedStatus === 'rejected') resolvedStatus = 'failed';
+        else if (verifiedStatus === 'pending') resolvedStatus = 'pending';
       }
 
-      await refreshMadrasah();
-      triggerRefresh();
-
       if (resolvedStatus === 'success') {
+        try {
+          localStorage.removeItem('deenora_eps_return');
+        } catch {}
+        await invalidateEpsCaches();
+        await refreshMadrasah();
+        triggerRefresh();
         setStatusModal({
           show: true,
           type: 'success',
@@ -450,24 +481,129 @@ const AuthenticatedApp: React.FC = () => {
           message: 'আপনার পেমেন্ট সফলভাবে সম্পন্ন হয়েছে এবং অ্যাকাউন্টে যুক্ত করা হয়েছে।'
         });
       } else if (resolvedStatus === 'cancelled') {
+        try {
+          localStorage.removeItem('deenora_eps_return');
+        } catch {}
+        await refreshMadrasah();
+        triggerRefresh();
         setStatusModal({
           show: true,
           type: 'error',
           title: 'পেমেন্ট বাতিল',
           message: 'আপনি পেমেন্টটি বাতিল করেছেন।'
         });
+      } else if (resolvedStatus === 'pending') {
+        try {
+          if (trxId) {
+            localStorage.setItem('deenora_eps_return', JSON.stringify({
+              trxId,
+              module: epsModule || 'sms',
+              timestamp: Date.now()
+            }));
+          }
+        } catch {}
+        if (epsModule === 'sms') {
+          setWalletTab('recharge');
+        }
+        await refreshMadrasah();
+        triggerRefresh();
+        setStatusModal({
+          show: true,
+          type: 'info',
+          title: 'পেমেন্ট যাচাই অপেক্ষমাণ',
+          message: 'আপনার পেমেন্টটি এখনও প্রক্রিয়াধীন রয়েছে। টাকা কেটে থাকলে রিচার্জ হিস্ট্রি থেকে "যাচাই করুন" বাটনে ক্লিক করে ব্যালেন্স যুক্ত করুন।'
+        });
       } else {
+        try {
+          localStorage.removeItem('deenora_eps_return');
+        } catch {}
+        await refreshMadrasah();
+        triggerRefresh();
         setStatusModal({
           show: true,
           type: 'error',
           title: 'পেমেন্ট ব্যর্থ হয়েছে',
-          message: 'পেমেন্ট সম্পন্ন হয়নি। অনুগ্রহ করে আবার চেষ্টা করুন।'
+          message: 'পেমেন্ট সম্পন্ন হয়নি। টাকা কেটে থাকলে রিচার্জ হিস্ট্রি থেকে "যাচাই করুন" বাটনে ক্লিক করে পুনরায় যাচাই করুন।'
         });
       }
     };
 
     reconcileEpsReturn();
-  }, [session?.access_token, madrasah?.id]);
+  }, [session?.access_token, madrasah?.id, invalidateEpsCaches]);
+
+  // Automatic recovery for interrupted EPS browser redirects (when URL has no eps_result param)
+  useEffect(() => {
+    if (!session?.access_token || !madrasah?.id) return;
+    if (typeof window === 'undefined') return;
+
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('eps_result')) return;
+
+    const rawStored = localStorage.getItem('deenora_eps_return');
+    if (!rawStored) return;
+
+    let parsed: { trxId?: string; module?: string; timestamp?: number } | null = null;
+    try {
+      parsed = JSON.parse(rawStored);
+    } catch {
+      try { localStorage.removeItem('deenora_eps_return'); } catch {}
+      return;
+    }
+
+    const trxId = typeof parsed?.trxId === 'string' ? parsed.trxId.trim() : '';
+    const timestamp = typeof parsed?.timestamp === 'number' ? parsed.timestamp : 0;
+    const maxAgeMs = 24 * 60 * 60 * 1000;
+
+    if (!trxId || !timestamp || Date.now() - timestamp > maxAgeMs) {
+      try { localStorage.removeItem('deenora_eps_return'); } catch {}
+      return;
+    }
+
+    if (epsRecoveryCheckedRef.current === trxId) return;
+    epsRecoveryCheckedRef.current = trxId;
+
+    const recoverPendingEps = async () => {
+      try {
+        const res = await fetch('/api/eps', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${session.access_token}`
+          },
+          body: JSON.stringify({ action: 'verify', trx_id: trxId })
+        });
+
+        if (res.status === 403 || res.status === 404) {
+          try { localStorage.removeItem('deenora_eps_return'); } catch {}
+          return;
+        }
+
+        const data = await res.json();
+        if (!res.ok || !data?.success) return;
+
+        const status = String(data.status || '').toLowerCase();
+        if (status === 'approved') {
+          try { localStorage.removeItem('deenora_eps_return'); } catch {}
+          await invalidateEpsCaches();
+          await refreshMadrasah();
+          triggerRefresh();
+          setStatusModal({
+            show: true,
+            type: 'success',
+            title: 'পেমেন্ট সফল হয়েছে!',
+            message: 'আপনার পূর্ববর্তী অনলাইন পেমেন্টটি সফলভাবে যাচাই হয়েছে এবং অ্যাকাউন্টে ব্যালেন্স যুক্ত করা হয়েছে।'
+          });
+        } else if (status === 'cancelled' || status === 'rejected') {
+          try { localStorage.removeItem('deenora_eps_return'); } catch {}
+        }
+        // Keep in localStorage if still pending (auto-expires after 24h)
+      } catch (err) {
+        console.warn('[App] EPS auto-recovery check skipped:', err);
+      }
+    };
+
+    recoverPendingEps();
+  }, [session?.access_token, madrasah?.id, invalidateEpsCaches]);
 
   useEffect(() => {
     if ((profile?.role === "super_admin" || profile?.role === "manager") && view === "home") {
@@ -1700,14 +1836,16 @@ const AuthenticatedApp: React.FC = () => {
               className={`${madrasah?.theme === "dark" ? "bg-slate-900/95 border-slate-800 shadow-[0_20px_60px_-15px_rgba(0,0,0,0.5)]" : "bg-white/95 border-white shadow-[0_20px_60px_-15px_rgba(37,99,235,0.15)]"} w-full max-w-sm rounded-[2.5rem] p-8 text-center border backdrop-blur-3xl animate-in zoom-in-95 slide-in-from-bottom-4 duration-500 relative overflow-hidden`}
             >
               {/* Top ambient highlight */}
-              <div className={`absolute top-0 left-1/2 -translate-x-1/2 w-32 h-1 ${statusModal.type === "success" ? "bg-emerald-500" : "bg-red-500"} rounded-b-xl shadow-[0_0_20px_rgba(0,0,0,0.5)] shadow-${statusModal.type === "success" ? "emerald" : "red"}-500/50`}></div>
+              <div className={`absolute top-0 left-1/2 -translate-x-1/2 w-32 h-1 ${statusModal.type === "success" ? "bg-emerald-500 shadow-emerald-500/50" : statusModal.type === "info" ? "bg-amber-500 shadow-amber-500/50" : "bg-red-500 shadow-red-500/50"} rounded-b-xl shadow-[0_0_20px_rgba(0,0,0,0.5)]`}></div>
 
               <div
-                className={`w-20 h-20 rounded-[2rem] flex items-center justify-center mx-auto mb-6 transition-transform duration-700 ${statusModal.type === "success" ? "bg-gradient-to-br from-emerald-400 to-emerald-600 text-white shadow-emerald-500/30" : "bg-gradient-to-br from-red-400 to-red-600 text-white shadow-red-500/30"} shadow-xl relative rotate-3`}
+                className={`w-20 h-20 rounded-[2rem] flex items-center justify-center mx-auto mb-6 transition-transform duration-700 ${statusModal.type === "success" ? "bg-gradient-to-br from-emerald-400 to-emerald-600 text-white shadow-emerald-500/30" : statusModal.type === "info" ? "bg-gradient-to-br from-amber-400 to-amber-600 text-white shadow-amber-500/30" : "bg-gradient-to-br from-red-400 to-red-600 text-white shadow-red-500/30"} shadow-xl relative rotate-3`}
               >
                 <div className="absolute inset-0 bg-white/20 rounded-[2rem] blur animate-pulse"></div>
                 {statusModal.type === "success" ? (
                   <CheckCircle2 size={36} strokeWidth={2.5} className="relative z-10" />
+                ) : statusModal.type === "info" ? (
+                  <RefreshCw size={34} strokeWidth={2.5} className="relative z-10" />
                 ) : (
                   <AlertCircle size={36} strokeWidth={2.5} className="relative z-10" />
                 )}
@@ -1722,7 +1860,7 @@ const AuthenticatedApp: React.FC = () => {
               </p>
               <button
                 onClick={() => setStatusModal({ ...statusModal, show: false })}
-                className={`w-full mt-8 py-4 font-black rounded-2xl text-xs uppercase tracking-widest transition-all active:scale-[0.98] ${statusModal.type === "success" ? "bg-emerald-500 hover:bg-emerald-600 text-white shadow-[0_8px_20px_-6px_rgba(16,185,129,0.4)]" : "bg-red-500 hover:bg-red-600 text-white shadow-[0_8px_20px_-6px_rgba(239,68,68,0.4)]"}`}
+                className={`w-full mt-8 py-4 font-black rounded-2xl text-xs uppercase tracking-widest transition-all active:scale-[0.98] ${statusModal.type === "success" ? "bg-emerald-500 hover:bg-emerald-600 text-white shadow-[0_8px_20px_-6px_rgba(16,185,129,0.4)]" : statusModal.type === "info" ? "bg-amber-500 hover:bg-amber-600 text-white shadow-[0_8px_20px_-6px_rgba(245,158,11,0.4)]" : "bg-red-500 hover:bg-red-600 text-white shadow-[0_8px_20px_-6px_rgba(239,68,68,0.4)]"}`}
               >
                 {lang === "bn" ? "ঠিক আছে" : "Continue"}
               </button>

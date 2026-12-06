@@ -171,7 +171,7 @@ const WalletSMS: React.FC<WalletSMSProps> = ({ lang, madrasah, triggerRefresh, d
   ];
 
   // Error/Status Modal
-  const [statusModal, setStatusModal] = useState<{show: boolean, type: 'error' | 'balance' | 'success', title: string, message: string}>({
+  const [statusModal, setStatusModal] = useState<{show: boolean, type: 'error' | 'balance' | 'success' | 'info', title: string, message: string}>({
     show: false,
     type: 'error',
     title: '',
@@ -194,18 +194,53 @@ const WalletSMS: React.FC<WalletSMSProps> = ({ lang, madrasah, triggerRefresh, d
   const [voiceRate, setVoiceRate] = useState<number>(madrasah?.voice_rate || 0.45);
   const [smsBalance, setSmsBalance] = useState<number>(0);
   const [onlinePaymentEnabled, setOnlinePaymentEnabled] = useState<boolean>(true);
+  const [verifyingTrxId, setVerifyingTrxId] = useState<string | null>(null);
 
   const fetchWalletBalance = async () => {
     if (!madrasah?.id) return;
     try {
-      const { data, error } = await supabase.from('institutions').select('sms_balance').eq('id', madrasah.id).single();
-      if (error) {
-        console.error('[WalletSMS] Error fetching balance:', error);
+      const { data, error } = await supabase
+        .from('institutions')
+        .select('sms_balance')
+        .eq('id', madrasah.id)
+        .maybeSingle();
+
+      if (!error && data && typeof data.sms_balance === 'number') {
+        console.log('[WalletSMS] Fetched balance:', data.sms_balance);
+        setSmsBalance(data.sms_balance);
         return;
       }
-      if (data) {
-        console.log('[WalletSMS] Fetched balance:', data.sms_balance);
-        setSmsBalance(data.sms_balance || 0);
+
+      // Fallback for branch accounts under strict RLS
+      try {
+        const { data: { session } } = await supabase.auth.getSession();
+        const res = await fetch('/api/branches', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
+          },
+          body: JSON.stringify({
+            action: 'get-branches',
+            institutionId: profile?.institution_id || madrasah.id,
+          }),
+        });
+        if (res.ok) {
+          const bData = await res.json();
+          const matched = Array.isArray(bData?.branches)
+            ? bData.branches.find((b: any) => b.id === madrasah.id)
+            : null;
+          if (matched && typeof matched.sms_balance === 'number') {
+            setSmsBalance(matched.sms_balance);
+            return;
+          }
+        }
+      } catch (branchErr) {
+        console.warn('[WalletSMS] Branch balance fallback error:', branchErr);
+      }
+
+      if (typeof madrasah.sms_balance === 'number') {
+        setSmsBalance(madrasah.sms_balance);
       }
     } catch (e) {
       console.error('[WalletSMS] Exception in fetchWalletBalance:', e);
@@ -499,6 +534,93 @@ const WalletSMS: React.FC<WalletSMSProps> = ({ lang, madrasah, triggerRefresh, d
       .order('created_at', { ascending: false })
       .limit(50);
     if (data) setUserTransactions(data);
+  };
+
+  const handleVerifyEpsTransaction = async (tr: any) => {
+    if (!tr?.id || verifyingTrxId) return;
+    setVerifyingTrxId(tr.id);
+    try {
+      let { data: { session } } = await supabase.auth.getSession();
+      if (session?.expires_at && session.expires_at * 1000 < Date.now() + 60_000) {
+        const { data: refreshed } = await supabase.auth.refreshSession();
+        if (refreshed?.session) session = refreshed.session;
+      }
+      if (!session?.access_token) {
+        throw new Error(lang === 'bn' ? 'সেশন পাওয়া যায়নি। অনুগ্রহ করে পুনরায় লগইন করুন।' : 'Session expired. Please login again.');
+      }
+
+      const res = await fetch('/api/eps', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${session.access_token}`
+        },
+        body: JSON.stringify({ action: 'verify', trx_id: tr.id })
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || (lang === 'bn' ? 'পেমেন্ট যাচাই করা যায়নি।' : 'Could not verify payment.'));
+      }
+
+      const verifiedStatus = String(data.status || '').toLowerCase();
+      if (verifiedStatus === 'approved') {
+        try { localStorage.removeItem('deenora_eps_return'); } catch {}
+        if (madrasah?.id) {
+          await requestManager.invalidatePattern(`institution:${madrasah.id}`);
+          await requestManager.invalidatePattern(`dashboard_balance:${madrasah.id}`);
+        }
+        await requestManager.invalidatePattern('transactions');
+        await Promise.all([fetchUserTransactions(), fetchWalletBalance()]);
+        if (triggerRefresh) triggerRefresh();
+        setStatusModal({
+          show: true,
+          type: 'success',
+          title: lang === 'bn' ? 'রিচার্জ সফল' : 'Recharge Successful',
+          message: lang === 'bn'
+            ? 'আপনার EPS পেমেন্ট সফলভাবে যাচাই করা হয়েছে এবং SMS ব্যালেন্স যুক্ত হয়েছে।'
+            : 'Your EPS payment has been verified and SMS balance has been credited.'
+        });
+      } else if (verifiedStatus === 'cancelled') {
+        await fetchUserTransactions();
+        setStatusModal({
+          show: true,
+          type: 'error',
+          title: lang === 'bn' ? 'পেমেন্ট বাতিল' : 'Payment Cancelled',
+          message: lang === 'bn'
+            ? 'এই পেমেন্টটি বাতিল করা হয়েছিল।'
+            : 'This payment was cancelled.'
+        });
+      } else if (verifiedStatus === 'rejected') {
+        await fetchUserTransactions();
+        setStatusModal({
+          show: true,
+          type: 'error',
+          title: lang === 'bn' ? 'পেমেন্ট সম্পন্ন হয়নি' : 'Payment Not Completed',
+          message: lang === 'bn'
+            ? 'EPS সার্ভারে এই পেমেন্টটি সফল হিসেবে পাওয়া যায়নি।'
+            : 'This payment was not confirmed as successful by EPS.'
+        });
+      } else {
+        await fetchUserTransactions();
+        setStatusModal({
+          show: true,
+          type: 'info',
+          title: lang === 'bn' ? 'এখনও প্রক্রিয়াধীন' : 'Still Processing',
+          message: lang === 'bn'
+            ? 'পেমেন্টটি এখনও প্রক্রিয়াধীন রয়েছে। কিছুক্ষণ পর পুনরায় যাচাই করুন।'
+            : 'The payment is still pending with EPS. Please try verifying again shortly.'
+        });
+      }
+    } catch (err: any) {
+      setStatusModal({
+        show: true,
+        type: 'error',
+        title: lang === 'bn' ? 'যাচাই ব্যর্থ' : 'Verification Failed',
+        message: err?.message || (lang === 'bn' ? 'পেমেন্ট যাচাই করতে সমস্যা হয়েছে।' : 'Failed to verify payment.')
+      });
+    } finally {
+      setVerifyingTrxId(null);
+    }
   };
 
   useEffect(() => {
@@ -1320,8 +1442,12 @@ const WalletSMS: React.FC<WalletSMSProps> = ({ lang, madrasah, triggerRefresh, d
                   <History size={12} /> {t('recharge_history', lang)}
                </h2>
                <div className="grid grid-cols-1 gap-2.5">
-                 {userTransactions.length > 0 ? userTransactions.map(tr => (
-                   <div key={tr.id} className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700' : 'bg-white border-slate-100'} p-4 rounded-[1.8rem] border flex items-center justify-between shadow-bubble`}>
+                 {userTransactions.length > 0 ? userTransactions.map(tr => {
+                   const isEpsTrx = tr.metadata?.payment_gateway === 'eps' || Boolean(tr.metadata?.merchant_transaction_id);
+                   const canVerifyEps = isEpsTrx && (tr.status === 'pending' || tr.status === 'rejected');
+                   const isVerifying = verifyingTrxId === tr.id;
+                   return (
+                   <div key={tr.id} className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700' : 'bg-white border-slate-100'} p-4 rounded-[1.8rem] border flex items-center justify-between gap-3 shadow-bubble`}>
                      <div className="min-w-0 flex-1">
                        <div className="flex items-center gap-2 flex-wrap">
                          <p className={`text-[15px] font-black leading-none ${madrasah?.theme === "dark" ? "text-white" : "text-slate-800"}`}>
@@ -1348,11 +1474,27 @@ const WalletSMS: React.FC<WalletSMSProps> = ({ lang, madrasah, triggerRefresh, d
                           )}
                        </div>
                      </div>
-                     <div className="text-right">
+                     <div className="text-right flex flex-col items-end gap-1.5 shrink-0">
                         <p className="text-[9px] font-black text-[#2563EB] uppercase tracking-tighter opacity-60">TrxID: {tr.transaction_id}</p>
+                        {canVerifyEps && (
+                          <button
+                            type="button"
+                            disabled={Boolean(verifyingTrxId)}
+                            onClick={() => handleVerifyEpsTransaction(tr)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-blue-50 hover:bg-blue-100 text-[#2563EB] border border-blue-200 text-[10px] font-black transition-all active:scale-95 disabled:opacity-50"
+                          >
+                            {isVerifying ? (
+                              <Loader2 size={11} className="animate-spin" />
+                            ) : (
+                              <RotateCw size={11} />
+                            )}
+                            <span>{lang === 'bn' ? 'যাচাই করুন' : 'Verify'}</span>
+                          </button>
+                        )}
                      </div>
                    </div>
-                 )) : (
+                   );
+                 }) : (
                    <div className={`text-center py-10 rounded-[2.5rem] border border-dashed ${madrasah?.theme === 'dark' ? 'bg-slate-900/50 border-slate-700' : 'bg-slate-50 border-slate-200'}`}>
                       <p className="text-slate-400 text-[9px] font-black uppercase tracking-widest">No history records</p>
                    </div>
@@ -1370,15 +1512,17 @@ const WalletSMS: React.FC<WalletSMSProps> = ({ lang, madrasah, triggerRefresh, d
              <div className="relative mb-8">
                 <div className={`w-24 h-24 rounded-full flex items-center justify-center mx-auto border-4 shadow-inner relative z-10 transition-all duration-700 ${
                   statusModal.type === 'balance' ? 'bg-orange-50 text-orange-500 border-orange-100' :
+                  statusModal.type === 'info' ? 'bg-amber-50 text-amber-500 border-amber-100' :
                   statusModal.type === 'success' ? 'bg-green-50 text-green-500 border-green-100' :
                   'bg-red-50 text-red-500 border-red-100'
                 }`}>
                   {statusModal.type === 'balance' ? <Zap size={54} strokeWidth={2.5} fill="currentColor" /> :
+                   statusModal.type === 'info' ? <Clock size={50} strokeWidth={2.5} /> :
                    statusModal.type === 'success' ? <CheckCircle2 size={54} strokeWidth={2.5} /> :
                    <AlertCircle size={54} strokeWidth={2.5} />}
                 </div>
                 {statusModal.type !== 'success' && (
-                  <div className={`absolute inset-0 rounded-full animate-ping opacity-20 mx-auto w-24 h-24 ${statusModal.type === 'balance' ? 'bg-orange-400' : 'bg-red-400'}`}></div>
+                  <div className={`absolute inset-0 rounded-full animate-ping opacity-20 mx-auto w-24 h-24 ${statusModal.type === 'balance' ? 'bg-orange-400' : statusModal.type === 'info' ? 'bg-amber-400' : 'bg-red-400'}`}></div>
                 )}
              </div>
 
@@ -1412,7 +1556,7 @@ const WalletSMS: React.FC<WalletSMSProps> = ({ lang, madrasah, triggerRefresh, d
                 ) : (
                   <button 
                     onClick={() => setStatusModal({ ...statusModal, show: false })} 
-                    className={`w-full py-5 font-black rounded-full text-sm uppercase tracking-[0.2em] transition-all shadow-xl active:scale-95 ${statusModal.type === 'success' ? 'bg-[#2E0B5E] text-white shadow-slate-200' : 'bg-red-500 text-white shadow-red-100'}`}
+                    className={`w-full py-5 font-black rounded-full text-sm uppercase tracking-[0.2em] transition-all shadow-xl active:scale-95 ${statusModal.type === 'success' ? 'bg-[#2E0B5E] text-white shadow-slate-200' : statusModal.type === 'info' ? 'bg-amber-500 text-white shadow-amber-100' : 'bg-red-500 text-white shadow-red-100'}`}
                   >
                     {lang === 'bn' ? 'ঠিক আছে' : 'Continue'}
                   </button>

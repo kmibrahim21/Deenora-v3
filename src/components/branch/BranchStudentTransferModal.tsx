@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import {
   X,
@@ -104,6 +104,8 @@ interface BranchStudentTransferModalProps {
 type ClassMappingMode = 'auto_match' | 'existing' | 'create_new';
 type RollStrategy = 'keep_or_next' | 'auto_sequential';
 
+const MAX_TRANSFER_BATCH = 500;
+
 const getDefaultStartMonth = (): string => {
   const now = new Date();
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
@@ -156,21 +158,26 @@ export const BranchStudentTransferModal: React.FC<BranchStudentTransferModalProp
   // Loaded Metadata State
   const [loadingMeta, setLoadingMeta] = useState<boolean>(false);
   const [metaError, setMetaError] = useState<string>('');
+  const [sourceAcademicYears, setSourceAcademicYears] = useState<TargetAcademicYearItem[]>([]);
   const [sourceClasses, setSourceClasses] = useState<SourceClassItem[]>([]);
   const [sourceStudents, setSourceStudents] = useState<SourceStudentItem[]>([]);
   const [targetAcademicYears, setTargetAcademicYears] = useState<TargetAcademicYearItem[]>([]);
   const [targetClasses, setTargetClasses] = useState<TargetClassItem[]>([]);
 
   // Selection State (Step 2)
+  const [sourceYearFilter, setSourceYearFilter] = useState<string>('ALL');
   const [sourceClassFilter, setSourceClassFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedStudentIds, setSelectedStudentIds] = useState<Set<string>>(new Set());
+  const [selectionLimitNotice, setSelectionLimitNotice] = useState<string>('');
 
   // Confirmation & Execution State (Step 3 & 4)
   const [confirmChecked, setConfirmChecked] = useState<boolean>(false);
   const [isTransferring, setIsTransferring] = useState<boolean>(false);
   const [transferError, setTransferError] = useState<string>('');
   const [transferReport, setTransferReport] = useState<TransferReport | null>(null);
+
+  const wasOpenRef = useRef<boolean>(false);
 
   const getFreshAccessToken = async (): Promise<string> => {
     const { data: sessionData } = await supabase.auth.getSession();
@@ -214,6 +221,11 @@ export const BranchStudentTransferModal: React.FC<BranchStudentTransferModalProp
       if (!res.ok) {
         throw new Error(data.error || (lang === 'bn' ? 'তথ্য লোড করতে ব্যর্থ হয়েছে।' : 'Failed to load transfer metadata.'));
       }
+      const srcYears: TargetAcademicYearItem[] = data.sourceAcademicYears || [];
+      setSourceAcademicYears(srcYears);
+      setSourceYearFilter((prev) =>
+        prev !== 'ALL' && !srcYears.some((y) => y.id === prev) ? 'ALL' : prev
+      );
       setSourceClasses(data.sourceClasses || []);
       setSourceStudents(data.sourceStudents || []);
       const years: TargetAcademicYearItem[] = data.targetAcademicYears || [];
@@ -236,29 +248,40 @@ export const BranchStudentTransferModal: React.FC<BranchStudentTransferModalProp
     }
   };
 
-  // Initialize wizard state on open
+  // Initialize wizard state ONLY when transitioning from closed -> open
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      wasOpenRef.current = false;
+      return;
+    }
+
     const defaultBranch =
       (initialTargetBranchId && activeBranches.some((b) => b.id === initialTargetBranchId)
         ? initialTargetBranchId
         : activeBranches[0]?.id) || '';
 
-    setStep(1);
-    setTargetBranchId(defaultBranch);
-    setTargetAcademicYearId('');
-    setClassMappingMode('auto_match');
-    setTargetClassId('');
-    setNewClassName('');
-    setZeroBalanceStartMonth(getDefaultStartMonth());
-    setRollStrategy('keep_or_next');
-    setSourceClassFilter('ALL');
-    setSearchQuery('');
-    setSelectedStudentIds(new Set());
-    setConfirmChecked(false);
-    setTransferError('');
-    setTransferReport(null);
-    setMetaError('');
+    if (!wasOpenRef.current) {
+      wasOpenRef.current = true;
+      setStep(1);
+      setTargetBranchId(defaultBranch);
+      setTargetAcademicYearId('');
+      setClassMappingMode('auto_match');
+      setTargetClassId('');
+      setNewClassName('');
+      setZeroBalanceStartMonth(getDefaultStartMonth());
+      setRollStrategy('keep_or_next');
+      setSourceYearFilter('ALL');
+      setSourceClassFilter('ALL');
+      setSearchQuery('');
+      setSelectedStudentIds(new Set());
+      setSelectionLimitNotice('');
+      setConfirmChecked(false);
+      setTransferError('');
+      setTransferReport(null);
+      setMetaError('');
+    } else if (defaultBranch) {
+      setTargetBranchId((prev) => prev || defaultBranch);
+    }
   }, [isOpen, initialTargetBranchId, activeBranches]);
 
   // Fetch metadata whenever target branch changes while open
@@ -268,6 +291,27 @@ export const BranchStudentTransferModal: React.FC<BranchStudentTransferModalProp
     }
   }, [isOpen, targetBranchId]);
 
+  const sourceYearNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    sourceAcademicYears.forEach((y) => map.set(y.id, y.year_name));
+    return map;
+  }, [sourceAcademicYears]);
+
+  const sourceStudentCountByYear = useMemo(() => {
+    const counts: Record<string, number> = {};
+    sourceStudents.forEach((s) => {
+      if (s.academic_year_id) {
+        counts[s.academic_year_id] = (counts[s.academic_year_id] || 0) + 1;
+      }
+    });
+    return counts;
+  }, [sourceStudents]);
+
+  const studentsInSelectedYear = useMemo(() => {
+    if (sourceYearFilter === 'ALL') return sourceStudents;
+    return sourceStudents.filter((s) => s.academic_year_id === sourceYearFilter);
+  }, [sourceStudents, sourceYearFilter]);
+
   const sourceClassNameMap = useMemo(() => {
     const map = new Map<string, string>();
     sourceClasses.forEach((c) => map.set(c.id, c.class_name));
@@ -276,17 +320,17 @@ export const BranchStudentTransferModal: React.FC<BranchStudentTransferModalProp
 
   const sourceStudentCountByClass = useMemo(() => {
     const counts: Record<string, number> = {};
-    sourceStudents.forEach((s) => {
+    studentsInSelectedYear.forEach((s) => {
       if (s.class_id) {
         counts[s.class_id] = (counts[s.class_id] || 0) + 1;
       }
     });
     return counts;
-  }, [sourceStudents]);
+  }, [studentsInSelectedYear]);
 
   const filteredStudents = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return sourceStudents.filter((s) => {
+    return studentsInSelectedYear.filter((s) => {
       if (sourceClassFilter !== 'ALL' && s.class_id !== sourceClassFilter) {
         return false;
       }
@@ -298,7 +342,7 @@ export const BranchStudentTransferModal: React.FC<BranchStudentTransferModalProp
       const guardianMatch = (s.guardian_name || '').toLowerCase().includes(q);
       return nameMatch || enMatch || rollMatch || phoneMatch || guardianMatch;
     });
-  }, [sourceStudents, sourceClassFilter, searchQuery]);
+  }, [studentsInSelectedYear, sourceClassFilter, searchQuery]);
 
   const selectedStudentsList = useMemo(
     () => sourceStudents.filter((s) => selectedStudentIds.has(s.id)),
@@ -351,27 +395,62 @@ export const BranchStudentTransferModal: React.FC<BranchStudentTransferModalProp
   const selectedYearObj = targetAcademicYears.find((y) => y.id === targetAcademicYearId);
 
   const toggleStudent = (id: string) => {
-    setSelectedStudentIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+    const next = new Set(selectedStudentIds);
+    if (next.has(id)) {
+      next.delete(id);
+      setSelectedStudentIds(next);
+      if (next.size < MAX_TRANSFER_BATCH) {
+        setSelectionLimitNotice('');
+      }
+      return;
+    }
+
+    if (next.size >= MAX_TRANSFER_BATCH) {
+      setSelectionLimitNotice(
+        lang === 'bn'
+          ? `একবারে সর্বোচ্চ ${MAX_TRANSFER_BATCH} জন শিক্ষার্থী ট্রান্সফার করা যাবে। বাকি শিক্ষার্থীদের পরবর্তী ব্যাচে ট্রান্সফার করুন।`
+          : `Maximum ${MAX_TRANSFER_BATCH} students can be transferred per batch. Please transfer the remaining students in the next batch.`
+      );
+      return;
+    }
+
+    next.add(id);
+    setSelectedStudentIds(next);
+    setSelectionLimitNotice('');
   };
 
   const allFilteredSelected =
     filteredStudents.length > 0 && filteredStudents.every((s) => selectedStudentIds.has(s.id));
 
   const handleToggleSelectFiltered = () => {
-    setSelectedStudentIds((prev) => {
-      const next = new Set(prev);
-      if (allFilteredSelected) {
-        filteredStudents.forEach((s) => next.delete(s.id));
-      } else {
-        filteredStudents.forEach((s) => next.add(s.id));
+    const next = new Set(selectedStudentIds);
+    if (allFilteredSelected) {
+      filteredStudents.forEach((s) => next.delete(s.id));
+      setSelectedStudentIds(next);
+      setSelectionLimitNotice('');
+      return;
+    }
+
+    let skippedCount = 0;
+    for (const s of filteredStudents) {
+      if (next.has(s.id)) continue;
+      if (next.size >= MAX_TRANSFER_BATCH) {
+        skippedCount += 1;
+        continue;
       }
-      return next;
-    });
+      next.add(s.id);
+    }
+
+    setSelectedStudentIds(next);
+    if (skippedCount > 0) {
+      setSelectionLimitNotice(
+        lang === 'bn'
+          ? `একবারে সর্বোচ্চ ${MAX_TRANSFER_BATCH} জন শিক্ষার্থী সিলেক্ট করা যাবে। প্রথম ${MAX_TRANSFER_BATCH} জন সিলেক্ট করা হয়েছে (${skippedCount} জন পরবর্তী ব্যাচের জন্য বাকি রয়েছে)।`
+          : `Maximum ${MAX_TRANSFER_BATCH} students can be selected per batch. Selected up to ${MAX_TRANSFER_BATCH} (${skippedCount} left for the next batch).`
+      );
+    } else {
+      setSelectionLimitNotice('');
+    }
   };
 
   const canProceedStep1 =
@@ -604,6 +683,7 @@ export const BranchStudentTransferModal: React.FC<BranchStudentTransferModalProp
                         onChange={(e) => {
                           setTargetBranchId(e.target.value);
                           setSelectedStudentIds(new Set());
+                          setSelectionLimitNotice('');
                         }}
                         className={`w-full h-11 px-3.5 rounded-xl text-sm font-bold border outline-none transition-colors ${inputBg}`}
                       >
@@ -813,16 +893,41 @@ export const BranchStudentTransferModal: React.FC<BranchStudentTransferModalProp
                 <div className="space-y-4">
                   {/* Filter & Search Toolbar */}
                   <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-                    <div className="sm:col-span-5">
+                    {/* Main Account Academic Year Filter */}
+                    <div className="sm:col-span-6">
+                      <select
+                        value={sourceYearFilter}
+                        onChange={(e) => setSourceYearFilter(e.target.value)}
+                        className={`w-full h-10 px-3 rounded-xl text-xs font-bold border outline-none ${inputBg}`}
+                        aria-label={lang === 'bn' ? 'মেইন অ্যাকাউন্টের শিক্ষাবর্ষ ফিল্টার' : 'Main Account Academic Year Filter'}
+                      >
+                        <option value="ALL">
+                          {lang === 'bn'
+                            ? `সকল শিক্ষাবর্ষ (${sourceStudents.length} জন)`
+                            : `All Sessions (${sourceStudents.length})`}
+                        </option>
+                        {sourceAcademicYears.map((y) => (
+                          <option key={y.id} value={y.id}>
+                            {y.year_name}
+                            {y.status === 'active' ? (lang === 'bn' ? ' (চলমান)' : ' (Active)') : ''} (
+                            {sourceStudentCountByYear[y.id] || 0} {lang === 'bn' ? 'জন' : 'students'})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {/* Main Account Class Filter */}
+                    <div className="sm:col-span-6">
                       <select
                         value={sourceClassFilter}
                         onChange={(e) => setSourceClassFilter(e.target.value)}
                         className={`w-full h-10 px-3 rounded-xl text-xs font-bold border outline-none ${inputBg}`}
+                        aria-label={lang === 'bn' ? 'মেইন অ্যাকাউন্টের ক্লাস ফিল্টার' : 'Main Account Class Filter'}
                       >
                         <option value="ALL">
                           {lang === 'bn'
-                            ? `সকল ক্লাস (${sourceStudents.length} জন)`
-                            : `All Classes (${sourceStudents.length})`}
+                            ? `সকল ক্লাস (${studentsInSelectedYear.length} জন)`
+                            : `All Classes (${studentsInSelectedYear.length})`}
                         </option>
                         {sourceClasses.map((c) => (
                           <option key={c.id} value={c.id}>
@@ -833,7 +938,8 @@ export const BranchStudentTransferModal: React.FC<BranchStudentTransferModalProp
                       </select>
                     </div>
 
-                    <div className="sm:col-span-7 relative">
+                    {/* Search Input */}
+                    <div className="sm:col-span-12 relative">
                       <Search
                         size={15}
                         className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
@@ -881,7 +987,10 @@ export const BranchStudentTransferModal: React.FC<BranchStudentTransferModalProp
                       {selectedStudentIds.size > 0 && (
                         <button
                           type="button"
-                          onClick={() => setSelectedStudentIds(new Set())}
+                          onClick={() => {
+                            setSelectedStudentIds(new Set());
+                            setSelectionLimitNotice('');
+                          }}
                           className="text-xs font-bold text-rose-600 dark:text-rose-400 hover:underline whitespace-nowrap"
                         >
                           {lang === 'bn' ? 'সিলেকশন মুছুন' : 'Clear all'}
@@ -891,10 +1000,26 @@ export const BranchStudentTransferModal: React.FC<BranchStudentTransferModalProp
 
                     <div className="text-xs font-bold tabular-nums">
                       {lang === 'bn' ? 'নির্বাচিত: ' : 'Selected: '}
-                      <span className="text-blue-600 dark:text-blue-400">{selectedStudentIds.size}</span>
+                      <span
+                        className={
+                          selectedStudentIds.size >= MAX_TRANSFER_BATCH
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-blue-600 dark:text-blue-400'
+                        }
+                      >
+                        {selectedStudentIds.size}
+                      </span>
                       <span className={mutedText}> / {sourceStudents.length}</span>
                     </div>
                   </div>
+
+                  {/* 500-Student Batch Limit Notice */}
+                  {selectionLimitNotice && (
+                    <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 flex items-start gap-2.5 text-xs font-bold font-noto">
+                      <AlertTriangle size={15} className="shrink-0 mt-0.5" />
+                      <span>{selectionLimitNotice}</span>
+                    </div>
+                  )}
 
                   {/* Compact Student Data Grid */}
                   {loadingMeta ? (
@@ -930,6 +1055,7 @@ export const BranchStudentTransferModal: React.FC<BranchStudentTransferModalProp
                         {filteredStudents.map((st) => {
                           const isChecked = selectedStudentIds.has(st.id);
                           const clsName = (st.class_id && sourceClassNameMap.get(st.class_id)) || '—';
+                          const yearName = st.academic_year_id ? sourceYearNameMap.get(st.academic_year_id) : null;
                           return (
                             <label
                               key={st.id}
@@ -954,9 +1080,20 @@ export const BranchStudentTransferModal: React.FC<BranchStudentTransferModalProp
                                   <div className="text-xs sm:text-sm font-bold font-noto truncate">
                                     {st.student_name}
                                   </div>
-                                  <div className={`text-[11px] truncate ${mutedText}`}>
-                                    {clsName}
-                                    {st.guardian_phone ? ` · ${st.guardian_phone}` : ''}
+                                  <div className={`text-[11px] flex items-center gap-1.5 flex-wrap ${mutedText}`}>
+                                    <span className="truncate">{clsName}</span>
+                                    {yearName && (
+                                      <span
+                                        className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold tabular-nums shrink-0 ${
+                                          isDark
+                                            ? 'bg-slate-800 text-slate-300 border border-slate-700'
+                                            : 'bg-slate-100 text-slate-600 border border-slate-200'
+                                        }`}
+                                      >
+                                        {yearName}
+                                      </span>
+                                    )}
+                                    {st.guardian_phone && <span className="truncate">· {st.guardian_phone}</span>}
                                   </div>
                                 </div>
                               </div>
@@ -1254,7 +1391,7 @@ export const BranchStudentTransferModal: React.FC<BranchStudentTransferModalProp
               </button>
               <button
                 type="button"
-                disabled={selectedStudentIds.size === 0}
+                disabled={selectedStudentIds.size === 0 || selectedStudentIds.size > MAX_TRANSFER_BATCH}
                 onClick={() => {
                   setConfirmChecked(false);
                   setTransferError('');
@@ -1313,6 +1450,7 @@ export const BranchStudentTransferModal: React.FC<BranchStudentTransferModalProp
                 onClick={() => {
                   setStep(1);
                   setSelectedStudentIds(new Set());
+                  setSelectionLimitNotice('');
                   setConfirmChecked(false);
                   setTransferReport(null);
                   if (targetBranchId) loadMetadata(targetBranchId);

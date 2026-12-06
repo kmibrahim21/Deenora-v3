@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { X, Building2, Plus, Users, GraduationCap, Check, MapPin, Phone, Loader2, ArrowRight, Sparkles, AlertCircle, Trash2, Info, LayoutGrid, ShieldCheck, Mail, Coins, Smartphone, PhoneCall, Send, ArrowRightLeft } from 'lucide-react';
 import { Institution, Language } from 'types';
@@ -79,7 +79,7 @@ export const BranchManagementModal: React.FC<BranchManagementModalProps> = ({
 
   const isDark = madrasah?.theme === 'dark';
 
-  const fetchBranches = async () => {
+  const fetchBranches = useCallback(async () => {
     if (!madrasah?.id) return;
     setLoading(true);
     setError('');
@@ -109,7 +109,7 @@ export const BranchManagementModal: React.FC<BranchManagementModalProps> = ({
     } finally {
       setLoading(false);
     }
-  };
+  }, [madrasah?.id]);
 
   const handleAllocateBalance = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -181,7 +181,7 @@ export const BranchManagementModal: React.FC<BranchManagementModalProps> = ({
       setError('');
       setSuccessMessage('');
     }
-  }, [isOpen, madrasah?.id]);
+  }, [isOpen, fetchBranches]);
 
   const handleCreateBranch = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -266,12 +266,16 @@ export const BranchManagementModal: React.FC<BranchManagementModalProps> = ({
     }
   };
 
+  const childBranches = useMemo(() => branches.filter(b => !b.isMain), [branches]);
+  const activeChildBranches = useMemo(
+    () => branches.filter(b => !b.isMain && b.status !== 'suspended' && b.is_active !== false),
+    [branches]
+  );
+  const mainCampus = useMemo(() => branches.find(b => b.isMain), [branches]);
+
   if (!isOpen) return null;
 
   const currentActiveId = activeBranchId || madrasah?.id;
-  const childBranches = branches.filter(b => !b.isMain);
-  const activeChildBranches = childBranches.filter(b => b.status !== 'suspended' && b.is_active !== false);
-  const mainCampus = branches.find(b => b.isMain);
   const isViewingMainCampus = Boolean(mainCampus && currentActiveId === mainCampus.id);
   const canTransferStudents = isViewingMainCampus && activeChildBranches.length > 0;
 
@@ -831,9 +835,7 @@ export const BranchManagementModal: React.FC<BranchManagementModalProps> = ({
           initialTargetBranchId={transferInitialBranchId}
           isDark={isDark}
           lang={lang}
-          onTransferComplete={() => {
-            fetchBranches();
-          }}
+          onTransferComplete={fetchBranches}
         />
       )}
     </div>,

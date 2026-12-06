@@ -485,6 +485,24 @@ export const useAuth = () => {
 
   const refreshMadrasah = async () => {
     if (session?.user?.id) {
+      try {
+        const idsToInvalidate = new Set<string>();
+        const activeBranchId =
+          sessionStorage.getItem('active_branch_id') ||
+          localStorage.getItem('active_branch_id');
+        if (activeBranchId) idsToInvalidate.add(activeBranchId);
+        if (madrasahRef.current?.id) idsToInvalidate.add(madrasahRef.current.id);
+        if (profile?.institution_id) idsToInvalidate.add(profile.institution_id);
+
+        for (const id of idsToInvalidate) {
+          await requestManager.invalidatePattern(`institution:${id}`);
+          await requestManager.invalidatePattern(`dashboard_balance:${id}`);
+        }
+        await requestManager.invalidatePattern(`profile:${session.user.id}`);
+        OfflineService.removeCache('profile');
+      } catch (err) {
+        console.warn('[useAuth] Cache invalidation notice during refreshMadrasah:', err);
+      }
       await fetchUserProfile(session.user.id, session.user.email);
     }
   };

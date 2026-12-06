@@ -299,6 +299,25 @@ async function computeSmsRate(supabase: any, institution: any, settings: any): P
   return smsRate;
 }
 
+const TERMINAL_EPS_FAILURE_STATUSES = new Set([
+  'failed',
+  'fail',
+  'rejected',
+  'declined',
+  'expired',
+]);
+
+const NON_TERMINAL_EPS_STATUSES = new Set([
+  'pending',
+  'processing',
+  'initiated',
+  'in_progress',
+  'inprogress',
+  'created',
+]);
+
+const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
 async function approveDeenoraTransaction(
   supabase: any,
   pendingTrx: any,
@@ -315,8 +334,12 @@ async function approveDeenoraTransaction(
     throw new Error('Transaction not found during approval.');
   }
 
-  if (String(latestTrx.status || '').toLowerCase() === 'approved') {
+  const previousStatus = String(latestTrx.status || 'pending').toLowerCase();
+  if (previousStatus === 'approved') {
     return { alreadyApproved: true, transaction: latestTrx };
+  }
+  if (previousStatus !== 'pending' && previousStatus !== 'rejected') {
+    throw new Error(`Transaction in '${previousStatus}' state cannot be approved.`);
   }
 
   const instId = latestTrx.institution_id;
@@ -428,12 +451,12 @@ async function approveDeenoraTransaction(
     }
   }
 
-  // Atomic conditional claim: only transition from 'pending' -> 'approved' once
+  // Atomic conditional claim: only transition from 'pending' or 'rejected' -> 'approved' once
   const { data: claimedRows, error: claimErr } = await supabase
     .from('transactions')
     .update(updateFields)
     .eq('id', latestTrx.id)
-    .eq('status', 'pending')
+    .in('status', ['pending', 'rejected'])
     .select();
 
   if (claimErr) {
@@ -458,10 +481,13 @@ async function approveDeenoraTransaction(
       .eq('id', syncRootId);
 
     if (updateInstErr) {
-      // Rollback transaction status to pending if credit failed
+      // Rollback transaction status to previous state if credit failed
       await supabase
         .from('transactions')
-        .update({ status: 'pending', approved_at: null })
+        .update({
+          status: previousStatus === 'rejected' ? 'rejected' : 'pending',
+          approved_at: null,
+        })
         .eq('id', latestTrx.id);
       throw updateInstErr;
     }
@@ -622,11 +648,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         const { data } = await supabase.from('transactions').select('*').eq('id', rawTrxId).maybeSingle();
         trx = data;
       }
-      if (!trx && queryMerchantTrxId) {
+      const safeMerchantTrxId = /^[a-zA-Z0-9_-]{3,80}$/.test(queryMerchantTrxId) ? queryMerchantTrxId : '';
+      if (!trx && safeMerchantTrxId) {
         const { data } = await supabase
           .from('transactions')
           .select('*')
-          .eq('transaction_id', queryMerchantTrxId)
+          .or(`transaction_id.eq.${safeMerchantTrxId},metadata->>merchant_transaction_id.eq.${safeMerchantTrxId}`)
           .order('created_at', { ascending: false })
           .limit(1)
           .maybeSingle();
@@ -662,8 +689,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         try {
           verification = await checkEpsTransactionStatus(resolved.baseUrl, resolved.creds, merchantTransactionId);
         } catch (err: any) {
-          verifyError = err?.message || 'Verification error';
-          console.error('[EPS Callback] Status check error:', verifyError);
+          console.warn('[EPS Callback] Status check attempt 1 failed, retrying once:', err?.message);
+          await delay(1200);
+          try {
+            verification = await checkEpsTransactionStatus(resolved.baseUrl, resolved.creds, merchantTransactionId);
+          } catch (retryErr: any) {
+            verifyError = retryErr?.message || err?.message || 'Verification error';
+            console.error('[EPS Callback] Status check error after retry:', verifyError);
+          }
         }
       }
 
@@ -690,8 +723,19 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return sendRedirect(res, `${origin}/?eps_result=cancelled&trx_id=${encodeURIComponent(trx.id)}&module=${trxModule}`);
       }
 
-      // Otherwise mark failed / rejected if still pending
-      const errReason = verification?.ErrorMessage || verification?.errorMessage || verifyError || 'EPS payment not completed';
+      const isNonTerminalStatus = NON_TERMINAL_EPS_STATUSES.has(epsStatus);
+      const isTerminalFailure = TERMINAL_EPS_FAILURE_STATUSES.has(epsStatus);
+      const isAmountMismatchOnSuccess = epsStatus === 'success' && (verifiedAmount < expectedAmount || expectedAmount <= 0);
+
+      // Keep transaction pending on network/timeout errors or non-terminal/processing EPS states
+      if (verifyError || isNonTerminalStatus || (!isTerminalFailure && !isAmountMismatchOnSuccess && rawOutcome !== 'fail')) {
+        return sendRedirect(res, `${origin}/?eps_result=pending&trx_id=${encodeURIComponent(trx.id)}&module=${trxModule}`);
+      }
+
+      // Only transition pending -> rejected on explicit terminal failure or fail outcome without pending/processing status
+      const errReason = isAmountMismatchOnSuccess
+        ? `Amount mismatch (verified ${verifiedAmount}, expected ${expectedAmount})`
+        : (verification?.ErrorMessage || verification?.errorMessage || (epsStatus ? `EPS status: ${epsStatus}` : 'EPS payment not completed'));
       if (String(trx.status).toLowerCase() === 'pending') {
         await supabase
           .from('transactions')
@@ -962,12 +1006,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return res.status(403).json({ success: false, error: 'Forbidden' });
       }
 
-      if (String(trx.status).toLowerCase() === 'approved') {
+      const currentStatus = String(trx.status || 'pending').toLowerCase();
+      if (currentStatus === 'approved') {
         return res.status(200).json({ success: true, status: 'approved', transaction: trx });
       }
 
-      if (String(trx.status).toLowerCase() === 'pending') {
-        const trxMeta = parseConfigJson(trx.metadata);
+      const trxMeta = parseConfigJson(trx.metadata);
+      const isEpsTransaction =
+        trxMeta.payment_gateway === 'eps' || Boolean(trxMeta.merchant_transaction_id);
+
+      if (currentStatus === 'pending' || (currentStatus === 'rejected' && isEpsTransaction)) {
         const merchantTransactionId = String(trxMeta.merchant_transaction_id || trx.transaction_id || '').trim();
         const trxEnv: 'live' | 'sandbox' = trxMeta.eps_environment === 'sandbox' ? 'sandbox' : 'live';
 
@@ -993,18 +1041,53 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
                 transaction: result.transaction || trx,
               });
             }
+
             if (epsStatus === 'cancel' || epsStatus === 'cancelled') {
               const { data: updated } = await supabase
                 .from('transactions')
                 .update({ status: 'cancelled' })
                 .eq('id', trx.id)
-                .eq('status', 'pending')
+                .in('status', ['pending', 'rejected'])
                 .select()
                 .maybeSingle();
               return res.status(200).json({
                 success: true,
                 status: 'cancelled',
-                transaction: updated || trx,
+                transaction: updated || { ...trx, status: 'cancelled' },
+              });
+            }
+
+            if (TERMINAL_EPS_FAILURE_STATUSES.has(epsStatus)) {
+              if (currentStatus === 'pending') {
+                const errReason = verification?.ErrorMessage || verification?.errorMessage || `EPS status: ${epsStatus}`;
+                const { data: updated } = await supabase
+                  .from('transactions')
+                  .update({
+                    status: 'rejected',
+                    description: `${trx.description || 'EPS Payment'} (Failed: ${errReason})`,
+                  })
+                  .eq('id', trx.id)
+                  .eq('status', 'pending')
+                  .select()
+                  .maybeSingle();
+                return res.status(200).json({
+                  success: true,
+                  status: 'rejected',
+                  transaction: updated || { ...trx, status: 'rejected' },
+                });
+              }
+              return res.status(200).json({
+                success: true,
+                status: 'rejected',
+                transaction: trx,
+              });
+            }
+
+            if (NON_TERMINAL_EPS_STATUSES.has(epsStatus)) {
+              return res.status(200).json({
+                success: true,
+                status: currentStatus === 'rejected' ? 'pending' : currentStatus,
+                transaction: trx,
               });
             }
           } catch (err: any) {
@@ -1015,7 +1098,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
       return res.status(200).json({
         success: true,
-        status: String(trx.status || 'pending').toLowerCase(),
+        status: currentStatus,
         transaction: trx,
       });
     }
