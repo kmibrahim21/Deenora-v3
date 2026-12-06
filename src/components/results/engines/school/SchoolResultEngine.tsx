@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { supabase } from 'supabase';
+import { supabase, ensureValidSupabaseSession } from 'supabase';
 import { requestManager } from '../../../../services/RequestManager';
 import { Institution, Class, Student, Exam, ExamSubject, Language, UserRole, ExamRoom, SeatAssignment, Profile } from 'types';
 import { GraduationCap, Plus, ChevronRight, BookOpen, Trophy, Save, X, Edit3, Trash2, HelpCircle, Loader2, ArrowLeft, Calendar, LayoutGrid, Link, CheckCircle2, FileText, Send, User, Hash, Star, AlertCircle, TrendingUp, Download, CreditCard, Grid3X3, Printer, RefreshCw, Clock, Palette, ZoomIn, ZoomOut, Maximize, Upload, Layout, Globe, Eye, EyeOff, Type, Settings, XCircle, Sparkles, Check } from 'lucide-react';
@@ -2286,16 +2286,28 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
         }
     }
 
+    // Proactively ensure JWT is valid before running delete/upsert writes
+    await ensureValidSupabaseSession(120);
+
     // Delete cleared/deleted marks in parallel
     if (toDelete.length > 0) {
         try {
-            await Promise.all(toDelete.map(item => 
+            const delResults = await Promise.all(toDelete.map(item => 
                 supabase.from('exam_marks')
                     .delete()
                     .eq('exam_id', selectedExam.id)
                     .eq('student_id', item.student_id)
                     .eq('subject_id', item.subject_id)
             ));
+            const firstDelErr = delResults.find(r => r.error)?.error;
+            if (firstDelErr) {
+                console.error("Error deleting marks:", firstDelErr);
+                if (/jwt expired|invalid jwt|refresh_token|pgrst301/i.test(firstDelErr.message || '')) {
+                    alert(lang === 'bn' ? 'আপনার লগইন সেশন মেয়াদোত্তীর্ণ হয়েছে। অনুগ্রহ করে পেজ রিলোড করে পুনরায় লগইন করুন।' : 'Your session has expired. Please reload and log in again.');
+                    setIsSaving(false);
+                    return;
+                }
+            }
         } catch (delError) {
             console.error("Error deleting marks:", delError);
         }
@@ -2306,6 +2318,12 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
     if (validMarksPayload.length > 0) {
         const { error: upsertError } = await supabase.from('exam_marks').upsert(validMarksPayload, { onConflict: 'exam_id,student_id,subject_id' });
         if (upsertError) {
+            if (/jwt expired|invalid jwt|refresh_token|pgrst301/i.test(upsertError.message || '')) {
+                console.error("Auth error saving marks:", upsertError);
+                alert(lang === 'bn' ? 'আপনার লগইন সেশন মেয়াদোত্তীর্ণ হয়েছে। অনুগ্রহ করে পেজ রিলোড করে পুনরায় লগইন করুন।' : 'Your session has expired. Please reload and log in again.');
+                setIsSaving(false);
+                return;
+            }
             console.warn("Batch upsert warning, retrying in parallel chunks:", upsertError);
             const chunkSize = 40;
             for (let i = 0; i < validMarksPayload.length; i += chunkSize) {
@@ -2314,7 +2332,12 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
                 const firstErr = results.find(r => r.error);
                 if (firstErr?.error) {
                     console.error("Error saving marks in chunk:", firstErr.error);
-                    alert("Error saving marks: " + firstErr.error.message);
+                    const msg = firstErr.error.message || '';
+                    if (/jwt expired|invalid jwt|refresh_token|pgrst301/i.test(msg)) {
+                        alert(lang === 'bn' ? 'আপনার লগইন সেশন মেয়াদোত্তীর্ণ হয়েছে। অনুগ্রহ করে পেজ রিলোড করে পুনরায় লগইন করুন।' : 'Your session has expired. Please reload and log in again.');
+                    } else {
+                        alert("Error saving marks: " + msg);
+                    }
                     setIsSaving(false);
                     return;
                 }

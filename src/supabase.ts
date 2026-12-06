@@ -7,10 +7,10 @@
  * - import { OfflineService } from 'services/OfflineService'
  */
 
-import { supabase } from 'lib/supabase';
+import { supabase, ensureValidSupabaseSession } from 'lib/supabase';
 import { SMSService } from 'services/SMSService';
 import { OfflineService } from 'services/OfflineService';
 
-export { supabase };
+export { supabase, ensureValidSupabaseSession };
 export const smsApi = SMSService;
 export const offlineApi = OfflineService;

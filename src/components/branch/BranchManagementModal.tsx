@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { X, Building2, Plus, Users, GraduationCap, Check, MapPin, Phone, Loader2, ArrowRight, Sparkles, AlertCircle, Trash2, Info, LayoutGrid, ShieldCheck, Mail, Coins, Smartphone, PhoneCall, Send } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { X, Building2, Plus, Users, GraduationCap, Check, MapPin, Phone, Loader2, ArrowRight, Sparkles, AlertCircle, Trash2, Info, LayoutGrid, ShieldCheck, Mail, Coins, Smartphone, PhoneCall, Send, ArrowRightLeft } from 'lucide-react';
 import { Institution, Language } from 'types';
+import { BranchStudentTransferModal } from './BranchStudentTransferModal';
 
 interface BranchItem {
   id: string;
@@ -10,6 +12,8 @@ interface BranchItem {
   phone: string;
   contact_email: string;
   institution_type: string;
+  status?: string;
+  is_active?: boolean;
   studentCount: number;
   teacherCount: number;
   sms_balance?: number;
@@ -68,6 +72,10 @@ export const BranchManagementModal: React.FC<BranchManagementModalProps> = ({
   const [allocating, setAllocating] = useState<boolean>(false);
   const [allocateError, setAllocateError] = useState<string>('');
   const [allocateSuccess, setAllocateSuccess] = useState<string>('');
+
+  // Zero-Balance Student Transfer State
+  const [showTransferModal, setShowTransferModal] = useState<boolean>(false);
+  const [transferInitialBranchId, setTransferInitialBranchId] = useState<string | null>(null);
 
   const isDark = madrasah?.theme === 'dark';
 
@@ -262,34 +270,38 @@ export const BranchManagementModal: React.FC<BranchManagementModalProps> = ({
 
   const currentActiveId = activeBranchId || madrasah?.id;
   const childBranches = branches.filter(b => !b.isMain);
+  const activeChildBranches = childBranches.filter(b => b.status !== 'suspended' && b.is_active !== false);
   const mainCampus = branches.find(b => b.isMain);
+  const isViewingMainCampus = Boolean(mainCampus && currentActiveId === mainCampus.id);
+  const canTransferStudents = isViewingMainCampus && activeChildBranches.length > 0;
 
-  return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center p-0 sm:p-4 bg-slate-900/60 backdrop-blur-md animate-in fade-in duration-300">
+  return createPortal(
+    <div className="fixed inset-0 z-[9990] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-900/60 backdrop-blur-md animate-in fade-in duration-300">
       <div 
-        className={`w-full max-w-2xl h-full sm:h-auto sm:max-h-[90vh] flex flex-col sm:rounded-[3rem] border shadow-2xl overflow-hidden transition-all ${
+        className={`w-full max-w-2xl h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[90dvh] flex flex-col rounded-none sm:rounded-[3rem] border-0 sm:border shadow-2xl overflow-hidden transition-all ${
           isDark ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-100 text-slate-800'
         }`}
       >
         {/* Modern Header */}
-        <div className={`p-6 sm:p-8 border-b flex items-center justify-between shrink-0 relative overflow-hidden ${isDark ? 'border-slate-800' : 'border-slate-50'}`}>
+        <div className={`p-4 sm:p-8 border-b flex items-center justify-between gap-3 shrink-0 relative overflow-hidden ${isDark ? 'border-slate-800' : 'border-slate-50'}`}>
           <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-blue-500 via-indigo-500 to-purple-500"></div>
-          <div className="flex items-center gap-4 relative z-10">
-            <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-blue-600/10 text-blue-500 flex items-center justify-center border border-blue-500/20 shadow-sm shadow-blue-500/5">
-              <Building2 size={24} className="sm:size-28" />
+          <div className="flex items-center gap-3 sm:gap-4 relative z-10 min-w-0">
+            <div className="w-11 h-11 sm:w-14 sm:h-14 rounded-2xl bg-blue-600/10 text-blue-500 flex items-center justify-center border border-blue-500/20 shadow-sm shadow-blue-500/5 shrink-0">
+              <Building2 size={22} className="sm:size-28" />
             </div>
-            <div>
-              <h2 className="text-xl sm:text-2xl font-black font-noto tracking-tight">
+            <div className="min-w-0">
+              <h2 className="text-lg sm:text-2xl font-black font-noto tracking-tight truncate">
                 {lang === 'bn' ? 'শাখা ও ক্যাম্পাস' : 'Branch Management'}
               </h2>
-              <p className="text-[10px] sm:text-xs text-slate-400 font-bold uppercase tracking-widest mt-0.5">
+              <p className="text-[10px] sm:text-xs text-slate-400 font-bold uppercase tracking-widest mt-0.5 truncate">
                 {lang === 'bn' ? 'একাধিক শাখা পরিচালনা ও সুইচিং' : 'Multi-Campus Control Hub'}
               </p>
             </div>
           </div>
           <button 
             onClick={onClose}
-            className={`w-10 h-10 rounded-xl flex items-center justify-center transition-all active:scale-90 ${
+            aria-label="Close"
+            className={`w-10 h-10 rounded-xl flex items-center justify-center transition-all active:scale-90 shrink-0 ${
               isDark ? 'hover:bg-slate-800 text-slate-400' : 'hover:bg-slate-100 text-slate-400'
             }`}
           >
@@ -298,7 +310,7 @@ export const BranchManagementModal: React.FC<BranchManagementModalProps> = ({
         </div>
 
         {/* Dynamic Scrollable Content */}
-        <div className="p-6 sm:p-8 overflow-y-auto space-y-8 flex-1 custom-scrollbar">
+        <div className="p-4 sm:p-8 overflow-y-auto overflow-x-hidden space-y-6 sm:space-y-8 flex-1 min-h-0 custom-scrollbar">
           {error && (
             <div className="p-4 rounded-[1.5rem] bg-rose-500/10 border border-rose-500/20 text-rose-500 flex items-start gap-3 text-sm font-bold animate-in slide-in-from-top-2 duration-300">
               <AlertCircle size={18} className="shrink-0 mt-0.5" />
@@ -388,17 +400,44 @@ export const BranchManagementModal: React.FC<BranchManagementModalProps> = ({
             </div>
           </div>
 
-          {/* New Branch Trigger */}
-          {branchLimit > 0 && childBranches.length < branchLimit && !showAddForm && (
-            <button
-              onClick={() => { setShowAddForm(true); setError(''); setSuccessMessage(''); }}
-              className="w-full group p-4 sm:p-5 rounded-[2rem] border-2 border-dashed border-blue-500/20 hover:border-blue-500 bg-blue-500/5 hover:bg-blue-500/10 text-blue-600 dark:text-blue-400 font-black text-sm flex items-center justify-center gap-3 transition-all active:scale-[0.98]"
-            >
-              <div className="w-8 h-8 rounded-xl bg-blue-600 text-white flex items-center justify-center group-hover:rotate-90 transition-transform duration-300">
-                <Plus size={20} strokeWidth={3} />
-              </div>
-              <span>{lang === 'bn' ? 'নতুন শাখা বা ক্যাম্পাস যুক্ত করুন' : 'Register New Campus'}</span>
-            </button>
+          {/* Primary Branch Actions (Add New Branch + Zero-Balance Student Transfer) */}
+          {!showAddForm && ((branchLimit > 0 && childBranches.length < branchLimit) || canTransferStudents) && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {branchLimit > 0 && childBranches.length < branchLimit && (
+                <button
+                  onClick={() => { setShowAddForm(true); setError(''); setSuccessMessage(''); }}
+                  className={`group p-4 rounded-2xl border-2 border-dashed border-blue-500/25 hover:border-blue-500 bg-blue-500/5 hover:bg-blue-500/10 text-blue-600 dark:text-blue-400 font-black text-xs sm:text-sm flex items-center justify-center gap-3 transition-all active:scale-[0.98] ${
+                    !canTransferStudents ? 'sm:col-span-2' : ''
+                  }`}
+                >
+                  <div className="w-8 h-8 rounded-xl bg-blue-600 text-white flex items-center justify-center group-hover:rotate-90 transition-transform duration-300 shrink-0">
+                    <Plus size={18} strokeWidth={3} />
+                  </div>
+                  <span className="font-noto">{lang === 'bn' ? 'নতুন শাখা যুক্ত করুন' : 'Register New Campus'}</span>
+                </button>
+              )}
+
+              {canTransferStudents && (
+                <button
+                  onClick={() => {
+                    setTransferInitialBranchId(activeChildBranches[0]?.id || null);
+                    setShowTransferModal(true);
+                    setError('');
+                    setSuccessMessage('');
+                  }}
+                  className={`group p-3.5 sm:p-4 rounded-2xl border border-emerald-500/30 hover:border-emerald-500 bg-emerald-500/5 hover:bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 font-black text-xs sm:text-sm flex items-center justify-start sm:justify-center gap-3 transition-all active:scale-[0.98] ${
+                    !(branchLimit > 0 && childBranches.length < branchLimit) ? 'sm:col-span-2' : ''
+                  }`}
+                >
+                  <div className="w-8 h-8 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                    <ArrowRightLeft size={16} strokeWidth={2.5} />
+                  </div>
+                  <span className="font-noto text-left sm:text-center leading-snug">
+                    {lang === 'bn' ? 'শাখায় শিক্ষার্থী ট্রান্সফার (শূন্য ব্যালেন্স)' : 'Zero-Balance Student Transfer'}
+                  </span>
+                </button>
+              )}
+            </div>
           )}
 
           {/* Registration Form */}
@@ -581,6 +620,16 @@ export const BranchManagementModal: React.FC<BranchManagementModalProps> = ({
                       setAllocateError('');
                       setAllocateSuccess('');
                     }}
+                    onTransferStudents={
+                      isViewingMainCampus && b.status !== 'suspended' && b.is_active !== false
+                        ? () => {
+                            setTransferInitialBranchId(b.id);
+                            setShowTransferModal(true);
+                            setError('');
+                            setSuccessMessage('');
+                          }
+                        : null
+                    }
                     isDeleting={deletingBranchId === b.id}
                     confirmDeleteId={confirmDeleteId}
                     setConfirmDeleteId={setConfirmDeleteId}
@@ -608,14 +657,14 @@ export const BranchManagementModal: React.FC<BranchManagementModalProps> = ({
         </div>
 
         {/* Premium Footer */}
-        <div className={`p-6 border-t flex items-center justify-between shrink-0 ${isDark ? 'border-slate-800 bg-slate-950/50' : 'border-slate-50 bg-slate-50/30'}`}>
+        <div className={`p-4 sm:p-6 pb-[max(1rem,env(safe-area-inset-bottom))] border-t flex items-center justify-between shrink-0 ${isDark ? 'border-slate-800 bg-slate-950/50' : 'border-slate-50 bg-slate-50/30'}`}>
           <div className="flex items-center gap-2 text-[10px] font-black text-slate-400 uppercase tracking-widest px-2 hidden sm:flex">
              <ShieldCheck size={14} className="text-emerald-500" />
              <span>Secure Multi-Branch Link</span>
           </div>
           <button
             onClick={onClose}
-            className={`w-full sm:w-auto px-10 h-12 rounded-2xl font-black text-xs uppercase tracking-widest transition-all active:scale-95 ${
+            className={`w-full sm:w-auto px-10 h-11 sm:h-12 rounded-2xl font-black text-xs uppercase tracking-widest transition-all active:scale-95 ${
               isDark ? 'bg-slate-800 hover:bg-slate-700 text-slate-300 shadow-lg shadow-black/20' : 'bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 shadow-sm shadow-slate-100'
             }`}
           >
@@ -626,8 +675,8 @@ export const BranchManagementModal: React.FC<BranchManagementModalProps> = ({
 
       {/* Balance Allocation Modal Overlay */}
       {allocatingBranch && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200">
-          <div className={`w-full max-w-lg rounded-[2.5rem] border shadow-2xl overflow-hidden p-6 sm:p-8 space-y-6 ${
+        <div className="fixed inset-0 z-[9995] bg-slate-900/60 backdrop-blur-md flex items-center justify-center p-3 sm:p-4 animate-in fade-in duration-200">
+          <div className={`w-full max-w-lg max-h-[90dvh] overflow-y-auto rounded-[2rem] sm:rounded-[2.5rem] border shadow-2xl p-5 sm:p-8 space-y-5 sm:space-y-6 ${
             isDark ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-100 text-slate-800'
           }`}>
             {/* Header */}
@@ -770,7 +819,25 @@ export const BranchManagementModal: React.FC<BranchManagementModalProps> = ({
           </div>
         </div>
       )}
-    </div>
+
+      {/* Zero-Balance Student Transfer Wizard Modal */}
+      {mainCampus && (
+        <BranchStudentTransferModal
+          isOpen={showTransferModal}
+          onClose={() => setShowTransferModal(false)}
+          mainCampusId={mainCampus.id}
+          mainCampusName={mainCampus.name}
+          childBranches={childBranches}
+          initialTargetBranchId={transferInitialBranchId}
+          isDark={isDark}
+          lang={lang}
+          onTransferComplete={() => {
+            fetchBranches();
+          }}
+        />
+      )}
+    </div>,
+    document.body
   );
 };
 
@@ -782,17 +849,18 @@ interface CampusCardProps {
   onSwitch: () => void;
   onDelete: (() => void) | null;
   onAllocate?: (() => void) | null;
+  onTransferStudents?: (() => void) | null;
   isDeleting: boolean;
   confirmDeleteId: string | null;
   setConfirmDeleteId: (id: string | null) => void;
 }
 
 const CampusCard: React.FC<CampusCardProps> = ({ 
-  branch, isActive, isDark, lang, onSwitch, onDelete, onAllocate, isDeleting, confirmDeleteId, setConfirmDeleteId 
+  branch, isActive, isDark, lang, onSwitch, onDelete, onAllocate, onTransferStudents, isDeleting, confirmDeleteId, setConfirmDeleteId 
 }) => {
   return (
     <div
-      className={`group p-5 sm:p-6 rounded-[2rem] border transition-all duration-300 relative ${
+      className={`group p-4 sm:p-6 rounded-3xl sm:rounded-[2rem] border transition-all duration-300 relative ${
         isActive
           ? isDark 
             ? 'bg-blue-600/10 border-blue-500/40 shadow-premium' 
@@ -802,10 +870,10 @@ const CampusCard: React.FC<CampusCardProps> = ({
             : 'bg-white border-slate-100 hover:border-slate-200 hover:shadow-md'
       }`}
     >
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
-        <div className="space-y-4 min-w-0 flex-1">
-          <div className="flex items-center gap-3 flex-wrap">
-            <h5 className="font-black text-base sm:text-lg tracking-tight truncate max-w-[250px]">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 md:gap-6">
+        <div className="space-y-3 sm:space-y-4 min-w-0 flex-1">
+          <div className="flex items-center gap-2.5 sm:gap-3 flex-wrap">
+            <h5 className="font-black text-base sm:text-lg tracking-tight truncate max-w-full sm:max-w-[250px]">
               {branch.name}
             </h5>
             <div className="flex items-center gap-1.5">
@@ -866,12 +934,24 @@ const CampusCard: React.FC<CampusCardProps> = ({
           </div>
         </div>
 
-        <div className="shrink-0 flex items-center gap-2 flex-wrap sm:flex-nowrap">
+        <div className="w-full md:w-auto shrink-0 flex items-center gap-2 flex-wrap sm:flex-nowrap">
+          {/* Zero-Balance Student Transfer Quick Button for Sister Branches */}
+          {!branch.isMain && onTransferStudents && (
+            <button
+              onClick={(e) => { e.stopPropagation(); onTransferStudents(); }}
+              className="px-3.5 py-2.5 sm:py-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/50 text-xs font-black transition-all flex items-center justify-center gap-1.5 active:scale-95 whitespace-nowrap"
+              title={lang === 'bn' ? 'মেইন অ্যাকাউন্ট থেকে এই শাখায় শূন্য ব্যালেন্সে শিক্ষার্থী ট্রান্সফার করুন' : 'Transfer students to this branch at zero balance'}
+            >
+              <ArrowRightLeft size={15} />
+              <span>{lang === 'bn' ? 'শিক্ষার্থী আনুন' : 'Transfer'}</span>
+            </button>
+          )}
+
           {/* Allocate Balance Button for Sister Branches */}
           {!branch.isMain && onAllocate && (
             <button
               onClick={(e) => { e.stopPropagation(); onAllocate(); }}
-              className="px-4 py-3 rounded-2xl bg-indigo-50 dark:bg-indigo-950/40 hover:bg-indigo-100 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800/50 text-xs font-black transition-all flex items-center gap-2 active:scale-95"
+              className="px-3.5 sm:px-4 py-2.5 sm:py-3 rounded-2xl bg-indigo-50 dark:bg-indigo-950/40 hover:bg-indigo-100 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800/50 text-xs font-black transition-all flex items-center justify-center gap-1.5 sm:gap-2 active:scale-95 whitespace-nowrap"
               title={lang === 'bn' ? 'এসএমএস ও ভয়েস ব্যালেন্স বরাদ্দ করুন' : 'Allocate Balance'}
             >
               <Coins size={16} />
@@ -879,17 +959,15 @@ const CampusCard: React.FC<CampusCardProps> = ({
             </button>
           )}
 
-
-
           {isActive ? (
-            <div className="px-6 py-3 rounded-2xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs font-black flex items-center gap-2 border border-emerald-500/20 uppercase tracking-widest">
+            <div className="px-4 sm:px-6 py-2.5 sm:py-3 rounded-2xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs font-black flex items-center justify-center gap-2 border border-emerald-500/20 uppercase tracking-widest whitespace-nowrap">
               <Check size={16} strokeWidth={4} />
               <span>{lang === 'bn' ? 'বর্তমান' : 'Active'}</span>
             </div>
           ) : (
             <button
               onClick={onSwitch}
-              className="px-6 py-3 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black transition-all flex items-center gap-2 shadow-lg shadow-blue-600/20 active:scale-95 uppercase tracking-widest group/btn"
+              className="px-4 sm:px-6 py-2.5 sm:py-3 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black transition-all flex items-center justify-center gap-2 shadow-lg shadow-blue-600/20 active:scale-95 uppercase tracking-widest group/btn whitespace-nowrap"
             >
               <span>{lang === 'bn' ? 'সুইচ করুন' : 'Switch'}</span>
               <ArrowRight size={16} strokeWidth={3} className="group-hover:translate-x-1 transition-transform" />
@@ -898,9 +976,9 @@ const CampusCard: React.FC<CampusCardProps> = ({
 
           {/* Delete Action - only for child branches */}
           {!branch.isMain && onDelete && (
-            <div className="relative">
+            <div className="relative ml-auto md:ml-0">
               {confirmDeleteId === branch.id ? (
-                <div className="absolute bottom-0 right-0 z-20 flex items-center gap-2 bg-white dark:bg-slate-900 p-2 rounded-2xl border border-rose-200 dark:border-rose-900 shadow-2xl animate-in fade-in zoom-in-95 duration-200">
+                <div className="absolute bottom-0 right-0 z-20 flex items-center gap-2 bg-white dark:bg-slate-900 p-2 rounded-2xl border border-rose-200 dark:border-rose-900 shadow-2xl animate-in fade-in zoom-in-95 duration-200 max-w-[calc(100vw-3rem)]">
                   <span className="text-[10px] font-black text-rose-600 dark:text-rose-400 uppercase tracking-widest px-2 whitespace-nowrap">Delete?</span>
                   <button
                     onClick={(e) => { e.stopPropagation(); onDelete(); }}
@@ -920,7 +998,7 @@ const CampusCard: React.FC<CampusCardProps> = ({
                 <button
                   onClick={(e) => { e.stopPropagation(); setConfirmDeleteId(branch.id); }}
                   title={lang === 'bn' ? 'শাখাটি মুছে ফেলুন' : 'Delete Branch'}
-                  className="w-12 h-12 rounded-2xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-all flex items-center justify-center active:scale-90"
+                  className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-all flex items-center justify-center active:scale-90"
                 >
                   <Trash2 size={20} />
                 </button>

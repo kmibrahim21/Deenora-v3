@@ -209,15 +209,23 @@ const prepareMarksheetMadrasah = async (madrasah: any): Promise<any> => {
 
     const rawLogoUrl = prepared?.logo_url || parsedCfg?.logo_url;
     const rawSigUrl = parsedCfg?.signature_url;
+    const rawTeacherSigUrl = prepared?.teacher_signature_url || parsedCfg?.teacher_signature_url;
+    const rawPrincipalSigUrl = prepared?.principal_signature_url || parsedCfg?.principal_signature_url;
 
-    const [safeLogo, safeSig] = await Promise.all([
+    const [safeLogo, safeSig, safeTeacherSig, safePrincipalSig] = await Promise.all([
         loadImageSafe(rawLogoUrl),
-        loadImageSafe(rawSigUrl)
+        loadImageSafe(rawSigUrl),
+        loadImageSafe(rawTeacherSigUrl),
+        loadImageSafe(rawPrincipalSigUrl)
     ]);
 
     prepared.logo_url = safeLogo || null;
     if (parsedCfg.logo_url !== undefined) parsedCfg.logo_url = safeLogo || null;
     if (parsedCfg.signature_url !== undefined) parsedCfg.signature_url = safeSig || null;
+    if (prepared.teacher_signature_url !== undefined) prepared.teacher_signature_url = safeTeacherSig || null;
+    if (prepared.principal_signature_url !== undefined) prepared.principal_signature_url = safePrincipalSig || null;
+    if (parsedCfg.teacher_signature_url !== undefined) parsedCfg.teacher_signature_url = safeTeacherSig || null;
+    if (parsedCfg.principal_signature_url !== undefined) parsedCfg.principal_signature_url = safePrincipalSig || null;
     prepared.config_json = parsedCfg;
     return prepared;
 };
@@ -826,12 +834,15 @@ export const generateClassResultPDF = async (
 
             if (isParent) {
                 let combinedObtained = 0;
-                let combinedFull = s.full_marks || 100;
+                const parentFull = Number(s.full_marks ?? s.total_marks ?? 100);
+                const parentPass = Number(s.pass_marks ?? s.passing_marks ?? Math.ceil(parentFull * 0.33));
+                let combinedFull = parentFull;
                 let combinedFailed = false;
 
                 // Parent marks
-                const mP = studentMarks[s.id];
-                const markValP = mP !== undefined && mP !== '' ? Number(mP) : 0;
+                const rawMP = studentMarks[s.id];
+                const mP = (rawMP && typeof rawMP === 'object') ? rawMP.obtained : rawMP;
+                const markValP = mP !== undefined && mP !== null && mP !== '' ? Number(mP) : 0;
                 combinedObtained += markValP;
 
                 // Check Parent Breakdown
@@ -843,14 +854,15 @@ export const generateClassResultPDF = async (
                     if (s.mcq_full_marks && mcq < Math.ceil(s.mcq_full_marks * 0.33)) combinedFailed = true;
                     if (s.practical_full_marks && pr < Math.ceil(s.practical_full_marks * 0.33)) combinedFailed = true;
                 }
-                if (markValP < (s.pass_marks || Math.ceil((s.full_marks || 100) * 0.33))) combinedFailed = true;
+                if (markValP < parentPass) combinedFailed = true;
 
                 // Children marks
                 children.forEach(child => {
-                    const mC = studentMarks[child.id];
-                    const markValC = mC !== undefined && mC !== '' ? Number(mC) : 0;
+                    const rawMC = studentMarks[child.id];
+                    const mC = (rawMC && typeof rawMC === 'object') ? rawMC.obtained : rawMC;
+                    const markValC = mC !== undefined && mC !== null && mC !== '' ? Number(mC) : 0;
                     combinedObtained += markValC;
-                    combinedFull += (child.full_marks || 100);
+                    combinedFull += Number(child.full_marks ?? child.total_marks ?? 100);
 
                     // Check Child Breakdown
                     if (resultSystem === 'high_school') {
@@ -893,12 +905,13 @@ export const generateClassResultPDF = async (
 
             } else {
                 // Standard subject
-                const m = studentMarks[s.id];
-                const fullMarkValue = Number(s.full_marks || 100);
-                const passMarkValue = Number(s.pass_marks || Math.ceil(fullMarkValue * 0.33));
+                const rawM = studentMarks[s.id];
+                const m = (rawM && typeof rawM === 'object') ? rawM.obtained : rawM;
+                const fullMarkValue = Number(s.full_marks ?? s.total_marks ?? 100);
+                const passMarkValue = Number(s.pass_marks ?? s.passing_marks ?? Math.ceil(fullMarkValue * 0.33));
                 const isOptional = isSubOptional;
 
-                if (m !== undefined && m !== '') {
+                if (m !== undefined && m !== null && m !== '') {
                     const markVal = Number(m);
                     let failed = markVal < passMarkValue;
 
@@ -951,7 +964,11 @@ export const generateClassResultPDF = async (
             }
         });
         
-        const hasAnyMark = subjects.some(s => studentMarks[s.id] !== undefined && studentMarks[s.id] !== '' && studentMarks[s.id] !== null);
+        const hasAnyMark = subjects.some(s => {
+            const rawM = studentMarks[s.id];
+            const m = (rawM && typeof rawM === 'object') ? rawM.obtained : rawM;
+            return m !== undefined && m !== '' && m !== null;
+        });
         const avgPercentage = totalPossible > 0 ? (total / totalPossible) * 100 : (subjects.length > 0 ? (total / subjects.length) : 0);
         
         let gpa = '0.00';
@@ -1111,155 +1128,184 @@ export const generateClassResultPDF = async (
         return rollA - rollB;
     });
 
+    const preparedMadrasah = await prepareMarksheetMadrasah(madrasah);
+
     const container = document.createElement('div');
     container.style.position = 'absolute';
     container.style.left = '-9999px';
     container.style.top = '0';
     document.body.appendChild(container);
     const root = createRoot(container);
-    
-    if (templateId === 'premium') {
+
+    try {
+        if (templateId === 'premium') {
+            await new Promise<void>((resolve) => {
+                root.render(
+                    <div id="pdf-wrapper">
+                        <PremiumResultSheetTemplate 
+                            exam={examToUse} 
+                            subjects={subjects} 
+                            students={calculatedStudents} 
+                            marksData={marksData} 
+                            madrasah={preparedMadrasah} 
+                            lang={lang} 
+                        />
+                    </div>
+                );
+                setTimeout(resolve, 400);
+            });
+            await waitForElementReady(container, 450);
+            onProgress?.(35);
+
+            const wrapper = container.querySelector('#pdf-wrapper');
+            const premiumFileName = `Premium_Result_${(exam.exam_name || 'Class').replace(/[^a-zA-Z0-9_\u0980-\u09FF-]/g, '_')}.pdf`;
+
+            // Try server-side generation first
+            if (wrapper) {
+                try {
+                    const fullHtml = wrapHtmlForPdf(wrapper.innerHTML, premiumFileName, 'portrait');
+                    const serverSuccess = await downloadServerPdf({
+                        html: fullHtml,
+                        format: 'a4',
+                        orientation: 'portrait',
+                        entity_type: 'class_result',
+                        entity_id: `${exam?.id || 'class_result'}_premium`.replace(/[^a-zA-Z0-9_-]/g, '_'),
+                        filename: premiumFileName,
+                        is_published: exam?.is_published
+                    });
+                    if (serverSuccess) {
+                        onProgress?.(100);
+                        return;
+                    }
+                } catch (serverErr) {
+                    console.warn('Server PDF generation failed for premium class result, falling back to client:', serverErr);
+                }
+            }
+
+            const doc = new jsPDF('p', 'mm', 'a4');
+            const pageWidth = doc.internal.pageSize.getWidth();
+            const pageHeight = doc.internal.pageSize.getHeight();
+
+            if (wrapper) {
+                const pageElements = Array.from(wrapper.querySelectorAll('.pdf-page-container')) as HTMLElement[];
+                const pagesToRender = pageElements.length > 0 ? pageElements : (Array.from(wrapper.children).filter(el => el.tagName !== 'STYLE') as HTMLElement[]);
+
+                for (let i = 0; i < pagesToRender.length; i++) {
+                    const captureOpts = {
+                        pixelRatio: 2.2,
+                        quality: 0.96,
+                        backgroundColor: '#ffffff',
+                        width: 794,
+                        height: 1123,
+                        skipFonts: true,
+                        fontEmbedCSS: solaimanLipiFontEmbedCSS,
+                        imagePlaceholder: TRANSPARENT_PNG_PLACEHOLDER,
+                        style: {
+                            boxShadow: 'none',
+                            transform: 'scale(1)',
+                            transformOrigin: 'top left',
+                        },
+                    };
+                    let imgData: string;
+                    try {
+                        imgData = await toJpeg(pagesToRender[i], captureOpts);
+                    } catch (jpegErr) {
+                        console.warn('Premium class result toJpeg failed, falling back to toPng:', jpegErr);
+                        imgData = await toPng(pagesToRender[i], { ...captureOpts, pixelRatio: 1.8 });
+                    }
+                    if (i > 0) doc.addPage();
+                    addCapturedImageToPdf(doc, imgData, 0, 0, pageWidth, pageHeight);
+                    onProgress?.(35 + Math.floor(((i + 1) / pagesToRender.length) * 60));
+                }
+            }
+
+            onProgress?.(98);
+            await saveJsPdf(doc, premiumFileName);
+            onProgress?.(100);
+            return;
+        }
+
+        // Classic template handles its own multi-page support
         await new Promise<void>((resolve) => {
             root.render(
                 <div id="pdf-wrapper">
-                    <PremiumResultSheetTemplate 
-                        exam={examToUse} 
-                        subjects={subjects} 
-                        students={calculatedStudents} 
-                        marksData={marksData} 
-                        madrasah={madrasah} 
-                        lang={lang} 
-                    />
+                    <ClassResultTemplate exam={examToUse} subjects={subjects} students={calculatedStudents} marksData={marksData} madrasah={preparedMadrasah} lang={lang} />
                 </div>
             );
-            setTimeout(resolve, 1200);
+            setTimeout(resolve, 350);
         });
+        await waitForElementReady(container, 400);
         onProgress?.(35);
 
+        const classicFileName = `Class_Result_${(exam.exam_name || 'Class').replace(/[^a-zA-Z0-9_\u0980-\u09FF-]/g, '_')}.pdf`;
         const wrapper = container.querySelector('#pdf-wrapper');
-        const premiumFileName = `Premium_Result_${(exam.exam_name || 'Class').replace(/[^a-zA-Z0-9_\u0980-\u09FF-]/g, '_')}.pdf`;
 
         // Try server-side generation first
         if (wrapper) {
             try {
-                const fullHtml = wrapHtmlForPdf(wrapper.innerHTML, premiumFileName, 'portrait');
+                const fullHtml = wrapHtmlForPdf(wrapper.innerHTML, classicFileName, 'landscape');
                 const serverSuccess = await downloadServerPdf({
                     html: fullHtml,
                     format: 'a4',
-                    orientation: 'portrait',
+                    orientation: 'landscape',
                     entity_type: 'class_result',
-                    entity_id: `${exam?.id || 'class_result'}_premium`.replace(/[^a-zA-Z0-9_-]/g, '_'),
-                    filename: premiumFileName,
+                    entity_id: `${exam?.id || 'class_result'}_classic`.replace(/[^a-zA-Z0-9_-]/g, '_'),
+                    filename: classicFileName,
                     is_published: exam?.is_published
                 });
                 if (serverSuccess) {
                     onProgress?.(100);
-                    root.unmount();
-                    document.body.removeChild(container);
                     return;
                 }
             } catch (serverErr) {
-                console.warn('Server PDF generation failed for premium class result, falling back to client:', serverErr);
+                console.warn('Server PDF generation failed for classic class result, falling back to client:', serverErr);
             }
         }
 
-        const doc = new jsPDF('p', 'mm', 'a4');
+        const doc = new jsPDF('l', 'mm', 'a4');
         const pageWidth = doc.internal.pageSize.getWidth();
         const pageHeight = doc.internal.pageSize.getHeight();
-
-        if (wrapper) {
-            const pageElements = Array.from(wrapper.querySelectorAll('.pdf-page-container')) as HTMLElement[];
-            const pagesToRender = pageElements.length > 0 ? pageElements : (Array.from(wrapper.children).filter(el => el.tagName !== 'STYLE') as HTMLElement[]);
-
-            for (let i = 0; i < pagesToRender.length; i++) {
-                const imgData = await toJpeg(pagesToRender[i], {
-                    pixelRatio: 2.5,
-                    quality: 0.98,
+        
+        if (wrapper && wrapper.children.length > 0) {
+            const pages = Array.from(wrapper.children).filter(el => el.tagName !== 'STYLE');
+            for (let i = 0; i < pages.length; i++) {
+                const captureOpts = {
+                    pixelRatio: 1.8,
+                    quality: 0.92,
                     backgroundColor: '#ffffff',
-                    width: 794,
-                    height: 1123,
+                    width: 1123,
+                    height: 794,
+                    skipFonts: true,
                     fontEmbedCSS: solaimanLipiFontEmbedCSS,
-                });
+                    imagePlaceholder: TRANSPARENT_PNG_PLACEHOLDER,
+                    style: {
+                        boxShadow: 'none',
+                        transform: 'scale(1)',
+                        transformOrigin: 'top left',
+                    },
+                };
+                let imgData: string;
+                try {
+                    imgData = await toJpeg(pages[i] as HTMLElement, captureOpts);
+                } catch (jpegErr) {
+                    console.warn('Classic class result toJpeg failed, falling back to toPng:', jpegErr);
+                    imgData = await toPng(pages[i] as HTMLElement, { ...captureOpts, pixelRatio: 1.5 });
+                }
                 if (i > 0) doc.addPage();
-                doc.addImage(imgData, 'JPEG', 0, 0, pageWidth, pageHeight, undefined, 'FAST');
-                onProgress?.(35 + Math.floor(((i + 1) / pagesToRender.length) * 60));
+                addCapturedImageToPdf(doc, imgData, 0, 0, pageWidth, pageHeight);
+                onProgress?.(35 + Math.floor(((i + 1) / pages.length) * 60));
             }
         }
-
+        
         onProgress?.(98);
-        root.unmount();
-        document.body.removeChild(container);
-
-        await saveJsPdf(doc, premiumFileName);
+        await saveJsPdf(doc, classicFileName);
         onProgress?.(100);
-        return;
-    }
-
-    // Classic template handles its own multi-page support
-    await new Promise<void>((resolve) => {
-        root.render(
-            <div id="pdf-wrapper">
-                <ClassResultTemplate exam={examToUse} subjects={subjects} students={calculatedStudents} marksData={marksData} madrasah={madrasah} lang={lang} />
-            </div>
-        );
-        setTimeout(resolve, 800);
-    });
-    onProgress?.(35);
-
-    const classicFileName = `Class_Result_${(exam.exam_name || 'Class').replace(/[^a-zA-Z0-9_\u0980-\u09FF-]/g, '_')}.pdf`;
-    const wrapper = container.querySelector('#pdf-wrapper');
-
-    // Try server-side generation first
-    if (wrapper) {
-        try {
-            const fullHtml = wrapHtmlForPdf(wrapper.innerHTML, classicFileName, 'landscape');
-            const serverSuccess = await downloadServerPdf({
-                html: fullHtml,
-                format: 'a4',
-                orientation: 'landscape',
-                entity_type: 'class_result',
-                entity_id: `${exam?.id || 'class_result'}_classic`.replace(/[^a-zA-Z0-9_-]/g, '_'),
-                filename: classicFileName,
-                is_published: exam?.is_published
-            });
-            if (serverSuccess) {
-                onProgress?.(100);
-                root.unmount();
-                document.body.removeChild(container);
-                return;
-            }
-        } catch (serverErr) {
-            console.warn('Server PDF generation failed for classic class result, falling back to client:', serverErr);
+    } finally {
+        try { root.unmount(); } catch {}
+        if (document.body.contains(container)) {
+            document.body.removeChild(container);
         }
     }
-
-    const doc = new jsPDF('l', 'mm', 'a4');
-    const pageWidth = doc.internal.pageSize.getWidth();
-    const pageHeight = doc.internal.pageSize.getHeight();
-    
-    if (wrapper && wrapper.children.length > 0) {
-        const pages = Array.from(wrapper.children);
-        for (let i = 0; i < pages.length; i++) {
-            const imgData = await toJpeg(pages[i] as HTMLElement, {
-                pixelRatio: 1.5,
-        quality: 0.8,
-                backgroundColor: '#ffffff',
-                width: 1123,
-                height: 794,
-                fontEmbedCSS: solaimanLipiFontEmbedCSS,
-            });
-            if (i > 0) doc.addPage();
-            doc.addImage(imgData, 'JPEG', 0, 0, pageWidth, pageHeight, undefined, 'FAST');
-            onProgress?.(35 + Math.floor(((i + 1) / pages.length) * 60));
-        }
-    }
-    
-    onProgress?.(98);
-    root.unmount();
-    document.body.removeChild(container);
-    
-    await saveJsPdf(doc, classicFileName);
-    onProgress?.(100);
 };
 
 // --- CLASS FEE REPORT GENERATOR ---
@@ -1572,77 +1618,95 @@ export const generateFinalResultPDF = async (
     classId?: string
 ) => {
     onProgress?.(5);
+    const preparedMadrasah = await prepareMarksheetMadrasah(madrasah);
     const container = document.createElement('div');
     container.style.position = 'absolute';
     container.style.left = '-9999px';
     container.style.top = '0';
     document.body.appendChild(container);
     const root = createRoot(container);
-    
-    // Final result template handles its own multi-page support
-    await new Promise<void>((resolve) => {
-        root.render(
-            <div id="pdf-wrapper">
-                <FinalResultTemplate title={title} className={className} subjects={subjects} students={students} madrasah={madrasah} lang={lang} includeBreakdown={includeBreakdown} classId={classId} />
-            </div>
-        );
-        setTimeout(resolve, 800);
-    });
-    onProgress?.(25);
 
-    const finalResultFileName = `${(title || 'Result').replace(/[^a-zA-Z0-9_\u0980-\u09FF-]/g, '_')}_${className.replace(/[^a-zA-Z0-9_\u0980-\u09FF-]/g, '_')}.pdf`;
-    const wrapper = container.querySelector('#pdf-wrapper');
+    try {
+        // Final result template handles its own multi-page support
+        await new Promise<void>((resolve) => {
+            root.render(
+                <div id="pdf-wrapper">
+                    <FinalResultTemplate title={title} className={className} subjects={subjects} students={students} madrasah={preparedMadrasah} lang={lang} includeBreakdown={includeBreakdown} classId={classId} />
+                </div>
+            );
+            setTimeout(resolve, 350);
+        });
+        await waitForElementReady(container, 400);
+        onProgress?.(25);
 
-    // Try server-side generation first with SolaimanLipi font
-    if (wrapper) {
-        try {
-            const fullHtml = wrapHtmlForPdf(wrapper.innerHTML, finalResultFileName, 'landscape');
-            const serverSuccess = await downloadServerPdf({
-                html: fullHtml,
-                format: 'a4',
-                orientation: 'landscape',
-                entity_type: 'final_result',
-                entity_id: `${(title || 'result')}_${className}_final_result`.replace(/[^a-zA-Z0-9_-]/g, '_'),
-                filename: finalResultFileName
-            });
-            if (serverSuccess) {
-                onProgress?.(100);
-                root.unmount();
-                document.body.removeChild(container);
-                return;
+        const finalResultFileName = `${(title || 'Result').replace(/[^a-zA-Z0-9_\u0980-\u09FF-]/g, '_')}_${className.replace(/[^a-zA-Z0-9_\u0980-\u09FF-]/g, '_')}.pdf`;
+        const wrapper = container.querySelector('#pdf-wrapper');
+
+        // Try server-side generation first with SolaimanLipi font
+        if (wrapper) {
+            try {
+                const fullHtml = wrapHtmlForPdf(wrapper.innerHTML, finalResultFileName, 'landscape');
+                const serverSuccess = await downloadServerPdf({
+                    html: fullHtml,
+                    format: 'a4',
+                    orientation: 'landscape',
+                    entity_type: 'final_result',
+                    entity_id: `${(title || 'result')}_${className}_final_result`.replace(/[^a-zA-Z0-9_-]/g, '_'),
+                    filename: finalResultFileName
+                });
+                if (serverSuccess) {
+                    onProgress?.(100);
+                    return;
+                }
+            } catch (serverErr) {
+                console.warn('Server PDF generation failed for final result, falling back to client:', serverErr);
             }
-        } catch (serverErr) {
-            console.warn('Server PDF generation failed for final result, falling back to client:', serverErr);
         }
-    }
 
-    const doc = new jsPDF('l', 'mm', 'a4'); // Landscape
-    const pageWidth = doc.internal.pageSize.getWidth();
-    const pageHeight = doc.internal.pageSize.getHeight();
-    
-    if (wrapper && wrapper.children.length > 0) {
-        const pages = Array.from(wrapper.children);
-        for (let i = 0; i < pages.length; i++) {
-            const imgData = await toJpeg(pages[i] as HTMLElement, {
-                pixelRatio: 1.5,
-        quality: 0.8,
-                backgroundColor: '#ffffff',
-                width: 1123,
-                height: 794,
-                fontEmbedCSS: solaimanLipiFontEmbedCSS,
-            });
-            if (i > 0) doc.addPage();
-            doc.addImage(imgData, 'JPEG', 0, 0, pageWidth, pageHeight, undefined, 'FAST');
-            onProgress?.(25 + Math.floor(((i + 1) / pages.length) * 70));
+        const doc = new jsPDF('l', 'mm', 'a4'); // Landscape
+        const pageWidth = doc.internal.pageSize.getWidth();
+        const pageHeight = doc.internal.pageSize.getHeight();
+        
+        if (wrapper && wrapper.children.length > 0) {
+            const pages = Array.from(wrapper.children).filter(el => el.tagName !== 'STYLE');
+            for (let i = 0; i < pages.length; i++) {
+                const captureOpts = {
+                    pixelRatio: 1.8,
+                    quality: 0.92,
+                    backgroundColor: '#ffffff',
+                    width: 1123,
+                    height: 794,
+                    skipFonts: true,
+                    fontEmbedCSS: solaimanLipiFontEmbedCSS,
+                    imagePlaceholder: TRANSPARENT_PNG_PLACEHOLDER,
+                    style: {
+                        boxShadow: 'none',
+                        transform: 'scale(1)',
+                        transformOrigin: 'top left',
+                    },
+                };
+                let imgData: string;
+                try {
+                    imgData = await toJpeg(pages[i] as HTMLElement, captureOpts);
+                } catch (jpegErr) {
+                    console.warn('Final result toJpeg failed, falling back to toPng:', jpegErr);
+                    imgData = await toPng(pages[i] as HTMLElement, { ...captureOpts, pixelRatio: 1.5 });
+                }
+                if (i > 0) doc.addPage();
+                addCapturedImageToPdf(doc, imgData, 0, 0, pageWidth, pageHeight);
+                onProgress?.(25 + Math.floor(((i + 1) / pages.length) * 70));
+            }
+        }
+        
+        onProgress?.(98);
+        await saveJsPdf(doc, finalResultFileName);
+        onProgress?.(100);
+    } finally {
+        try { root.unmount(); } catch {}
+        if (document.body.contains(container)) {
+            document.body.removeChild(container);
         }
     }
-    
-    onProgress?.(98);
-    root.unmount();
-    document.body.removeChild(container);
-    
-    await saveJsPdf(doc, finalResultFileName);
-    onProgress?.(100);
 };
 
 // --- FINAL INDIVIDUAL MARKSHEET GENERATOR ---

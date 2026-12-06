@@ -89,6 +89,15 @@ export const PremiumResultSheetTemplate: React.FC<PremiumResultSheetProps> = ({
     return rounded % 1 === 0 ? String(Math.round(rounded)) : rounded.toFixed(1);
   };
 
+  const uniqueFullMarks = Array.from(
+    new Set(subjects.map((s) => Number(s.full_marks ?? s.total_marks ?? 100)))
+  );
+  const fullMarkSuffix = uniqueFullMarks.length === 1
+    ? (isBangla
+        ? ` (পূর্ণমান: ${String(uniqueFullMarks[0]).replace(/\d/g, d => '০১২৩৪৫৬৭৮৯'[Number(d)])})`
+        : ` (FULL MARK: ${uniqueFullMarks[0]})`)
+    : '';
+
   // Language translations
   const t = {
     resultSheet: isBangla ? 'ফলাফল পত্র' : 'RESULT SHEET',
@@ -105,7 +114,7 @@ export const PremiumResultSheetTemplate: React.FC<PremiumResultSheetProps> = ({
     resultPublishedOn: isBangla ? 'ফলাফল প্রকাশের তারিখ' : 'Result Published On',
     sl: isBangla ? 'ক্রঃ' : 'SL',
     studentName: isBangla ? 'শিক্ষার্থীর নাম' : 'Student Name',
-    subjectMarks: isBangla ? 'বিষয়ভিত্তিক নম্বর (পূর্ণমান: ১০০)' : 'SUBJECT MARKS (FULL MARK: 100)',
+    subjectMarks: (isBangla ? 'বিষয়ভিত্তিক নম্বর' : 'SUBJECT MARKS') + fullMarkSuffix,
     total: isBangla ? 'মোট' : 'Total',
     average: isBangla ? 'গড়' : 'Average',
     gpa: isBangla ? 'জিপিএ' : 'GPA',
@@ -152,8 +161,10 @@ export const PremiumResultSheetTemplate: React.FC<PremiumResultSheetProps> = ({
         const val = hasMark ? Number(markVal) : 0;
         if (hasMark) markMap[m.subject_id || m.id] = val;
         totalObtained += val;
-        totalPossible += Number(m.full_marks || 100);
-        if (!isBefaq && hasMark && (m.grade === 'F' || val < (m.pass_marks || 33))) failed = true;
+        const fMark = Number(m.full_marks ?? m.total_marks ?? 100);
+        const pMark = Number(m.pass_marks ?? m.passing_marks ?? Math.ceil(fMark * 0.33));
+        totalPossible += fMark;
+        if (!isBefaq && hasMark && (m.grade === 'F' || val < pMark)) failed = true;
       });
 
       const pct = totalPossible > 0 ? (totalObtained / totalPossible) * 100 : 0;
@@ -204,9 +215,9 @@ export const PremiumResultSheetTemplate: React.FC<PremiumResultSheetProps> = ({
           const numVal = hasMark ? Number(markVal) : 0;
           if (hasMark) markMap[sub.id] = numVal;
           total += numVal;
-          const fMarks = Number(sub.full_marks || 100);
+          const fMarks = Number(sub.full_marks ?? sub.total_marks ?? 100);
           fullTotal += fMarks;
-          const pMarks = Number(sub.pass_marks || Math.ceil(fMarks * 0.33));
+          const pMarks = Number(sub.pass_marks ?? sub.passing_marks ?? Math.ceil(fMarks * 0.33));
           if (!isBefaq && hasMark && numVal < pMarks && !sub.is_optional) {
             failed = true;
           }
@@ -327,6 +338,7 @@ export const PremiumResultSheetTemplate: React.FC<PremiumResultSheetProps> = ({
     if (isBefaq) {
       const counts: Record<string, number> = { 'মুমতায': 0, 'জা. জিদ্দান': 0, 'জায়্যিদ': 0, 'মাকবুল': 0, 'রাসিব': 0 };
       studentList.forEach(s => {
+        if (!s.hasAnyMark) return;
         const g = s.grade || 'রাসিব';
         if (counts[g] !== undefined) counts[g]++;
         else counts['রাসিব']++;
@@ -335,6 +347,7 @@ export const PremiumResultSheetTemplate: React.FC<PremiumResultSheetProps> = ({
     }
     const counts: Record<string, number> = { 'A+': 0, 'A': 0, 'B+': 0, 'B': 0, 'C': 0, 'F': 0 };
     studentList.forEach(s => {
+      if (!s.hasAnyMark) return;
       const g = s.grade || 'F';
       if (counts[g] !== undefined) counts[g]++;
       else counts['F']++;
@@ -343,7 +356,7 @@ export const PremiumResultSheetTemplate: React.FC<PremiumResultSheetProps> = ({
   }, [studentList, isBefaq]);
 
   // Total possible marks across all subjects
-  const totalSubjectFullMarks = subjects.reduce((sum, s) => sum + Number(s.full_marks || 100), 0);
+  const totalSubjectFullMarks = subjects.reduce((sum, s) => sum + Number(s.full_marks ?? s.total_marks ?? 100), 0);
 
   // Paginate if > 22 students
   const STUDENTS_PER_PAGE = 22;
@@ -600,7 +613,9 @@ export const PremiumResultSheetTemplate: React.FC<PremiumResultSheetProps> = ({
                               const mark = std.marks[sub.id];
                               const hasMark = mark !== undefined && mark !== null && mark !== '';
                               const markNum = hasMark ? Number(mark) : null;
-                              const isPass = hasMark ? markNum! >= Number(sub.pass_marks || Math.ceil((sub.full_marks || 100) * 0.33)) : true;
+                              const subFull = Number(sub.full_marks ?? sub.total_marks ?? 100);
+                              const subPass = Number(sub.pass_marks ?? sub.passing_marks ?? Math.ceil(subFull * 0.33));
+                              const isPass = hasMark ? markNum! >= subPass : true;
 
                               return (
                                 <td
@@ -735,7 +750,7 @@ export const PremiumResultSheetTemplate: React.FC<PremiumResultSheetProps> = ({
                       numStudentsOnPage > 22 ? 'h-6 mb-0.5' : 'h-7 mb-1'
                     } border-b border-slate-400 border-dashed flex items-end justify-center`}>
                       {madrasah?.teacher_signature_url && (
-                        <img src={madrasah.teacher_signature_url} className={`${numStudentsOnPage > 22 ? 'h-5' : 'h-6'} object-contain mx-auto`} alt="Signature" />
+                        <img src={madrasah.teacher_signature_url} className={`${numStudentsOnPage > 22 ? 'h-5' : 'h-6'} object-contain mx-auto`} crossOrigin="anonymous" alt="Signature" />
                       )}
                     </div>
                     <p className={`${numStudentsOnPage > 22 ? 'text-[9px]' : 'text-[10px]'} font-bold text-slate-800`}>{t.classTeacher}</p>
@@ -748,7 +763,7 @@ export const PremiumResultSheetTemplate: React.FC<PremiumResultSheetProps> = ({
                       numStudentsOnPage > 22 ? 'h-6 mb-0.5' : 'h-7 mb-1'
                     } border-b border-slate-400 border-dashed flex items-end justify-center`}>
                       {madrasah?.principal_signature_url && (
-                        <img src={madrasah.principal_signature_url} className={`${numStudentsOnPage > 22 ? 'h-5' : 'h-6'} object-contain mx-auto`} alt="Signature" />
+                        <img src={madrasah.principal_signature_url} className={`${numStudentsOnPage > 22 ? 'h-5' : 'h-6'} object-contain mx-auto`} crossOrigin="anonymous" alt="Signature" />
                       )}
                     </div>
                     <p className={`${numStudentsOnPage > 22 ? 'text-[9px]' : 'text-[10px]'} font-bold text-slate-800`}>{t.principal}</p>

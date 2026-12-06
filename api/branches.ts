@@ -689,6 +689,624 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       });
     }
 
+    // Helper: Verify authenticated Main Account admin for sensitive student transfer actions
+    const verifyMainAccountAdmin = async (parentInstitutionId: string) => {
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith('Bearer ')) {
+        return { ok: false as const, status: 401, error: 'অননুমোদিত অনুরোধ: অনুগ্রহ করে পুনরায় লগইন করুন।' };
+      }
+
+      const token = authHeader.slice(7).trim();
+      if (!token) {
+        return { ok: false as const, status: 401, error: 'অননুমোদিত অনুরোধ: সেশন টোকেন পাওয়া যায়নি।' };
+      }
+
+      const { data: authData, error: authErr } = await supabase.auth.getUser(token);
+      if (authErr || !authData?.user) {
+        return { ok: false as const, status: 401, error: 'সেশনের মেয়াদ শেষ হয়েছে। অনুগ্রহ করে পুনরায় লগইন করুন।' };
+      }
+
+      const { data: parentInst, error: pErr } = await supabase
+        .from('institutions')
+        .select('id, name, email, config_json, is_active, status')
+        .eq('id', parentInstitutionId)
+        .maybeSingle();
+
+      if (pErr || !parentInst) {
+        return { ok: false as const, status: 404, error: 'মূল প্রতিষ্ঠান খুঁজে পাওয়া যায়নি।' };
+      }
+
+      const parseCfg = (cfg: any): Record<string, any> => {
+        if (!cfg) return {};
+        if (typeof cfg === 'string') {
+          try { return JSON.parse(cfg) || {}; } catch { return {}; }
+        }
+        return typeof cfg === 'object' ? { ...cfg } : {};
+      };
+
+      const parentCfg = parseCfg(parentInst.config_json);
+      if (parentCfg.parent_institution_id) {
+        return { ok: false as const, status: 403, error: 'শুধুমাত্র মেইন অ্যাকাউন্ট থেকে শাখায় শিক্ষার্থী ট্রান্সফার করা যাবে।' };
+      }
+
+      const { data: userProfile } = await supabase
+        .from('profiles')
+        .select('institution_id, role')
+        .eq('id', authData.user.id)
+        .maybeSingle();
+
+      const isSuperAdmin = userProfile?.role === 'super_admin';
+      const isMainAdmin =
+        userProfile?.role === 'madrasah_admin' && userProfile?.institution_id === parentInst.id;
+      const isDirectOwner =
+        parentInst.id === authData.user.id ||
+        (Boolean(parentInst.email) &&
+          Boolean(authData.user.email) &&
+          String(parentInst.email).trim().toLowerCase() === String(authData.user.email).trim().toLowerCase());
+
+      if (!isSuperAdmin && !isMainAdmin && !isDirectOwner) {
+        return { ok: false as const, status: 403, error: 'এই কাজের জন্য মেইন অ্যাকাউন্টের অ্যাডমিন অনুমতি প্রয়োজন।' };
+      }
+
+      return { ok: true as const, userId: authData.user.id, parentInst, parseCfg };
+    };
+
+    // 7. GET METADATA FOR ZERO-BALANCE STUDENT TRANSFER (Main -> Branch)
+    if (action === 'get-transfer-metadata') {
+      const { parent_institution_id, target_branch_id } = req.body || {};
+      if (!parent_institution_id || typeof parent_institution_id !== 'string') {
+        return res.status(400).json({ error: 'parent_institution_id is required' });
+      }
+
+      const authCheck = await verifyMainAccountAdmin(parent_institution_id);
+      if (!authCheck.ok) {
+        return res.status(authCheck.status).json({ error: authCheck.error });
+      }
+
+      // Fetch Main Account classes & active students
+      const [{ data: sourceClasses, error: scErr }, { data: sourceStudents, error: ssErr }] = await Promise.all([
+        supabase
+          .from('classes')
+          .select('id, class_name, sort_order')
+          .eq('institution_id', parent_institution_id)
+          .order('sort_order', { ascending: true })
+          .order('class_name', { ascending: true }),
+        supabase
+          .from('students')
+          .select('id, student_name, name_en, roll, class_id, guardian_name, guardian_phone, academic_year_id, photo_url, student_type, department, is_active')
+          .eq('institution_id', parent_institution_id)
+          .neq('is_active', false)
+          .order('roll', { ascending: true })
+          .order('student_name', { ascending: true })
+      ]);
+
+      if (scErr) throw scErr;
+      if (ssErr) throw ssErr;
+
+      let targetAcademicYears: any[] = [];
+      let targetClasses: any[] = [];
+      let targetActiveYearId: string | null = null;
+
+      if (target_branch_id && typeof target_branch_id === 'string') {
+        const { data: branchInst, error: bErr } = await supabase
+          .from('institutions')
+          .select('id, name, config_json, status, is_active')
+          .eq('id', target_branch_id)
+          .maybeSingle();
+
+        if (bErr || !branchInst) {
+          return res.status(404).json({ error: 'নির্বাচিত শাখা খুঁজে পাওয়া যায়নি।' });
+        }
+
+        const branchCfg = authCheck.parseCfg(branchInst.config_json);
+        if (branchCfg.parent_institution_id !== parent_institution_id) {
+          return res.status(403).json({ error: 'নির্বাচিত শাখাটি এই মূল প্রতিষ্ঠানের অন্তর্গত নয়।' });
+        }
+
+        const [{ data: branchYears, error: byErr }, { data: branchClasses, error: bcErr }, { data: branchStudents }] =
+          await Promise.all([
+            supabase
+              .from('academic_years')
+              .select('id, year_name, start_date, end_date, status')
+              .eq('institution_id', target_branch_id)
+              .order('start_date', { ascending: false }),
+            supabase
+              .from('classes')
+              .select('id, class_name, sort_order')
+              .eq('institution_id', target_branch_id)
+              .order('sort_order', { ascending: true })
+              .order('class_name', { ascending: true }),
+            supabase
+              .from('students')
+              .select('class_id')
+              .eq('institution_id', target_branch_id)
+              .neq('is_active', false)
+          ]);
+
+        if (byErr) throw byErr;
+        if (bcErr) throw bcErr;
+
+        const branchCountByClass: Record<string, number> = {};
+        (branchStudents || []).forEach((s: any) => {
+          if (s.class_id) {
+            branchCountByClass[s.class_id] = (branchCountByClass[s.class_id] || 0) + 1;
+          }
+        });
+
+        targetAcademicYears = branchYears || [];
+        targetClasses = (branchClasses || []).map((c: any) => ({
+          ...c,
+          studentCount: branchCountByClass[c.id] || 0
+        }));
+
+        const activeYear =
+          targetAcademicYears.find((y: any) => y.status === 'active') ||
+          targetAcademicYears.find((y: any) => y.id === branchCfg.active_academic_year_id) ||
+          targetAcademicYears[0] ||
+          null;
+        targetActiveYearId = activeYear ? activeYear.id : null;
+      }
+
+      return res.status(200).json({
+        success: true,
+        sourceClasses: sourceClasses || [],
+        sourceStudents: sourceStudents || [],
+        targetAcademicYears,
+        targetClasses,
+        targetActiveYearId
+      });
+    }
+
+    // 8. ZERO-BALANCE STUDENT TRANSFER (Delete from Main -> Fresh Create in Branch)
+    if (action === 'transfer-students') {
+      const {
+        parent_institution_id,
+        target_branch_id,
+        target_academic_year_id,
+        class_mapping_mode = 'auto_match',
+        target_class_id,
+        new_class_name,
+        student_ids,
+        zero_balance_start_month,
+        roll_strategy = 'keep_or_next'
+      } = req.body || {};
+
+      if (!parent_institution_id || typeof parent_institution_id !== 'string') {
+        return res.status(400).json({ error: 'parent_institution_id is required' });
+      }
+      if (!target_branch_id || typeof target_branch_id !== 'string') {
+        return res.status(400).json({ error: 'টার্গেট শাখা নির্বাচন করুন।' });
+      }
+      if (target_branch_id === parent_institution_id) {
+        return res.status(400).json({ error: 'মেইন অ্যাকাউন্ট থেকে মেইন অ্যাকাউন্টে ট্রান্সফার করা যাবে না।' });
+      }
+      if (!target_academic_year_id || typeof target_academic_year_id !== 'string') {
+        return res.status(400).json({ error: 'টার্গেট শাখার শিক্ষাবর্ষ নির্বাচন করুন।' });
+      }
+      if (!Array.isArray(student_ids) || student_ids.length === 0) {
+        return res.status(400).json({ error: 'অন্তত একজন শিক্ষার্থী নির্বাচন করুন।' });
+      }
+
+      const uniqueStudentIds = Array.from(
+        new Set(student_ids.filter((id: any) => typeof id === 'string' && id.trim().length > 0))
+      );
+      if (uniqueStudentIds.length === 0) {
+        return res.status(400).json({ error: 'সঠিক শিক্ষার্থী আইডি পাওয়া যায়নি।' });
+      }
+      if (uniqueStudentIds.length > 500) {
+        return res.status(400).json({ error: 'একবারে সর্বোচ্চ ৫০০ জন শিক্ষার্থী ট্রান্সফার করা যাবে।' });
+      }
+
+      const authCheck = await verifyMainAccountAdmin(parent_institution_id);
+      if (!authCheck.ok) {
+        return res.status(authCheck.status).json({ error: authCheck.error });
+      }
+
+      // Verify target branch ownership & active state
+      const { data: branchInst, error: branchErr } = await supabase
+        .from('institutions')
+        .select('id, name, config_json, status, is_active')
+        .eq('id', target_branch_id)
+        .maybeSingle();
+
+      if (branchErr || !branchInst) {
+        return res.status(404).json({ error: 'টার্গেট শাখা খুঁজে পাওয়া যায়নি।' });
+      }
+      const branchCfg = authCheck.parseCfg(branchInst.config_json);
+      if (branchCfg.parent_institution_id !== parent_institution_id) {
+        return res.status(403).json({ error: 'নির্বাচিত শাখাটি এই মূল প্রতিষ্ঠানের অন্তর্গত নয়।' });
+      }
+      if (branchInst.status === 'suspended' || branchInst.is_active === false) {
+        return res.status(400).json({ error: 'নিষ্ক্রিয় বা সাসপেন্ডেড শাখায় শিক্ষার্থী ট্রান্সফার করা যাবে না।' });
+      }
+
+      // Verify target academic year belongs to target branch
+      const { data: targetYearRow, error: tyErr } = await supabase
+        .from('academic_years')
+        .select('id, year_name, start_date, end_date')
+        .eq('id', target_academic_year_id)
+        .eq('institution_id', target_branch_id)
+        .maybeSingle();
+
+      if (tyErr || !targetYearRow) {
+        return res.status(400).json({ error: 'নির্বাচিত শিক্ষাবর্ষটি এই শাখার সাথে মিলছে না।' });
+      }
+
+      // Validate zero-balance start month (YYYY-MM)
+      const now = new Date();
+      const defaultMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+      const startMonth =
+        typeof zero_balance_start_month === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(zero_balance_start_month.trim())
+          ? zero_balance_start_month.trim()
+          : defaultMonth;
+      const accStartTag = `[ACC_START:${startMonth}-01]`;
+
+      // Validate class mapping mode
+      if (!['existing', 'auto_match', 'create_new'].includes(class_mapping_mode)) {
+        return res.status(400).json({ error: 'সঠিক ক্লাস ম্যাপিং পদ্ধতি নির্বাচন করুন।' });
+      }
+      if (class_mapping_mode === 'existing' && (!target_class_id || typeof target_class_id !== 'string')) {
+        return res.status(400).json({ error: 'টার্গেট শাখার একটি ক্লাস নির্বাচন করুন।' });
+      }
+      if (class_mapping_mode === 'create_new' && (!new_class_name || !String(new_class_name).trim())) {
+        return res.status(400).json({ error: 'নতুন ক্লাসের নাম লিখুন।' });
+      }
+
+      // Fetch authoritative source students strictly scoped to parent_institution_id
+      const { data: sourceStudents, error: fetchStudErr } = await supabase
+        .from('students')
+        .select('*')
+        .eq('institution_id', parent_institution_id)
+        .in('id', uniqueStudentIds);
+
+      if (fetchStudErr) throw fetchStudErr;
+      if (!sourceStudents || sourceStudents.length === 0) {
+        return res.status(404).json({ error: 'নির্বাচিত শিক্ষার্থীরা মেইন অ্যাকাউন্টে খুঁজে পাওয়া যায়নি।' });
+      }
+
+      // Fetch source & target classes
+      const [{ data: sourceClasses }, { data: targetClasses, error: tcErr }] = await Promise.all([
+        supabase
+          .from('classes')
+          .select('id, class_name, sort_order')
+          .eq('institution_id', parent_institution_id),
+        supabase
+          .from('classes')
+          .select('id, class_name, sort_order')
+          .eq('institution_id', target_branch_id)
+          .order('sort_order', { ascending: true })
+      ]);
+
+      if (tcErr) throw tcErr;
+
+      const sourceClassMap = new Map<string, { id: string; class_name: string; sort_order?: number | null }>();
+      (sourceClasses || []).forEach((c: any) => sourceClassMap.set(c.id, c));
+
+      const targetClassById = new Map<string, { id: string; class_name: string; sort_order?: number | null }>();
+      const targetClassByName = new Map<string, { id: string; class_name: string; sort_order?: number | null }>();
+      let maxBranchSortOrder = 0;
+
+      (targetClasses || []).forEach((c: any) => {
+        targetClassById.set(c.id, c);
+        if (c.class_name) {
+          targetClassByName.set(String(c.class_name).trim().toLowerCase(), c);
+        }
+        const so = Number(c.sort_order || 0);
+        if (so > maxBranchSortOrder) maxBranchSortOrder = so;
+      });
+
+      const createdClasses: Array<{ id: string; class_name: string }> = [];
+
+      const ensureTargetClassByName = async (rawName: string, preferredSortOrder?: number | null) => {
+        const cleanName = String(rawName || '').trim().slice(0, 120) || 'সাধারণ ক্লাস';
+        const key = cleanName.toLowerCase();
+        const existing = targetClassByName.get(key);
+        if (existing) return existing;
+
+        maxBranchSortOrder += 1;
+        const sortOrderToUse =
+          preferredSortOrder != null && Number.isFinite(Number(preferredSortOrder))
+            ? Number(preferredSortOrder)
+            : maxBranchSortOrder;
+
+        const { data: created, error: createClsErr } = await supabase
+          .from('classes')
+          .insert({
+            institution_id: target_branch_id,
+            class_name: cleanName,
+            sort_order: sortOrderToUse
+          })
+          .select('id, class_name, sort_order')
+          .single();
+
+        if (createClsErr || !created) {
+          throw new Error(`শাখায় "${cleanName}" ক্লাস তৈরি করতে ব্যর্থ: ${createClsErr?.message || 'Unknown error'}`);
+        }
+
+        targetClassById.set(created.id, created);
+        targetClassByName.set(key, created);
+        createdClasses.push({ id: created.id, class_name: created.class_name });
+        return created;
+      };
+
+      // Resolve target class for each student before mutating students
+      let fixedTargetClass: { id: string; class_name: string } | null = null;
+      if (class_mapping_mode === 'existing') {
+        const found = targetClassById.get(target_class_id);
+        if (!found) {
+          return res.status(400).json({ error: 'নির্বাচিত ক্লাসটি টার্গেট শাখায় পাওয়া যায়নি।' });
+        }
+        fixedTargetClass = found;
+      } else if (class_mapping_mode === 'create_new') {
+        fixedTargetClass = await ensureTargetClassByName(String(new_class_name).trim());
+      }
+
+      const studentTargetClassMap = new Map<string, { id: string; class_name: string }>();
+      for (const st of sourceStudents) {
+        if (fixedTargetClass) {
+          studentTargetClassMap.set(st.id, fixedTargetClass);
+        } else {
+          const srcCls = st.class_id ? sourceClassMap.get(st.class_id) : null;
+          const resolved = await ensureTargetClassByName(
+            srcCls?.class_name || 'সাধারণ ক্লাস',
+            srcCls?.sort_order
+          );
+          studentTargetClassMap.set(st.id, resolved);
+        }
+      }
+
+      // Fetch existing rolls in all resolved target classes to prevent duplicates
+      const resolvedClassIds = Array.from(
+        new Set(Array.from(studentTargetClassMap.values()).map((c) => c.id))
+      );
+      const { data: existingTargetStudents } = await supabase
+        .from('students')
+        .select('class_id, roll')
+        .eq('institution_id', target_branch_id)
+        .in('class_id', resolvedClassIds);
+
+      const usedRollsByClass: Record<string, Set<number>> = {};
+      const maxRollByClass: Record<string, number> = {};
+      resolvedClassIds.forEach((cid) => {
+        usedRollsByClass[cid] = new Set<number>();
+        maxRollByClass[cid] = 0;
+      });
+
+      (existingTargetStudents || []).forEach((s: any) => {
+        const cid = s.class_id;
+        const r = Number(s.roll);
+        if (cid && Number.isInteger(r) && r > 0) {
+          if (!usedRollsByClass[cid]) usedRollsByClass[cid] = new Set<number>();
+          usedRollsByClass[cid].add(r);
+          if (r > (maxRollByClass[cid] || 0)) {
+            maxRollByClass[cid] = r;
+          }
+        }
+      });
+
+      const allocateRoll = (targetClassId: string, originalRoll: any): number => {
+        const used = usedRollsByClass[targetClassId] || (usedRollsByClass[targetClassId] = new Set<number>());
+        const parsedOrig = Number(originalRoll);
+        if (
+          roll_strategy === 'keep_or_next' &&
+          Number.isInteger(parsedOrig) &&
+          parsedOrig > 0 &&
+          !used.has(parsedOrig)
+        ) {
+          used.add(parsedOrig);
+          if (parsedOrig > (maxRollByClass[targetClassId] || 0)) {
+            maxRollByClass[targetClassId] = parsedOrig;
+          }
+          return parsedOrig;
+        }
+
+        let candidate = (maxRollByClass[targetClassId] || 0) + 1;
+        while (used.has(candidate)) {
+          candidate += 1;
+        }
+        used.add(candidate);
+        maxRollByClass[targetClassId] = candidate;
+        return candidate;
+      };
+
+      // Sanitize student notes: strip old [ACC_START:...] & old biometric_id inside [ADM_EXTRA:...], add new zero-balance [ACC_START:YYYY-MM-01]
+      const buildZeroBalanceNotes = (rawNotes: any): string => {
+        let cleaned = typeof rawNotes === 'string' ? rawNotes : '';
+        cleaned = cleaned.replace(/\[ACC_START:.*?\]/g, '').trim();
+
+        const admPrefix = '[ADM_EXTRA:';
+        const startIdx = cleaned.indexOf(admPrefix);
+        if (startIdx !== -1) {
+          const closingObjIdx = cleaned.indexOf('}]', startIdx);
+          if (closingObjIdx !== -1) {
+            try {
+              const jsonStr = cleaned.substring(startIdx + admPrefix.length, closingObjIdx + 1);
+              const parsed = JSON.parse(jsonStr);
+              if (parsed && typeof parsed === 'object') {
+                delete parsed.biometric_id;
+                delete parsed.admission_fee;
+                delete parsed.monthly_fee;
+                delete parsed.receipt_number;
+                const before = cleaned.slice(0, startIdx).trim();
+                const after = cleaned.slice(closingObjIdx + 2).trim();
+                const hasKeys = Object.keys(parsed).length > 0;
+                const rebuiltTag = hasKeys ? `[ADM_EXTRA:${JSON.stringify(parsed)}]` : '';
+                cleaned = [before, rebuiltTag, after].filter(Boolean).join('\n');
+              }
+            } catch {
+              // preserve unparseable notes safely
+            }
+          }
+        }
+
+        return cleaned ? `${cleaned}\n${accStartTag}` : accStartTag;
+      };
+
+      // Dependent operational tables linked to student_id in Main Account (NOTE: historical `ledger` is intentionally preserved!)
+      const studentDependentTables = [
+        'attendance',
+        'fees',
+        'student_fee_settings',
+        'exam_marks',
+        'befaq_exam_marks',
+        'befaq_results',
+        'hifz_records',
+        'hostel_allocations',
+        'hostel_leaves',
+        'hostel_meal_logs',
+        'library_issues',
+        'app_notifications',
+        'student_sponsorships',
+        'promotion_logs'
+      ];
+
+      const deleteSourceDependentRecords = async (studentId: string) => {
+        await Promise.all(
+          studentDependentTables.map(async (table) => {
+            try {
+              await supabase.from(table).delete().eq('student_id', studentId);
+            } catch {
+              // ignore optional tables that may not exist in all deployments
+            }
+          })
+        );
+      };
+
+      // Sort source students by roll ascending for clean sequential numbering
+      const orderedStudents = [...sourceStudents].sort((a: any, b: any) => {
+        const ra = Number(a.roll ?? 999999);
+        const rb = Number(b.roll ?? 999999);
+        if (ra !== rb) return ra - rb;
+        return String(a.student_name || '').localeCompare(String(b.student_name || ''));
+      });
+
+      const transferred: Array<{
+        old_id: string;
+        new_id: string;
+        student_name: string;
+        target_class_name: string;
+        new_roll: number;
+      }> = [];
+      const failed: Array<{
+        student_id: string;
+        student_name: string;
+        reason: string;
+      }> = [];
+
+      const nowIso = new Date().toISOString();
+
+      // Safe Create-First, Then Delete per student (with automatic rollback if source delete fails)
+      for (const srcStudent of orderedStudents) {
+        const targetClass = studentTargetClassMap.get(srcStudent.id);
+        if (!targetClass) {
+          failed.push({
+            student_id: srcStudent.id,
+            student_name: srcStudent.student_name || 'Unknown',
+            reason: 'টার্গেট ক্লাস নির্ধারণ করা যায়নি।'
+          });
+          continue;
+        }
+
+        const newStudentId = crypto.randomUUID();
+        const allocatedRoll = allocateRoll(targetClass.id, srcStudent.roll);
+
+        // Clone only authoritative columns present in source row, overriding tenant & zero-balance fields
+        const insertPayload: Record<string, any> = { ...srcStudent };
+        delete insertPayload.id;
+        delete insertPayload.created_at;
+        delete insertPayload.updated_at;
+
+        insertPayload.id = newStudentId;
+        insertPayload.institution_id = target_branch_id;
+        insertPayload.class_id = targetClass.id;
+        insertPayload.academic_year_id = target_academic_year_id;
+        insertPayload.roll = allocatedRoll;
+        insertPayload.notes = buildZeroBalanceNotes(srcStudent.notes);
+        insertPayload.is_active = true;
+        insertPayload.created_at = nowIso;
+
+        // Clear campus-bound references so no cross-tenant ID leaks into the branch
+        if ('sub_class_id' in insertPayload) insertPayload.sub_class_id = null;
+        if ('sponsor_id' in insertPayload) insertPayload.sponsor_id = null;
+        if ('biometric_id' in insertPayload) insertPayload.biometric_id = null;
+        if ('room_id' in insertPayload) insertPayload.room_id = null;
+        if ('bed_id' in insertPayload) insertPayload.bed_id = null;
+
+        try {
+          // Step A: Create fresh zero-balance student in Target Branch FIRST
+          const { data: createdRow, error: insErr } = await supabase
+            .from('students')
+            .insert(insertPayload)
+            .select('id')
+            .single();
+
+          if (insErr || !createdRow?.id) {
+            failed.push({
+              student_id: srcStudent.id,
+              student_name: srcStudent.student_name || 'Unknown',
+              reason: insErr?.message || 'শাখায় শিক্ষার্থী তৈরি করতে ব্যর্থ হয়েছে।'
+            });
+            continue;
+          }
+
+          // Step B: Clean up Main Account dependent student records & permanently delete source student
+          await deleteSourceDependentRecords(srcStudent.id);
+
+          const { error: delErr } = await supabase
+            .from('students')
+            .delete()
+            .eq('id', srcStudent.id)
+            .eq('institution_id', parent_institution_id);
+
+          if (delErr) {
+            // Rollback newly created branch student to avoid duplicates
+            await supabase
+              .from('students')
+              .delete()
+              .eq('id', createdRow.id)
+              .eq('institution_id', target_branch_id);
+
+            failed.push({
+              student_id: srcStudent.id,
+              student_name: srcStudent.student_name || 'Unknown',
+              reason: `মেইন অ্যাকাউন্ট থেকে অপসারণ ব্যর্থ হওয়ায় ট্রান্সফার রোলব্যাক করা হয়েছে: ${delErr.message}`
+            });
+            continue;
+          }
+
+          transferred.push({
+            old_id: srcStudent.id,
+            new_id: createdRow.id,
+            student_name: srcStudent.student_name || '',
+            target_class_name: targetClass.class_name,
+            new_roll: allocatedRoll
+          });
+        } catch (stErr: any) {
+          failed.push({
+            student_id: srcStudent.id,
+            student_name: srcStudent.student_name || 'Unknown',
+            reason: stErr?.message || 'অপ্রত্যাশিত ত্রুটি ঘটেছে।'
+          });
+        }
+      }
+
+      return res.status(200).json({
+        success: transferred.length > 0,
+        transferredCount: transferred.length,
+        failedCount: failed.length,
+        createdClasses,
+        transferred,
+        failed,
+        targetBranchName: branchInst.name,
+        targetAcademicYearName: targetYearRow.year_name,
+        zeroBalanceStartMonth: startMonth,
+        message:
+          failed.length === 0
+            ? `${transferred.length} জন শিক্ষার্থী সফলভাবে "${branchInst.name}" শাখায় শূন্য ব্যালেন্সে ট্রান্সফার হয়েছে।`
+            : `${transferred.length} জন শিক্ষার্থী ট্রান্সফার হয়েছে এবং ${failed.length} জনের ক্ষেত্রে সমস্যা হয়েছে।`
+      });
+    }
+
     return res.status(400).json({ error: 'Invalid action' });
   } catch (err: any) {
     console.error('Branches API error:', err);

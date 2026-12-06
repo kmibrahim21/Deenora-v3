@@ -88,7 +88,7 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
   const optTotalMode = (config?.optional_subject_total_mode) || 'include';
   
   const totalObtained = hasAnyMark ? marks.filter(m => optTotalMode !== 'exclude' || !m.is_optional).reduce((sum, m) => sum + Number(m.marks_obtained || 0), 0) : '';
-  const totalFull = marks.filter(m => optTotalMode !== 'exclude' || !m.is_optional).reduce((sum, m) => sum + Number(m.full_marks || 100), 0);
+  const totalFull = marks.filter(m => optTotalMode !== 'exclude' || !m.is_optional).reduce((sum, m) => sum + Number(m.full_marks ?? m.total_marks ?? 100), 0);
   
   const averageGpa = hasAnyMark ? (
     student.gpa && student.gpa !== "0.00" 
@@ -343,8 +343,8 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
                       cq: m.cq_marks,
                       mcq: m.mcq_marks,
                       pr: m.practical_marks,
-                      full: m.full_marks || 100,
-                      pass: m.pass_marks || 33,
+                      full: m.full_marks ?? m.total_marks ?? 100,
+                      pass: m.pass_marks ?? m.passing_marks ?? 33,
                       highest: m.class_highest || '-',
                       obtained: (m.marks_obtained !== undefined && m.marks_obtained !== null && m.marks_obtained !== '') ? m.marks_obtained : '',
                       gp: isParent ? '-' : (m.grade_point || '0.00'),
@@ -425,8 +425,8 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
                         </>
                       )}
                       <td className="border border-slate-300 py-1 px-1 text-center font-black text-slate-950 bg-blue-50/40 text-[16px]">{row.obtained !== '' && row.obtained !== undefined && row.obtained !== null ? toBnNum(row.obtained) : ''}</td>
-                      <td className={`border border-slate-300 py-1 px-1 text-center font-black text-[16px] ${row.grade === 'F' ? 'text-red-700 bg-red-50/50' : 'text-slate-950'}`}>{row.grade}</td>
-                      <td className={`border border-slate-300 py-1 px-1 text-center font-bold text-[15px] ${row.grade === 'F' ? 'text-red-700 bg-red-50/50' : 'text-slate-950'}`}>{toBnNum(row.gp)}</td>
+                      <td className={`border border-slate-300 py-1 px-1 text-center font-black text-[16px] ${row.grade === 'F' || row.grade === 'রাসিব' ? 'text-red-700 bg-red-50/50' : 'text-slate-950'}`}>{row.grade}</td>
+                      <td className={`border border-slate-300 py-1 px-1 text-center font-bold text-[15px] ${row.grade === 'F' || row.grade === 'রাসিব' ? 'text-red-700 bg-red-50/50' : 'text-slate-950'}`}>{toBnNum(row.gp)}</td>
                     </tr>
                   ));
                 })()}

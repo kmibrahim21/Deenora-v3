@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { supabase } from 'supabase';
+import { supabase, ensureValidSupabaseSession } from 'supabase';
 import { Institution, Class, Student, BefaqExam, BefaqSubject, Language, UserRole, Profile } from 'types';
 import { GraduationCap, Plus, BookOpen, Trophy, Save, X, Loader2, ArrowLeft, Calendar, LayoutGrid, Layout, Download, CreditCard, Trash2, RefreshCw, Edit2, Edit3, TrendingUp, AlertCircle, ChevronRight, CheckCircle2, Hash, Palette, Clock, ZoomIn, ZoomOut, Maximize, Upload, Globe, Eye, EyeOff, Type, Printer, Settings, Info } from 'lucide-react';
 import { t } from 'translations';
@@ -1411,6 +1411,9 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
         }
     }
 
+    // Proactively ensure JWT is valid before running parallel delete/insert writes
+    await ensureValidSupabaseSession(120);
+
     // Delete cleared/deleted marks first
     if (toDelete.length > 0) {
         const deletePromises = toDelete.map((item) => {
@@ -1421,7 +1424,19 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
                 .eq('subject_id', item.subject_id);
         });
         try {
-            await Promise.all(deletePromises);
+            const delResults = await Promise.all(deletePromises);
+            const firstDelError = delResults.find(r => r.error)?.error;
+            if (firstDelError) {
+                console.error("Error deleting cleared marks:", firstDelError);
+                const msg = firstDelError.message || '';
+                if (/jwt expired|invalid jwt|refresh_token|pgrst301/i.test(msg)) {
+                    alert(lang === 'bn' ? 'আপনার লগইন সেশন মেয়াদোত্তীর্ণ হয়েছে। অনুগ্রহ করে পেজ রিলোড করে পুনরায় লগইন করুন।' : 'Your session has expired. Please reload and log in again.');
+                } else {
+                    alert("Error saving marks: " + msg);
+                }
+                setIsSaving(false);
+                return;
+            }
         } catch (delErr) {
             console.error("Error deleting cleared marks:", delErr);
         }
@@ -1432,11 +1447,15 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
     // By using Promise.all, we perform these in parallel for maximum performance.
     const savePromises = payload.map(async (row) => {
         // Delete existing entry if any
-        await supabase.from('befaq_results')
+        const delRes = await supabase.from('befaq_results')
             .delete()
             .eq('exam_id', row.exam_id)
             .eq('student_id', row.student_id)
             .eq('subject_id', row.subject_id);
+
+        if (delRes.error) {
+            return delRes;
+        }
 
         // Insert new entry
         return supabase.from('befaq_results').insert(row);
@@ -1447,13 +1466,23 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
         const firstError = results.find(r => r.error);
         if (firstError) {
             console.error("Error saving marks:", firstError.error);
-            alert("Error saving marks: " + firstError.error.message);
+            const msg = firstError.error.message || '';
+            if (/jwt expired|invalid jwt|refresh_token|pgrst301/i.test(msg)) {
+                alert(lang === 'bn' ? 'আপনার লগইন সেশন মেয়াদোত্তীর্ণ হয়েছে। অনুগ্রহ করে পেজ রিলোড করে পুনরায় লগইন করুন।' : 'Your session has expired. Please reload and log in again.');
+            } else {
+                alert("Error saving marks: " + msg);
+            }
             setIsSaving(false);
             return;
         }
     } catch (err: any) {
         console.error("Error saving marks:", err);
-        alert("Error saving marks: " + (err.message || err));
+        const msg = err?.message || String(err);
+        if (/jwt expired|invalid jwt|refresh_token|pgrst301/i.test(msg)) {
+            alert(lang === 'bn' ? 'আপনার লগইন সেশন মেয়াদোত্তীর্ণ হয়েছে। অনুগ্রহ করে পেজ রিলোড করে পুনরায় লগইন করুন।' : 'Your session has expired. Please reload and log in again.');
+        } else {
+            alert("Error saving marks: " + msg);
+        }
         setIsSaving(false);
         return;
     }
@@ -1528,9 +1557,10 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
         }
       }
 
+      const subjectsChanged = subjects.length === 0 || subjects[0]?.exam_id !== examToUse.id;
       let activeStudents = students;
       let activeMarksData = marksData;
-      if (activeStudents.length === 0 || Object.keys(activeMarksData).length === 0 || !activeStudents[0]?.class_id || activeStudents[0]?.class_id !== examToUse.marhala_id) {
+      if (subjectsChanged || activeStudents.length === 0 || Object.keys(activeMarksData).length === 0 || !activeStudents[0]?.class_id || activeStudents[0]?.class_id !== examToUse.marhala_id) {
         const activeYearId = madrasah?.config_json?.active_academic_year_id;
         let studentQuery = supabase.from('students').select('*').eq('class_id', examToUse.marhala_id).order('roll', { ascending: true });
         if ((window as any)._hasIsActive !== false) {
@@ -1583,6 +1613,7 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
       const totalPossible = activeSubjects.reduce((sum, s) => sum + (s.total_marks || 100), 0);
       const sortedStds = activeStudents.map(std => {
         const stdMarks = enrichedMarksData[std.id] || {};
+        const hasAnyMark = activeSubjects.some(s => stdMarks[s.id] !== undefined && stdMarks[s.id] !== '' && stdMarks[s.id] !== null);
         const totalObtained = activeSubjects.reduce((sum, s) => sum + (parseFloat(stdMarks[s.id] || '0') || 0), 0);
         const percentage = totalPossible > 0 ? (totalObtained / totalPossible) * 100 : 0;
         const division = getDivision(totalObtained, totalPossible);
@@ -1592,23 +1623,34 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
           totalObtained,
           percentage,
           division,
-          failed
+          failed,
+          hasAnyMark
         };
       }).sort((a, b) => {
+        if (a.hasAnyMark && !b.hasAnyMark) return -1;
+        if (!a.hasAnyMark && b.hasAnyMark) return 1;
         if (a.failed && !b.failed) return 1;
         if (!a.failed && b.failed) return -1;
         return b.totalObtained - a.totalObtained;
       });
 
       let currentRank = 1;
-      const rankedStds = sortedStds.map((std, index) => {
-        if (index > 0) {
-          const prev = sortedStds[index - 1];
+      let validCount = 0;
+      const rankedStds = sortedStds.map((std) => {
+        if (!std.hasAnyMark) {
+          return {
+            ...std,
+            rank: null
+          };
+        }
+        if (validCount > 0) {
+          const prev = sortedStds[validCount - 1];
           const isTie = prev.totalObtained === std.totalObtained && prev.failed === std.failed;
           if (!isTie) {
             currentRank++;
           }
         }
+        validCount++;
         return {
           ...std,
           rank: currentRank
@@ -1619,7 +1661,7 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
         const stdMarks = enrichedMarksData[std.id] || {};
         const subjectMarksMap: { [key: string]: any } = {};
         activeSubjects.forEach(s => {
-          subjectMarksMap[s.subject_name] = stdMarks[s.id] !== undefined ? stdMarks[s.id] : '-';
+          subjectMarksMap[s.subject_name] = (stdMarks[s.id] !== undefined && stdMarks[s.id] !== null && stdMarks[s.id] !== '') ? stdMarks[s.id] : '-';
         });
 
         const stdAtt = (enrichedMarksData[std.id]?.['attendance'] !== undefined && String(enrichedMarksData[std.id]?.['attendance']).trim() !== '')
@@ -1628,15 +1670,16 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
 
         return {
           id: std.id,
+          class_id: examToUse.marhala_id,
           roll: std.roll,
           student_name: std.student_name,
           marks: subjectMarksMap,
-          total: std.totalObtained,
-          division: std.division,
-          grade: std.division,
-          percentage: ((Math.round(std.percentage * 10) / 10) % 1 === 0) ? String(Math.round(std.percentage)) : (Math.round(std.percentage * 10) / 10).toFixed(1),
-          gpa: `${((Math.round(std.percentage * 10) / 10) % 1 === 0) ? String(Math.round(std.percentage)) : (Math.round(std.percentage * 10) / 10).toFixed(1)}%`,
-          rank: std.rank,
+          total: std.hasAnyMark ? std.totalObtained : '',
+          division: std.hasAnyMark ? std.division : '',
+          grade: std.hasAnyMark ? std.division : '',
+          percentage: std.hasAnyMark ? (((Math.round(std.percentage * 10) / 10) % 1 === 0) ? String(Math.round(std.percentage)) : (Math.round(std.percentage * 10) / 10).toFixed(1)) : '',
+          gpa: std.hasAnyMark ? `${((Math.round(std.percentage * 10) / 10) % 1 === 0) ? String(Math.round(std.percentage)) : (Math.round(std.percentage * 10) / 10).toFixed(1)}%` : '',
+          rank: std.rank || '-',
           attendance: stdAtt
         };
       });
@@ -1663,7 +1706,9 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
           pdfStudents,
           madrasah,
           downloadLang,
-          (p) => setDownloadProgress(p)
+          (p) => setDownloadProgress(p),
+          false,
+          examToUse.marhala_id
         );
       }
     } catch (err) {
@@ -1696,9 +1741,10 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
         }
       }
 
+      const subjectsChanged = subjects.length === 0 || subjects[0]?.exam_id !== examToUse.id;
       let activeStudents = students;
       let activeMarksData = marksData;
-      if (activeStudents.length === 0 || Object.keys(activeMarksData).length === 0 || !activeStudents[0]?.class_id || activeStudents[0]?.class_id !== examToUse.marhala_id) {
+      if (subjectsChanged || activeStudents.length === 0 || Object.keys(activeMarksData).length === 0 || !activeStudents[0]?.class_id || activeStudents[0]?.class_id !== examToUse.marhala_id) {
         const activeYearId = madrasah?.config_json?.active_academic_year_id;
         let studentQuery = supabase.from('students').select('*').eq('class_id', examToUse.marhala_id).order('roll', { ascending: true });
         if ((window as any)._hasIsActive !== false) {
@@ -1751,6 +1797,7 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
 
       const sortedStds = activeStudents.map(std => {
         const stdMarks = activeMarksData[std.id] || {};
+        const hasAnyMark = activeSubjects.some(s => stdMarks[s.id] !== undefined && stdMarks[s.id] !== '' && stdMarks[s.id] !== null);
         const totalObtained = activeSubjects.reduce((sum, s) => sum + (parseFloat(stdMarks[s.id] || '0') || 0), 0);
         const percentage = totalPossible > 0 ? (totalObtained / totalPossible) * 100 : 0;
         const division = getDivision(totalObtained, totalPossible);
@@ -1760,23 +1807,34 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
           totalObtained,
           percentage,
           division,
-          failed
+          failed,
+          hasAnyMark
         };
       }).sort((a, b) => {
+        if (a.hasAnyMark && !b.hasAnyMark) return -1;
+        if (!a.hasAnyMark && b.hasAnyMark) return 1;
         if (a.failed && !b.failed) return 1;
         if (!a.failed && b.failed) return -1;
         return b.totalObtained - a.totalObtained;
       });
 
       let currentRank = 1;
-      const rankedStds = sortedStds.map((std, index) => {
-        if (index > 0) {
-          const prev = sortedStds[index - 1];
+      let validCount = 0;
+      const rankedStds = sortedStds.map((std) => {
+        if (!std.hasAnyMark) {
+          return {
+            ...std,
+            rank: null
+          };
+        }
+        if (validCount > 0) {
+          const prev = sortedStds[validCount - 1];
           const isTie = prev.totalObtained === std.totalObtained && prev.failed === std.failed;
           if (!isTie) {
             currentRank++;
           }
         }
+        validCount++;
         return {
           ...std,
           rank: currentRank
@@ -1788,25 +1846,29 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
       const preppedStudents = rankedStds.map(std => {
         const stdMarks = activeMarksData[std.id] || {};
         const preparedMarks = activeSubjects.map(s => {
-          const obtained = parseFloat(stdMarks[s.id] || '0') || 0;
+          const rawMark = stdMarks[s.id];
+          const hasMark = rawMark !== undefined && rawMark !== null && rawMark !== '';
+          const obtained = hasMark ? (parseFloat(rawMark) || 0) : 0;
           const fullMarks = s.total_marks || 100;
-          const passMarks = s.passing_marks || 33;
+          const passMarks = s.passing_marks ?? Math.ceil(fullMarks * 0.33);
           const subPct = fullMarks > 0 ? (obtained / fullMarks) * 100 : 0;
-          let subGrade = 'রাসিব';
-          if (subPct >= 80) subGrade = 'মুমতায';
-          else if (subPct >= 65) subGrade = 'জা. জিদ্দান';
-          else if (subPct >= 50) subGrade = 'জায়্যিদ';
-          else if (subPct >= 35) subGrade = 'মাকবুল';
-          else subGrade = 'রাসিব';
+          let subGrade = '-';
+          if (hasMark) {
+            if (subPct >= 80) subGrade = 'মুমতায';
+            else if (subPct >= 65) subGrade = 'জা. জিদ্দান';
+            else if (subPct >= 50) subGrade = 'জায়্যিদ';
+            else if (subPct >= 35) subGrade = 'মাকবুল';
+            else subGrade = 'রাসিব';
+          }
           return {
             id: s.id,
             subject_name: s.subject_name,
-            marks_obtained: stdMarks[s.id] !== undefined ? obtained : '',
+            marks_obtained: hasMark ? obtained : '',
             full_marks: fullMarks,
             pass_marks: passMarks,
             grade: subGrade,
-            grade_point: `${subPct.toFixed(0)}%`,
-            class_highest: highestMarksMap[s.id] || obtained
+            grade_point: hasMark ? `${subPct.toFixed(0)}%` : '-',
+            class_highest: highestMarksMap[s.id] || (hasMark ? obtained : '-')
           };
         });
 
@@ -1822,9 +1884,9 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
             student_name: std.student_name,
             roll: std.roll,
             classes: { class_name: className },
-            merit_position: std.rank,
-            gpa: `${((Math.round(std.percentage * 10) / 10) % 1 === 0) ? String(Math.round(std.percentage)) : (Math.round(std.percentage * 10) / 10).toFixed(1)}%`,
-            grade: std.division,
+            merit_position: std.rank || '-',
+            gpa: std.hasAnyMark ? `${((Math.round(std.percentage * 10) / 10) % 1 === 0) ? String(Math.round(std.percentage)) : (Math.round(std.percentage * 10) / 10).toFixed(1)}%` : '',
+            grade: std.hasAnyMark ? std.division : '',
             photo_url: std.photo_url,
             attendance: stdAtt
           },
@@ -1837,7 +1899,9 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
         exam_name: examToUse.exam_name,
         class_id: examToUse.marhala_id,
         classes: { class_name: className },
-        is_published: examToUse.is_published
+        is_published: examToUse.is_published,
+        is_befaq: true,
+        result_engine: 'befaq'
       };
 
       await generateMassMarksheetPDF(
@@ -1879,25 +1943,29 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
       });
 
       const preparedMarks = subjects.map(s => {
-        const obtained = parseFloat(stdMarks[s.id] || '0') || 0;
+        const rawMark = stdMarks[s.id];
+        const hasMark = rawMark !== undefined && rawMark !== null && rawMark !== '';
+        const obtained = hasMark ? (parseFloat(rawMark) || 0) : 0;
         const fullMarks = s.total_marks || 100;
-        const passMarks = s.passing_marks || 33;
+        const passMarks = s.passing_marks ?? Math.ceil(fullMarks * 0.33);
         const subPct = fullMarks > 0 ? (obtained / fullMarks) * 100 : 0;
-        let subGrade = 'রাসিব';
-        if (subPct >= 80) subGrade = 'মুমতায';
-        else if (subPct >= 65) subGrade = 'জা. জিদ্দান';
-        else if (subPct >= 50) subGrade = 'জায়্যিদ';
-        else if (subPct >= 35) subGrade = 'মাকবুল';
-        else subGrade = 'রাসিব';
+        let subGrade = '-';
+        if (hasMark) {
+          if (subPct >= 80) subGrade = 'মুমতায';
+          else if (subPct >= 65) subGrade = 'জা. জিদ্দান';
+          else if (subPct >= 50) subGrade = 'জায়্যিদ';
+          else if (subPct >= 35) subGrade = 'মাকবুল';
+          else subGrade = 'রাসিব';
+        }
         return {
           id: s.id,
           subject_name: s.subject_name,
-          marks_obtained: stdMarks[s.id] !== undefined ? obtained : '',
+          marks_obtained: hasMark ? obtained : '',
           full_marks: fullMarks,
           pass_marks: passMarks,
           grade: subGrade,
-          grade_point: `${subPct.toFixed(0)}%`,
-          class_highest: highestMarksMap[s.id] || obtained
+          grade_point: hasMark ? `${subPct.toFixed(0)}%` : '-',
+          class_highest: highestMarksMap[s.id] || (hasMark ? obtained : '-')
         };
       });
 
@@ -1923,7 +1991,9 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
         exam_name: selectedExam.exam_name,
         class_id: selectedExam.marhala_id,
         classes: { class_name: className },
-        is_published: selectedExam.is_published
+        is_published: selectedExam.is_published,
+        is_befaq: true,
+        result_engine: 'befaq'
       };
 
       await generateResultPDF(
