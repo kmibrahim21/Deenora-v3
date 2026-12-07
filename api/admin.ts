@@ -289,45 +289,17 @@ export default async function handler(req, res) {
       return res.status(401).json({ error: 'Unauthorized: Missing token' });
     }
 
-    let user: any = null;
-    let userId: string = '';
-    let userEmail: string = '';
-
-    // 1. Try standard Supabase auth.getUser(token)
-    try {
-      const { data: userData } = await supabase.auth.getUser(token);
-      if (userData?.user) {
-        user = userData.user;
-        userId = user.id;
-        userEmail = user.email?.trim().toLowerCase() || '';
-      }
-    } catch (e) {
-      console.warn('supabase.auth.getUser error:', e);
+    // Strictly verify JWT via Supabase Auth (never accept unverified decoded payloads)
+    const { data: userData, error: userAuthErr } = await supabase.auth.getUser(token);
+    if (userAuthErr || !userData?.user) {
+      return res.status(401).json({ error: 'Unauthorized: Invalid or expired token' });
     }
 
-    // 2. Fallback: Parse JWT payload directly if getUser fails
-    if (!user) {
-      try {
-        const parts = token.split('.');
-        if (parts.length === 3) {
-          const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
-          if (payload && (payload.sub || payload.email)) {
-            userId = payload.sub || '';
-            userEmail = (payload.email || payload.user_metadata?.email || '').trim().toLowerCase();
-            user = {
-              id: userId,
-              email: userEmail,
-              user_metadata: payload.user_metadata || {},
-              app_metadata: payload.app_metadata || {}
-            };
-          }
-        }
-      } catch (jwtErr) {
-        console.warn('JWT parse error:', jwtErr);
-      }
-    }
+    const user = userData.user;
+    const userId = user.id || '';
+    const userEmail = user.email?.trim().toLowerCase() || '';
 
-    if (!user || (!userId && !userEmail)) {
+    if (!userId && !userEmail) {
       return res.status(401).json({ error: 'Unauthorized: Invalid token' });
     }
 
@@ -356,7 +328,7 @@ export default async function handler(req, res) {
       if (upByEmail) userProfile = upByEmail;
     }
 
-    const roleStr = (userProfile?.role || user.user_metadata?.role || user.app_metadata?.role || '').toString().toLowerCase();
+    const roleStr = (userProfile?.role || user.app_metadata?.role || '').toString().toLowerCase();
     const isSuperAdmin = isSuperAdminEmail || !!adminProfile?.is_super_admin || roleStr === 'super_admin';
     const isManager = roleStr === 'manager';
     const isMarketer = roleStr === 'marketer';

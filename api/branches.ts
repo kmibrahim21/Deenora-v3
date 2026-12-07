@@ -2,6 +2,118 @@ import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { getSupabaseAdmin } from '../lib/supabase-admin.js';
 import crypto from 'crypto';
 
+const BRANCH_SUPER_ADMIN_EMAILS = new Set([
+  'kmibrahim@gmail.com',
+  'thedevomix@gmail.com',
+  'ibrahimkhan269596@gmail.com',
+  'admin@deenora.com'
+]);
+
+const parseBranchCfg = (cfg: any): Record<string, any> => {
+  if (!cfg) return {};
+  if (typeof cfg === 'string') {
+    try { return JSON.parse(cfg) || {}; } catch { return {}; }
+  }
+  return typeof cfg === 'object' ? { ...cfg } : {};
+};
+
+async function verifyInstitutionAccess(
+  req: VercelRequest,
+  supabase: any,
+  targetInstitutionId: string,
+  options: { requireRootAdmin?: boolean; allowChildMember?: boolean } = {}
+): Promise<{ ok: boolean; status: number; error?: string; userId?: string; isSuperOrManager?: boolean }> {
+  const authHeader = String(req.headers.authorization || '').trim();
+  const token = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+  if (!token || token === 'undefined' || token === 'null') {
+    return { ok: false, status: 401, error: 'অননুমোদিত অনুরোধ: অনুগ্রহ করে পুনরায় লগইন করুন।' };
+  }
+
+  const { data: authData, error: authErr } = await supabase.auth.getUser(token);
+  if (authErr || !authData?.user) {
+    return { ok: false, status: 401, error: 'সেশনের মেয়াদ শেষ হয়েছে। অনুগ্রহ করে পুনরায় লগইন করুন।' };
+  }
+
+  const user = authData.user;
+  const userEmail = (user.email || '').trim().toLowerCase();
+
+  const [{ data: profile }, { data: callerInst }, { data: callerTeacher }] = await Promise.all([
+    supabase.from('profiles').select('id, role, institution_id').eq('id', user.id).maybeSingle(),
+    supabase.from('institutions').select('id, is_super_admin').eq('id', user.id).maybeSingle(),
+    supabase.from('teachers').select('id, institution_id').eq('id', user.id).maybeSingle()
+  ]);
+
+  const role = String(profile?.role || user.app_metadata?.role || '').toLowerCase();
+  const isSuperOrManager =
+    BRANCH_SUPER_ADMIN_EMAILS.has(userEmail) ||
+    Boolean(callerInst?.is_super_admin) ||
+    role === 'super_admin' ||
+    role === 'manager';
+
+  if (isSuperOrManager) {
+    return { ok: true, status: 200, userId: user.id, isSuperOrManager: true };
+  }
+
+  const { data: targetInst, error: targetErr } = await supabase
+    .from('institutions')
+    .select('id, email, config_json')
+    .eq('id', targetInstitutionId)
+    .maybeSingle();
+
+  if (targetErr || !targetInst) {
+    return { ok: false, status: 404, error: 'প্রতিষ্ঠান খুঁজে পাওয়া যায়নি।' };
+  }
+
+  const targetCfg = parseBranchCfg(targetInst.config_json);
+  const rootId = targetCfg.parent_institution_id || targetInst.id;
+
+  let rootEmail = targetInst.email || '';
+  if (rootId !== targetInst.id) {
+    const { data: rootRow } = await supabase.from('institutions').select('email').eq('id', rootId).maybeSingle();
+    if (rootRow?.email) rootEmail = rootRow.email;
+  }
+
+  const callerInstIds = new Set<string>(
+    [user.id, profile?.institution_id, callerTeacher?.institution_id].filter(Boolean) as string[]
+  );
+  const isTeacher = role === 'teacher' && Boolean(callerTeacher?.id);
+  const isDirectRootOwner =
+    callerInstIds.has(rootId) ||
+    (Boolean(rootEmail) && Boolean(userEmail) && rootEmail.trim().toLowerCase() === userEmail);
+
+  if (options.requireRootAdmin) {
+    if (isTeacher || !isDirectRootOwner) {
+      return { ok: false, status: 403, error: 'এই কাজের জন্য মূল প্রতিষ্ঠানের অ্যাডমিন অনুমতি প্রয়োজন।' };
+    }
+    return { ok: true, status: 200, userId: user.id, isSuperOrManager: false };
+  }
+
+  if (options.allowChildMember) {
+    if (isDirectRootOwner || callerInstIds.has(targetInst.id)) {
+      return { ok: true, status: 200, userId: user.id, isSuperOrManager: false };
+    }
+    // Also allow any member belonging to a sibling child branch of the same root
+    for (const cid of callerInstIds) {
+      const { data: memberInst } = await supabase.from('institutions').select('config_json').eq('id', cid).maybeSingle();
+      if (parseBranchCfg(memberInst?.config_json)?.parent_institution_id === rootId) {
+        return { ok: true, status: 200, userId: user.id, isSuperOrManager: false };
+      }
+    }
+    return { ok: false, status: 403, error: 'এই প্রতিষ্ঠানের শাখা দেখার অনুমতি নেই।' };
+  }
+
+  // Standard write (update-settings / update-theme): own institution admin or parent root admin
+  const isDirectTargetOwner =
+    callerInstIds.has(targetInst.id) ||
+    (Boolean(targetInst.email) && Boolean(userEmail) && String(targetInst.email).trim().toLowerCase() === userEmail);
+
+  if (isTeacher || (!isDirectTargetOwner && !isDirectRootOwner)) {
+    return { ok: false, status: 403, error: 'এই প্রতিষ্ঠানের সেটিংস পরিবর্তনের অনুমতি নেই।' };
+  }
+
+  return { ok: true, status: 200, userId: user.id, isSuperOrManager: false };
+}
+
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   // Set CORS & headers
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -21,6 +133,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const institutionId = (req.body?.institutionId || req.query?.institutionId) as string;
       if (!institutionId) {
         return res.status(400).json({ error: 'institutionId is required' });
+      }
+
+      const authCheck = await verifyInstitutionAccess(req, supabase, institutionId, { allowChildMember: true });
+      if (!authCheck.ok) {
+        return res.status(authCheck.status).json({ error: authCheck.error });
       }
 
       // Check current institution to determine root
@@ -184,6 +301,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return res.status(400).json({ error: 'institutionId is required' });
       }
 
+      const authCheck = await verifyInstitutionAccess(req, supabase, institutionId);
+      if (!authCheck.ok) {
+        return res.status(authCheck.status).json({ error: authCheck.error });
+      }
+
       const updatePayload: any = {};
       if (name !== undefined) updatePayload.name = String(name).trim();
       if (address !== undefined) updatePayload.address = address ? String(address).trim() : null;
@@ -215,6 +337,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return res.status(400).json({ error: 'institutionId and theme are required' });
       }
 
+      const authCheck = await verifyInstitutionAccess(req, supabase, institutionId);
+      if (!authCheck.ok) {
+        return res.status(authCheck.status).json({ error: authCheck.error });
+      }
+
       const { data, error } = await supabase
         .from('institutions')
         .update({ theme })
@@ -239,6 +366,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       }
       if (!name || !name.trim()) {
         return res.status(400).json({ error: 'শাখার নাম আবশ্যক' });
+      }
+
+      const authCheck = await verifyInstitutionAccess(req, supabase, parent_institution_id, { requireRootAdmin: true });
+      if (!authCheck.ok) {
+        return res.status(authCheck.status).json({ error: authCheck.error });
       }
 
       // 1. Fetch parent institution
@@ -399,9 +531,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return res.status(404).json({ error: 'শাখা খুঁজে পাওয়া যায়নি' });
       }
 
-      const rootId = (branchInst.config_json as any)?.parent_institution_id;
+      const rootId = parseBranchCfg(branchInst.config_json)?.parent_institution_id;
       if (!rootId) {
         return res.status(400).json({ error: 'প্রধান প্রতিষ্ঠান/ক্যাম্পাস মুছে ফেলা যাবে না' });
+      }
+
+      const authCheck = await verifyInstitutionAccess(req, supabase, rootId, { requireRootAdmin: true });
+      if (!authCheck.ok) {
+        return res.status(authCheck.status).json({ error: authCheck.error });
       }
 
       // Check parent matches
@@ -453,6 +590,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return res.status(400).json({ error: 'parent_institution_id and branch_id are required' });
       }
 
+      const authCheck = await verifyInstitutionAccess(req, supabase, parent_institution_id, { requireRootAdmin: true });
+      if (!authCheck.ok) {
+        return res.status(authCheck.status).json({ error: authCheck.error });
+      }
+
       const numSms = Math.floor(Number(sms_amount) || 0);
       const numVoice = Number(Number(voice_amount || 0).toFixed(2));
 
@@ -480,6 +622,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
       if (bErr || !branchInst) {
         return res.status(404).json({ error: 'শাখা প্রতিষ্ঠান খুঁজে পাওয়া যায়নি' });
+      }
+
+      const branchParentId = parseBranchCfg(branchInst.config_json)?.parent_institution_id;
+      if (!authCheck.isSuperOrManager && branchParentId !== parentInst.id) {
+        return res.status(403).json({ error: 'নির্বাচিত শাখাটি এই মূল প্রতিষ্ঠানের অন্তর্গত নয়।' });
       }
 
       const parentSms = Number(parentInst.sms_balance || 0);
@@ -569,14 +716,23 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return res.status(400).json({ error: 'parent_institution_id and branch_id are required' });
       }
 
+      const authCheck = await verifyInstitutionAccess(req, supabase, parent_institution_id, { requireRootAdmin: true });
+      if (!authCheck.ok) {
+        return res.status(authCheck.status).json({ error: authCheck.error });
+      }
+
       const { data: branchInst, error: bErr } = await supabase
         .from('institutions')
-        .select('id, name')
+        .select('id, name, config_json')
         .eq('id', branch_id)
         .single();
 
       if (bErr || !branchInst) {
         return res.status(404).json({ error: 'শাখা প্রতিষ্ঠান খুঁজে পাওয়া যায়নি' });
+      }
+
+      if (!authCheck.isSuperOrManager && parseBranchCfg(branchInst.config_json)?.parent_institution_id !== parent_institution_id) {
+        return res.status(403).json({ error: 'নির্বাচিত শাখাটি এই মূল প্রতিষ্ঠানের অন্তর্গত নয়।' });
       }
 
       const updatePayload: any = {};
@@ -609,7 +765,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return res.status(400).json({ error: 'parent_institution_id, voice_template_id and target_branch_ids array are required' });
       }
 
-      const supabase = getSupabaseAdmin();
+      const authCheck = await verifyInstitutionAccess(req, supabase, parent_institution_id, { requireRootAdmin: true });
+      if (!authCheck.ok) {
+        return res.status(authCheck.status).json({ error: authCheck.error });
+      }
 
       // Fetch original voice template
       const { data: originalVoice, error: vErr } = await supabase
@@ -620,6 +779,25 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
       if (vErr || !originalVoice) {
         return res.status(404).json({ error: 'ভয়েস টেমপ্লেট খুঁজে পাওয়া যায়নি' });
+      }
+
+      if (!authCheck.isSuperOrManager && originalVoice.institution_id && originalVoice.institution_id !== parent_institution_id) {
+        return res.status(403).json({ error: 'এই ভয়েস টেমপ্লেট এসাইন করার অনুমতি নেই।' });
+      }
+
+      if (!authCheck.isSuperOrManager) {
+        const { data: branchRows } = await supabase
+          .from('institutions')
+          .select('id, config_json')
+          .in('id', target_branch_ids);
+        const validChildIds = new Set(
+          (branchRows || [])
+            .filter((b: any) => parseBranchCfg(b.config_json)?.parent_institution_id === parent_institution_id)
+            .map((b: any) => b.id)
+        );
+        if (target_branch_ids.some((bid: string) => !validChildIds.has(bid))) {
+          return res.status(403).json({ error: 'নির্বাচিত শাখাগুলোর সবগুলো এই মূল প্রতিষ্ঠানের অন্তর্গত নয়।' });
+        }
       }
 
       const insertedRecords = [];
@@ -729,20 +907,25 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return { ok: false as const, status: 403, error: 'শুধুমাত্র মেইন অ্যাকাউন্ট থেকে শাখায় শিক্ষার্থী ট্রান্সফার করা যাবে।' };
       }
 
-      const { data: userProfile } = await supabase
-        .from('profiles')
-        .select('institution_id, role')
-        .eq('id', authData.user.id)
-        .maybeSingle();
+      const userEmailLower = String(authData.user.email || '').trim().toLowerCase();
+      const [{ data: userProfile }, { data: callerInst }] = await Promise.all([
+        supabase.from('profiles').select('institution_id, role').eq('id', authData.user.id).maybeSingle(),
+        supabase.from('institutions').select('is_super_admin').eq('id', authData.user.id).maybeSingle()
+      ]);
 
-      const isSuperAdmin = userProfile?.role === 'super_admin';
+      const roleLower = String(userProfile?.role || authData.user.app_metadata?.role || '').toLowerCase();
+      const isSuperAdmin =
+        BRANCH_SUPER_ADMIN_EMAILS.has(userEmailLower) ||
+        Boolean(callerInst?.is_super_admin) ||
+        roleLower === 'super_admin' ||
+        roleLower === 'manager';
       const isMainAdmin =
-        userProfile?.role === 'madrasah_admin' && userProfile?.institution_id === parentInst.id;
+        roleLower === 'madrasah_admin' && userProfile?.institution_id === parentInst.id;
       const isDirectOwner =
         parentInst.id === authData.user.id ||
         (Boolean(parentInst.email) &&
-          Boolean(authData.user.email) &&
-          String(parentInst.email).trim().toLowerCase() === String(authData.user.email).trim().toLowerCase());
+          Boolean(userEmailLower) &&
+          String(parentInst.email).trim().toLowerCase() === userEmailLower);
 
       if (!isSuperAdmin && !isMainAdmin && !isDirectOwner) {
         return { ok: false as const, status: 403, error: 'এই কাজের জন্য মেইন অ্যাকাউন্টের অ্যাডমিন অনুমতি প্রয়োজন।' };

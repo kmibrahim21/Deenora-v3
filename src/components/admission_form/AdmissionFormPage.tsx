@@ -449,7 +449,7 @@ const AdmissionFormPage: React.FC<Props> = ({ madrasah, onBack, lang: appLang, a
       admissionClass: className,
       department: extra.department || (student as any).department || (student as any).section || '',
       residentialStatus: extra.residential_status || (student as any).residential_status || '',
-      fatherName: extra.father_name || (student as any).father_name || student.guardian_name || '',
+      fatherName: extra.father_name || (student as any).father_name || '',
       fatherOccupation: extra.father_occupation || (student as any).father_occupation || '',
       fatherNid: extra.father_nid || (student as any).father_nid || '',
       motherName: student.mother_name || '',

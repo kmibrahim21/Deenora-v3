@@ -55,6 +55,24 @@ export async function ensureValidSupabaseSession(minValiditySeconds = 120): Prom
 }
 
 /**
+ * Returns HTTP headers with a fresh Supabase Bearer access token when logged in.
+ */
+export async function getAuthHeaders(extraHeaders: Record<string, string> = {}): Promise<Record<string, string>> {
+  const headers: Record<string, string> = { ...extraHeaders };
+  if (typeof window === 'undefined') return headers;
+  try {
+    await ensureValidSupabaseSession(60);
+    const { data: { session } } = await supabase.auth.getSession();
+    if (session?.access_token) {
+      headers['Authorization'] = `Bearer ${session.access_token}`;
+    }
+  } catch {
+    // caller handles unauthenticated state
+  }
+  return headers;
+}
+
+/**
  * Resilient fetch wrapper with:
  * 1. Automatic single-flight JWT refresh + retry on 401 "JWT expired" / PGRST301
  * 2. Exponential backoff for transient 503 / 502 / 504 and temporary network hiccups.

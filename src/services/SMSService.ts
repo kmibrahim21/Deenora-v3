@@ -1,4 +1,4 @@
-import { supabase } from 'lib/supabase';
+import { supabase, getAuthHeaders as getSupabaseAuthHeaders } from 'lib/supabase';
 import { Student, SystemSettings, SmsProviderConfig } from 'types';
 import { getSmsLengthInfo } from 'utils/smsUtils';
 import { ShortcodeService } from './ShortcodeService';
@@ -23,16 +23,7 @@ const normalizePhone = (phone?: string | null | number): string | null => {
 };
 
 const getAuthHeaders = async (): Promise<Record<string, string>> => {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  try {
-    const { data: { session } } = await supabase.auth.getSession();
-    if (session?.access_token) {
-      headers['Authorization'] = `Bearer ${session.access_token}`;
-    }
-  } catch {
-    // Teacher session or offline: proceed without Bearer header
-  }
-  return headers;
+  return getSupabaseAuthHeaders({ 'Content-Type': 'application/json' });
 };
 
 const persistSmsLogs = async (institutionId: string, logs: any[]) => {
@@ -115,8 +106,8 @@ export const SMSService = {
       
       const defaults: SystemSettings = {
         id: '00000000-0000-0000-0000-000000000001',
-        reve_api_key: '1762419e515c6f28', 
-        reve_secret_key: '326edcba', 
+        reve_api_key: '', 
+        reve_secret_key: '', 
         bkash_number: '০১৭৬৬-XXXXXX', 
         nagad_number: '০১৭৬৬-XXXXXX',
         support_number: '01766326edba',
@@ -163,8 +154,8 @@ export const SMSService = {
     } catch (e) {
       return { 
         id: '00000000-0000-0000-0000-000000000001',
-        reve_api_key: '1762419e515c6f28', 
-        reve_secret_key: '326edcba', 
+        reve_api_key: '', 
+        reve_secret_key: '', 
         bkash_number: '০১৭৬৬-XXXXXX', 
         nagad_number: '০১৭৬৬-XXXXXX',
         support_number: '01766326edba',
@@ -350,9 +341,10 @@ export const SMSService = {
         }));
 
         try { 
+          const headers = await getAuthHeaders();
           const res = await fetch('/api/sms', { 
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers,
             body: JSON.stringify({
               action: 'send_routed_sms',
               smsType: resolvedSmsType,
@@ -451,9 +443,10 @@ export const SMSService = {
         }));
 
         try { 
+          const headers = await getAuthHeaders();
           const res = await fetch('/api/sms', { 
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers,
             body: JSON.stringify({
               action: 'send_routed_sms',
               smsType: resolvedSmsType,
@@ -611,9 +604,10 @@ export const SMSService = {
       providerErr = 'Invalid phone number';
     } else {
       try { 
+        const headers = await getAuthHeaders();
         const res = await fetch('/api/sms', { 
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({
             action: 'send_routed_sms',
             smsType: resolvedDirectSmsType,

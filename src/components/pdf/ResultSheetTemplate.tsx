@@ -1,5 +1,6 @@
 import React from "react";
 import { solaimanLipiBase64 } from "../../utils/fonts";
+import { extractStudentExtraFields } from "../../utils/studentExtraFields";
 
 interface ResultSheetProps {
   student: any;
@@ -30,6 +31,9 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
   }, [madrasah?.config_json]);
 
   const isHighSchool = config?.result_system === "high_school";
+  const extraFields = extractStudentExtraFields(student);
+  const resolvedFatherName = (extraFields.father_name || (student as any)?.father_name || "").trim() || "-";
+  const resolvedMotherName = (student?.mother_name || "").trim() || "-";
 
   const toBnNum = (n: number | string) => isBangla ? String(n).replace(/\d/g, d => '০১২৩৪৫৬৭৮৯'[Number(d)]) : String(n);
 
@@ -254,12 +258,12 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
               <div className="flex items-center">
                 <span className="w-[96px] whitespace-nowrap text-slate-600 font-bold uppercase text-[11px] shrink-0 leading-tight">{t.fname}</span>
                 <span className="text-slate-400 font-bold mx-1">:</span>
-                <span className="flex-1 font-black text-slate-900 text-[14px] truncate">{student.guardian_name || '-'}</span>
+                <span className="flex-1 font-black text-slate-900 text-[14px] truncate">{resolvedFatherName}</span>
               </div>
               <div className="flex items-center">
                 <span className="w-[96px] whitespace-nowrap text-slate-600 font-bold uppercase text-[11px] shrink-0 leading-tight">{t.mname}</span>
                 <span className="text-slate-400 font-bold mx-1">:</span>
-                <span className="flex-1 font-black text-slate-900 text-[14px] truncate">{student.mother_name || '-'}</span>
+                <span className="flex-1 font-black text-slate-900 text-[14px] truncate">{resolvedMotherName}</span>
               </div>
             </div>
 

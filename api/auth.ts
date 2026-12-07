@@ -4,8 +4,71 @@ import * as crypto from 'crypto';
 import https from 'https';
 
 const agent = new https.Agent({
-  rejectUnauthorized: false
+  keepAlive: true
 });
+
+// In-memory rate limits and OTP verification attempt lockouts
+const otpRequestRateMap = new Map<string, number[]>();
+const otpVerifyFailureMap = new Map<string, { count: number; lockUntil: number }>();
+
+const OTP_REQ_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
+const OTP_MAX_REQ_PER_PHONE = 5;
+const OTP_MAX_REQ_PER_IP = 15;
+const OTP_MAX_VERIFY_ATTEMPTS = 5;
+const OTP_LOCKOUT_MS = 15 * 60 * 1000;
+
+function getClientIp(req: VercelRequest): string {
+  const xff = req.headers['x-forwarded-for'];
+  const raw = Array.isArray(xff) ? xff[0] : String(xff || req.socket?.remoteAddress || 'unknown');
+  return raw.split(',')[0].trim().slice(0, 64) || 'unknown';
+}
+
+function checkRateLimit(key: string, maxRequests: number, windowMs: number): boolean {
+  const now = Date.now();
+  const timestamps = (otpRequestRateMap.get(key) || []).filter(ts => now - ts < windowMs);
+  if (timestamps.length >= maxRequests) {
+    otpRequestRateMap.set(key, timestamps);
+    return false;
+  }
+  timestamps.push(now);
+  otpRequestRateMap.set(key, timestamps);
+  if (otpRequestRateMap.size > 2000) {
+    for (const [k, list] of otpRequestRateMap.entries()) {
+      if (list.every(ts => now - ts >= windowMs)) otpRequestRateMap.delete(k);
+    }
+  }
+  return true;
+}
+
+function timingSafeOtpMatch(a: string, b: string): boolean {
+  const bufA = Buffer.from(String(a || ''), 'utf8');
+  const bufB = Buffer.from(String(b || ''), 'utf8');
+  if (bufA.length !== bufB.length || bufA.length === 0) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function isOtpLocked(phone: string): boolean {
+  const entry = otpVerifyFailureMap.get(phone);
+  if (!entry) return false;
+  if (entry.lockUntil > Date.now()) return true;
+  if (entry.lockUntil > 0 && entry.lockUntil <= Date.now()) {
+    otpVerifyFailureMap.delete(phone);
+  }
+  return false;
+}
+
+function recordOtpFailure(phone: string): number {
+  const now = Date.now();
+  const prev = otpVerifyFailureMap.get(phone);
+  const nextCount = (prev && prev.lockUntil <= now ? prev.count : (prev?.count || 0)) + 1;
+  const lockUntil = nextCount >= OTP_MAX_VERIFY_ATTEMPTS ? now + OTP_LOCKOUT_MS : 0;
+  otpVerifyFailureMap.set(phone, { count: nextCount, lockUntil });
+  return nextCount;
+}
+
+function clearOtpFailures(phone: string): void {
+  otpVerifyFailureMap.delete(phone);
+}
 
 export const convertBnToEnDigits = (str: string): string => {
   const bnDigits = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
@@ -27,12 +90,12 @@ async function sendSMS(phone: string, text: string, institutionId?: string): Pro
   try {
     const supabase = getSupabaseAdmin();
     let sysSettings: any = {
-      reve_api_key: 'aa407e1c6629da8e',
-      reve_secret_key: '91051e7e',
-      reve_caller_id: '1234',
-      reve_client_id: '',
-      automas_api_key: '10f3d0e31061dd30138ef383b2bd49f1',
-      automas_non_masking_sender_id: '8809617640326'
+      reve_api_key: process.env.REVE_API_KEY || '',
+      reve_secret_key: process.env.REVE_SECRET_KEY || '',
+      reve_caller_id: process.env.REVE_CALLER_ID || '1234',
+      reve_client_id: process.env.REVE_CLIENT_ID || '',
+      automas_api_key: process.env.AUTOMAS_API_KEY || '',
+      automas_non_masking_sender_id: process.env.AUTOMAS_NON_MASKING_SENDER_ID || ''
     };
 
     const { data: sysData } = await supabase
@@ -46,8 +109,8 @@ async function sendSMS(phone: string, text: string, institutionId?: string): Pro
     const normPhone = clean.startsWith('88') ? clean : `88${clean}`;
 
     // 1. Primary: Automas Non-Masking (as requested by user)
-    const automasApiKey = (sysSettings.automas_api_key || '10f3d0e31061dd30138ef383b2bd49f1').trim();
-    let automasSender = (sysSettings.automas_non_masking_sender_id || '8809617640326').trim();
+    const automasApiKey = (sysSettings.automas_api_key || '').trim();
+    let automasSender = (sysSettings.automas_non_masking_sender_id || '').trim();
     if (automasSender.startsWith('0961')) automasSender = `88${automasSender}`;
 
     if (automasApiKey && automasSender) {
@@ -75,9 +138,13 @@ async function sendSMS(phone: string, text: string, institutionId?: string): Pro
     }
 
     // 2. Fallback: REVE SMS Gateway
+    const reveApiKey = (sysSettings.reve_api_key || '').trim();
+    const reveSecretKey = (sysSettings.reve_secret_key || '').trim();
+    if (!reveApiKey || !reveSecretKey) {
+      return { success: false, error: 'SMS gateway credentials are not configured' };
+    }
+
     return new Promise((resolve) => {
-      const reveApiKey = (sysSettings.reve_api_key || 'aa407e1c6629da8e').trim();
-      const reveSecretKey = (sysSettings.reve_secret_key || '91051e7e').trim();
       const reveSenderId = (sysSettings.reve_caller_id || sysSettings.reve_client_id || '1234').trim() || '1234';
 
       const url = `https://smpp.revesms.com:7790/sendtext?apikey=${encodeURIComponent(reveApiKey)}&secretkey=${encodeURIComponent(reveSecretKey)}&callerID=${encodeURIComponent(reveSenderId)}&toUser=${encodeURIComponent(normPhone)}&messageContent=${encodeURIComponent(text)}&type=3`;
@@ -264,13 +331,21 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(400).json({ error: 'সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন (যেমন: 017...)' });
     }
 
+    const clientIp = getClientIp(req);
+    if (
+      !checkRateLimit(`otp:ip:${clientIp}`, OTP_MAX_REQ_PER_IP, OTP_REQ_WINDOW_MS) ||
+      !checkRateLimit(`otp:phone:${searchPhone}`, OTP_MAX_REQ_PER_PHONE, OTP_REQ_WINDOW_MS)
+    ) {
+      return res.status(429).json({ error: 'অতিরিক্ত ওটিপি অনুরোধ করা হয়েছে। অনুগ্রহ করে ১৫ মিনিট পর আবার চেষ্টা করুন।' });
+    }
+
     const adminMatch = await findAdminAccountByPhone(phone);
 
     if (!adminMatch) {
       return res.status(404).json({ error: 'এই ফোন নম্বরের সাথে কোনো নিবন্ধিত অ্যাডমিন অ্যাকাউন্ট পাওয়া যায়নি।' });
     }
 
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    const otp = crypto.randomInt(100000, 1000000).toString();
     const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString(); // 15 mins validity
 
     const { error: otpError } = await supabase
@@ -281,6 +356,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       console.error('OTP DB Insert Error:', otpError);
       return res.status(500).json({ error: 'ডাটাবেস ত্রুটি! অনুগ্রহ করে পুনরায় চেষ্টা করুন।' });
     }
+
+    clearOtpFailures(searchPhone);
 
     // Bengali OTP SMS strictly under 70 characters (Single SMS Unicode)
     const smsText = `দ্বীনোরা পাসওয়ার্ড রিসেট ওটিপি: ${otp}। মেয়াদ ১৫ মিনিট।`;
@@ -303,23 +380,28 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     if (!phone || !otp) return res.status(400).json({ error: 'ফোন নম্বর এবং ওটিপি কোড আবশ্যক।' });
 
     const searchPhone = normalizePhone(phone);
+    if (isOtpLocked(searchPhone)) {
+      return res.status(429).json({ error: 'অনেকবার ভুল ওটিপি দেওয়ার কারণে সাময়িকভাবে ব্লক করা হয়েছে। ১৫ মিনিট পর আবার চেষ্টা করুন।' });
+    }
+
     const cleanOtp = convertBnToEnDigits(String(otp)).trim();
 
-    const { data: otpData } = await supabase
+    const { data: latestOtp } = await supabase
       .from('otp_verifications')
-      .select('*')
+      .select('id, otp')
       .eq('identifier', searchPhone)
-      .eq('otp', cleanOtp)
       .is('verified_at', null)
       .gt('expires_at', new Date().toISOString())
       .order('created_at', { ascending: false })
       .limit(1)
       .maybeSingle();
 
-    if (!otpData) {
+    if (!latestOtp || !timingSafeOtpMatch(String(latestOtp.otp || ''), cleanOtp)) {
+      recordOtpFailure(searchPhone);
       return res.status(400).json({ error: 'ভুল ওটিপি কোড অথবা কোডটির মেয়াদ শেষ হয়ে গেছে। আপনার মোবাইলে আসা সর্বশেষ ৬ ডিজিটের কোডটি দিন।' });
     }
 
+    clearOtpFailures(searchPhone);
     return res.status(200).json({ success: true, message: 'ওটিপি কোড সফলভাবে যাচাই হয়েছে।' });
   }
 
@@ -334,22 +416,28 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     const searchPhone = normalizePhone(phone);
+    if (isOtpLocked(searchPhone)) {
+      return res.status(429).json({ error: 'অনেকবার ভুল ওটিপি দেওয়ার কারণে সাময়িকভাবে ব্লক করা হয়েছে। ১৫ মিনিট পর আবার চেষ্টা করুন।' });
+    }
+
     const cleanOtp = convertBnToEnDigits(String(otp)).trim();
 
-    const { data: otpData } = await supabase
+    const { data: latestOtp } = await supabase
       .from('otp_verifications')
-      .select('*')
+      .select('id, otp')
       .eq('identifier', searchPhone)
-      .eq('otp', cleanOtp)
       .is('verified_at', null)
       .gt('expires_at', new Date().toISOString())
       .order('created_at', { ascending: false })
       .limit(1)
       .maybeSingle();
 
-    if (!otpData) {
+    if (!latestOtp || !timingSafeOtpMatch(String(latestOtp.otp || ''), cleanOtp)) {
+      recordOtpFailure(searchPhone);
       return res.status(400).json({ error: 'ভুল ওটিপি কোড অথবা কোডটির মেয়াদ শেষ হয়ে গেছে।' });
     }
+
+    clearOtpFailures(searchPhone);
 
     // Mark all pending OTPs for this phone as verified upon successful reset
     await supabase.from('otp_verifications').update({ verified_at: new Date().toISOString() }).eq('identifier', searchPhone).is('verified_at', null);

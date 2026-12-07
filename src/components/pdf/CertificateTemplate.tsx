@@ -1,6 +1,7 @@
 import React from 'react';
 import { Institution, Student } from '../../types';
 import { solaimanLipiBase64 } from '../../utils/fonts';
+import { extractStudentExtraFields } from '../../utils/studentExtraFields';
 
 interface ExtendedStudent extends Student {
   className?: string;
@@ -53,6 +54,9 @@ export const CertificateTemplate: React.FC<CertificateTemplateProps> = ({ madras
   const postOffice = addressParts[1] || '';
   const upazila = addressParts[2] || '';
   const district = addressParts[3] || '';
+
+  const extraFields = extractStudentExtraFields(student);
+  const resolvedFatherName = (extraFields.father_name || (student as any).father_name || '').trim();
 
   const Field = ({ value, minWidth = '150px', stretch = false }: { value: string; minWidth?: string; stretch?: boolean }) => (
     <span className={`inline-block mx-2 -translate-y-1 ${stretch ? 'flex-1' : ''}`}>
@@ -189,7 +193,7 @@ export const CertificateTemplate: React.FC<CertificateTemplateProps> = ({ madras
                    </div>
                    <div className="flex w-full items-baseline pb-1">
                      <span>পিতা:</span>
-                     <Field value={student.guardian_name || ''} minWidth="260px" stretch />
+                     <Field value={resolvedFatherName} minWidth="260px" stretch />
                      <span>, মাতা:</span>
                      <Field value={student.mother_name || ''} minWidth="260px" stretch />
                    </div>
@@ -225,7 +229,7 @@ export const CertificateTemplate: React.FC<CertificateTemplateProps> = ({ madras
                    </div>
                    <div className="flex w-full items-baseline pb-1">
                      <span>son/daughter of</span>
-                     <Field value={student.guardian_name || ''} minWidth="300px" stretch />
+                     <Field value={resolvedFatherName} minWidth="300px" stretch />
                      <span>and</span>
                      <Field value={student.mother_name || ''} minWidth="300px" stretch />
                    </div>
@@ -252,7 +256,7 @@ export const CertificateTemplate: React.FC<CertificateTemplateProps> = ({ madras
                     </div>
                     <div className="flex w-full items-baseline pb-1">
                       <span>পিতা:</span>
-                      <Field value={student.guardian_name || ''} minWidth="280px" stretch />
+                      <Field value={resolvedFatherName} minWidth="280px" stretch />
                       <span>, মাতা:</span>
                       <Field value={student.mother_name || ''} minWidth="280px" stretch />
                     </div>
@@ -289,7 +293,7 @@ export const CertificateTemplate: React.FC<CertificateTemplateProps> = ({ madras
                     </div>
                     <div className="flex w-full items-baseline pb-1">
                       <span>son/daughter of</span>
-                      <Field value={student.guardian_name || ''} minWidth="300px" stretch />
+                      <Field value={resolvedFatherName} minWidth="300px" stretch />
                       <span>and</span>
                       <Field value={student.mother_name || ''} minWidth="300px" stretch />
                     </div>
@@ -326,7 +330,7 @@ export const CertificateTemplate: React.FC<CertificateTemplateProps> = ({ madras
                     </div>
                     <div className="flex w-full items-baseline pb-1">
                       <span>পিতা:</span>
-                      <Field value={student.guardian_name || ''} minWidth="280px" stretch />
+                      <Field value={resolvedFatherName} minWidth="280px" stretch />
                       <span>, মাতা:</span>
                       <Field value={student.mother_name || ''} minWidth="280px" stretch />
                     </div>
@@ -362,7 +366,7 @@ export const CertificateTemplate: React.FC<CertificateTemplateProps> = ({ madras
                     </div>
                     <div className="flex w-full items-baseline pb-1">
                       <span>son/daughter of</span>
-                      <Field value={student.guardian_name || ''} minWidth="300px" stretch />
+                      <Field value={resolvedFatherName} minWidth="300px" stretch />
                       <span>and</span>
                       <Field value={student.mother_name || ''} minWidth="300px" stretch />
                     </div>
@@ -397,7 +401,7 @@ export const CertificateTemplate: React.FC<CertificateTemplateProps> = ({ madras
                    </div>
                    <div className="flex w-full items-baseline pb-1">
                      <span>পিতা:</span>
-                     <Field value={student.guardian_name || ''} minWidth="260px" stretch />
+                     <Field value={resolvedFatherName} minWidth="260px" stretch />
                      <span>, মাতা:</span>
                      <Field value={student.mother_name || ''} minWidth="260px" stretch />
                    </div>
@@ -429,7 +433,7 @@ export const CertificateTemplate: React.FC<CertificateTemplateProps> = ({ madras
                    </div>
                    <div className="flex w-full items-baseline pb-1">
                      <span>son/daughter of</span>
-                     <Field value={student.guardian_name || ''} minWidth="300px" stretch />
+                     <Field value={resolvedFatherName} minWidth="300px" stretch />
                      <span>and</span>
                      <Field value={student.mother_name || ''} minWidth="300px" stretch />
                    </div>
@@ -462,7 +466,7 @@ export const CertificateTemplate: React.FC<CertificateTemplateProps> = ({ madras
                    </div>
                    <div className="flex w-full items-baseline pb-1">
                      <span>পিতা:</span>
-                     <Field value={student.guardian_name || ''} minWidth="260px" stretch />
+                     <Field value={resolvedFatherName} minWidth="260px" stretch />
                      <span>, মাতা:</span>
                      <Field value={student.mother_name || ''} minWidth="260px" stretch />
                    </div>
@@ -497,7 +501,7 @@ export const CertificateTemplate: React.FC<CertificateTemplateProps> = ({ madras
                    </div>
                    <div className="flex w-full items-baseline pb-1">
                      <span>son/daughter of</span>
-                     <Field value={student.guardian_name || ''} minWidth="300px" stretch />
+                     <Field value={resolvedFatherName} minWidth="300px" stretch />
                      <span>and</span>
                      <Field value={student.mother_name || ''} minWidth="300px" stretch />
                    </div>

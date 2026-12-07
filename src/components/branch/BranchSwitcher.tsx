@@ -3,6 +3,7 @@ import { Building2, ChevronDown, Check, Plus, ArrowRight, Loader2, Sparkles } fr
 import { Institution, Language } from 'types';
 import { BranchManagementModal } from './BranchManagementModal';
 import { useBackHandler } from '../../utils/backHandler';
+import { getAuthHeaders } from 'supabase';
 
 interface BranchItem {
   id: string;
@@ -60,9 +61,10 @@ export const BranchSwitcher: React.FC<BranchSwitcherProps> = ({
     if (!madrasah?.id) return;
     setLoading(true);
     try {
+      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await fetch('/api/branches', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           action: 'get-branches',
           institutionId: madrasah.id

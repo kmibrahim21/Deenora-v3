@@ -6,6 +6,7 @@ import jsPDF from 'jspdf';
 import { Exam, Student } from '../types';
 import QRCode from 'react-qr-code';
 import { User, FileText, Calendar, GraduationCap, Clock, Home, BookOpen, AlertTriangle, MapPin } from 'lucide-react';
+import { extractStudentExtraFields } from './studentExtraFields';
 
 interface AdmitCardProps {
   exam: any;
@@ -85,14 +86,18 @@ const AdmitCardTemplate: React.FC<AdmitCardProps> = ({ exam, student, madrasah, 
     return 'text-[44px]';
   };
   
+  const extraFields = extractStudentExtraFields(student);
+  const resolvedFatherName = (extraFields.father_name || (student as any).father_name || '').trim() || '-';
+  const resolvedMotherName = (student.mother_name || '').trim() || '-';
+
   if (templateId === 'admission') {
     const headerStyles = getNameStyles(madrasah.name);
     const studentData = {
       roll: student.roll || '-',
       application: student.registration_number || student.roll?.toString() || '-',
       name: student.student_name,
-      father: student.guardian_name || '-',
-      mother: student.mother_name || '-',
+      father: resolvedFatherName,
+      mother: resolvedMotherName,
       dob: student.date_of_birth || '-',
       class: student.classes?.class_name || '-',
       group: student.department || (isBangla ? 'সাধারণ' : 'General'),
@@ -393,11 +398,11 @@ const AdmitCardTemplate: React.FC<AdmitCardProps> = ({ exam, student, madrasah, 
                     </tr>
                     <tr>
                       <td className="py-1 font-bold align-top">{isBangla ? 'পিতা' : 'Father'}</td>
-                      <td className="py-1 font-semibold">:<span className="ml-3">{student.guardian_name || '-'}</span></td>
+                      <td className="py-1 font-semibold">:<span className="ml-3">{resolvedFatherName}</span></td>
                     </tr>
                     <tr>
                       <td className="py-1 font-bold align-top">{isBangla ? 'মাতা' : 'Mother'}</td>
-                      <td className="py-1 font-semibold">:<span className="ml-3">{student.mother_name || student.department || '-'}</span></td>
+                      <td className="py-1 font-semibold">:<span className="ml-3">{resolvedMotherName}</span></td>
                     </tr>
                   </tbody>
                 </table>
@@ -509,8 +514,8 @@ const AdmitCardTemplate: React.FC<AdmitCardProps> = ({ exam, student, madrasah, 
       <div className="relative z-10 mt-5 px-16 flex flex-col gap-[6px]">
         {[
           { label: isBangla ? 'নাম' : 'Name', value: student.student_name },
-          { label: isBangla ? 'পিতা' : 'Father', value: student.guardian_name || '-' },
-          { label: isBangla ? 'মাতা' : 'Mother', value: student.mother_name || student.department || '-' },
+          { label: isBangla ? 'পিতা' : 'Father', value: resolvedFatherName },
+          { label: isBangla ? 'মাতা' : 'Mother', value: resolvedMotherName },
           { label: isBangla ? 'শ্রেণি' : 'Class', value: student.classes?.class_name || '-' },
           { 
             label: isBangla ? 'রোল' : 'Roll', 

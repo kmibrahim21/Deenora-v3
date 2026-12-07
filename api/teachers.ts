@@ -64,9 +64,10 @@ export default async function handler(req, res) {
         }
       }
       
-      // Generate deterministic auth credentials
+      // Generate deterministic auth credentials using a server-side secret HMAC
       const authEmail = `t_${teacherData.id}@deenora.local`;
-      const authPassword = crypto.createHash('sha256').update(teacherData.id + (process.env.VITE_SUPABASE_URL || '')).digest('hex').substring(0, 16) + 'Aa1!';
+      const teacherSecret = process.env.TEACHER_AUTH_SECRET || process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_URL || '';
+      const authPassword = crypto.createHmac('sha256', teacherSecret).update(String(teacherData.id)).digest('hex').substring(0, 24) + 'Aa1!';
       
       // Ensure Supabase Auth user exists with the same ID
       const { data: existingUser, error: getUserError } = await supabase.auth.admin.getUserById(teacherData.id);
@@ -396,7 +397,7 @@ export default async function handler(req, res) {
       }
       const teacherParentId = teacherInstConfig?.parent_institution_id || null;
 
-      const callerRole = (callerProfile?.role || caller.user_metadata?.role || '').toString().toLowerCase();
+      const callerRole = (callerProfile?.role || caller.app_metadata?.role || '').toString().toLowerCase();
       const isSuperAdmin = callerRole === 'super_admin' || callerRole === 'manager' || !!callerInst?.is_super_admin;
       const callerInstIds = new Set([caller.id, callerProfile?.institution_id].filter(Boolean));
       const isDirectInst = callerInstIds.has(targetTeacher.institution_id);

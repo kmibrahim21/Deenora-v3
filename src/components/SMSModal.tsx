@@ -3,7 +3,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { X, Send, MessageSquare, Loader2, AlertCircle, CheckCircle2, ChevronDown, BookOpen, Eye, Info } from 'lucide-react';
 import { t } from 'translations';
 import { Language, Student, Institution, SMSTemplate } from 'types';
-import { supabase, smsApi } from 'supabase';
+import { supabase, smsApi, getAuthHeaders } from 'supabase';
 import { getSmsLengthInfo } from 'utils/smsUtils';
 import { ShortcodeService } from 'services/ShortcodeService';
 
@@ -48,9 +48,10 @@ const SMSModal: React.FC<SMSModalProps> = ({ students, madrasah, lang, onClose, 
 
   const fetchTemplates = async () => {
     try {
+      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await fetch('/api/sms', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ action: 'get_templates', institutionId: madrasah.id })
       });
       const data = await res.json();

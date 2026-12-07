@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { X, Building2, Plus, Users, GraduationCap, Check, MapPin, Phone, Loader2, ArrowRight, Sparkles, AlertCircle, Trash2, Info, LayoutGrid, ShieldCheck, Mail, Coins, Smartphone, PhoneCall, Send, ArrowRightLeft } from 'lucide-react';
 import { Institution, Language } from 'types';
 import { BranchStudentTransferModal } from './BranchStudentTransferModal';
+import { getAuthHeaders } from 'supabase';
 
 interface BranchItem {
   id: string;
@@ -84,9 +85,10 @@ export const BranchManagementModal: React.FC<BranchManagementModalProps> = ({
     setLoading(true);
     setError('');
     try {
+      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await fetch('/api/branches', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           action: 'get-branches',
           institutionId: madrasah.id
@@ -128,9 +130,10 @@ export const BranchManagementModal: React.FC<BranchManagementModalProps> = ({
     setAllocateSuccess('');
 
     try {
+      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await fetch('/api/branches', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           action: 'allocate-balance',
           parent_institution_id: madrasah.id,
@@ -196,9 +199,10 @@ export const BranchManagementModal: React.FC<BranchManagementModalProps> = ({
     setSuccessMessage('');
 
     try {
+      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await fetch('/api/branches', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           action: 'create-branch',
           parent_institution_id: madrasah.id,
@@ -236,9 +240,10 @@ export const BranchManagementModal: React.FC<BranchManagementModalProps> = ({
     setSuccessMessage('');
 
     try {
+      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await fetch('/api/branches', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           action: 'delete-branch',
           branch_id: branchId,

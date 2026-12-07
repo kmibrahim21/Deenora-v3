@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { supabase } from '../supabase';
+import { supabase, getAuthHeaders } from '../supabase';
 import { pushToParents } from '../lib/notifyParents';
 import { 
   Mic,
@@ -762,9 +762,10 @@ export default function Messages({
         // Resolve ID if we found a duplicate
         const targetId = editingItem?.id || existingRecord?.id;
 
+        const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
         const res = await fetch('/api/messages', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({
             id: targetId,
             class_name: effectiveClass,
@@ -997,9 +998,10 @@ export default function Messages({
       };
 
       if (existingMsg) {
+        const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
         const res = await fetch('/api/messages', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({
             id: existingMsg.id,
             title: `সিলেবাস - ${effectiveClass} (${effectiveExam})`,
@@ -1125,9 +1127,10 @@ export default function Messages({
       };
 
       if (existingMsg) {
+        const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
         const res = await fetch('/api/messages', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({
             id: existingMsg.id,
             title: `সাজেশন - ${effectiveClass} (${effectiveExam})`,
@@ -1180,9 +1183,10 @@ export default function Messages({
       };
 
       if (editingItem) {
+        const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
         const res = await fetch('/api/messages', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({
             id: editingItem.id,
             class_name: noticeType,
@@ -1258,9 +1262,10 @@ export default function Messages({
         status: isDraft ? 'draft' : 'published' 
       };
       if (editingItem) {
+        const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
         const res = await fetch('/api/messages', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({
             id: editingItem.id,
             title: suggestionTitle || `Suggestion ${suggestionSession}`,
@@ -1312,9 +1317,10 @@ export default function Messages({
       };
 
       if (editingItem) {
+        const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
         const res = await fetch('/api/messages', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({
             id: editingItem.id,
             title: syllabusTitle || `Syllabus ${syllabusSession}`,

@@ -4,12 +4,95 @@ import type { VercelRequest, VercelResponse } from '@vercel/node';
 import FormData from 'form-data';
 import { Buffer } from 'node:buffer';
 import https from 'node:https';
-import http from 'node:http';
 import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
+import net from 'node:net';
 import { getSupabaseAdmin } from '../lib/supabase-admin.js';
 
 const AWAJ_BASE_URL = 'https://api.awajdigital.com/api';
+const MAX_STREAM_AUDIO_BYTES = 20 * 1024 * 1024; // 20 MB
+const AWAJ_SUPER_ADMIN_EMAILS = new Set([
+  'kmibrahim@gmail.com',
+  'thedevomix@gmail.com',
+  'ibrahimkhan269596@gmail.com',
+  'admin@deenora.com'
+]);
 const supabase = getSupabaseAdmin();
+
+function isPrivateOrReservedIp(ip: string): boolean {
+  const clean = ip.replace(/^::ffff:/i, '').toLowerCase();
+  const family = net.isIP(clean);
+  if (family === 4) {
+    const parts = clean.split('.').map(Number);
+    if (parts.length !== 4 || parts.some(n => Number.isNaN(n))) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (family === 6) {
+    if (clean === '::' || clean === '::1') return true;
+    if (clean.startsWith('fc') || clean.startsWith('fd')) return true;
+    if (/^fe[89ab]/i.test(clean)) return true;
+    if (clean.startsWith('ff')) return true;
+    return false;
+  }
+  return true;
+}
+
+async function isSafeExternalHttpsUrl(rawUrl: string): Promise<URL | null> {
+  try {
+    const parsed = new URL(String(rawUrl || '').trim());
+    if (parsed.protocol !== 'https:') return null;
+    if (parsed.username || parsed.password) return null;
+
+    const hostname = parsed.hostname.toLowerCase();
+    if (!hostname || hostname === 'localhost' || hostname.endsWith('.local') || hostname.endsWith('.internal')) {
+      return null;
+    }
+
+    if (net.isIP(hostname)) {
+      return isPrivateOrReservedIp(hostname) ? null : parsed;
+    }
+
+    const records = await dns.lookup(hostname, { all: true });
+    if (!records || records.length === 0) return null;
+    for (const rec of records) {
+      if (isPrivateOrReservedIp(rec.address)) return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+async function safeFetchExternalHttps(
+  rawUrl: string,
+  options: RequestInit = {},
+  timeoutMs = 10000,
+  maxRedirects = 3
+): Promise<Response> {
+  let currentUrl = rawUrl;
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    const safeUrl = await isSafeExternalHttpsUrl(currentUrl);
+    if (!safeUrl) {
+      throw new Error('Blocked unsafe or disallowed external URL');
+    }
+    const res = await fetchWithTimeout(safeUrl.toString(), { ...options, redirect: 'manual' }, timeoutMs);
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get('location');
+      if (!loc) throw new Error('Redirect missing Location header');
+      currentUrl = new URL(loc, safeUrl).toString();
+      continue;
+    }
+    return res;
+  }
+  throw new Error('Too many redirects');
+}
 
 const fetchWithTimeout = async (url: string, options: RequestInit = {}, timeoutMs: number = 7500): Promise<Response> => {
   const controller = new AbortController();
@@ -31,10 +114,12 @@ const fetchWithTimeout = async (url: string, options: RequestInit = {}, timeoutM
 };
 
 async function fetchWavDuration(url: string): Promise<number> {
+  const safeUrl = await isSafeExternalHttpsUrl(url);
+  if (!safeUrl) return 0;
+
   return new Promise((resolve) => {
     try {
-      const protocol = url.startsWith('https') ? https : http;
-      const req = protocol.get(url, (res) => {
+      const req = https.get(safeUrl.toString(), (res) => {
         const chunks: Buffer[] = [];
         let totalLength = 0;
         let resolved = false;
@@ -193,7 +278,11 @@ const parseJsonObj = (val: any): Record<string, any> => {
 const isUuidString = (val: any): boolean =>
   typeof val === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
 
-async function verifyCallerAndInstitutionAccess(req: VercelRequest, targetInstitutionId?: string | null) {
+async function verifyCallerAndInstitutionAccess(
+  req: VercelRequest,
+  targetInstitutionId?: string | null,
+  options: { allowAnyAuthenticated?: boolean; requireSuperOrManager?: boolean } = {}
+) {
   const authHeader = req.headers.authorization;
   if (!authHeader) {
     return { ok: false as const, status: 401, error: 'Unauthorized: Missing token' };
@@ -209,21 +298,50 @@ async function verifyCallerAndInstitutionAccess(req: VercelRequest, targetInstit
   }
 
   const user = userData.user;
-  const { data: profile, error: profileErr } = await supabase
-    .from('profiles')
-    .select('id, institution_id, role')
-    .eq('id', user.id)
-    .single();
+  const userEmail = (user.email || '').trim().toLowerCase();
 
-  if (profileErr || !profile) {
-    return { ok: false as const, status: 403, error: 'Forbidden: Profile not found' };
+  const [{ data: profile }, { data: callerInst }, { data: callerTeacher }] = await Promise.all([
+    supabase.from('profiles').select('id, institution_id, role').eq('id', user.id).maybeSingle(),
+    supabase.from('institutions').select('id, is_super_admin').eq('id', user.id).maybeSingle(),
+    supabase.from('teachers').select('id, institution_id').eq('id', user.id).maybeSingle()
+  ]);
+
+  let resolvedProfile = profile;
+  if (!resolvedProfile && userEmail) {
+    const { data: byEmail } = await supabase.from('profiles').select('id, institution_id, role').eq('email', userEmail).maybeSingle();
+    if (byEmail) resolvedProfile = byEmail;
   }
 
-  const isSuperAdmin = profile.role === 'super_admin' || profile.role === 'manager';
+  const roleStr = String(resolvedProfile?.role || user.app_metadata?.role || '').toLowerCase();
+  const isStrictSuperAdmin =
+    AWAJ_SUPER_ADMIN_EMAILS.has(userEmail) ||
+    Boolean(callerInst?.is_super_admin) ||
+    roleStr === 'super_admin';
+  const isManager = roleStr === 'manager';
+  const isSuperAdmin = isStrictSuperAdmin || isManager;
+
+  const callerInstIds = new Set<string>(
+    [resolvedProfile?.institution_id, callerTeacher?.institution_id, callerInst?.id].filter(Boolean) as string[]
+  );
+  const primaryCallerInstId =
+    resolvedProfile?.institution_id || callerTeacher?.institution_id || (callerInst?.id && !callerInst.is_super_admin ? callerInst.id : null) || null;
+
+  if (options.requireSuperOrManager && !isSuperAdmin) {
+    return { ok: false as const, status: 403, error: 'Forbidden: Super Admin or Manager access required' };
+  }
 
   if (!targetInstitutionId) {
-    if (isSuperAdmin) {
-      return { ok: true as const, user, profile, isSuperAdmin, resolvedInstitutionId: null as string | null };
+    if (isSuperAdmin || options.allowAnyAuthenticated) {
+      return {
+        ok: true as const,
+        user,
+        profile: resolvedProfile || { id: user.id, institution_id: primaryCallerInstId, role: roleStr },
+        isSuperAdmin,
+        isStrictSuperAdmin,
+        isManager,
+        callerInstIds,
+        resolvedInstitutionId: primaryCallerInstId as string | null
+      };
     }
     return { ok: false as const, status: 400, error: 'institution_id is required' };
   }
@@ -236,18 +354,45 @@ async function verifyCallerAndInstitutionAccess(req: VercelRequest, targetInstit
         .eq('name', 'SYSTEM_GLOBAL_INTERNAL')
         .limit(1);
       if (sysInst && sysInst.length > 0) {
-        return { ok: true as const, user, profile, isSuperAdmin, resolvedInstitutionId: sysInst[0].id as string };
+        return {
+          ok: true as const,
+          user,
+          profile: resolvedProfile || { id: user.id, institution_id: null, role: roleStr },
+          isSuperAdmin,
+          isStrictSuperAdmin,
+          isManager,
+          callerInstIds,
+          resolvedInstitutionId: sysInst[0].id as string
+        };
       }
     }
-    return { ok: true as const, user, profile, isSuperAdmin, resolvedInstitutionId: targetInstitutionId };
+    return {
+      ok: true as const,
+      user,
+      profile: resolvedProfile || { id: user.id, institution_id: null, role: roleStr },
+      isSuperAdmin,
+      isStrictSuperAdmin,
+      isManager,
+      callerInstIds,
+      resolvedInstitutionId: targetInstitutionId
+    };
   }
 
   if (!isUuidString(targetInstitutionId)) {
     return { ok: false as const, status: 400, error: 'Invalid institution_id' };
   }
 
-  if (profile.institution_id === targetInstitutionId) {
-    return { ok: true as const, user, profile, isSuperAdmin, resolvedInstitutionId: targetInstitutionId };
+  if (callerInstIds.has(targetInstitutionId)) {
+    return {
+      ok: true as const,
+      user,
+      profile: resolvedProfile || { id: user.id, institution_id: targetInstitutionId, role: roleStr },
+      isSuperAdmin,
+      isStrictSuperAdmin,
+      isManager,
+      callerInstIds,
+      resolvedInstitutionId: targetInstitutionId
+    };
   }
 
   // Allow parent institution admin to operate on its child branches
@@ -258,8 +403,17 @@ async function verifyCallerAndInstitutionAccess(req: VercelRequest, targetInstit
     .maybeSingle();
 
   const targetCfg = parseJsonObj(targetInst?.config_json);
-  if (targetCfg.parent_institution_id && targetCfg.parent_institution_id === profile.institution_id) {
-    return { ok: true as const, user, profile, isSuperAdmin, resolvedInstitutionId: targetInstitutionId };
+  if (targetCfg.parent_institution_id && callerInstIds.has(targetCfg.parent_institution_id)) {
+    return {
+      ok: true as const,
+      user,
+      profile: resolvedProfile || { id: user.id, institution_id: primaryCallerInstId, role: roleStr },
+      isSuperAdmin,
+      isStrictSuperAdmin,
+      isManager,
+      callerInstIds,
+      resolvedInstitutionId: targetInstitutionId
+    };
   }
 
   return { ok: false as const, status: 403, error: 'Forbidden: Access denied for this institution' };
@@ -368,24 +522,40 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     try {
-      const audioFetchRes = await fetchWithTimeout(targetUrl);
+      const audioFetchRes = await safeFetchExternalHttps(targetUrl, {}, 10000);
       if (!audioFetchRes.ok) {
         return res.status(audioFetchRes.status).json({ error: 'Failed to fetch audio stream' });
       }
 
-      const contentType = audioFetchRes.headers.get('content-type') || 'audio/wav';
-      const contentLength = audioFetchRes.headers.get('content-length');
+      const contentLengthHeader = Number(audioFetchRes.headers.get('content-length') || 0);
+      if (contentLengthHeader > MAX_STREAM_AUDIO_BYTES) {
+        return res.status(413).json({ error: 'Audio stream exceeds maximum allowed size' });
+      }
 
-      res.setHeader('Content-Type', contentType);
+      const rawCt = (audioFetchRes.headers.get('content-type') || 'audio/wav').split(';')[0].trim().toLowerCase();
+      if (rawCt.includes('html') || rawCt.includes('javascript') || rawCt.includes('svg')) {
+        return res.status(415).json({ error: 'Unsupported audio media type' });
+      }
+
+      const arrayBuffer = await audioFetchRes.arrayBuffer();
+      const buffer = Buffer.from(arrayBuffer);
+      if (buffer.length > MAX_STREAM_AUDIO_BYTES) {
+        return res.status(413).json({ error: 'Audio stream exceeds maximum allowed size' });
+      }
+
+      res.setHeader('Content-Type', rawCt || 'audio/wav');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
       res.setHeader('Accept-Ranges', 'bytes');
       res.setHeader('Cache-Control', 'public, max-age=86400');
-      if (contentLength) res.setHeader('Content-Length', contentLength);
+      res.setHeader('Content-Length', buffer.length.toString());
 
-      const arrayBuffer = await audioFetchRes.arrayBuffer();
-      return res.send(Buffer.from(arrayBuffer));
+      return res.send(buffer);
     } catch (streamErr: any) {
+      if (streamErr.message?.includes('Blocked unsafe')) {
+        return res.status(400).json({ error: 'Invalid or disallowed audio URL' });
+      }
       if (streamErr.message?.includes('Awaj Gateway Timeout') || streamErr.message?.includes('aborted') || streamErr.name === 'AbortError') {
         return res.status(504).json({
           success: false,
@@ -730,35 +900,18 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         }
         filename = body.filename || body.audio_filename || `voice.${contentType.split('/')[1] || 'mp3'}`;
       }
-      // 3. From downloadable file_url (SSRF-safe validation)
+      // 3. From downloadable file_url (DNS-aware HTTPS SSRF-safe validation)
       else if (body.file_url) {
-        let parsedUrl: URL;
-        try {
-          parsedUrl = new URL(String(body.file_url));
-        } catch {
-          return res.status(400).json({ message: 'Invalid file_url' });
+        const safeFileUrl = await isSafeExternalHttpsUrl(String(body.file_url));
+        if (!safeFileUrl) {
+          return res.status(403).json({ message: 'Invalid or forbidden file_url' });
         }
-        if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
-          return res.status(400).json({ message: 'Unsupported URL protocol' });
-        }
-        const host = parsedUrl.hostname.toLowerCase();
-        if (
-          host === 'localhost' ||
-          host === '127.0.0.1' ||
-          host === '::1' ||
-          host === '169.254.169.254' ||
-          host.startsWith('10.') ||
-          host.startsWith('192.168.') ||
-          /^172\.(1[6-9]|2\d|3[01])\./.test(host)
-        ) {
-          return res.status(403).json({ message: 'Forbidden file_url host' });
-        }
-        const fileRes = await fetchWithTimeout(parsedUrl.toString());
+        const fileRes = await safeFetchExternalHttps(safeFileUrl.toString(), {}, 10000);
         if (!fileRes.ok) throw new Error(`Failed to download file from url: ${fileRes.statusText}`);
         const arrayBuf = await fileRes.arrayBuffer();
         fileBuffer = Buffer.from(new Uint8Array(arrayBuf));
         contentType = fileRes.headers.get('content-type') || 'audio/mpeg';
-        const ext = parsedUrl.pathname.split('.').pop() || 'mp3';
+        const ext = safeFileUrl.pathname.split('.').pop() || 'mp3';
         filename = `voice.${ext}`;
       }
       // 4. From raw multipart body parser (for Vercel Serverless environment without multer)
@@ -864,19 +1017,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const uploadMode = String(body.upload_mode || req.query.upload_mode || 'gsm').toLowerCase();
       const inputDuration = body.duration ? Number(body.duration) : null;
 
-      // Verify caller authentication & role from JWT (never trust client-supplied role booleans)
-      let isVerifiedSuperAdmin = false;
-      let resolvedInstId = targetInstId;
-      if (req.headers.authorization || uploadMode === 'internet_only' || targetInstId) {
-        const auth = await verifyCallerAndInstitutionAccess(req, targetInstId);
-        if (!auth.ok) {
-          return res.status(auth.status).json({ message: auth.error, error: auth.error });
-        }
-        isVerifiedSuperAdmin = auth.profile.role === 'super_admin';
-        if (auth.resolvedInstitutionId) {
-          resolvedInstId = auth.resolvedInstitutionId;
-        }
+      // Strictly require verified Bearer JWT on all voice uploads (never trust client-supplied role booleans)
+      const uploadAuth = await verifyCallerAndInstitutionAccess(req, targetInstId, {
+        allowAnyAuthenticated: !targetInstId && uploadMode !== 'internet_only'
+      });
+      if (!uploadAuth.ok) {
+        return res.status(uploadAuth.status).json({ message: uploadAuth.error, error: uploadAuth.error });
       }
+      const isVerifiedSuperAdmin = uploadAuth.isStrictSuperAdmin;
+      const resolvedInstId = uploadAuth.resolvedInstitutionId || targetInstId;
 
       // INTERNET-ONLY VOICE UPLOAD (Zero-Cost Internet Voice Call Broadcast -> Supabase Storage, skip Awaj)
       if (uploadMode === 'internet_only') {
@@ -1035,13 +1184,20 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     // LIST DATABASE VOICE TEMPLATES
     if (action === 'templates' || action === 'list_templates') {
-      const instId = (req.query.institution_id || req.body?.institution_id || '') as string;
-      const isSuper = req.query.is_super_admin === 'true' || req.body?.is_super_admin === true;
-      const isManager = req.query.is_manager === 'true' || req.body?.is_manager === true;
+      const requestedInstId = String(req.query.institution_id || req.body?.institution_id || '').trim() || null;
+      const tplAuth = await verifyCallerAndInstitutionAccess(req, requestedInstId, { allowAnyAuthenticated: true });
+      if (!tplAuth.ok) {
+        return res.status(tplAuth.status).json({ error: tplAuth.error });
+      }
 
       let query = supabase.from('voice_templates').select('*');
-      if (!isSuper && !isManager && instId) {
-        query = query.eq('institution_id', instId);
+      if (!tplAuth.isSuperAdmin) {
+        if (!tplAuth.resolvedInstitutionId) {
+          return res.status(403).json({ error: 'Forbidden: Institution context required' });
+        }
+        query = query.eq('institution_id', tplAuth.resolvedInstitutionId);
+      } else if (requestedInstId && isUuidString(requestedInstId)) {
+        // Super admin/manager viewing a specific institution still gets all or filtered as before; preserve super admin global listing when no specific institution filter is forced
       }
       const { data, error } = await query.order('created_at', { ascending: false });
       if (error) throw error;
@@ -1086,6 +1242,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     // VOICES LIST & DELETE
     if (action === 'voices') {
+      const voicesAuth = await verifyCallerAndInstitutionAccess(req, null, { allowAnyAuthenticated: true });
+      if (!voicesAuth.ok) {
+        return res.status(voicesAuth.status).json({ error: voicesAuth.error });
+      }
+
       if (req.method === 'GET') {
         const response = await fetchWithTimeout(`${AWAJ_BASE_URL}/voices`, { headers: headers as any });
         if (!response.ok) {
@@ -1100,6 +1261,28 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         if (!voiceIdToDelete || voiceIdToDelete === 'voices') {
           return res.status(400).json({ error: 'Voice ID is required for deletion' });
         }
+
+        if (!voicesAuth.isSuperAdmin) {
+          const { data: matchedTemplates } = await supabase
+            .from('voice_templates')
+            .select('id, institution_id')
+            .eq('provider_voice_id', String(voiceIdToDelete));
+          const owned = await (async () => {
+            for (const row of matchedTemplates || []) {
+              if (row.institution_id && voicesAuth.callerInstIds.has(row.institution_id)) return true;
+              if (row.institution_id) {
+                const { data: instRow } = await supabase.from('institutions').select('config_json').eq('id', row.institution_id).maybeSingle();
+                const parentId = parseJsonObj(instRow?.config_json)?.parent_institution_id;
+                if (parentId && voicesAuth.callerInstIds.has(parentId)) return true;
+              }
+            }
+            return false;
+          })();
+          if (!owned) {
+            return res.status(403).json({ error: 'Forbidden: Not authorized to delete this voice' });
+          }
+        }
+
         try {
           const response = await fetchWithTimeout(`${AWAJ_BASE_URL}/voices/${voiceIdToDelete}`, { 
             method: 'DELETE', 
@@ -1126,6 +1309,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     // BROADCAST & DIRECT BROADCAST
     if (action === 'broadcast' || action === 'broadcasts' || action === 'direct' || isDirectRoute) {
+      const broadcastAuth = await verifyCallerAndInstitutionAccess(
+        req,
+        (req.body?.institution_id || req.query.institution_id || null) as string | null,
+        { allowAnyAuthenticated: true }
+      );
+      if (!broadcastAuth.ok) {
+        return res.status(broadcastAuth.status).json({ error: broadcastAuth.error });
+      }
+
       if (req.method === 'POST') {
         const body = req.body || {};
 
@@ -1369,7 +1561,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             // B) Auto-upload and sync voice audio directly to Awaj Digital
             try {
               console.log(`Auto-uploading audio to Awaj server with name "${effectiveVoiceKey}"...`);
-              const downloadRes = await fetchWithTimeout(audioUrl);
+              const downloadRes = await safeFetchExternalHttps(audioUrl, {}, 10000);
               if (downloadRes.ok) {
                 const audioBuffer = Buffer.from(await downloadRes.arrayBuffer());
                 const formData = new FormData();
@@ -1540,6 +1732,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     // BROADCAST-RESULT (legacy or direct)
     if (action === 'broadcast-result') {
+      const resultAuth = await verifyCallerAndInstitutionAccess(req, null, { allowAnyAuthenticated: true });
+      if (!resultAuth.ok) return res.status(resultAuth.status).json({ error: resultAuth.error });
+
       const id = req.query.id || subAction;
       if (!id) return res.status(400).json({ error: 'ID is required' });
       let response = await fetchWithTimeout(`${AWAJ_BASE_URL}/broadcasts/${id}/result`, { headers: headers });
@@ -1552,8 +1747,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(200).json(data);
     }
 
-    // BALANCE
+    // BALANCE (Master provider balance — restricted to Super Admin / Manager)
     if (action === 'balance') {
+      const balAuth = await verifyCallerAndInstitutionAccess(req, null, { requireSuperOrManager: true });
+      if (!balAuth.ok) return res.status(balAuth.status).json({ error: balAuth.error });
+
       try {
         const response = await fetchWithTimeout(`${AWAJ_BASE_URL}/balance`, { headers: headers as any });
         if (!response.ok) {
@@ -1571,6 +1769,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     // SENDERS
     if (action === 'senders') {
+      const sendersAuth = await verifyCallerAndInstitutionAccess(req, null, { allowAnyAuthenticated: true });
+      if (!sendersAuth.ok) return res.status(sendersAuth.status).json({ error: sendersAuth.error });
+
       const response = await fetchWithTimeout(`${AWAJ_BASE_URL}/senders`, { headers: headers });
       if (!response.ok) {
         const errorText = await response.text();
@@ -1595,6 +1796,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     // SURVEYS
     if (action === 'surveys') {
+      const surveysAuth = await verifyCallerAndInstitutionAccess(req, null, { allowAnyAuthenticated: true });
+      if (!surveysAuth.ok) return res.status(surveysAuth.status).json({ error: surveysAuth.error });
+
       if (req.method === 'POST') {
         const response = await fetchWithTimeout(`${AWAJ_BASE_URL}/surveys`, { 
           method: 'POST', 

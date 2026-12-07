@@ -2,7 +2,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { CreditCard, Loader2, Send, ChevronDown, BookOpen, Users, CheckCircle2, MessageSquare, Plus, Edit3, Trash2, Smartphone, X, Check, History, Zap, AlertTriangle, Clock, Save, AlertCircle, Mic, Info, XCircle, Building2, Copy, ExternalLink, Wallet, AppWindow, ArrowRight, RotateCw } from 'lucide-react';
-import { supabase, smsApi } from 'supabase';
+import { supabase, smsApi, getAuthHeaders } from 'supabase';
 import { SMSTemplate, Language, Institution, Class, Student, Transaction, Profile, UserRole } from 'types';
 import { t } from 'translations';
 import { sortMadrasahClasses } from 'pages/Classes';
@@ -213,13 +213,10 @@ const WalletSMS: React.FC<WalletSMSProps> = ({ lang, madrasah, triggerRefresh, d
 
       // Fallback for branch accounts under strict RLS
       try {
-        const { data: { session } } = await supabase.auth.getSession();
+        const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
         const res = await fetch('/api/branches', {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
-          },
+          headers,
           body: JSON.stringify({
             action: 'get-branches',
             institutionId: profile?.institution_id || madrasah.id,
@@ -444,9 +441,10 @@ const WalletSMS: React.FC<WalletSMSProps> = ({ lang, madrasah, triggerRefresh, d
     if (!madrasah?.id) return;
     setLoading(true);
     try {
+      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await fetch('/api/sms', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ action: 'get_templates', institutionId: madrasah.id })
       });
       const data = await res.json();
@@ -467,9 +465,10 @@ const WalletSMS: React.FC<WalletSMSProps> = ({ lang, madrasah, triggerRefresh, d
     if (!madrasah || !tempTitle.trim() || !tempBody.trim()) return;
     setIsSaving(true);
     try {
+      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await fetch('/api/sms', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           action: 'save_template',
           targetInstitutionId: madrasah.id,
@@ -505,9 +504,10 @@ const WalletSMS: React.FC<WalletSMSProps> = ({ lang, madrasah, triggerRefresh, d
     if (!showDeleteConfirm) return;
     setIsDeleting(true);
     try {
+      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await fetch('/api/sms', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ action: 'delete_template', id: showDeleteConfirm.id })
       });
       const data = await res.json();

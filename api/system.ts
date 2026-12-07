@@ -1,12 +1,100 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { Buffer } from 'node:buffer';
 import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
+import net from 'node:net';
 import { getSupabaseAdmin } from '../lib/supabase-admin.js';
 import {
   JATRABARI_19_BOOKS,
   generateChaptersForBook,
   generateQuestionsForBook,
 } from '../src/services/questionTemplateGenerator.js';
+
+const MAX_PROXY_AUDIO_BYTES = 20 * 1024 * 1024; // 20 MB
+const MAX_PROXY_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB
+
+function isPrivateOrReservedIp(ip: string): boolean {
+  const clean = ip.replace(/^::ffff:/i, '').toLowerCase();
+  const family = net.isIP(clean);
+  if (family === 4) {
+    const parts = clean.split('.').map(Number);
+    if (parts.length !== 4 || parts.some(n => Number.isNaN(n))) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (family === 6) {
+    if (clean === '::' || clean === '::1') return true;
+    if (clean.startsWith('fc') || clean.startsWith('fd')) return true;
+    if (/^fe[89ab]/i.test(clean)) return true;
+    if (clean.startsWith('ff')) return true;
+    return false;
+  }
+  return true;
+}
+
+async function isSafeExternalHttpsUrl(rawUrl: string): Promise<URL | null> {
+  try {
+    const parsed = new URL(String(rawUrl || '').trim());
+    if (parsed.protocol !== 'https:') return null;
+    if (parsed.username || parsed.password) return null;
+
+    const hostname = parsed.hostname.toLowerCase();
+    if (!hostname || hostname === 'localhost' || hostname.endsWith('.local') || hostname.endsWith('.internal')) {
+      return null;
+    }
+
+    if (net.isIP(hostname)) {
+      return isPrivateOrReservedIp(hostname) ? null : parsed;
+    }
+
+    const records = await dns.lookup(hostname, { all: true });
+    if (!records || records.length === 0) return null;
+    for (const rec of records) {
+      if (isPrivateOrReservedIp(rec.address)) return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+async function safeFetchExternalHttps(
+  rawUrl: string,
+  headers: Record<string, string>,
+  maxRedirects = 3
+): Promise<globalThis.Response> {
+  let currentUrl = rawUrl;
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    const safeUrl = await isSafeExternalHttpsUrl(currentUrl);
+    if (!safeUrl) {
+      throw new Error('Blocked unsafe or disallowed external URL');
+    }
+
+    const response = await fetch(safeUrl.toString(), {
+      headers,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(15000)
+    });
+
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get('location');
+      if (!location) {
+        throw new Error('Redirect missing Location header');
+      }
+      currentUrl = new URL(location, safeUrl).toString();
+      continue;
+    }
+
+    return response;
+  }
+  throw new Error('Too many redirects');
+}
 
 function timingSafeCompare(a: string, b: string): boolean {
   const bufA = Buffer.from(a, 'utf8');
@@ -300,17 +388,18 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     try {
-      const fetchOptions: any = {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-          'Accept': '*/*'
-        }
-      };
+      let decodedAudioUrl = audioUrl;
+      try {
+        const candidate = decodeURIComponent(audioUrl);
+        if (candidate.startsWith('https://')) decodedAudioUrl = candidate;
+      } catch {}
 
-      const response = await fetch(audioUrl, fetchOptions);
+      const response = await safeFetchExternalHttps(decodedAudioUrl, {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'Accept': 'audio/*,*/*;q=0.8'
+      });
       
       if (!response.ok) {
-        // Forward the specific upstream error status (e.g. 403, 404) to avoid triggering a 5xx server error on Vercel
         const status = response.status >= 400 && response.status < 500 ? response.status : 502;
         return res.status(status).json({ 
           error: `Upstream audio host returned status ${response.status}`,
@@ -318,17 +407,28 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         });
       }
 
+      const contentLengthHeader = Number(response.headers.get('content-length') || 0);
+      if (contentLengthHeader > MAX_PROXY_AUDIO_BYTES) {
+        return res.status(413).json({ error: 'Audio file exceeds maximum size limit' });
+      }
+
       const arrayBuffer = await response.arrayBuffer();
       const rawBuffer = Buffer.from(arrayBuffer);
+      if (rawBuffer.length > MAX_PROXY_AUDIO_BYTES) {
+        return res.status(413).json({ error: 'Audio file exceeds maximum size limit' });
+      }
 
-      let contentType = response.headers.get('content-type') || 'audio/mpeg';
-      if (contentType.includes('octet-stream') || contentType.includes('text/') || contentType.includes('text/html')) {
-        contentType = audioUrl.toLowerCase().includes('.wav') ? 'audio/wav' : 'audio/mpeg';
+      let contentType = (response.headers.get('content-type') || 'audio/mpeg').split(';')[0].trim().toLowerCase();
+      if (contentType.includes('html') || contentType.includes('javascript') || contentType.includes('svg')) {
+        return res.status(415).json({ error: 'Unsupported audio media type' });
+      }
+      if (contentType.includes('octet-stream') || contentType.includes('text/')) {
+        contentType = decodedAudioUrl.toLowerCase().includes('.wav') ? 'audio/wav' : 'audio/mpeg';
       }
 
       // Upsample 8kHz telephony WAV to 16kHz for universal mobile/desktop browser compatibility
       let finalBuffer: any = rawBuffer;
-      if (contentType.includes('wav') || audioUrl.toLowerCase().includes('.wav') || rawBuffer.toString('ascii', 0, 4) === 'RIFF') {
+      if (contentType.includes('wav') || decodedAudioUrl.toLowerCase().includes('.wav') || rawBuffer.toString('ascii', 0, 4) === 'RIFF') {
         contentType = 'audio/wav';
         try {
           finalBuffer = upsample8kTo16k(rawBuffer);
@@ -339,6 +439,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
       const totalSize = finalBuffer.length;
       res.setHeader('Content-Type', contentType);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Accept-Ranges', 'bytes');
       res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader('Cache-Control', 'public, max-age=86400');
@@ -363,8 +464,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return res.status(200).send(finalBuffer);
       }
     } catch (error: any) {
+      const msg = error?.message || 'Audio proxy error';
+      if (msg.includes('Blocked unsafe')) {
+        return res.status(400).json({ error: 'Invalid or disallowed audio URL' });
+      }
       console.error('Audio Proxy Error:', error);
-      return res.status(500).json({ error: error.message });
+      return res.status(502).json({ error: msg });
     }
   }
 
@@ -376,33 +481,20 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     try {
-      // Robust URL decoding and validation
-      let finalUrl = '';
+      let finalUrl = imageUrl;
       try {
         const decodedUrl = decodeURIComponent(imageUrl);
-        // Ensure it's an absolute URL
-        if (decodedUrl.startsWith('http')) {
+        if (decodedUrl.startsWith('https://')) {
           finalUrl = decodedUrl;
-        } else {
-          throw new Error('Invalid URL protocol');
         }
-      } catch (e) {
-        finalUrl = imageUrl;
-      }
+      } catch {}
 
-      // Handle spaces and special chars in URL
-      const urlObj = new URL(finalUrl);
-      const targetUrl = urlObj.toString();
-
-      const response = await fetch(targetUrl, {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-          'Accept': 'image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8'
-        }
+      const response = await safeFetchExternalHttps(finalUrl, {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'Accept': 'image/webp,image/png,image/jpeg,image/gif,image/avif,*/*;q=0.5'
       });
       
       if (!response.ok) {
-        // Forward the specific upstream error status (e.g. 403, 404) to avoid triggering a 5xx server error on Vercel
         const status = response.status >= 400 && response.status < 500 ? response.status : 502;
         return res.status(status).json({ 
           error: `Upstream image host returned status ${response.status}`,
@@ -410,30 +502,59 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         });
       }
 
+      const contentLengthHeader = Number(response.headers.get('content-length') || 0);
+      if (contentLengthHeader > MAX_PROXY_IMAGE_BYTES) {
+        return res.status(413).json({ error: 'Image exceeds maximum size limit' });
+      }
+
+      let contentType = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      if (
+        contentType.includes('svg') ||
+        contentType.includes('html') ||
+        contentType.includes('xml') ||
+        contentType.includes('javascript')
+      ) {
+        return res.status(415).json({ error: 'Unsupported or unsafe image media type' });
+      }
+
       const arrayBuffer = await response.arrayBuffer();
       const buffer = Buffer.from(arrayBuffer);
+      if (buffer.length > MAX_PROXY_IMAGE_BYTES) {
+        return res.status(413).json({ error: 'Image exceeds maximum size limit' });
+      }
 
-      let contentType = response.headers.get('content-type') || 'image/jpeg';
-      
-      // Fix generic or incorrect content types
-      if (contentType.includes('octet-stream') || contentType.includes('text/') || contentType.includes('text/html')) {
-        const urlLower = targetUrl.toLowerCase();
+      // Sniff payload prefix to block SVG/HTML/XML masquerading under generic content types
+      const headSnippet = buffer.subarray(0, 256).toString('utf8').trimStart().toLowerCase();
+      if (headSnippet.startsWith('<svg') || headSnippet.startsWith('<?xml') || headSnippet.startsWith('<!doctype html') || headSnippet.startsWith('<html') || headSnippet.includes('<script')) {
+        return res.status(415).json({ error: 'Unsupported or unsafe image payload' });
+      }
+
+      const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif', 'image/avif', 'image/x-icon', 'image/vnd.microsoft.icon']);
+      if (!ALLOWED_IMAGE_MIMES.has(contentType)) {
+        const urlLower = finalUrl.toLowerCase().split('?')[0];
         if (urlLower.endsWith('.png')) contentType = 'image/png';
         else if (urlLower.endsWith('.webp')) contentType = 'image/webp';
-        else if (urlLower.endsWith('.svg')) contentType = 'image/svg+xml';
         else if (urlLower.endsWith('.gif')) contentType = 'image/gif';
-        else contentType = 'image/jpeg';
+        else if (urlLower.endsWith('.avif')) contentType = 'image/avif';
+        else if (urlLower.endsWith('.jpg') || urlLower.endsWith('.jpeg')) contentType = 'image/jpeg';
+        else return res.status(415).json({ error: 'Unsupported image content type' });
       }
 
       res.setHeader('Content-Type', contentType);
       res.setHeader('Content-Length', buffer.length.toString());
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', 'sandbox');
       res.setHeader('Access-Control-Allow-Origin', '*');
-      res.setHeader('Cache-Control', 'public, max-age=31536000'); // 1 year cache for static assets
+      res.setHeader('Cache-Control', 'public, max-age=31536000');
 
       return res.status(200).send(buffer);
     } catch (error: any) {
+      const msg = error?.message || 'Image proxy error';
+      if (msg.includes('Blocked unsafe')) {
+        return res.status(400).json({ error: 'Invalid or disallowed image URL' });
+      }
       console.error('Image Proxy Error:', error);
-      return res.status(500).json({ error: error.message });
+      return res.status(502).json({ error: msg });
     }
   }
 

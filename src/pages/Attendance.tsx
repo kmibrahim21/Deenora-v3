@@ -1,6 +1,6 @@
 
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { supabase, smsApi } from 'supabase';
+import { supabase, smsApi, getAuthHeaders } from 'supabase';
 import { Institution, Class, Student, Language, Attendance as AttendanceType, Profile } from 'types';
 import { ClipboardList, Users, CheckCircle, XCircle, Clock, Loader2, ArrowLeft, ChevronDown, Save, Calendar, BarChart3, Send, AlertTriangle, FileText, CheckCircle2, AlertCircle, RefreshCw, Settings, TrendingDown, Info, Plus, Trash2, MessageSquare, Download, Phone, CalendarOff, Search, LayoutGrid, ListFilter, Trophy, Copy, Laptop, Cpu, Upload, HardDrive, Wifi, PhoneCall } from 'lucide-react';
 import { getBengaliDate, getHijriDate, getEventsForDate, getTodayDateString, getTodayMonthString } from '../utils/calendarUtils';
@@ -701,7 +701,8 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
       return;
     }
     try {
-      const res = await fetch(`/api/awaj?action=templates&institution_id=${encodeURIComponent(madrasah.id)}`);
+      const headers = await getAuthHeaders();
+      const res = await fetch(`/api/awaj?action=templates&institution_id=${encodeURIComponent(madrasah.id)}`, { headers });
       if (res.ok) {
         const json = await res.json();
         if (Array.isArray(json.templates)) {
@@ -1970,7 +1971,8 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
           
           if (!sNumber) {
             // Fallback: try to fetch first available sender from API
-            const sRes = await fetch('/api/awaj/senders');
+            const sHeaders = await getAuthHeaders();
+            const sRes = await fetch('/api/awaj/senders', { headers: sHeaders });
             if (sRes.ok) {
               const sData = await sRes.json();
               const sList = Array.isArray(sData) ? sData : (sData.senders || sData.data || []);
@@ -2010,9 +2012,10 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
             retries: 1
           };
 
+          const broadcastHeaders = await getAuthHeaders({ 'Content-Type': 'application/json' });
           const response = await fetch('/api/awaj/broadcast', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: broadcastHeaders,
             body: JSON.stringify(payload)
           });
 
@@ -2029,14 +2032,11 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
           const campaignId = result.broadcast?.id || result.id || requestId;
 
           // Log to database & deduct balance via authenticated backend endpoint (supports main & branch accounts)
-          const { data: { session } } = await supabase.auth.getSession();
-          if (session?.access_token) {
+          const recordHeaders = await getAuthHeaders({ 'Content-Type': 'application/json' });
+          if (recordHeaders.Authorization) {
             const recordRes = await fetch('/api/awaj', {
               method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${session.access_token}`
-              },
+              headers: recordHeaders,
               body: JSON.stringify({
                 action: 'record_broadcast',
                 institution_id: madrasah.id,

@@ -11,6 +11,7 @@ import IdCardDesignModal from "./idcard/IdCardDesignModal";
 import { supabase } from "../supabase";
 import { elementToEps, elementToPureSvgXml, downloadCardEpsZip } from "../utils/epsExport";
 import { downloadBlob, downloadFromUrl, saveJsPdf } from "../utils/fileDownloader";
+import { extractStudentExtraFields } from "../utils/studentExtraFields";
 
 interface StudentIdCardGeneratorProps {
   student: Student;
@@ -1123,7 +1124,7 @@ const StudentIdCardGenerator: React.FC<StudentIdCardGeneratorProps> = ({
                              className="font-extrabold text-slate-800 leading-snug py-0.5 whitespace-nowrap overflow-hidden text-ellipsis max-w-[150px] font-solaiman"
                              style={{ fontSize: `${Math.max(9.5, (designSettings.fieldValueSize || 11.5) - 0.5)}px` }}
                            >
-                             {(currentRenderStudent as any).father_name || currentRenderStudent.guardian_name || "-"}
+                             {(extractStudentExtraFields(currentRenderStudent).father_name || (currentRenderStudent as any).father_name || "").trim() || "-"}
                            </span>
                         </div>
                       )}

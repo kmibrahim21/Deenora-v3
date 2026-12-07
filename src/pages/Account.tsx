@@ -2,7 +2,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { LogOut, Camera, Loader2, User as UserIcon, ShieldCheck, Database, ChevronRight, Check, MessageSquare, Zap, Globe, Smartphone, Save, Users, Layers, Edit3, UserPlus, Languages, Mail, Key, Settings, Fingerprint, Copy, History, Server, CreditCard, Shield, Sliders, Activity, Bell, RefreshCw, AlertTriangle, GraduationCap, ChevronLeft, ArrowRight, LayoutDashboard, Settings2, X, Sparkles, Box, ShieldAlert, Award, CheckCircle2, Lock, Terminal, Cpu, Calendar as CalendarIcon, MapPin, Play, Moon, Sun, PhoneCall, UserCheck, MessageCircle, MessageSquareText, Headset, Phone, Package, ExternalLink, FileText, FileQuestion, Clock, Eye, EyeOff, Building2, Banknote, BookOpen, BedDouble } from 'lucide-react';
-import { supabase, smsApi } from 'supabase';
+import { supabase, smsApi, getAuthHeaders } from 'supabase';
 import { requestManager, CACHE_TTLS } from 'services/RequestManager';
 import { Institution, Language, View, Profile } from 'types';
 import { t } from 'translations';
@@ -414,9 +414,10 @@ const Account: React.FC<AccountProps> = ({
 
       // Call backend admin API first to ensure branches & main institutions update reliably regardless of RLS restrictions
       try {
+        const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
         await fetch('/api/branches', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({ action: 'update-theme', institutionId: madrasah.id, theme: newTheme })
         });
       } catch (backendErr) {
@@ -969,9 +970,10 @@ const Account: React.FC<AccountProps> = ({
 
       let updateSuccess = false;
       try {
+        const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
         const res = await fetch('/api/branches', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({
             action: 'update-settings',
             institutionId: madrasah.id,

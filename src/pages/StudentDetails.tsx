@@ -690,7 +690,7 @@ const StudentDetails: React.FC<StudentDetailsProps> = ({ student, madrasah, onEd
           <div className="space-y-2">
             <div className="flex items-center gap-1.5 px-1.5 mb-1">
               <div className="w-0.5 h-3.5 bg-gradient-to-b from-[#2563EB] to-[#1E3A8A] rounded-full shadow-lg shadow-[#2563EB]/20" />
-              <h3 className={`text-xs font-black uppercase tracking-[0.15em] ${isDark ? 'text-slate-100' : 'text-[#1E3A8A]'}`}>{lang === 'bn' ? 'অভিভাবকের তথ্য' : 'Guardian Details'}</h3>
+              <h3 className={`text-xs font-black uppercase tracking-[0.15em] ${isDark ? 'text-slate-100' : 'text-[#1E3A8A]'}`}>{lang === 'bn' ? 'পিতা-মাতা ও অভিভাবকের তথ্য' : 'Parents & Guardian Details'}</h3>
             </div>
 
           <div className="grid grid-cols-1 gap-1.5">
@@ -699,22 +699,30 @@ const StudentDetails: React.FC<StudentDetailsProps> = ({ student, madrasah, onEd
                 <UserCheck size={20} />
               </div>
               <div className="min-w-0">
-                <p className="text-xs font-black text-slate-400 uppercase tracking-[0.1em] mb-0.5">{t('guardian_name', lang)}</p>
-                <p className={`text-base font-black truncate font-noto leading-tight ${isDark ? 'text-slate-200' : 'text-[#1E293B]'}`}>{student.guardian_name || 'N/A'}</p>
+                <p className="text-xs font-black text-slate-400 uppercase tracking-[0.1em] mb-0.5">{lang === 'bn' ? 'পিতার নাম' : "Father's Name"}</p>
+                <p className={`text-base font-black truncate font-noto leading-tight ${isDark ? 'text-slate-200' : 'text-[#1E293B]'}`}>{(extractStudentExtraFields(student).father_name || (student as any).father_name || '').trim() || '---'}</p>
               </div>
             </div>
 
-            {student.mother_name && (
-              <div className={`flex items-center gap-2.5 p-4 rounded-[1rem] border-2 transition-all group ${isDark ? 'bg-slate-800 border-slate-700 hover:bg-slate-700 hover:border-[#2563EB]/30' : 'bg-slate-50/80 border-slate-100 hover:bg-white hover:border-[#2563EB]/30 hover:shadow-lg hover:shadow-slate-200/50'}`}>
-                <div className={`w-10 h-10 rounded-[0.6rem] flex items-center justify-center text-[#2563EB] shrink-0 shadow-md border group-hover:bg-[#2563EB] group-hover:text-white transition-all duration-300 ${isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100'}`}>
-                  <UserCheck size={20} />
-                </div>
-                <div className="min-w-0">
-                  <p className="text-xs font-black text-slate-400 uppercase tracking-[0.1em] mb-0.5">{lang === 'bn' ? 'মাতার নাম' : "Mother's Name"}</p>
-                  <p className={`text-base font-black truncate font-noto leading-tight ${isDark ? 'text-slate-200' : 'text-[#1E293B]'}`}>{student.mother_name}</p>
-                </div>
+            <div className={`flex items-center gap-2.5 p-4 rounded-[1rem] border-2 transition-all group ${isDark ? 'bg-slate-800 border-slate-700 hover:bg-slate-700 hover:border-[#2563EB]/30' : 'bg-slate-50/80 border-slate-100 hover:bg-white hover:border-[#2563EB]/30 hover:shadow-lg hover:shadow-slate-200/50'}`}>
+              <div className={`w-10 h-10 rounded-[0.6rem] flex items-center justify-center text-[#2563EB] shrink-0 shadow-md border group-hover:bg-[#2563EB] group-hover:text-white transition-all duration-300 ${isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100'}`}>
+                <UserCheck size={20} />
               </div>
-            )}
+              <div className="min-w-0">
+                <p className="text-xs font-black text-slate-400 uppercase tracking-[0.1em] mb-0.5">{lang === 'bn' ? 'মাতার নাম' : "Mother's Name"}</p>
+                <p className={`text-base font-black truncate font-noto leading-tight ${isDark ? 'text-slate-200' : 'text-[#1E293B]'}`}>{student.mother_name || '---'}</p>
+              </div>
+            </div>
+
+            <div className={`flex items-center gap-2.5 p-4 rounded-[1rem] border-2 transition-all group ${isDark ? 'bg-slate-800 border-slate-700 hover:bg-slate-700 hover:border-[#2563EB]/30' : 'bg-slate-50/80 border-slate-100 hover:bg-white hover:border-[#2563EB]/30 hover:shadow-lg hover:shadow-slate-200/50'}`}>
+              <div className={`w-10 h-10 rounded-[0.6rem] flex items-center justify-center text-[#2563EB] shrink-0 shadow-md border group-hover:bg-[#2563EB] group-hover:text-white transition-all duration-300 ${isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100'}`}>
+                <UserCheck size={20} />
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-black text-slate-400 uppercase tracking-[0.1em] mb-0.5">{t('guardian_name', lang)}</p>
+                <p className={`text-base font-black truncate font-noto leading-tight ${isDark ? 'text-slate-200' : 'text-[#1E293B]'}`}>{student.guardian_name || '---'}</p>
+              </div>
+            </div>
 
             <div className={`flex flex-col p-4 rounded-[1.2rem] border-2 transition-all group ${isDark ? 'bg-slate-800 border-slate-700 hover:border-[#2563EB]/30' : 'bg-slate-50/80 border-slate-100 hover:bg-white hover:border-[#2563EB]/30 hover:shadow-lg hover:shadow-slate-200/50'}`}>
               <div className="flex items-center justify-between mb-1.5">
@@ -822,7 +830,7 @@ const StudentDetails: React.FC<StudentDetailsProps> = ({ student, madrasah, onEd
             {(() => {
               const extraInfo = extractStudentExtraFields(student);
               const hasAnyExtraInfo = Boolean(
-                extraInfo.father_name || extraInfo.father_occupation || extraInfo.mother_occupation ||
+                extraInfo.father_occupation || extraInfo.mother_occupation ||
                 extraInfo.guardian_relation || extraInfo.gender || extraInfo.nationality ||
                 extraInfo.religion || extraInfo.permanent_address || extraInfo.previous_institution ||
                 extraInfo.previous_class
@@ -839,13 +847,6 @@ const StudentDetails: React.FC<StudentDetailsProps> = ({ student, madrasah, onEd
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    {extraInfo.father_name && (
-                      <div className={`p-3 rounded-xl border ${isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
-                        <p className="text-[10px] font-black text-slate-400 uppercase tracking-wider">{lang === 'bn' ? 'পিতার নাম' : "Father's Name"}</p>
-                        <p className={`text-sm font-bold mt-0.5 font-noto ${isDark ? 'text-slate-200' : 'text-slate-800'}`}>{extraInfo.father_name}</p>
-                      </div>
-                    )}
-
                     {extraInfo.father_occupation && (
                       <div className={`p-3 rounded-xl border ${isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
                         <p className="text-[10px] font-black text-slate-400 uppercase tracking-wider">{lang === 'bn' ? 'পিতার পেশা' : "Father's Occupation"}</p>

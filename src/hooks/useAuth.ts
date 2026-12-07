@@ -1,6 +1,6 @@
 
 import { useState, useEffect, useRef } from 'react';
-import { supabase } from 'lib/supabase';
+import { supabase, getAuthHeaders } from 'lib/supabase';
 import { OfflineService } from 'services/OfflineService';
 import { Profile, Institution, AcademicYear } from 'types';
 import { isValidUUID } from '../utils/validation';
@@ -215,9 +215,10 @@ export const useAuth = () => {
           // If client-side RLS query returned null for child branch, fetch via backend API fallback
           if (!singleInstitution && targetInstId !== finalProfile.institution_id) {
             try {
+              const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
               const res = await fetch('/api/branches', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers,
                 body: JSON.stringify({ action: 'get-branches', institutionId: finalProfile.institution_id })
               });
               if (res.ok) {

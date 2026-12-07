@@ -177,11 +177,95 @@ async function recordAuditAction(
   }
 }
 
+const AGENT_SUPER_ADMIN_EMAILS = new Set([
+  'kmibrahim@gmail.com',
+  'thedevomix@gmail.com',
+  'ibrahimkhan269596@gmail.com',
+  'admin@deenora.com'
+]);
+
+function isTrustedOrigin(origin: string | undefined, host: string | undefined): boolean {
+  if (!origin) return false;
+  try {
+    const parsed = new URL(origin);
+    if (host && parsed.host.toLowerCase() === host.toLowerCase()) return true;
+    const h = parsed.hostname.toLowerCase();
+    return (
+      h === 'deenora.app' ||
+      h.endsWith('.deenora.app') ||
+      h === 'deenora.com' ||
+      h.endsWith('.deenora.com') ||
+      h === 'localhost' ||
+      h === '127.0.0.1' ||
+      h.endsWith('.vercel.app') ||
+      h.endsWith('.run.app')
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function verifyAgentAdminAuth(
+  req: VercelRequest,
+  supabase: any
+): Promise<{
+  ok: boolean;
+  status: number;
+  error?: string;
+  userId?: string;
+  role?: 'super_admin' | 'manager';
+  fullName?: string;
+}> {
+  const authHeader = String(req.headers.authorization || '').trim();
+  const token = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+  if (!token || token === 'undefined' || token === 'null') {
+    return { ok: false, status: 401, error: 'Unauthorized: Missing access token' };
+  }
+
+  const { data: userData, error: userErr } = await supabase.auth.getUser(token);
+  if (userErr || !userData?.user) {
+    return { ok: false, status: 401, error: 'Unauthorized: Invalid or expired token' };
+  }
+
+  const user = userData.user;
+  const userEmail = (user.email || '').trim().toLowerCase();
+  const [{ data: profile }, { data: inst }] = await Promise.all([
+    supabase.from('profiles').select('full_name, role').eq('id', user.id).maybeSingle(),
+    supabase.from('institutions').select('is_super_admin').eq('id', user.id).maybeSingle()
+  ]);
+
+  let resolvedProfile = profile;
+  if (!resolvedProfile && userEmail) {
+    const { data: byEmail } = await supabase.from('profiles').select('full_name, role').eq('email', userEmail).maybeSingle();
+    if (byEmail) resolvedProfile = byEmail;
+  }
+
+  const dbRole = String(resolvedProfile?.role || user.app_metadata?.role || '').toLowerCase();
+  const isSuperAdmin = AGENT_SUPER_ADMIN_EMAILS.has(userEmail) || Boolean(inst?.is_super_admin) || dbRole === 'super_admin';
+  const isManager = dbRole === 'manager';
+
+  if (!isSuperAdmin && !isManager) {
+    return { ok: false, status: 403, error: 'FORBIDDEN' };
+  }
+
+  return {
+    ok: true,
+    status: 200,
+    userId: user.id,
+    role: isSuperAdmin ? 'super_admin' : 'manager',
+    fullName: resolvedProfile?.full_name || user.email || 'Admin'
+  };
+}
+
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   const url = new URL(req.url || '', `http://${req.headers.host || 'localhost'}`);
   const pathname = url.pathname;
 
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+  if (origin && isTrustedOrigin(origin, req.headers.host)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+  }
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-deenora-agent-secret, x-institute-id');
 
@@ -190,6 +274,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   const supabase = getSupabaseAdmin();
+
+  const agentAuth = await verifyAgentAdminAuth(req, supabase);
+  if (!agentAuth.ok) {
+    return res.status(agentAuth.status).json({
+      error: agentAuth.error,
+      reply: agentAuth.status === 403
+        ? 'AI সহকারী বর্তমানে শুধুমাত্র সুপার অ্যাডমিন ও ম্যানেজারের জন্য সক্রিয় রয়েছে।'
+        : 'সেশন পাওয়া যায়নি। অনুগ্রহ করে পুনরায় লগইন করুন।'
+    });
+  }
 
   // --------------------------------------------------------------------------
   // ROUTE A: SETTINGS - GET STATUS (Key status, quota info)
@@ -363,45 +457,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       history = [],
       confirmedCall,
       instituteId: bodyInstituteId,
-      adminId: bodyAdminId,
-      adminName: bodyAdminName,
-      userRole: bodyUserRole
+      adminName: bodyAdminName
     } = req.body || {};
 
     if (!message && !confirmedCall) {
       return res.status(400).json({ error: 'বার্তা বা কনফার্মেশন প্রদান করুন' });
     }
 
-    const adminId = bodyAdminId || 'admin-user';
-    let userRole = bodyUserRole || req.headers['x-user-role'] || 'madrasah_admin';
+    // Identity and role are strictly derived from the verified Supabase JWT + DB
+    const adminId = agentAuth.userId!;
+    const userRole = agentAuth.role!;
     let instituteId = bodyInstituteId || req.headers['x-institute-id'];
-    let dbProfile: any = null;
-
-    // Strict Server-Side Tenant & Role Verification
-    if (adminId && adminId !== 'admin-user' && adminId !== 'super_admin') {
-      const { data: prof } = await supabase
-        .from('profiles')
-        .select('full_name, role, institution_id')
-        .eq('id', adminId)
-        .maybeSingle();
-
-      if (prof) {
-        dbProfile = prof;
-        if (prof.role) userRole = prof.role;
-        // Bound non-super_admin/manager users strictly to their own institution_id
-        if (userRole !== 'super_admin' && userRole !== 'manager' && prof.institution_id) {
-          instituteId = prof.institution_id;
-        }
-      }
-    }
-
-    // Strict Role Restriction: Agent is ONLY for super_admin and manager
-    if (userRole !== 'super_admin' && userRole !== 'manager') {
-      return res.status(403).json({
-        error: 'FORBIDDEN',
-        reply: 'AI সহকারী বর্তমানে শুধুমাত্র সুপার অ্যাডমিন ও ম্যানেজারের জন্য সক্রিয় রয়েছে।'
-      });
-    }
 
     // Resolve institution from database using final verified instituteId
     let institute: any = null;
@@ -440,7 +506,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       });
     }
 
-    const adminName = bodyAdminName || dbProfile?.full_name || institute.name || 'Admin';
+    const adminName = agentAuth.fullName || bodyAdminName || institute.name || 'Admin';
     const todayStr = getDhakaDate();
 
     // Initialize Gemini AI with active key

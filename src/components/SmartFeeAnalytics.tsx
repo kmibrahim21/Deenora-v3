@@ -1,6 +1,6 @@
 
 import React, { useState, useEffect, useRef } from 'react';
-import { supabase, smsApi } from 'supabase';
+import { supabase, smsApi, getAuthHeaders } from 'supabase';
 import { Language, Class, SMSTemplate, Institution, UserRole, Profile } from 'types';
 import { t } from 'translations';
 import { ShortcodeService } from 'services/ShortcodeService';
@@ -659,7 +659,8 @@ const SmartFeeAnalytics: React.FC<SmartFeeAnalyticsProps> = ({ institutionId, la
       if (localVoices && localVoices.length > 0) {
         resolvedVoices = localVoices;
       } else {
-        const res = await fetch(`/api/awaj?action=templates&institution_id=${encodeURIComponent(institutionId)}`);
+        const headers = await getAuthHeaders();
+        const res = await fetch(`/api/awaj?action=templates&institution_id=${encodeURIComponent(institutionId)}`, { headers });
         if (res.ok) {
           const json = await res.json();
           if (Array.isArray(json.templates)) {
@@ -692,11 +693,11 @@ const SmartFeeAnalytics: React.FC<SmartFeeAnalyticsProps> = ({ institutionId, la
       if (phoneNumbers.length === 0) throw new Error('No valid phone numbers found.');
 
       const estimatedCost = phoneNumbers.length * voiceRate;
-      const { data: { session } } = await supabase.auth.getSession();
+      const authHeaders = await getAuthHeaders();
       let { data: instData } = await supabase.from('institutions').select('balance, voice_sender_id').eq('id', institutionId).maybeSingle();
-      if (!instData && session?.access_token) {
+      if (!instData && authHeaders.Authorization) {
         const wRes = await fetch(`/api/awaj?action=wallet_balance&institution_id=${encodeURIComponent(institutionId)}`, {
-          headers: { 'Authorization': `Bearer ${session.access_token}` }
+          headers: authHeaders
         });
         if (wRes.ok) {
           const wJson = await wRes.json();
@@ -719,7 +720,8 @@ const SmartFeeAnalytics: React.FC<SmartFeeAnalyticsProps> = ({ institutionId, la
       if (!sNumber) {
         try {
           // Fallback: try to fetch first available sender from API
-          const sRes = await fetch('/api/awaj/senders');
+          const sHeaders = await getAuthHeaders();
+          const sRes = await fetch('/api/awaj/senders', { headers: sHeaders });
           if (sRes.ok) {
             const sData = await sRes.json();
             const sList = Array.isArray(sData) ? sData : (sData.senders || sData.data || []);
@@ -784,9 +786,10 @@ const SmartFeeAnalytics: React.FC<SmartFeeAnalyticsProps> = ({ institutionId, la
         retries: 1
       };
 
+      const broadcastHeaders = await getAuthHeaders({ 'Content-Type': 'application/json' });
       const response = await fetch('/api/awaj/broadcast', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: broadcastHeaders,
         body: JSON.stringify(payload)
       });
 
@@ -804,13 +807,11 @@ const SmartFeeAnalytics: React.FC<SmartFeeAnalyticsProps> = ({ institutionId, la
       const campaignId = result.broadcast?.id || result.campaign_id || result.id || result.data?.id || result.data?.campaign_id || result.request_id || requestId;
 
       // Save to Supabase & deduct balance via authenticated backend endpoint (immune to branch RLS)
-      if (session?.access_token) {
+      const recordHeaders = await getAuthHeaders({ 'Content-Type': 'application/json' });
+      if (recordHeaders.Authorization) {
         const recordRes = await fetch('/api/awaj', {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${session.access_token}`
-          },
+          headers: recordHeaders,
           body: JSON.stringify({
             action: 'record_broadcast',
             institution_id: institutionId,

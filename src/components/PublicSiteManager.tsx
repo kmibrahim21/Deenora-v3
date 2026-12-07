@@ -35,7 +35,7 @@ import {
   Quote,
   Upload,
 } from 'lucide-react';
-import { supabase } from 'supabase';
+import { supabase, getAuthHeaders } from 'supabase';
 import { Institution, Language } from 'types';
 import { packStudentNotesWithExtra } from 'utils/studentExtraFields';
 import { isValidUUID } from 'utils/validation';
@@ -896,9 +896,10 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
 
       if (updateErr) {
         // Fallback for child branch accounts under strict client RLS
+        const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
         const fallbackRes = await fetch('/api/branches', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({
             action: 'update-settings',
             institutionId: madrasah.id,
@@ -1014,9 +1015,10 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
         .eq('id', madrasah.id);
 
       if (updateErr) {
+        const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
         const fallbackRes = await fetch('/api/branches', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({
             action: 'update-settings',
             institutionId: madrasah.id,

@@ -49,28 +49,86 @@ const normalizeDigits = (val: unknown): string => {
   return String(val ?? '').replace(/[০-৯]/g, ch => bnMap[ch] || ch);
 };
 
-async function verifyBearerAccessIfPresent(req: VercelRequest, supabase: any, targetInstId: string): Promise<boolean> {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    // Teachers authenticate via localStorage teacher_session without Supabase JWT
-    return true;
+const ALLOWED_LEGACY_SMS_HOSTS = new Set([
+  'smpp.revesms.com',
+  'api.automas.com.bd'
+]);
+
+function isAllowedLegacySmsUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(String(rawUrl || '').trim());
+    if (parsed.protocol !== 'https:') return false;
+    return ALLOWED_LEGACY_SMS_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
   }
-  const token = authHeader.slice(7).trim();
-  if (!token) return true;
+}
+
+interface SmsAuthContext {
+  ok: boolean;
+  status: number;
+  error?: string;
+  userId?: string;
+  isSuperOrManager?: boolean;
+}
+
+async function verifySmsBearerAccess(
+  req: VercelRequest,
+  supabase: any,
+  targetInstId?: string | null,
+  requireAdminOnly = false
+): Promise<SmsAuthContext> {
+  const authHeader = String(req.headers.authorization || '').trim();
+  const token = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+  if (!token || token === 'undefined' || token === 'null') {
+    return { ok: false, status: 401, error: 'Unauthorized: Missing access token' };
+  }
 
   try {
     const { data: { user }, error } = await supabase.auth.getUser(token);
-    if (error || !user) return false;
+    if (error || !user) {
+      return { ok: false, status: 401, error: 'Unauthorized: Invalid or expired token' };
+    }
 
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('role, institution_id')
-      .eq('id', user.id)
-      .maybeSingle();
+    const userEmail = (user.email || '').trim().toLowerCase();
+    const superAdminEmails = [
+      'kmibrahim@gmail.com',
+      'thedevomix@gmail.com',
+      'ibrahimkhan269596@gmail.com',
+      'admin@deenora.com'
+    ];
 
-    if (!profile) return false;
-    if (profile.role === 'super_admin' || profile.role === 'manager') return true;
-    if (profile.institution_id === targetInstId) return true;
+    const [{ data: profile }, { data: callerInst }, { data: callerTeacher }] = await Promise.all([
+      supabase.from('profiles').select('role, institution_id').eq('id', user.id).maybeSingle(),
+      supabase.from('institutions').select('id, is_super_admin').eq('id', user.id).maybeSingle(),
+      supabase.from('teachers').select('id, institution_id').eq('id', user.id).maybeSingle()
+    ]);
+
+    const role = String(profile?.role || user.app_metadata?.role || '').toLowerCase();
+    const isSuperOrManager =
+      superAdminEmails.includes(userEmail) ||
+      Boolean(callerInst?.is_super_admin) ||
+      role === 'super_admin' ||
+      role === 'manager';
+
+    if (isSuperOrManager) {
+      return { ok: true, status: 200, userId: user.id, isSuperOrManager: true };
+    }
+
+    if (requireAdminOnly) {
+      return { ok: false, status: 403, error: 'Forbidden: Super Admin or Manager access required' };
+    }
+
+    if (!targetInstId || !UUID_RE.test(targetInstId)) {
+      return { ok: false, status: 403, error: 'Forbidden: Valid institutionId is required' };
+    }
+
+    const callerInstIds = new Set<string>(
+      [user.id, profile?.institution_id, callerTeacher?.institution_id].filter(Boolean) as string[]
+    );
+    if (callerInstIds.has(targetInstId)) {
+      return { ok: true, status: 200, userId: user.id, isSuperOrManager: false };
+    }
 
     // Allow parent institution admin to access child branches
     const { data: inst } = await supabase
@@ -83,12 +141,13 @@ async function verifyBearerAccessIfPresent(req: VercelRequest, supabase: any, ta
     if (typeof cfg === 'string') {
       try { cfg = JSON.parse(cfg); } catch { cfg = {}; }
     }
-    if (cfg?.parent_institution_id && cfg.parent_institution_id === profile.institution_id) {
-      return true;
+    if (cfg?.parent_institution_id && callerInstIds.has(cfg.parent_institution_id)) {
+      return { ok: true, status: 200, userId: user.id, isSuperOrManager: false };
     }
-    return false;
+
+    return { ok: false, status: 403, error: 'Forbidden: Cross-institution access denied' };
   } catch {
-    return false;
+    return { ok: false, status: 401, error: 'Unauthorized: Failed to verify token' };
   }
 }
 
@@ -100,9 +159,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   try {
     const { action, smsType = 'unknown', institutionId, messages, apiUrl, apiUrls } = req.body;
 
-    // Create a custom agent to ignore SSL certificate errors if any
+    // Use standard TLS verification with keep-alive pooling
     const agent = new https.Agent({
-      rejectUnauthorized: false
+      keepAlive: true
     });
 
     // 0. Check for get_history request (Strictly isolated per institution/branch)
@@ -117,9 +176,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return res.status(500).json({ error: 'Supabase admin not available' });
       }
 
-      const hasAccess = await verifyBearerAccessIfPresent(req, supabase, targetInstId);
-      if (!hasAccess) {
-        return res.status(403).json({ error: 'Forbidden' });
+      const authCheck = await verifySmsBearerAccess(req, supabase, targetInstId);
+      if (!authCheck.ok) {
+        return res.status(authCheck.status).json({ error: authCheck.error });
       }
 
       const [{ data: smsLogs, error: logErr }, { data: students }, { data: classes }, { data: teachers }] = await Promise.all([
@@ -176,9 +235,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return res.status(500).json({ error: 'Supabase admin not available' });
       }
 
-      const hasAccess = await verifyBearerAccessIfPresent(req, supabase, targetInstId);
-      if (!hasAccess) {
-        return res.status(403).json({ error: 'Forbidden' });
+      const authCheck = await verifySmsBearerAccess(req, supabase, targetInstId);
+      if (!authCheck.ok) {
+        return res.status(authCheck.status).json({ error: authCheck.error });
       }
 
       const { data: instExists } = await supabase
@@ -227,9 +286,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return res.status(500).json({ error: 'Supabase admin not available' });
       }
 
-      const hasAccess = await verifyBearerAccessIfPresent(req, supabase, targetInstId);
-      if (!hasAccess) {
-        return res.status(403).json({ error: 'Forbidden' });
+      const authCheck = await verifySmsBearerAccess(req, supabase, targetInstId);
+      if (!authCheck.ok) {
+        return res.status(authCheck.status).json({ error: authCheck.error });
       }
 
       const { data: instData, error: fetchErr } = await supabase
@@ -257,11 +316,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     // 0.1 Check for get_templates request
     if (action === 'get_templates') {
-      const targetInstId = institutionId || req.body.institutionId || req.query.institutionId;
-      if (!targetInstId) return res.status(400).json({ error: 'institutionId is required' });
+      const targetInstId = String(institutionId || req.body.institutionId || req.query.institutionId || '').trim();
+      if (!targetInstId || !UUID_RE.test(targetInstId)) {
+        return res.status(400).json({ error: 'Valid institutionId is required' });
+      }
 
       const supabase = getSupabaseAdmin();
       if (!supabase) return res.status(500).json({ error: 'Supabase admin not available' });
+
+      const authCheck = await verifySmsBearerAccess(req, supabase, targetInstId);
+      if (!authCheck.ok) return res.status(authCheck.status).json({ error: authCheck.error });
 
       const { data, error } = await supabase
         .from('sms_templates')
@@ -276,21 +340,36 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // 0.2 Check for save_template request
     if (action === 'save_template') {
       const { targetInstitutionId, id, title, body, systemEvent } = req.body;
-      if (!targetInstitutionId || !title || !body) {
+      const cleanInstId = String(targetInstitutionId || '').trim();
+      if (!cleanInstId || !UUID_RE.test(cleanInstId) || !title || !body) {
         return res.status(400).json({ error: 'targetInstitutionId, title, and body are required' });
       }
 
       const supabase = getSupabaseAdmin();
       if (!supabase) return res.status(500).json({ error: 'Supabase admin not available' });
 
+      const authCheck = await verifySmsBearerAccess(req, supabase, cleanInstId);
+      if (!authCheck.ok) return res.status(authCheck.status).json({ error: authCheck.error });
+
       const cleanBody = String(body).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
 
       let resultData = null;
       if (id) {
+        const { data: existingTpl } = await supabase
+          .from('sms_templates')
+          .select('id, institution_id')
+          .eq('id', id)
+          .maybeSingle();
+        if (!existingTpl) return res.status(404).json({ error: 'Template not found' });
+        if (existingTpl.institution_id !== cleanInstId && !authCheck.isSuperOrManager) {
+          return res.status(403).json({ error: 'Forbidden: Template belongs to another institution' });
+        }
+
         const { data, error } = await supabase
           .from('sms_templates')
           .update({ title, body: cleanBody })
           .eq('id', id)
+          .eq('institution_id', existingTpl.institution_id)
           .select()
           .single();
         if (error) return res.status(500).json({ error: error.message });
@@ -299,7 +378,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         const { data, error } = await supabase
           .from('sms_templates')
           .insert({
-            institution_id: targetInstitutionId,
+            institution_id: cleanInstId,
             title,
             body: cleanBody
           })
@@ -313,7 +392,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         const { data: instData } = await supabase
           .from('institutions')
           .select('config_json')
-          .eq('id', targetInstitutionId)
+          .eq('id', cleanInstId)
           .maybeSingle();
 
         if (instData) {
@@ -327,7 +406,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
               }
             }
           };
-          await supabase.from('institutions').update({ config_json: updatedConfig }).eq('id', targetInstitutionId);
+          await supabase.from('institutions').update({ config_json: updatedConfig }).eq('id', cleanInstId);
         }
       }
 
@@ -342,6 +421,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const supabase = getSupabaseAdmin();
       if (!supabase) return res.status(500).json({ error: 'Supabase admin not available' });
 
+      const { data: existingTpl } = await supabase
+        .from('sms_templates')
+        .select('id, institution_id')
+        .eq('id', id)
+        .maybeSingle();
+      if (!existingTpl) return res.status(404).json({ error: 'Template not found' });
+
+      const authCheck = await verifySmsBearerAccess(req, supabase, existingTpl.institution_id);
+      if (!authCheck.ok) return res.status(authCheck.status).json({ error: authCheck.error });
+
       const { error } = await supabase.from('sms_templates').delete().eq('id', id);
       if (error) return res.status(500).json({ error: error.message });
 
@@ -350,16 +439,23 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     // 1. Check if this is a Routed Dispatch Request
     if (action === 'send_routed_sms' || (Array.isArray(messages) && messages.length > 0)) {
-      // Fetch global system settings & institution overrides from Supabase
+      const supabase = getSupabaseAdmin();
+      if (!supabase) return res.status(500).json({ error: 'Supabase admin not available' });
+
+      const cleanInstId = institutionId ? String(institutionId).trim() : null;
+      const authCheck = await verifySmsBearerAccess(req, supabase, cleanInstId, !cleanInstId);
+      if (!authCheck.ok) return res.status(authCheck.status).json({ error: authCheck.error });
+
+      // Fetch global system settings & institution overrides from Supabase (no hardcoded credentials)
       const defaults = { 
-        reve_api_key: 'aa407e1c6629da8e', 
-        reve_secret_key: '91051e7e', 
-        reve_caller_id: '1234',
-        reve_client_id: 'DEENORA',
+        reve_api_key: process.env.REVE_API_KEY || '', 
+        reve_secret_key: process.env.REVE_SECRET_KEY || '', 
+        reve_caller_id: process.env.REVE_CALLER_ID || '1234',
+        reve_client_id: process.env.REVE_CLIENT_ID || 'DEENORA',
         reve_non_masking_id: '',
-        automas_api_key: '10f3d0e31061dd30138ef383b2bd49f1',
+        automas_api_key: process.env.AUTOMAS_API_KEY || '',
         automas_masking_sender_id: '',
-        automas_non_masking_sender_id: '09617640326',
+        automas_non_masking_sender_id: process.env.AUTOMAS_NON_MASKING_SENDER_ID || '',
         sms_provider_config: {
           reve: { masking_enabled: true, non_masking_enabled: true },
           automas: { masking_enabled: false, non_masking_enabled: true },
@@ -752,10 +848,22 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       });
     }
 
-    // 2. Legacy requests support (apiUrls / apiUrl)
+    // 2. Legacy requests support (apiUrls / apiUrl) — Restricted to Super Admin / Manager + strict SMS gateway allowlist
+    const supabaseLegacy = getSupabaseAdmin();
+    if (!supabaseLegacy) return res.status(500).json({ error: 'Supabase admin not available' });
+
+    const legacyAuth = await verifySmsBearerAccess(req, supabaseLegacy, null, true);
+    if (!legacyAuth.ok) {
+      return res.status(legacyAuth.status).json({ error: legacyAuth.error });
+    }
+
     if (apiUrls && Array.isArray(apiUrls)) {
-      const results = await Promise.allSettled(apiUrls.map(async (url) => {
-        const response = await fetch(url, { method: 'GET', signal: AbortSignal.timeout(8000) });
+      const invalidUrl = apiUrls.find((u: any) => !isAllowedLegacySmsUrl(String(u)));
+      if (invalidUrl) {
+        return res.status(400).json({ error: 'Disallowed SMS gateway URL' });
+      }
+      const results = await Promise.allSettled(apiUrls.map(async (url: string) => {
+        const response = await fetch(url, { method: 'GET', redirect: 'error', signal: AbortSignal.timeout(8000) });
         const text = await response.text();
         return { success: response.ok, response: text, url };
       }));
@@ -764,8 +872,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(200).json({ success: true, results: formattedResults });
     }
 
-    if (!apiUrl) {
+    if (!apiUrl || typeof apiUrl !== 'string') {
       return res.status(400).json({ error: 'apiUrl or messages required' });
+    }
+
+    if (!isAllowedLegacySmsUrl(apiUrl)) {
+      return res.status(400).json({ error: 'Disallowed SMS gateway URL' });
     }
 
     const now = Date.now();
@@ -783,7 +895,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       }
     }
 
-    const response = await fetch(apiUrl, { method: 'GET', signal: AbortSignal.timeout(8000) });
+    const response = await fetch(apiUrl, { method: 'GET', redirect: 'error', signal: AbortSignal.timeout(8000) });
     const text = await response.text();
 
     return res.status(200).json({ success: true, response: text });

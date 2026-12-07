@@ -40,7 +40,7 @@ import {
   Search,
   Volume2
 } from 'lucide-react';
-import { supabase } from 'supabase';
+import { supabase, getAuthHeaders } from 'supabase';
 import { Institution, Language, Class, Student, Profile, UserRole, Transaction } from 'types';
 import { t } from 'translations';
 import { sortMadrasahClasses } from 'pages/Classes';
@@ -222,14 +222,11 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
     setIsUpdatingTitle(true);
     try {
       const cleanTitle = editingVoice.title.trim();
-      const { data: { session } } = await supabase.auth.getSession();
-      if (session?.access_token) {
+      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+      if (headers.Authorization) {
         const res = await fetch('/api/awaj', {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${session.access_token}`
-          },
+          headers,
           body: JSON.stringify({ action: 'update_template', id: editingVoice.id, title: cleanTitle })
         });
         const resJson = await res.json().catch(() => ({}));
@@ -625,14 +622,11 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
     setIsDeleting(true);
     
     try {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (session?.access_token) {
+      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+      if (headers.Authorization) {
         const res = await fetch('/api/awaj', {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${session.access_token}`
-          },
+          headers,
           body: JSON.stringify({ action: 'delete_broadcast', id: historyDeleteConfirm })
         });
         const resJson = await res.json().catch(() => ({}));
@@ -733,9 +727,10 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
     const fetchChildBranches = async () => {
       if (!madrasah?.id) return;
       try {
+        const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
         const res = await fetch('/api/branches', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({ action: 'get-branches', institutionId: madrasah.id })
         });
         const data = await res.json();
@@ -776,9 +771,10 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
         }, 1200);
       } else {
         if (!madrasah?.id) return;
+        const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
         const res = await fetch('/api/branches', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({
             action: 'assign-voice-template',
             parent_institution_id: madrasah.id,
@@ -868,10 +864,10 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
     
     if (targetId && isValidUUID(targetId)) {
       try {
-        const { data: { session } } = await supabase.auth.getSession();
-        if (session?.access_token) {
+        const headers = await getAuthHeaders();
+        if (headers.Authorization) {
           const res = await fetch(`/api/awaj?action=wallet_balance&institution_id=${encodeURIComponent(targetId)}`, {
-            headers: { 'Authorization': `Bearer ${session.access_token}` }
+            headers
           });
           if (res.ok) {
             const resJson = await res.json();
@@ -1023,15 +1019,13 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
 
       // 1. Fetch via backend service-role endpoint (immune to client-side RLS filtering)
       try {
-        const { data: { session } } = await supabase.auth.getSession();
+        const headers = await getAuthHeaders();
         const params = new URLSearchParams({
           action: 'templates',
-          institution_id: madrasah?.id || '',
-          is_super_admin: isSuperAdmin ? 'true' : 'false',
-          is_manager: isManager ? 'true' : 'false'
+          institution_id: madrasah?.id || ''
         });
         const res = await fetch(`/api/awaj?${params.toString()}`, {
-          headers: session?.access_token ? { 'Authorization': `Bearer ${session.access_token}` } : undefined
+          headers
         });
         if (res.ok) {
           const resJson = await res.json();
@@ -1061,7 +1055,8 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
       // Only query Awaj API if forceSync is explicitly requested
       if (forceSync) {
         let apiVoices: any[] = [];
-        const response = await fetch('/api/awaj/voices');
+        const syncHeaders = await getAuthHeaders();
+        const response = await fetch('/api/awaj/voices', { headers: syncHeaders });
         if (response.ok) {
           const data = await response.json();
           apiVoices = Array.isArray(data) ? data : (data.voices || data.data || []);
@@ -1128,7 +1123,8 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
       const { id, providerId, fileUrl } = showDeleteConfirm;
       // 1. Delete from Awaj Digital if linked
       if (providerId) {
-        await fetch(`/api/awaj/voices/${providerId}`, { method: 'DELETE' });
+        const delVoiceHeaders = await getAuthHeaders();
+        await fetch(`/api/awaj/voices/${providerId}`, { method: 'DELETE', headers: delVoiceHeaders });
       }
       
       if (fileUrl && fileUrl.includes('supabase.co')) {
@@ -1144,14 +1140,11 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
         }
       }
 
-      const { data: { session } } = await supabase.auth.getSession();
-      if (session?.access_token) {
+      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+      if (headers.Authorization) {
         const res = await fetch('/api/awaj', {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${session.access_token}`
-          },
+          headers,
           body: JSON.stringify({ action: 'delete_template', id })
         });
         const resJson = await res.json().catch(() => ({}));
@@ -1194,7 +1187,8 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
       let sendersList: any[] = [];
       
       // Fetch default senders from Awaj API
-      const response = await fetch('/api/awaj/senders').catch(() => null);
+      const senderHeaders = await getAuthHeaders();
+      const response = await fetch('/api/awaj/senders', { headers: senderHeaders }).catch(() => null);
       
       if (response && response.ok) {
         const data = await response.json();
@@ -1376,15 +1370,15 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
       let data: any[] | null = null;
       let refundTxs: any[] | null = null;
 
-      const { data: { session } } = await supabase.auth.getSession();
-      if (session?.access_token) {
+      const authHeaders = await getAuthHeaders();
+      if (authHeaders.Authorization) {
         try {
           const params = new URLSearchParams({ action: 'list_broadcasts' });
           if (madrasah?.id && isValidUUID(madrasah.id)) {
             params.set('institution_id', madrasah.id);
           }
           const res = await fetch(`/api/awaj?${params.toString()}`, {
-            headers: { 'Authorization': `Bearer ${session.access_token}` }
+            headers: authHeaders
           });
           if (res.ok) {
             const resJson = await res.json();
@@ -1486,7 +1480,8 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
             
           if (!activeCampaignId) return;
           try {
-            const response = await fetch(`/api/awaj/broadcast/${activeCampaignId}`);
+            const trackHeaders = await getAuthHeaders();
+            const response = await fetch(`/api/awaj/broadcast/${activeCampaignId}`, { headers: trackHeaders });
             if (response.ok) {
               const result = await response.json();
               // Map Awaj status to our internal status
@@ -1504,12 +1499,12 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
               }
 
               if (newStatus !== broadcast.status) {
-                if (session?.access_token) {
+                if (trackHeaders.Authorization) {
                   await fetch('/api/awaj', {
                     method: 'POST',
                     headers: {
-                      'Content-Type': 'application/json',
-                      'Authorization': `Bearer ${session.access_token}`
+                      ...trackHeaders,
+                      'Content-Type': 'application/json'
                     },
                     body: JSON.stringify({
                       action: 'update_broadcast',
@@ -1732,11 +1727,10 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
 
       console.log('Sending retry payload:', payload);
 
+      const retryBroadcastHeaders = await getAuthHeaders({ 'Content-Type': 'application/json' });
       const response = await fetch('/api/awaj/broadcast', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
+        headers: retryBroadcastHeaders,
         body: JSON.stringify(payload)
       });
 
@@ -1751,15 +1745,12 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
       // Save to Supabase via authenticated backend endpoint (supports main & branch accounts)
       const currentRetries = broadcast.retries || [];
       const newRetries = [...currentRetries, campaignId];
-      const { data: { session } } = await supabase.auth.getSession();
+      const updateHeaders = await getAuthHeaders({ 'Content-Type': 'application/json' });
 
-      if (session?.access_token) {
+      if (updateHeaders.Authorization) {
         const updateRes = await fetch('/api/awaj', {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${session.access_token}`
-          },
+          headers: updateHeaders,
           body: JSON.stringify({
             action: 'update_broadcast',
             id: broadcast.id,
@@ -1849,7 +1840,8 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
         let lastStatus = 0;
         for (let attempt = 0; attempt <= maxRetries; attempt++) {
           try {
-            const resp = await fetch(`/api/awaj/broadcast/${cid}`);
+            const detailHeaders = await getAuthHeaders();
+            const resp = await fetch(`/api/awaj/broadcast/${cid}`, { headers: detailHeaders });
             lastStatus = resp.status;
             if (resp.ok) {
               const data = await resp.json();
@@ -2460,11 +2452,10 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
 
       console.log('Sending broadcast payload (strictly following docs):', { ...payload, phone_numbers: `[${uniqueNormalizedPhoneNumbers.length} numbers]` });
 
+      const broadcastHeaders = await getAuthHeaders({ 'Content-Type': 'application/json' });
       const response = await fetch('/api/awaj/broadcast', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
+        headers: broadcastHeaders,
         body: JSON.stringify({
           ...payload,
           phone_numbers: uniqueNormalizedPhoneNumbers
@@ -2492,15 +2483,12 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
 
       // 2. Save to Supabase & deduct balance via authenticated backend endpoint (immune to branch RLS)
       let saveInstId = madrasah.id;
-      const { data: { session } } = await supabase.auth.getSession();
+      const recordHeaders = await getAuthHeaders({ 'Content-Type': 'application/json' });
 
-      if (session?.access_token) {
+      if (recordHeaders.Authorization) {
         const recordRes = await fetch('/api/awaj', {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${session.access_token}`
-          },
+          headers: recordHeaders,
           body: JSON.stringify({
             action: 'record_broadcast',
             institution_id: saveInstId,
@@ -2667,16 +2655,15 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
         reader.readAsDataURL(uploadFile);
       });
 
-      const { data: { session } } = await supabase.auth.getSession();
       const cleanTitle = uploadName.trim();
       const encodedName = encodeURIComponent(cleanTitle);
+      const uploadHeaders = await getAuthHeaders({
+        'Content-Type': 'application/json',
+        'X-Voice-Name': encodedName
+      });
       const response = await fetch(`/api/voices/upload?name=${encodedName}`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Voice-Name': encodedName,
-          ...(session?.access_token ? { 'Authorization': `Bearer ${session.access_token}` } : {})
-        },
+        headers: uploadHeaders,
         body: JSON.stringify({
           name: cleanTitle,
           voice_name: cleanTitle,
@@ -2684,8 +2671,6 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
           audio_base64: base64Audio,
           filename: uploadFile.name,
           institution_id: madrasah.id,
-          is_super_admin: isSuperAdmin,
-          is_manager: isManager,
           upload_mode: uploadMode,
           duration: effectiveDuration
         })

@@ -6,7 +6,7 @@ import {
   PhoneForwarded, ShieldCheck, Radio, Sparkles, XCircle, AlertTriangle,
   Play, Pause, Volume2, Wallet
 } from 'lucide-react';
-import { supabase } from 'supabase';
+import { supabase, getAuthHeaders } from 'supabase';
 
 interface VoiceServiceDashboardProps {
   onBack: () => void;
@@ -202,12 +202,13 @@ export const VoiceServiceDashboard: React.FC<VoiceServiceDashboardProps> = ({ on
       });
 
       const encodedName = encodeURIComponent(finalName);
+      const uploadHeaders = await getAuthHeaders({
+        'Content-Type': 'application/json',
+        'X-Voice-Name': encodedName
+      });
       const response = await fetch(`/api/voices/upload?name=${encodedName}`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Voice-Name': encodedName
-        },
+        headers: uploadHeaders,
         body: JSON.stringify({
           name: finalName,
           voice_name: finalName,
@@ -385,7 +386,8 @@ export const VoiceServiceDashboard: React.FC<VoiceServiceDashboardProps> = ({ on
     try {
       // 1. Try deleting from Awaj Digital API
       try {
-        const response = await fetch(`/api/awaj/voices/${voiceId}`, { method: 'DELETE' });
+        const delHeaders = await getAuthHeaders();
+        const response = await fetch(`/api/awaj/voices/${voiceId}`, { method: 'DELETE', headers: delHeaders });
         if (!response.ok) {
           const data = await response.json().catch(() => ({}));
           console.warn('Awaj API delete response not ok:', data);
@@ -435,7 +437,8 @@ export const VoiceServiceDashboard: React.FC<VoiceServiceDashboardProps> = ({ on
     try {
       const fetchJson = async (url: string) => {
         try {
-          const res = await fetch(url);
+          const headers = await getAuthHeaders();
+          const res = await fetch(url, { headers });
           if (!res.ok) {
             const text = await res.text();
             let errorMsg = res.statusText;
@@ -584,7 +587,8 @@ export const VoiceServiceDashboard: React.FC<VoiceServiceDashboardProps> = ({ on
   const fetchBroadcastResult = async (id: string) => {
     setLoadingResult(true);
     try {
-      const res = await fetch(`/api/awaj/broadcast-result?id=${id}`);
+      const headers = await getAuthHeaders();
+      const res = await fetch(`/api/awaj/broadcast-result?id=${id}`, { headers });
       const data = await res.json();
       
       if (Array.isArray(data)) {

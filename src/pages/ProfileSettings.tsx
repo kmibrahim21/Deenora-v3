@@ -40,7 +40,7 @@ import {
   X
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { supabase } from '../supabase';
+import { supabase, getAuthHeaders } from '../supabase';
 import { Institution, Language } from '../types';
 import { requestManager } from '../services/RequestManager';
 import { NotificationService, DEFAULT_NOTIFICATION_SETTINGS } from '../services/NotificationService';
@@ -283,7 +283,8 @@ const ProfileSettings: React.FC<Props> = ({ madrasah, lang, onBack, onProfileUpd
       if (!error && Array.isArray(data) && data.length > 0) {
         setVoiceTemplatesList(data);
       } else {
-        const res = await fetch(`/api/awaj?action=templates&institution_id=${encodeURIComponent(madrasah.id)}`);
+        const headers = await getAuthHeaders();
+        const res = await fetch(`/api/awaj?action=templates&institution_id=${encodeURIComponent(madrasah.id)}`, { headers });
         if (res.ok) {
           const json = await res.json().catch(() => ({}));
           if (Array.isArray(json?.templates)) {
@@ -862,9 +863,10 @@ const ProfileSettings: React.FC<Props> = ({ madrasah, lang, onBack, onProfileUpd
       requestManager.invalidatePattern('dashboard_');
 
       try {
+        const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
         await fetch('/api/branches', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({ action: 'update-theme', institutionId: madrasah.id, theme: nextTheme })
         });
       } catch (backendErr) {
@@ -942,9 +944,10 @@ const ProfileSettings: React.FC<Props> = ({ madrasah, lang, onBack, onProfileUpd
       
       let updateSuccess = false;
       try {
+        const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
         const res = await fetch('/api/branches', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({
             action: 'update-settings',
             institutionId: madrasah.id,
@@ -1055,9 +1058,10 @@ const ProfileSettings: React.FC<Props> = ({ madrasah, lang, onBack, onProfileUpd
 
       let updateSuccess = false;
       try {
+        const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
         const res = await fetch('/api/branches', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({
             action: 'update-settings',
             institutionId: madrasah.id,
@@ -1156,9 +1160,10 @@ const ProfileSettings: React.FC<Props> = ({ madrasah, lang, onBack, onProfileUpd
 
         let autoSaveSuccess = false;
         try {
+          const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
           const res = await fetch('/api/branches', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers,
             body: JSON.stringify({
               action: 'update-settings',
               institutionId: madrasah.id,

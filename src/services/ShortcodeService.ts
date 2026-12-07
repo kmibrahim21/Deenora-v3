@@ -1,5 +1,6 @@
 
 import { supabase } from 'lib/supabase';
+import { extractStudentExtraFields } from 'utils/studentExtraFields';
 
 const formatMonthToBengaliName = (monthVal: any): string => {
   if (!monthVal) return '-';
@@ -44,6 +45,7 @@ export const ShortcodeService = {
     const dummyData = {
       student_name: 'মোহাম্মদ আব্দুল্লাহ',
       teacher_name: 'আব্দুর রহমান',
+      father_name: 'আব্দুল করিম',
       guardian_name: 'আব্দুল করিম',
       class_name: 'প্রথম শ্রেণি',
       roll: '১২',
@@ -68,10 +70,15 @@ export const ShortcodeService = {
     console.log('Replacing shortcodes in message:', message);
     console.log('Data for replacement:', data);
 
+    const extraFields = extractStudentExtraFields(data);
+    const resolvedFatherName = (extraFields.father_name || data.father_name || '').trim() || '-';
+    const resolvedGuardianName = (data.guardian_name || '').trim() || '-';
+
     const shortcodes: Record<string, any> = {
       '{student_name}': data.student_name || '-',
       '{teacher_name}': data.teacher_name || data.name || data.student_name || '-',
-      '{father_name}': data.guardian_name || '-',
+      '{father_name}': resolvedFatherName,
+      '{guardian_name}': resolvedGuardianName,
       '{class}': data.class_name || '-',
       '{roll}': data.roll || '-',
       '{due_amount}': data.due_amount !== undefined ? data.due_amount : '-',
@@ -114,11 +121,7 @@ export const ShortcodeService = {
     const { data: students, error: studentError } = await supabase
       .from('students')
       .select(`
-        id,
-        class_id,
-        student_name,
-        guardian_name,
-        roll,
+        *,
         classes (class_name),
         institutions (name)
       `)
@@ -487,10 +490,15 @@ export const ShortcodeService = {
       const presentCount = studentAttendance.filter(a => a.status === 'present' || a.status === 'late').length;
       const attPercentage = studentAttendance.length > 0 ? Math.round((presentCount / studentAttendance.length) * 100) : undefined;
 
+      const studentExtra = extractStudentExtraFields(s);
+      const resolvedFather = (studentExtra.father_name || (s as any).father_name || '').trim();
+
       return {
         id: s.id,
         student_name: s.student_name,
+        father_name: resolvedFather,
         guardian_name: s.guardian_name,
+        notes: (s as any).notes || null,
         roll: s.roll,
         class_name: (s.classes as any)?.class_name,
         institution_name: (s.institutions as any)?.name,

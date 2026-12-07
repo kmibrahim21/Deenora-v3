@@ -60,7 +60,7 @@ const StudentForm: React.FC<StudentFormProps> = ({ student, madrasah, defaultCla
   const [gender, setGender] = useState(initialExtra.gender || '');
   const [nationality, setNationality] = useState(initialExtra.nationality || '');
   const [religion, setReligion] = useState(initialExtra.religion || '');
-  const [fatherName, setFatherName] = useState(initialExtra.father_name || '');
+  const [fatherName, setFatherName] = useState((student as any)?.father_name || initialExtra.father_name || '');
   const [fatherOccupation, setFatherOccupation] = useState(initialExtra.father_occupation || '');
   const [motherOccupation, setMotherOccupation] = useState(initialExtra.mother_occupation || '');
   const [guardianRelation, setGuardianRelation] = useState(initialExtra.guardian_relation || '');
@@ -324,7 +324,7 @@ const StudentForm: React.FC<StudentFormProps> = ({ student, madrasah, defaultCla
         name_en: nameEn.trim() || null,
         registration_number: registrationNumber.trim() || null,
         biometric_id: biometricId.trim() || null,
-        guardian_name: guardianName.trim(),
+        guardian_name: guardianName.trim() || fatherName.trim() || '',
         mother_name: motherName.trim() || null,
         roll: englishRoll ? parseInt(englishRoll) : null,
         date_of_birth: dob || null,
@@ -569,6 +569,48 @@ const StudentForm: React.FC<StudentFormProps> = ({ student, madrasah, defaultCla
 
               <div className="space-y-2">
                 <label className={`flex items-center gap-2 text-[9px] font-black ${isDark ? 'text-blue-400' : 'text-[#1E40AF]'} uppercase tracking-wider px-2`}>
+                  <UserCheck size={11} className="text-[#2563EB]" /> 
+                  {lang === 'bn' ? 'পিতার নাম' : "Father's Name"}
+                </label>
+                <input 
+                  type="text" 
+                  placeholder={lang === 'bn' ? 'পিতার নাম' : "Father's Name"}
+                  className={`w-full h-[54px] px-5 ${isDark ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500 focus:border-blue-500' : 'bg-slate-50 border-slate-100 text-[#1E293B] focus:border-[#2563EB]'} border-2 rounded-[1.2rem] outline-none font-black text-sm focus:bg-transparent focus:ring-4 focus:ring-[#2563EB]/5 transition-all shadow-sm`} 
+                  value={fatherName} 
+                  onChange={(e) => setFatherName(e.target.value)} 
+                />
+              </div>
+
+              <div className="space-y-2">
+                <label className={`flex items-center gap-2 text-[9px] font-black ${isDark ? 'text-blue-400' : 'text-[#1E40AF]'} uppercase tracking-wider px-2`}>
+                  <UserCheck size={11} className="text-[#2563EB]" /> 
+                  {lang === 'bn' ? 'মাতার নাম' : "Mother's Name"}
+                </label>
+                <input 
+                  type="text" 
+                  placeholder={lang === 'bn' ? 'মাতার নাম' : "Mother's Name"}
+                  className={`w-full h-[54px] px-5 ${isDark ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500 focus:border-blue-500' : 'bg-slate-50 border-slate-100 text-[#1E293B] focus:border-[#2563EB]'} border-2 rounded-[1.2rem] outline-none font-black text-sm focus:bg-transparent focus:ring-4 focus:ring-[#2563EB]/5 transition-all shadow-sm`} 
+                  value={motherName} 
+                  onChange={(e) => setMotherName(e.target.value)} 
+                />
+              </div>
+
+              <div className="space-y-2">
+                <label className={`flex items-center gap-2 text-[9px] font-black ${isDark ? 'text-blue-400' : 'text-[#1E40AF]'} uppercase tracking-wider px-2`}>
+                  <UserCheck size={11} className="text-[#2563EB]" /> 
+                  {t('guardian_name', lang, madrasah?.institution_type)}
+                </label>
+                <input 
+                  type="text" 
+                  placeholder={lang === 'bn' ? 'অভিভাবকের নাম (পিতা না হলে/ঐচ্ছিক)' : 'Guardian Name (if other than father)'}
+                  className={`w-full h-[54px] px-5 ${isDark ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500 focus:border-blue-500' : 'bg-slate-50 border-slate-100 text-[#1E293B] focus:border-[#2563EB]'} border-2 rounded-[1.2rem] outline-none font-black text-sm focus:bg-transparent focus:ring-4 focus:ring-[#2563EB]/5 transition-all shadow-sm`} 
+                  value={guardianName} 
+                  onChange={(e) => setGuardianName(e.target.value)} 
+                />
+              </div>
+
+              <div className="space-y-2">
+                <label className={`flex items-center gap-2 text-[9px] font-black ${isDark ? 'text-blue-400' : 'text-[#1E40AF]'} uppercase tracking-wider px-2`}>
                   <Hash size={11} className="text-[#2563EB]" /> 
                   {lang === 'bn' ? 'রেজি: নম্বর' : 'Registration No.'}
                 </label>
@@ -618,36 +660,6 @@ const StudentForm: React.FC<StudentFormProps> = ({ student, madrasah, defaultCla
                   <p className="text-[10px] font-bold text-slate-400 px-2">
                     {lang === 'bn' ? '💡 ZKTeco K40 মেশিনের জন্য শুধুমাত্র সংখ্যা (0-9) হতে হবে।' : '💡 Must be numeric digits only (0-9) for ZKTeco machine.'}
                   </p>
-                </div>
-              )}
-
-              <div className="space-y-2">
-                <label className={`flex items-center gap-2 text-[9px] font-black ${isDark ? 'text-blue-400' : 'text-[#1E40AF]'} uppercase tracking-wider px-2`}>
-                  <UserCheck size={11} className="text-[#2563EB]" /> 
-                  {t('guardian_name', lang, madrasah?.institution_type)}
-                </label>
-                <input 
-                  type="text" 
-                  placeholder="Father/Guardian Name"
-                  className={`w-full h-[54px] px-5 ${isDark ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500 focus:border-blue-500' : 'bg-slate-50 border-slate-100 text-[#1E293B] focus:border-[#2563EB]'} border-2 rounded-[1.2rem] outline-none font-black text-sm focus:bg-transparent focus:ring-4 focus:ring-[#2563EB]/5 transition-all shadow-sm`} 
-                  value={guardianName} 
-                  onChange={(e) => setGuardianName(e.target.value)} 
-                />
-              </div>
-
-              {(madrasah?.institution_type === 'school' || madrasah?.institution_type === 'madrasah') && (
-                <div className="space-y-2">
-                  <label className={`flex items-center gap-2 text-[9px] font-black ${isDark ? 'text-blue-400' : 'text-[#1E40AF]'} uppercase tracking-wider px-2`}>
-                    <UserCheck size={11} className="text-[#2563EB]" /> 
-                    {lang === 'bn' ? 'মাতার নাম' : "Mother's Name"}
-                  </label>
-                  <input 
-                    type="text" 
-                    placeholder={lang === 'bn' ? 'মাতার নাম' : "Mother's Name"}
-                    className={`w-full h-[54px] px-5 ${isDark ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500 focus:border-blue-500' : 'bg-slate-50 border-slate-100 text-[#1E293B] focus:border-[#2563EB]'} border-2 rounded-[1.2rem] outline-none font-black text-sm focus:bg-transparent focus:ring-4 focus:ring-[#2563EB]/5 transition-all shadow-sm`} 
-                    value={motherName} 
-                    onChange={(e) => setMotherName(e.target.value)} 
-                  />
                 </div>
               )}
 
@@ -970,20 +982,6 @@ const StudentForm: React.FC<StudentFormProps> = ({ student, madrasah, defaultCla
                 className={`w-full h-[54px] px-4 ${isDark ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500 focus:border-indigo-500' : 'bg-slate-50 border-slate-100 text-[#1E293B] focus:border-indigo-500'} border-2 rounded-[1.2rem] font-black text-sm outline-none focus:bg-transparent focus:ring-4 focus:ring-indigo-500/5 transition-all shadow-sm`}
                 value={religion}
                 onChange={(e) => setReligion(e.target.value)}
-              />
-            </div>
-
-            {/* Father's Name */}
-            <div className="space-y-2">
-              <label className={`flex items-center gap-2 text-[9px] font-black ${isDark ? 'text-indigo-400' : 'text-indigo-700'} uppercase tracking-wider px-2`}>
-                {lang === 'bn' ? 'পিতার নাম' : "Father's Name"}
-              </label>
-              <input
-                type="text"
-                placeholder={lang === 'bn' ? 'পিতার নাম' : "Father's Name"}
-                className={`w-full h-[54px] px-4 ${isDark ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500 focus:border-indigo-500' : 'bg-slate-50 border-slate-100 text-[#1E293B] focus:border-indigo-500'} border-2 rounded-[1.2rem] font-black text-sm outline-none focus:bg-transparent focus:ring-4 focus:ring-indigo-500/5 transition-all shadow-sm`}
-                value={fatherName}
-                onChange={(e) => setFatherName(e.target.value)}
               />
             </div>
 

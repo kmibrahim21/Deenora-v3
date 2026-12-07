@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { supabase } from '../supabase';
 import { downloadFromUrl } from '../utils/fileDownloader';
+import { extractStudentExtraFields } from '../utils/studentExtraFields';
 import { 
   Paperclip,
   Eye,
@@ -3337,16 +3338,21 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
                          <div className="w-8 h-8 rounded-lg bg-purple-50 flex items-center justify-center text-purple-600 shrink-0">
                            <Shield size={16} />
                          </div>
-                         <h4 className="text-sm font-black text-slate-800 font-noto">অভিভাবকের তথ্যাবলী</h4>
+                         <h4 className="text-sm font-black text-slate-800 font-noto">পিতা-মাতা ও অভিভাবকের তথ্যাবলী</h4>
                        </div>
                        
                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                         {[
-                           { label: 'পিতা/অভিভাবক', value: student?.guardian_name || '---', icon: User, color: 'text-blue-600', bg: 'bg-blue-50/30' },
-                           { label: 'মাতার নাম', value: student?.mother_name || '---', icon: User, color: 'text-pink-500', bg: 'bg-pink-50/30' },
-                           { label: 'জরুরী ফোন', value: student?.guardian_phone || '---', icon: Phone, color: 'text-indigo-600', bg: 'bg-indigo-50/30' },
-                           { label: 'বিকল্প ফোন', value: student?.guardian_phone_2 || '---', icon: Smartphone, color: 'text-emerald-600', bg: 'bg-emerald-50/30' },
-                         ].map((item, i) => (
+                         {(() => {
+                           const extra = extractStudentExtraFields(student);
+                           const fatherName = (extra.father_name || (student as any)?.father_name || '').trim();
+                           return [
+                             { label: 'পিতার নাম', value: fatherName || '---', icon: User, color: 'text-blue-600', bg: 'bg-blue-50/30' },
+                             { label: 'মাতার নাম', value: student?.mother_name || '---', icon: User, color: 'text-pink-500', bg: 'bg-pink-50/30' },
+                             { label: 'অভিভাবকের নাম', value: student?.guardian_name || '---', icon: Shield, color: 'text-purple-600', bg: 'bg-purple-50/30' },
+                             { label: 'জরুরী ফোন', value: student?.guardian_phone || '---', icon: Phone, color: 'text-indigo-600', bg: 'bg-indigo-50/30' },
+                             { label: 'বিকল্প ফোন', value: student?.guardian_phone_2 || '---', icon: Smartphone, color: 'text-emerald-600', bg: 'bg-emerald-50/30' },
+                           ];
+                         })().map((item, i) => (
                            <div key={i} className="flex items-center gap-3 p-2.5 bg-slate-50/35 border border-slate-100/60 rounded-xl hover:bg-white hover:shadow-sm hover:border-slate-200/45 transition-all">
                              <div className={`w-9 h-9 rounded-xl ${item.bg} flex items-center justify-center ${item.color} shrink-0`}>
                                <item.icon size={18} />

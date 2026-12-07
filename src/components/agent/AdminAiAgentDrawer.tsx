@@ -30,6 +30,7 @@ import mascotThinking from '../../assets/images/deenora_ai_thinking_179102207616
 import mascotHero from '../../assets/images/deenora_ai_hero_1791022090496.jpg';
 import mascotSuccess from '../../assets/images/deenora_ai_success_1791022108521.jpg';
 import AnimatedTypingMascot from './AnimatedTypingMascot';
+import { getAuthHeaders } from '../../supabase';
 
 // ========================================================
 // 3D MASCOT AVATAR COMPONENT
@@ -267,7 +268,8 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
     if (!madrasah?.id) return;
     setStatusLoading(true);
     try {
-      const res = await fetch(`/api/agent/settings/status?instituteId=${madrasah.id}`);
+      const headers = await getAuthHeaders();
+      const res = await fetch(`/api/agent/settings/status?instituteId=${madrasah.id}`, { headers });
       if (res.ok) {
         const data = await res.json();
         setAgentStatus(data);
@@ -315,14 +317,13 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
         .filter(m => m.text.length > 0)
         .slice(-10);
 
+      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await fetch('/api/agent/chat', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           instituteId: madrasah?.id || profile?.institution_id,
-          adminId: profile?.id || 'admin',
           adminName: profile?.full_name || madrasah?.name || 'Admin',
-          userRole: profile?.role || 'madrasah_admin',
           message: textToSend,
           history: historyPayload,
           confirmedCall: confirmedCallPayload || null
@@ -452,9 +453,10 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
     setKeyFeedback(null);
 
     try {
+      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await fetch('/api/agent/settings/key', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           instituteId: madrasah.id,
           apiKey: inputApiKey.trim()
@@ -484,8 +486,10 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
 
     setKeySaveLoading(true);
     try {
+      const headers = await getAuthHeaders();
       const res = await fetch(`/api/agent/settings/key?instituteId=${madrasah.id}`, {
-        method: 'DELETE'
+        method: 'DELETE',
+        headers
       });
       if (res.ok) {
         setKeyFeedback({ type: 'success', msg: 'API Key মুছে ফেলা হয়েছে এবং শেয়ার্ড মোড সক্রিয় হয়েছে।' });
