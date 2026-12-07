@@ -3,7 +3,17 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+@font-face {
+  font-family: 'BanglaDigits';
+  src: url('./assets/fonts/noto-sans-bengali-digits.woff2') format('woff2');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+09E6-09EF, U+09F3;
+}
+
 @theme {
+  --font-mono: 'BanglaDigits', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
   --color-brand-blue: #2563EB;
   --color-brand-light: #EFF6FF;
   --color-brand-soft: #F0F7FF;
@@ -95,7 +105,7 @@ body {
   font-size: 14px;
   -webkit-touch-callout: none;
   touch-action: pan-y;
-  font-family: 'Hind Siliguri', 'Noto Sans Bengali', sans-serif;
+  font-family: 'BanglaDigits', 'Hind Siliguri', 'Noto Sans Bengali', sans-serif;
   -webkit-tap-highlight-color: transparent;
   color: #2D3142;
   font-weight: 500;
@@ -191,9 +201,9 @@ body {
   }
 }
 
-.font-noto { font-family: 'Noto Sans Bengali', sans-serif; }
+.font-noto { font-family: 'BanglaDigits', 'Noto Sans Bengali', 'Hind Siliguri', sans-serif; }
 .font-tiro { font-family: 'Tiro Bangla', serif; }
-.font-hind { font-family: 'Hind Siliguri', sans-serif; }
+.font-hind { font-family: 'BanglaDigits', 'Hind Siliguri', sans-serif; }
 .font-serif-bn { font-family: 'Noto Serif Bengali', serif; }
 .font-solaiman { font-family: 'SolaimanLipi', 'Hind Siliguri', sans-serif; }
 
