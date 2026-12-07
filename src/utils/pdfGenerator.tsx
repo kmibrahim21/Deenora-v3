@@ -802,6 +802,15 @@ export const generateClassResultPDF = async (
     // Pre-calculate totals, GPA, rank
     const calculatedStudents = students.map((student, sIdx) => {
         const studentMarks = marksData[student.id] || {};
+        if (isBefaq && (examToUse as any)?._usePrecomputedRankings && student._hasFailed !== undefined) {
+            const rawAtt = studentMarks['attendance'] || config.exam_manual_attendance?.[exam?.id]?.[student.id] || student.attendance || '0';
+            const stdAtt = parseFloat(String(rawAtt).replace(/[^0-9.]/g, '')) || 0;
+            if (sIdx % 10 === 0) onProgress?.(5 + Math.floor((sIdx / students.length) * 15));
+            return {
+                ...student,
+                _att: stdAtt
+            };
+        }
         let total = 0;
         let totalPossible = 0;
         let hasFailed = false;
@@ -834,8 +843,15 @@ export const generateClassResultPDF = async (
 
             if (isParent) {
                 let combinedObtained = 0;
-                const parentFull = Number(s.full_marks ?? s.total_marks ?? 100);
-                const parentPass = Number(s.pass_marks ?? s.passing_marks ?? Math.ceil(parentFull * 0.33));
+                const rawParentFull = Number(s.full_marks ?? s.total_marks);
+                const parentFull = !isNaN(rawParentFull) && rawParentFull > 0 ? rawParentFull : 100;
+                const rawParentPassVal = s.pass_marks ?? s.passing_marks;
+                const rawParentPass = rawParentPassVal !== null && rawParentPassVal !== undefined && String(rawParentPassVal).trim() !== ''
+                    ? Number(rawParentPassVal)
+                    : NaN;
+                const parentPass = !isNaN(rawParentPass) && rawParentPass >= 0 && rawParentPass <= parentFull
+                    ? rawParentPass
+                    : Math.ceil(parentFull * 0.33);
                 let combinedFull = parentFull;
                 let combinedFailed = false;
 
@@ -862,7 +878,8 @@ export const generateClassResultPDF = async (
                     const mC = (rawMC && typeof rawMC === 'object') ? rawMC.obtained : rawMC;
                     const markValC = mC !== undefined && mC !== null && mC !== '' ? Number(mC) : 0;
                     combinedObtained += markValC;
-                    combinedFull += Number(child.full_marks ?? child.total_marks ?? 100);
+                    const rawChildFull = Number(child.full_marks ?? child.total_marks);
+                    combinedFull += !isNaN(rawChildFull) && rawChildFull > 0 ? rawChildFull : 100;
 
                     // Check Child Breakdown
                     if (resultSystem === 'high_school') {
@@ -907,8 +924,15 @@ export const generateClassResultPDF = async (
                 // Standard subject
                 const rawM = studentMarks[s.id];
                 const m = (rawM && typeof rawM === 'object') ? rawM.obtained : rawM;
-                const fullMarkValue = Number(s.full_marks ?? s.total_marks ?? 100);
-                const passMarkValue = Number(s.pass_marks ?? s.passing_marks ?? Math.ceil(fullMarkValue * 0.33));
+                const rawFull = Number(s.full_marks ?? s.total_marks);
+                const fullMarkValue = !isNaN(rawFull) && rawFull > 0 ? rawFull : 100;
+                const rawPassVal = s.pass_marks ?? s.passing_marks;
+                const rawPass = rawPassVal !== null && rawPassVal !== undefined && String(rawPassVal).trim() !== ''
+                    ? Number(rawPassVal)
+                    : NaN;
+                const passMarkValue = !isNaN(rawPass) && rawPass >= 0 && rawPass <= fullMarkValue
+                    ? rawPass
+                    : Math.ceil(fullMarkValue * 0.33);
                 const isOptional = isSubOptional;
 
                 if (m !== undefined && m !== null && m !== '') {
@@ -1038,6 +1062,7 @@ export const generateClassResultPDF = async (
 
     const meritMode = config.merit_ranking_mode || 'total_marks_first';
 
+    if (!(isBefaq && (examToUse as any)?._usePrecomputedRankings)) {
     // Sort by rank logic
     const validForRank = calculatedStudents.filter(s => s._hasAnyMark);
     validForRank.sort((a, b) => {
@@ -1120,12 +1145,18 @@ export const generateClassResultPDF = async (
             std._rank = '';
         }
     });
+    }
 
     // Sort back by roll for the sheet
+    const parseRollNum = (r: any) => {
+        const normalized = String(r ?? '').trim().replace(/[০-৯]/g, d => String('০১২৩৪৫৬৭৮৯'.indexOf(d)));
+        const n = parseInt(normalized, 10);
+        return Number.isNaN(n) ? Number.MAX_SAFE_INTEGER : n;
+    };
     calculatedStudents.sort((a, b) => {
-        const rollA = typeof a.roll === 'string' ? parseInt(a.roll) || 0 : (a.roll || 0);
-        const rollB = typeof b.roll === 'string' ? parseInt(b.roll) || 0 : (b.roll || 0);
-        return rollA - rollB;
+        const diff = parseRollNum(a.roll) - parseRollNum(b.roll);
+        if (diff !== 0) return diff;
+        return String(a.roll ?? '').localeCompare(String(b.roll ?? ''), undefined, { numeric: true });
     });
 
     const preparedMadrasah = await prepareMarksheetMadrasah(madrasah);

@@ -27,6 +27,14 @@ import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContaine
 import { requestManager } from 'services/RequestManager';
 import { sortMadrasahClasses } from 'pages/Classes';
 
+const resolveAnalyticsPassMark = (rawPass: unknown, fullMarks: number): number => {
+  if (rawPass === null || rawPass === undefined || String(rawPass).trim() === '') {
+    return Math.ceil(fullMarks * 0.33);
+  }
+  const parsed = Number(rawPass);
+  return !isNaN(parsed) && parsed >= 0 && parsed <= fullMarks ? parsed : Math.ceil(fullMarks * 0.33);
+};
+
 interface SmartResultAnalyticsProps {
   institutionId: string;
   lang: Language;
@@ -324,7 +332,7 @@ const SmartResultAnalytics: React.FC<SmartResultAnalyticsProps> = ({ institution
             const sub = subjectById.get(m.subject_id);
             if (!sub || sub.exam_id !== exam.id) return;
             const full = Number(isBefaq ? sub.total_marks : sub.full_marks) || 100;
-            const pass = Number(isBefaq ? sub.passing_marks : sub.pass_marks) || 33;
+            const pass = resolveAnalyticsPassMark(isBefaq ? sub.passing_marks : sub.pass_marks, full);
             const obtained = Number(m.marks_obtained) || 0;
             const pct = (obtained / full) * 100;
 
@@ -421,7 +429,7 @@ const SmartResultAnalytics: React.FC<SmartResultAnalyticsProps> = ({ institution
                 }
                 
                 const fullMarks = Number(isBefaq ? subject.total_marks : subject.full_marks) || 100;
-                const passMarks = Number(isBefaq ? subject.passing_marks : subject.pass_marks) || 33;
+                const passMarks = resolveAnalyticsPassMark(isBefaq ? subject.passing_marks : subject.pass_marks, fullMarks);
                 const obtained = Number(m.marks_obtained) || 0;
                 const pct = (obtained / fullMarks) * 100;
 
@@ -531,7 +539,7 @@ const SmartResultAnalytics: React.FC<SmartResultAnalyticsProps> = ({ institution
                     const sub = subjectById.get(m.subject_id);
                     if (sub) {
                         const fullMarks = Number(isBefaq ? sub.total_marks : sub.full_marks) || 100;
-                        const passMarks = Number(isBefaq ? sub.passing_marks : sub.pass_marks) || 33;
+                        const passMarks = resolveAnalyticsPassMark(isBefaq ? sub.passing_marks : sub.pass_marks, fullMarks);
                         const obtained = Number(m.marks_obtained) || 0;
                         const pct = (obtained / fullMarks) * 100;
                         

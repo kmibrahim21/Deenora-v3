@@ -14,6 +14,14 @@ import { generateAdmitCardPDF } from '../../../../utils/admitCardGenerator';
 import ExamSettingsModal from '../../ExamSettingsModal';
 import { SmartDatePicker } from '../../../../components/common/SmartDatePicker';
 
+const resolvePassMark = (rawPass: unknown, fullMarks: number): number => {
+  if (rawPass === null || rawPass === undefined || String(rawPass).trim() === '') {
+    return Math.ceil(fullMarks * 0.33);
+  }
+  const parsed = Number(rawPass);
+  return !isNaN(parsed) && parsed >= 0 && parsed <= fullMarks ? parsed : Math.ceil(fullMarks * 0.33);
+};
+
 interface SchoolResultEngineProps {
   lang: Language;
   madrasah: Institution | null;
@@ -1392,7 +1400,7 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
           if (children.length > 0) {
             let combinedObtained = parseFloat(studentMarksObjLocal[sub.id] || '0');
             let combinedFull = sub.full_marks || 100;
-            let combinedFailed = combinedObtained < (sub.pass_marks || Math.ceil(combinedFull * 0.33));
+            let combinedFailed = combinedObtained < resolvePassMark(sub.pass_marks, combinedFull);
 
             // Breakdown check for parent
             const cqP = parseFloat(studentMarksObjLocal[`${sub.id}_cq`] || '0');
@@ -1428,7 +1436,7 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
               totalMarks += combinedObtained;
               totalPossible += combinedFull;
             } else if (optTotalMode === 'bonus_above_40') {
-              const passMarks = sub.pass_marks || Math.ceil(combinedFull * 0.33);
+              const passMarks = resolvePassMark(sub.pass_marks, combinedFull);
               const bonus = Math.max(0, combinedObtained - passMarks);
               totalMarks += bonus;
             }
@@ -1444,7 +1452,7 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
             // Standard
             const score = parseFloat(studentMarksObjLocal[sub.id] || '0');
             const full = sub.full_marks || 100;
-            const pass = sub.pass_marks || Math.ceil(full * 0.33);
+            const pass = resolvePassMark(sub.pass_marks, full);
             let failed = score < pass;
 
             if (resultSystem === 'high_school') {
@@ -1675,8 +1683,8 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
         // Create a virtual combined subject
         let combinedObtained = parseFloat(studentMarksObj[s.id] || '0');
         let combinedFull = s.full_marks || 100;
-        let combinedPass = s.pass_marks || Math.ceil(combinedFull * 0.33);
-        let combinedFailed = combinedObtained < (s.pass_marks || Math.ceil((s.full_marks || 100) * 0.33));
+        let combinedPass = resolvePassMark(s.pass_marks, combinedFull);
+        let combinedFailed = combinedObtained < resolvePassMark(s.pass_marks, s.full_marks || 100);
 
         // Check breakdown for parent
         const cqMarksP = parseFloat(studentMarksObj[`${s.id}_cq`] || '0');
@@ -1713,7 +1721,7 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
           totalMarks += combinedObtained;
           totalPossible += combinedFull;
         } else if (optTotalMode === 'bonus_above_40') {
-          const passMarks = s.pass_marks || Math.ceil(combinedFull * 0.33);
+          const passMarks = resolvePassMark(s.pass_marks, combinedFull);
           const bonus = Math.max(0, combinedObtained - passMarks);
           totalMarks += bonus;
         }
@@ -1729,8 +1737,8 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
       } else {
         // Regular subject calculation
         const obtained = parseFloat(studentMarksObj[s.id] || '0');
-        const pass = s.pass_marks || Math.ceil((s.full_marks || 100) * 0.33);
         const full = s.full_marks || 100;
+        const pass = resolvePassMark(s.pass_marks, full);
         
         const pct = (obtained / full) * 100;
         let failed = obtained < pass;
@@ -2071,11 +2079,16 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
     if (!selectedExam || !subName) return;
     setIsSaving(true);
     
+    const parsedFull = parseInt(fullMarks, 10);
+    const effectiveFull = !isNaN(parsedFull) && parsedFull > 0 ? parsedFull : 100;
+    const parsedPass = parseInt(passMarks, 10);
+    const effectivePass = !isNaN(parsedPass) && parsedPass >= 0 && parsedPass <= effectiveFull ? parsedPass : Math.ceil(effectiveFull * 0.33);
+
     const subjectData = {
       exam_id: selectedExam.id,
       subject_name: subName,
-      full_marks: parseInt(fullMarks),
-      pass_marks: parseInt(passMarks),
+      full_marks: effectiveFull,
+      pass_marks: effectivePass,
       cq_full_marks: cqFullMarks ? parseInt(cqFullMarks) : null,
       mcq_full_marks: mcqFullMarks ? parseInt(mcqFullMarks) : null,
       practical_full_marks: practicalFullMarks ? parseInt(practicalFullMarks) : null,
@@ -2125,13 +2138,13 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
   const handleEditSubjectClick = (subject: ExamSubject) => {
     setEditingSubject(subject);
     setSubName(subject.subject_name || '');
-    setFullMarks(subject.full_marks?.toString() || '100');
-    setPassMarks(subject.pass_marks?.toString() || '33');
+    setFullMarks(subject.full_marks !== null && subject.full_marks !== undefined ? String(subject.full_marks) : '100');
+    setPassMarks(subject.pass_marks !== null && subject.pass_marks !== undefined ? String(subject.pass_marks) : '33');
     setCqFullMarks(subject.cq_full_marks?.toString() || '');
     setMcqFullMarks(subject.mcq_full_marks?.toString() || '');
     setPracticalFullMarks(subject.practical_full_marks?.toString() || '');
     setPairWithId(subject.pair_with_id || '');
-    setSortOrder(subject.sort_order?.toString() || '0');
+    setSortOrder(subject.sort_order !== null && subject.sort_order !== undefined ? String(subject.sort_order) : '0');
     setIsOptional(subject.is_optional || false);
     setShowAddSubject(true);
   };
@@ -2479,7 +2492,7 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
           const preparedMarks = subjects.map(s => {
               const obtained = parseFloat(studentMarks[s.id] || '0');
               const full = s.full_marks || 100;
-              const pass = s.pass_marks || 33;
+              const pass = resolvePassMark(s.pass_marks, full);
               const pct = (obtained / full) * 100;
               const hasFailedSub = obtained < pass;
               
@@ -2504,8 +2517,8 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
                   marks_obtained: obtained,
                   grade: subGradeInfo(pct, hasFailedSub).grade,
                   grade_point: subGradeInfo(pct, hasFailedSub).gpa,
-                  full_marks: s.full_marks || 100,
-                  pass_marks: s.pass_marks || 33,
+                  full_marks: full,
+                  pass_marks: pass,
                   class_highest: classHighest,
                   is_optional: getIsSubjectOptionalForStudent(item.student_id, s.id, selectedExam.id, selectedExam.class_id, s.is_optional),
                   cq_marks: studentMarks[`${s.id}_cq`] || null,
@@ -4627,7 +4640,7 @@ const previewLogoSize = isClassMode ? 'w-[68px] h-[68px]' : 'w-[88px] h-[88px]';
                                               const preparedMarks = subjects.map(s => {
                                                   const obtained = parseFloat(studentMarks[s.id] || '0');
                                                   const full = s.full_marks || 100;
-                                                  const pass = s.pass_marks || 33;
+                                                  const pass = resolvePassMark(s.pass_marks, full);
                                                   const pct = (obtained / full) * 100;
                                                   const hasFailedSub = obtained < pass;
                                                   
@@ -4652,8 +4665,8 @@ const previewLogoSize = isClassMode ? 'w-[68px] h-[68px]' : 'w-[88px] h-[88px]';
                                                       marks_obtained: obtained,
                                                       grade: subGradeInfo(pct, hasFailedSub).grade,
                                                       grade_point: subGradeInfo(pct, hasFailedSub).gpa,
-                                                      full_marks: s.full_marks || 100,
-                                                      pass_marks: s.pass_marks || 33,
+                                                      full_marks: full,
+                                                      pass_marks: pass,
                                                       class_highest: classHighest,
                                                       is_optional: getIsSubjectOptionalForStudent(item.student_id, s.id, selectedExam?.id, selectedExam?.class_id, s.is_optional),
                                                       cq_marks: studentMarks[`${s.id}_cq`] || null,

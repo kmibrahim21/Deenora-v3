@@ -89,14 +89,36 @@ export const PremiumResultSheetTemplate: React.FC<PremiumResultSheetProps> = ({
     return rounded % 1 === 0 ? String(Math.round(rounded)) : rounded.toFixed(1);
   };
 
+  const getSubjectFullMark = React.useCallback((s: any): number => {
+    const raw = Number(s?.full_marks ?? s?.total_marks);
+    return !isNaN(raw) && raw > 0 ? raw : 100;
+  }, []);
+
+  const getSubjectPassMark = React.useCallback((s: any, fullMark: number): number => {
+    const rawVal = s?.pass_marks ?? s?.passing_marks;
+    if (rawVal === null || rawVal === undefined || String(rawVal).trim() === '') {
+      return Math.ceil(fullMark * 0.33);
+    }
+    const raw = Number(rawVal);
+    return !isNaN(raw) && raw >= 0 && raw <= fullMark ? raw : Math.ceil(fullMark * 0.33);
+  }, []);
+
+  const toBnDigits = (n: number | string) =>
+    isBangla ? String(n).replace(/\d/g, d => '০১২৩৪৫৬৭৮৯'[Number(d)]) : String(n);
+
   const uniqueFullMarks = Array.from(
-    new Set(subjects.map((s) => Number(s.full_marks ?? s.total_marks ?? 100)))
+    new Set(subjects.map((s) => getSubjectFullMark(s)))
   );
+  const totalExamFullMarks = subjects.reduce((sum, s) => sum + getSubjectFullMark(s), 0);
   const fullMarkSuffix = uniqueFullMarks.length === 1
     ? (isBangla
-        ? ` (পূর্ণমান: ${String(uniqueFullMarks[0]).replace(/\d/g, d => '০১২৩৪৫৬৭৮৯'[Number(d)])})`
+        ? ` (পূর্ণমান: ${toBnDigits(uniqueFullMarks[0])})`
         : ` (FULL MARK: ${uniqueFullMarks[0]})`)
-    : '';
+    : (subjects.length > 0
+        ? (isBangla
+            ? ` (মোট পূর্ণমান: ${toBnDigits(totalExamFullMarks)})`
+            : ` (TOTAL: ${totalExamFullMarks})`)
+        : '');
 
   // Language translations
   const t = {
@@ -120,7 +142,7 @@ export const PremiumResultSheetTemplate: React.FC<PremiumResultSheetProps> = ({
     gpa: isBangla ? 'জিপিএ' : 'GPA',
     percentage: isBangla ? 'শতকরা (%)' : 'Percentage (%)',
     grade: isBefaq ? (isBangla ? 'বিভাগ' : 'Division') : (isBangla ? 'গ্রেড' : 'Grade'),
-    rank: 'Merit Position',
+    rank: isBangla ? 'মেধাস্থান' : 'Merit',
     result: isBangla ? 'ফলাফল' : 'Result',
     pass: isBangla ? 'পাস' : 'Pass',
     fail: isBangla ? 'ফেল' : 'Fail',
@@ -161,8 +183,8 @@ export const PremiumResultSheetTemplate: React.FC<PremiumResultSheetProps> = ({
         const val = hasMark ? Number(markVal) : 0;
         if (hasMark) markMap[m.subject_id || m.id] = val;
         totalObtained += val;
-        const fMark = Number(m.full_marks ?? m.total_marks ?? 100);
-        const pMark = Number(m.pass_marks ?? m.passing_marks ?? Math.ceil(fMark * 0.33));
+        const fMark = getSubjectFullMark(m);
+        const pMark = getSubjectPassMark(m, fMark);
         totalPossible += fMark;
         if (!isBefaq && hasMark && (m.grade === 'F' || val < pMark)) failed = true;
       });
@@ -215,9 +237,9 @@ export const PremiumResultSheetTemplate: React.FC<PremiumResultSheetProps> = ({
           const numVal = hasMark ? Number(markVal) : 0;
           if (hasMark) markMap[sub.id] = numVal;
           total += numVal;
-          const fMarks = Number(sub.full_marks ?? sub.total_marks ?? 100);
+          const fMarks = getSubjectFullMark(sub);
           fullTotal += fMarks;
-          const pMarks = Number(sub.pass_marks ?? sub.passing_marks ?? Math.ceil(fMarks * 0.33));
+          const pMarks = getSubjectPassMark(sub, fMarks);
           if (!isBefaq && hasMark && numVal < pMarks && !sub.is_optional) {
             failed = true;
           }
@@ -226,11 +248,18 @@ export const PremiumResultSheetTemplate: React.FC<PremiumResultSheetProps> = ({
         const pct = fullTotal > 0 ? (total / fullTotal) * 100 : 0;
         let grade = std._grade || std.grade || std.division;
         if (isBefaq) {
-          const befaqDiv = getBefaqDivision(pct);
-          if (!grade || ['A+', 'A', 'A-', 'B+', 'B', 'C', 'D', 'F'].includes(grade)) {
-            grade = befaqDiv;
+          if (std._hasFailed !== undefined) {
+            failed = Boolean(std._hasFailed);
+            if (!grade) {
+              grade = getBefaqDivision(pct);
+            }
+          } else {
+            const befaqDiv = getBefaqDivision(pct);
+            if (!grade || ['A+', 'A', 'A-', 'B+', 'B', 'C', 'D', 'F'].includes(grade)) {
+              grade = befaqDiv;
+            }
+            failed = grade === 'রাসিব' || pct < 35;
           }
-          failed = grade === 'রাসিব' || pct < 35;
         } else if (!grade) {
           if (failed) grade = 'F';
           else if (pct >= 80) grade = 'A+';
@@ -297,7 +326,11 @@ export const PremiumResultSheetTemplate: React.FC<PremiumResultSheetProps> = ({
 
       // Calculate Rank
       let displayRank = '';
-      if (std.rawRank && std.rawRank !== 'null' && std.rawRank !== 'undefined' && std.rawRank !== '-') {
+      if (exam?._usePrecomputedRankings) {
+        if (std.rawRank !== undefined && std.rawRank !== null && std.rawRank !== '' && std.rawRank !== 'null' && std.rawRank !== 'undefined' && std.rawRank !== '-') {
+          displayRank = toBnNum(std.rawRank);
+        }
+      } else if (std.rawRank && std.rawRank !== 'null' && std.rawRank !== 'undefined' && std.rawRank !== '-') {
         displayRank = toBnNum(std.rawRank);
       } else if (std.isPassed && rankMap.has(std.id)) {
         displayRank = toBnNum(rankMap.get(std.id)!);
@@ -309,7 +342,7 @@ export const PremiumResultSheetTemplate: React.FC<PremiumResultSheetProps> = ({
         rank: displayRank
       };
     });
-  }, [students, subjects, marksData, singleStudent, singleStudentMarks, isBangla, isBefaq, getBefaqDivision]);
+  }, [students, subjects, marksData, singleStudent, singleStudentMarks, isBangla, isBefaq, exam?._usePrecomputedRankings, getBefaqDivision, getSubjectFullMark, getSubjectPassMark]);
 
   // Overall Statistics
   const totalStudents = studentList.length;
@@ -356,7 +389,7 @@ export const PremiumResultSheetTemplate: React.FC<PremiumResultSheetProps> = ({
   }, [studentList, isBefaq]);
 
   // Total possible marks across all subjects
-  const totalSubjectFullMarks = subjects.reduce((sum, s) => sum + Number(s.full_marks ?? s.total_marks ?? 100), 0);
+  const totalSubjectFullMarks = subjects.reduce((sum, s) => sum + getSubjectFullMark(s), 0);
 
   // Paginate if > 22 students
   const STUDENTS_PER_PAGE = 22;
@@ -526,11 +559,11 @@ export const PremiumResultSheetTemplate: React.FC<PremiumResultSheetProps> = ({
                     </div>
                     <div className="flex items-center gap-1">
                       <span className="font-extrabold text-[#1E3A8A] w-24">{t.subjects}</span>
-                      <span className="font-bold text-slate-800">: {t.allSubjects} ({subjects.length})</span>
+                      <span className="font-bold text-slate-800">: {t.allSubjects} ({toBnNum(subjects.length)})</span>
                     </div>
                     <div className="flex items-center gap-1">
                       <span className="font-extrabold text-[#1E3A8A] w-24">{t.totalStudents}</span>
-                      <span className="font-bold text-slate-800">: {totalStudents} | Present: {presentCount}</span>
+                      <span className="font-bold text-slate-800">: {toBnNum(totalStudents)} | {isBangla ? 'উপস্থিত' : 'Present'}: {toBnNum(presentCount)}</span>
                     </div>
                   </div>
 
@@ -553,7 +586,7 @@ export const PremiumResultSheetTemplate: React.FC<PremiumResultSheetProps> = ({
                         numStudentsOnPage > 22 ? 'text-[11px]' : 'text-[12.5px]'
                       } font-black uppercase tracking-wider`}>
                         <th className={`${numStudentsOnPage > 22 ? 'py-1 px-0.5' : 'py-1.5 px-0.5'} w-[34px] border-r border-white/20 align-middle`} rowSpan={2}>{t.sl}</th>
-                        <th className={`${numStudentsOnPage > 22 ? 'py-1 px-1' : 'py-1.5 px-1.5'} w-[160px] border-r border-white/20 text-left align-middle truncate whitespace-nowrap`} rowSpan={2}>{t.studentName}</th>
+                        <th className={`${numStudentsOnPage > 22 ? 'py-1 px-1' : 'py-1.5 px-1.5'} w-[140px] border-r border-white/20 text-left align-middle truncate whitespace-nowrap`} rowSpan={2}>{t.studentName}</th>
                         <th className="py-1 px-0.5 border-r border-white/20 text-center align-middle" colSpan={subjects.length}>
                           {t.subjectMarks}
                         </th>
@@ -571,7 +604,7 @@ export const PremiumResultSheetTemplate: React.FC<PremiumResultSheetProps> = ({
                         <th className={`${numStudentsOnPage > 22 ? 'py-1 px-0.5' : 'py-1.5 px-0.5'} ${isBefaq ? 'w-[64px]' : 'w-[36px]'} border-r border-white/20 align-middle`} rowSpan={2}>
                           {t.grade}
                         </th>
-                        <th className={`${numStudentsOnPage > 22 ? 'py-1 px-0.5' : 'py-1.5 px-0.5'} w-[40px] align-middle`} rowSpan={2}>
+                        <th className={`${numStudentsOnPage > 22 ? 'py-1 px-0.5 text-[10px]' : 'py-1.5 px-0.5 text-[11px]'} w-[60px] tracking-normal align-middle whitespace-nowrap`} rowSpan={2}>
                           {t.rank}
                         </th>
                       </tr>
@@ -588,6 +621,11 @@ export const PremiumResultSheetTemplate: React.FC<PremiumResultSheetProps> = ({
                               title={sub.subject_name || sub.name}
                             >
                               {sub.subject_name || sub.name}
+                              {uniqueFullMarks.length > 1 && (
+                                <span className="block text-[8px] font-semibold text-blue-200 leading-none mt-0.5">
+                                  ({toBnNum(getSubjectFullMark(sub))})
+                                </span>
+                              )}
                             </div>
                           </th>
                         ))}
@@ -613,8 +651,8 @@ export const PremiumResultSheetTemplate: React.FC<PremiumResultSheetProps> = ({
                               const mark = std.marks[sub.id];
                               const hasMark = mark !== undefined && mark !== null && mark !== '';
                               const markNum = hasMark ? Number(mark) : null;
-                              const subFull = Number(sub.full_marks ?? sub.total_marks ?? 100);
-                              const subPass = Number(sub.pass_marks ?? sub.passing_marks ?? Math.ceil(subFull * 0.33));
+                              const subFull = getSubjectFullMark(sub);
+                              const subPass = getSubjectPassMark(sub, subFull);
                               const isPass = hasMark ? markNum! >= subPass : true;
 
                               return (
@@ -649,7 +687,7 @@ export const PremiumResultSheetTemplate: React.FC<PremiumResultSheetProps> = ({
                             }`}>
                               {std.grade}
                             </td>
-                            <td className={`${numStudentsOnPage > 22 ? 'py-1 px-0.5 text-[12px]' : 'py-1.5 px-0.5 text-[14px]'} font-mono font-black text-blue-900 bg-blue-50/20 text-center whitespace-nowrap`}>
+                            <td className={`${numStudentsOnPage > 22 ? 'py-1 px-0.5 text-[12px]' : 'py-1.5 px-0.5 text-[14px]'} font-black text-blue-900 bg-blue-50/20 text-center whitespace-nowrap`}>
                               {std.rank}
                             </td>
                           </tr>

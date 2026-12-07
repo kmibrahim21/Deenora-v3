@@ -1230,8 +1230,18 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
   };
 
   const handleAddSubject = async () => {
-    if (!selectedExam || !subName) {
-        alert('Please fill all fields');
+    const parsedTotal = parseInt(totalMarks, 10);
+    const parsedPassing = parseInt(passingMarks, 10);
+    if (!selectedExam || !subName.trim()) {
+        alert(lang === 'bn' ? 'অনুগ্রহ করে কিতাবের নাম লিখুন' : 'Please enter subject name');
+        return;
+    }
+    if (isNaN(parsedTotal) || parsedTotal <= 0) {
+        alert(lang === 'bn' ? 'মোট নম্বর অবশ্যই ০-এর বেশি হতে হবে' : 'Total marks must be greater than 0');
+        return;
+    }
+    if (isNaN(parsedPassing) || parsedPassing < 0 || parsedPassing > parsedTotal) {
+        alert(lang === 'bn' ? `পাস নম্বর অবশ্যই ০ থেকে ${parsedTotal}-এর মধ্যে হতে হবে` : `Passing marks must be between 0 and ${parsedTotal}`);
         return;
     }
     setIsSaving(true);
@@ -1239,10 +1249,10 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
         const subjectData = {
           exam_id: selectedExam.id,
           class_name: selectedExam.classes?.class_name || 'Unknown',
-          subject_name: subName,
-          total_marks: parseInt(totalMarks),
-          passing_marks: parseInt(passingMarks),
-          sort_order: parseInt(sortOrder) || 0
+          subject_name: subName.trim(),
+          total_marks: parsedTotal,
+          passing_marks: parsedPassing,
+          sort_order: parseInt(sortOrder, 10) || 0
         };
 
         let error;
@@ -1266,6 +1276,8 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
           setShowAddSubject(false);
           setEditingSubject(null);
           setSubName('');
+          setTotalMarks('100');
+          setPassingMarks('33');
           setSortOrder('0');
           fetchSubjects(selectedExam.id);
         }
@@ -1280,9 +1292,9 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
   const handleEditSubjectClick = (subject: BefaqSubject) => {
     setEditingSubject(subject);
     setSubName(subject.subject_name || '');
-    setTotalMarks(subject.total_marks?.toString() || '100');
-    setPassingMarks(subject.passing_marks?.toString() || '33');
-    setSortOrder(subject.sort_order?.toString() || '0');
+    setTotalMarks(subject.total_marks !== null && subject.total_marks !== undefined ? String(subject.total_marks) : '100');
+    setPassingMarks(subject.passing_marks !== null && subject.passing_marks !== undefined ? String(subject.passing_marks) : '33');
+    setSortOrder(subject.sort_order !== null && subject.sort_order !== undefined ? String(subject.sort_order) : '0');
     setShowAddSubject(true);
   };
 
@@ -1404,8 +1416,9 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
     for (const item of payload) {
         if (item.subject_id === 'attendance') continue;
         const sub = subjects.find(s => s.id === item.subject_id);
-        if (sub && item.marks_obtained > sub.total_marks) {
-            alert(lang === 'bn' ? `${sub.subject_name} বিষয়ের প্রাপ্ত নম্বর পূর্ণ নম্বর (${sub.total_marks}) এর বেশি হতে পারে না!` : `Obtained marks for ${sub.subject_name} cannot exceed full marks (${sub.total_marks})!`);
+        const subFull = sub && Number(sub.total_marks) > 0 ? Number(sub.total_marks) : 100;
+        if (sub && item.marks_obtained > subFull) {
+            alert(lang === 'bn' ? `${sub.subject_name} বিষয়ের প্রাপ্ত নম্বর পূর্ণ নম্বর (${subFull}) এর বেশি হতে পারে না!` : `Obtained marks for ${sub.subject_name} cannot exceed full marks (${subFull})!`);
             setIsSaving(false);
             return;
         }
@@ -1536,6 +1549,81 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
     return 'রাসিব';
   };
 
+  const parsePassMarkValue = (rawVal: any, fullMarks: number): number => {
+    if (rawVal === null || rawVal === undefined || String(rawVal).trim() === '') {
+      return Math.ceil(fullMarks * 0.33);
+    }
+    const parsed = Number(rawVal);
+    return !isNaN(parsed) && parsed >= 0 && parsed <= fullMarks ? parsed : Math.ceil(fullMarks * 0.33);
+  };
+
+  const computeBefaqRankings = (
+    subjectsList: BefaqSubject[],
+    studentsList: Student[],
+    marksMap: Record<string, any>
+  ) => {
+    const totalPossible = subjectsList.reduce(
+      (sum, s) => sum + (Number(s.total_marks) > 0 ? Number(s.total_marks) : 100),
+      0
+    );
+
+    const sortedStds = studentsList
+      .map(std => {
+        const stdMarks = marksMap[std.id] || {};
+        const hasAnyMark = subjectsList.some(
+          s => stdMarks[s.id] !== undefined && stdMarks[s.id] !== '' && stdMarks[s.id] !== null
+        );
+        const totalObtained = subjectsList.reduce(
+          (sum, s) => sum + (parseFloat(stdMarks[s.id] || '0') || 0),
+          0
+        );
+        const percentage = totalPossible > 0 ? (totalObtained / totalPossible) * 100 : 0;
+        const division = getDivision(totalObtained, totalPossible);
+        const failed = division === 'রাসিব';
+
+        return {
+          ...std,
+          totalObtained,
+          percentage,
+          division,
+          failed,
+          hasAnyMark
+        };
+      })
+      .sort((a, b) => {
+        if (a.hasAnyMark && !b.hasAnyMark) return -1;
+        if (!a.hasAnyMark && b.hasAnyMark) return 1;
+        if (a.failed && !b.failed) return 1;
+        if (!a.failed && b.failed) return -1;
+        return b.totalObtained - a.totalObtained;
+      });
+
+    let currentRank = 1;
+    let validCount = 0;
+    const rankedStds = sortedStds.map(std => {
+      if (!std.hasAnyMark) {
+        return {
+          ...std,
+          rank: null as number | null
+        };
+      }
+      if (validCount > 0) {
+        const prev = sortedStds[validCount - 1];
+        const isTie = prev.totalObtained === std.totalObtained && prev.failed === std.failed;
+        if (!isTie) {
+          currentRank++;
+        }
+      }
+      validCount++;
+      return {
+        ...std,
+        rank: currentRank
+      };
+    });
+
+    return { rankedStds, totalPossible };
+  };
+
   const handleDownloadClassResult = async (downloadLang: 'en' | 'bn' = lang, templateId: 'classic' | 'premium' = selectedResultTemplate, targetExam?: BefaqExam | null) => {
     const examToUse = targetExam || selectedExam;
     if (!examToUse || !madrasah) return;
@@ -1545,55 +1633,49 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
 
     try {
       let activeSubjects = subjects;
-      if (activeSubjects.length === 0 || activeSubjects[0]?.exam_id !== examToUse.id) {
-        const { data: subs } = await supabase
-          .from('befaq_subjects')
-          .select('*')
-          .eq('exam_id', examToUse.id)
-          .order('sort_order', { ascending: true });
-        if (subs) {
-          activeSubjects = subs;
-          setSubjects(subs);
-        }
-      }
-
-      const subjectsChanged = subjects.length === 0 || subjects[0]?.exam_id !== examToUse.id;
       let activeStudents = students;
       let activeMarksData = marksData;
-      if (subjectsChanged || activeStudents.length === 0 || Object.keys(activeMarksData).length === 0 || !activeStudents[0]?.class_id || activeStudents[0]?.class_id !== examToUse.marhala_id) {
-        const activeYearId = madrasah?.config_json?.active_academic_year_id;
-        let studentQuery = supabase.from('students').select('*').eq('class_id', examToUse.marhala_id).order('roll', { ascending: true });
-        if ((window as any)._hasIsActive !== false) {
-          studentQuery = studentQuery.eq('is_active', true);
-        }
-        if (activeYearId) {
-          studentQuery = studentQuery.or(`academic_year_id.eq.${activeYearId},academic_year_id.is.null`);
-        }
-        const { data: stds } = await studentQuery;
-        const { data: marks } = await supabase.from('befaq_results').select('*').eq('exam_id', examToUse.id);
-        if (stds) {
-          activeStudents = stds;
-          setStudents(stds);
-        }
-        if (marks) {
-          const initialMarks: any = {};
-          marks.forEach(m => {
-            if (!initialMarks[m.student_id]) initialMarks[m.student_id] = {};
-            initialMarks[m.student_id][m.subject_id] = m.marks_obtained;
-          });
 
-          // Fill manual attendance
-          const manualAttMap = (madrasah?.config_json as any)?.exam_manual_attendance?.[examToUse.id] || {};
-          Object.entries(manualAttMap).forEach(([studentId, val]: [string, any]) => {
-            if (!initialMarks[studentId]) initialMarks[studentId] = {};
-            if (val !== undefined && val !== null && String(val).trim() !== '') {
-              initialMarks[studentId]['attendance'] = String(val).trim();
-            }
-          });
+      const activeYearId = madrasah?.config_json?.active_academic_year_id;
+      let studentQuery = supabase.from('students').select('*').eq('class_id', examToUse.marhala_id).order('roll', { ascending: true });
+      if ((window as any)._hasIsActive !== false) {
+        studentQuery = studentQuery.eq('is_active', true);
+      }
+      if (activeYearId) {
+        studentQuery = studentQuery.or(`academic_year_id.eq.${activeYearId},academic_year_id.is.null`);
+      }
 
-          activeMarksData = initialMarks;
-          setMarksData(initialMarks);
-        }
+      const [{ data: subs }, { data: stds }, { data: marks }] = await Promise.all([
+        supabase.from('befaq_subjects').select('*').eq('exam_id', examToUse.id).order('sort_order', { ascending: true }),
+        studentQuery,
+        supabase.from('befaq_results').select('*').eq('exam_id', examToUse.id)
+      ]);
+
+      if (subs) {
+        activeSubjects = subs;
+        setSubjects(subs);
+      }
+      if (stds) {
+        activeStudents = stds;
+        setStudents(stds);
+      }
+      if (marks) {
+        const initialMarks: any = {};
+        marks.forEach(m => {
+          if (!initialMarks[m.student_id]) initialMarks[m.student_id] = {};
+          initialMarks[m.student_id][m.subject_id] = m.marks_obtained;
+        });
+
+        const manualAttMap = (madrasah?.config_json as any)?.exam_manual_attendance?.[examToUse.id] || {};
+        Object.entries(manualAttMap).forEach(([studentId, val]: [string, any]) => {
+          if (!initialMarks[studentId]) initialMarks[studentId] = {};
+          if (val !== undefined && val !== null && String(val).trim() !== '') {
+            initialMarks[studentId]['attendance'] = String(val).trim();
+          }
+        });
+
+        activeMarksData = initialMarks;
+        setMarksData(initialMarks);
       }
 
       setDownloadProgress(25);
@@ -1610,50 +1692,21 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
         enrichedMarksData[st.id] = curr;
       });
 
-      const totalPossible = activeSubjects.reduce((sum, s) => sum + (s.total_marks || 100), 0);
-      const sortedStds = activeStudents.map(std => {
-        const stdMarks = enrichedMarksData[std.id] || {};
-        const hasAnyMark = activeSubjects.some(s => stdMarks[s.id] !== undefined && stdMarks[s.id] !== '' && stdMarks[s.id] !== null);
-        const totalObtained = activeSubjects.reduce((sum, s) => sum + (parseFloat(stdMarks[s.id] || '0') || 0), 0);
-        const percentage = totalPossible > 0 ? (totalObtained / totalPossible) * 100 : 0;
-        const division = getDivision(totalObtained, totalPossible);
-        const failed = division === 'রাসিব';
-        return {
-          ...std,
-          totalObtained,
-          percentage,
-          division,
-          failed,
-          hasAnyMark
-        };
-      }).sort((a, b) => {
-        if (a.hasAnyMark && !b.hasAnyMark) return -1;
-        if (!a.hasAnyMark && b.hasAnyMark) return 1;
-        if (a.failed && !b.failed) return 1;
-        if (!a.failed && b.failed) return -1;
-        return b.totalObtained - a.totalObtained;
-      });
+      const { rankedStds } = computeBefaqRankings(activeSubjects, activeStudents, enrichedMarksData);
 
-      let currentRank = 1;
-      let validCount = 0;
-      const rankedStds = sortedStds.map((std) => {
-        if (!std.hasAnyMark) {
-          return {
-            ...std,
-            rank: null
-          };
-        }
-        if (validCount > 0) {
-          const prev = sortedStds[validCount - 1];
-          const isTie = prev.totalObtained === std.totalObtained && prev.failed === std.failed;
-          if (!isTie) {
-            currentRank++;
-          }
-        }
-        validCount++;
+      const premiumRankedStds = rankedStds.map(std => {
+        const roundedPct = Math.round(std.percentage * 10) / 10;
+        const cleanPct = roundedPct % 1 === 0 ? String(Math.round(roundedPct)) : roundedPct.toFixed(1);
         return {
           ...std,
-          rank: currentRank
+          _total: std.hasAnyMark ? std.totalObtained : '',
+          _avg: std.hasAnyMark ? cleanPct : '',
+          _gpa: std.hasAnyMark ? `${cleanPct}%` : '',
+          _grade: std.hasAnyMark ? std.division : '',
+          _division: std.hasAnyMark ? std.division : '',
+          _hasFailed: std.hasAnyMark ? std.failed : true,
+          _hasAnyMark: std.hasAnyMark,
+          _rank: std.rank ?? ''
         };
       });
 
@@ -1689,9 +1742,9 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
 
       if (templateId === 'premium') {
         await generateClassResultPDF(
-          { ...examToUse, classes: { class_name: className }, is_befaq: true, result_engine: 'befaq' },
+          { ...examToUse, classes: { class_name: className }, is_befaq: true, result_engine: 'befaq', _usePrecomputedRankings: true },
           activeSubjects,
-          rankedStds,
+          premiumRankedStds,
           enrichedMarksData,
           madrasah,
           downloadLang,
@@ -1729,61 +1782,54 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
 
     try {
       let activeSubjects = subjects;
-      if (activeSubjects.length === 0 || activeSubjects[0]?.exam_id !== examToUse.id) {
-        const { data: subs } = await supabase
-          .from('befaq_subjects')
-          .select('*')
-          .eq('exam_id', examToUse.id)
-          .order('sort_order', { ascending: true });
-        if (subs) {
-          activeSubjects = subs;
-          setSubjects(subs);
-        }
-      }
-
-      const subjectsChanged = subjects.length === 0 || subjects[0]?.exam_id !== examToUse.id;
       let activeStudents = students;
       let activeMarksData = marksData;
-      if (subjectsChanged || activeStudents.length === 0 || Object.keys(activeMarksData).length === 0 || !activeStudents[0]?.class_id || activeStudents[0]?.class_id !== examToUse.marhala_id) {
-        const activeYearId = madrasah?.config_json?.active_academic_year_id;
-        let studentQuery = supabase.from('students').select('*').eq('class_id', examToUse.marhala_id).order('roll', { ascending: true });
-        if ((window as any)._hasIsActive !== false) {
-          studentQuery = studentQuery.eq('is_active', true);
-        }
-        if (activeYearId) {
-          studentQuery = studentQuery.or(`academic_year_id.eq.${activeYearId},academic_year_id.is.null`);
-        }
-        const { data: stds } = await studentQuery;
-        const { data: marks } = await supabase.from('befaq_results').select('*').eq('exam_id', examToUse.id);
-        if (stds) {
-          activeStudents = stds;
-          setStudents(stds);
-        }
-        if (marks) {
-          const initialMarks: any = {};
-          marks.forEach(m => {
-            if (!initialMarks[m.student_id]) initialMarks[m.student_id] = {};
-            initialMarks[m.student_id][m.subject_id] = m.marks_obtained;
-          });
 
-          // Fill manual attendance
-          const manualAttMap = (madrasah?.config_json as any)?.exam_manual_attendance?.[examToUse.id] || {};
-          Object.entries(manualAttMap).forEach(([studentId, val]: [string, any]) => {
-            if (!initialMarks[studentId]) initialMarks[studentId] = {};
-            if (val !== undefined && val !== null && String(val).trim() !== '') {
-              initialMarks[studentId]['attendance'] = String(val).trim();
-            }
-          });
+      const activeYearId = madrasah?.config_json?.active_academic_year_id;
+      let studentQuery = supabase.from('students').select('*').eq('class_id', examToUse.marhala_id).order('roll', { ascending: true });
+      if ((window as any)._hasIsActive !== false) {
+        studentQuery = studentQuery.eq('is_active', true);
+      }
+      if (activeYearId) {
+        studentQuery = studentQuery.or(`academic_year_id.eq.${activeYearId},academic_year_id.is.null`);
+      }
 
-          activeMarksData = initialMarks;
-          setMarksData(initialMarks);
-        }
+      const [{ data: subs }, { data: stds }, { data: marks }] = await Promise.all([
+        supabase.from('befaq_subjects').select('*').eq('exam_id', examToUse.id).order('sort_order', { ascending: true }),
+        studentQuery,
+        supabase.from('befaq_results').select('*').eq('exam_id', examToUse.id)
+      ]);
+
+      if (subs) {
+        activeSubjects = subs;
+        setSubjects(subs);
+      }
+      if (stds) {
+        activeStudents = stds;
+        setStudents(stds);
+      }
+      if (marks) {
+        const initialMarks: any = {};
+        marks.forEach(m => {
+          if (!initialMarks[m.student_id]) initialMarks[m.student_id] = {};
+          initialMarks[m.student_id][m.subject_id] = m.marks_obtained;
+        });
+
+        const manualAttMap = (madrasah?.config_json as any)?.exam_manual_attendance?.[examToUse.id] || {};
+        Object.entries(manualAttMap).forEach(([studentId, val]: [string, any]) => {
+          if (!initialMarks[studentId]) initialMarks[studentId] = {};
+          if (val !== undefined && val !== null && String(val).trim() !== '') {
+            initialMarks[studentId]['attendance'] = String(val).trim();
+          }
+        });
+
+        activeMarksData = initialMarks;
+        setMarksData(initialMarks);
       }
 
       setDownloadProgress(20);
 
       const manualAttMap = (madrasah?.config_json as any)?.exam_manual_attendance?.[examToUse.id] || {};
-      const totalPossible = activeSubjects.reduce((sum, s) => sum + (s.total_marks || 100), 0);
       
       const highestMarksMap: { [subId: string]: number } = {};
       activeSubjects.forEach(s => {
@@ -1795,51 +1841,7 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
         highestMarksMap[s.id] = maxMark;
       });
 
-      const sortedStds = activeStudents.map(std => {
-        const stdMarks = activeMarksData[std.id] || {};
-        const hasAnyMark = activeSubjects.some(s => stdMarks[s.id] !== undefined && stdMarks[s.id] !== '' && stdMarks[s.id] !== null);
-        const totalObtained = activeSubjects.reduce((sum, s) => sum + (parseFloat(stdMarks[s.id] || '0') || 0), 0);
-        const percentage = totalPossible > 0 ? (totalObtained / totalPossible) * 100 : 0;
-        const division = getDivision(totalObtained, totalPossible);
-        const failed = division === 'রাসিব';
-        return {
-          ...std,
-          totalObtained,
-          percentage,
-          division,
-          failed,
-          hasAnyMark
-        };
-      }).sort((a, b) => {
-        if (a.hasAnyMark && !b.hasAnyMark) return -1;
-        if (!a.hasAnyMark && b.hasAnyMark) return 1;
-        if (a.failed && !b.failed) return 1;
-        if (!a.failed && b.failed) return -1;
-        return b.totalObtained - a.totalObtained;
-      });
-
-      let currentRank = 1;
-      let validCount = 0;
-      const rankedStds = sortedStds.map((std) => {
-        if (!std.hasAnyMark) {
-          return {
-            ...std,
-            rank: null
-          };
-        }
-        if (validCount > 0) {
-          const prev = sortedStds[validCount - 1];
-          const isTie = prev.totalObtained === std.totalObtained && prev.failed === std.failed;
-          if (!isTie) {
-            currentRank++;
-          }
-        }
-        validCount++;
-        return {
-          ...std,
-          rank: currentRank
-        };
-      });
+      const { rankedStds } = computeBefaqRankings(activeSubjects, activeStudents, activeMarksData);
 
       const className = classes.find(c => c.id === examToUse.marhala_id)?.class_name || examToUse.classes?.class_name || '';
 
@@ -1849,8 +1851,8 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
           const rawMark = stdMarks[s.id];
           const hasMark = rawMark !== undefined && rawMark !== null && rawMark !== '';
           const obtained = hasMark ? (parseFloat(rawMark) || 0) : 0;
-          const fullMarks = s.total_marks || 100;
-          const passMarks = s.passing_marks ?? Math.ceil(fullMarks * 0.33);
+          const fullMarks = Number(s.total_marks) > 0 ? Number(s.total_marks) : 100;
+          const passMarks = parsePassMarkValue(s.passing_marks, fullMarks);
           const subPct = fullMarks > 0 ? (obtained / fullMarks) * 100 : 0;
           let subGrade = '-';
           if (hasMark) {
@@ -1946,8 +1948,8 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
         const rawMark = stdMarks[s.id];
         const hasMark = rawMark !== undefined && rawMark !== null && rawMark !== '';
         const obtained = hasMark ? (parseFloat(rawMark) || 0) : 0;
-        const fullMarks = s.total_marks || 100;
-        const passMarks = s.passing_marks ?? Math.ceil(fullMarks * 0.33);
+        const fullMarks = Number(s.total_marks) > 0 ? Number(s.total_marks) : 100;
+        const passMarks = parsePassMarkValue(s.passing_marks, fullMarks);
         const subPct = fullMarks > 0 ? (obtained / fullMarks) * 100 : 0;
         let subGrade = '-';
         if (hasMark) {
@@ -3649,7 +3651,7 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
       {activeTab === 'exams' && view === 'subjects' && (
         <div className="space-y-4">
            <div className="flex gap-3">
-              <button onClick={() => setShowAddSubject(true)} className={`flex-1 py-5 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100'} rounded-[2.2rem] text-emerald-600 font-black flex items-center justify-center gap-3 shadow-bubble border active:scale-95 transition-all`}>
+              <button onClick={() => { setEditingSubject(null); setSubName(''); setTotalMarks('100'); setPassingMarks('33'); setSortOrder('0'); setShowAddSubject(true); }} className={`flex-1 py-5 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100'} rounded-[2.2rem] text-emerald-600 font-black flex items-center justify-center gap-3 shadow-bubble border active:scale-95 transition-all`}>
                  <Plus size={24} strokeWidth={3} /> {lang === 'bn' ? 'কিতাব যোগ করুন' : 'Add Book'}
               </button>
               <button 
@@ -3719,9 +3721,15 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
                     <thead>
                         <tr className={`border-b ${madrasah?.theme === 'dark' ? 'border-slate-800' : 'border-slate-50'}`}>
                             <th className={`py-4 px-2 text-[10px] font-black text-slate-400 uppercase border-r ${madrasah?.theme === 'dark' ? 'border-slate-800 bg-slate-900 border-b border-b-slate-850' : 'border-slate-100 bg-white border-b border-b-slate-100'} sticky top-0 left-0 z-30 shadow-[2px_2px_5px_-2px_rgba(0,0,0,0.1)] max-w-[100px] truncate`}>Roll/Name</th>
-                            {subjects.map(s => (
-                                <th key={s.id} className={`py-4 text-[10px] font-black text-slate-400 uppercase text-center min-w-[80px] pl-4 sticky top-0 z-10 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-b border-b-slate-800' : 'bg-white border-b border-b-slate-100'}`}>{s.subject_name}</th>
-                            ))}
+                            {subjects.map(s => {
+                                const subFull = Number(s.total_marks) > 0 ? Number(s.total_marks) : 100;
+                                return (
+                                <th key={s.id} className={`py-4 text-[10px] font-black text-slate-400 uppercase text-center min-w-[80px] pl-4 sticky top-0 z-10 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-b border-b-slate-800' : 'bg-white border-b border-b-slate-100'}`}>
+                                    <div>{s.subject_name}</div>
+                                    <div className="text-[8px] font-bold text-slate-400/80 normal-case">({lang === 'bn' ? `পূর্ণমান: ${subFull}` : `Full: ${subFull}`})</div>
+                                </th>
+                                );
+                            })}
                             <th className={`py-4 text-[10px] font-black text-amber-500 uppercase text-center min-w-[80px] sticky top-0 z-10 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-b border-b-slate-800' : 'bg-white border-b border-b-slate-100'}`}>{lang === 'bn' ? 'উপস্থিতি (ঐচ্ছিক)' : 'Attendance (Opt)'}</th>
                             <th className={`py-4 text-[10px] font-black text-emerald-400 uppercase text-center min-w-[60px] sticky top-0 z-10 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-b border-b-slate-800' : 'bg-white border-b border-b-slate-100'}`}>মোট</th>
                             <th className={`py-4 text-[10px] font-black text-blue-400 uppercase text-center min-w-[60px] sticky top-0 z-10 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-b border-b-slate-800' : 'bg-white border-b border-b-slate-100'}`}>{lang === 'bn' ? 'গড়' : 'Average'}</th>
@@ -3768,7 +3776,9 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
                                         <span className={`font-black ${madrasah?.theme === 'dark' ? 'text-slate-200' : 'text-[#1E3A8A]'} text-[10px] font-noto truncate max-w-[100px]`}>{std.student_name}</span>
                                     </div>
                                 </td>
-                                {subjects.map((sub, idx) => (
+                                {subjects.map((sub, idx) => {
+                                    const subFull = Number(sub.total_marks) > 0 ? Number(sub.total_marks) : 100;
+                                    return (
                                     <td key={sub.id} className={`py-4 px-2 ${idx === 0 ? 'pl-4' : ''}`}>
                                         <input 
                                             id={`befaq-mark-${sub.id}-${sIndex}`}
@@ -3778,7 +3788,7 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
                                             autoComplete="off"
                                             tabIndex={idx * students.length + sIndex + 1}
                                             min="0"
-                                            max={sub.total_marks}
+                                            max={subFull}
                                             className={`w-full h-10 ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white focus:border-emerald-500' : 'bg-slate-50 border-slate-100 text-slate-900 focus:border-emerald-600'} rounded-lg text-center font-black text-xs outline-none transition-all`}
                                             value={marksData[std.id]?.[sub.id] || ''}
                                             onFocus={(e) => e.target.select()}
@@ -3788,8 +3798,8 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
                                                 if (val !== '') {
                                                     const num = parseFloat(val);
                                                     if (!isNaN(num)) {
-                                                        if (num > sub.total_marks) {
-                                                            val = sub.total_marks.toString();
+                                                        if (num > subFull) {
+                                                            val = subFull.toString();
                                                         } else if (num < 0) {
                                                             val = '0';
                                                         }
@@ -3805,7 +3815,8 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
                                             }}
                                         />
                                     </td>
-                                ))}
+                                    );
+                                })}
                                 <td className="py-4 px-2">
                                     <input 
                                         id={`befaq-mark-attendance-${sIndex}`}
@@ -3846,7 +3857,7 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
                                 <td className="py-4 px-2 text-center font-black text-emerald-500 text-xs">
                                     {(() => {
                                         const total = subjects.reduce((sum, sub) => sum + (parseFloat(marksData[std.id]?.[sub.id] || '0') || 0), 0);
-                                        const totalPossible = subjects.reduce((sum, s) => sum + s.total_marks, 0);
+                                        const totalPossible = subjects.reduce((sum, s) => sum + (Number(s.total_marks) > 0 ? Number(s.total_marks) : 100), 0);
                                         return getDivision(total, totalPossible);
                                     })()}
                                 </td>
@@ -3870,54 +3881,7 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
               <Loader2 className="animate-spin text-emerald-600" size={40} />
             </div>
           ) : (() => {
-            const totalPossible = subjects.reduce((sum, s) => sum + (s.total_marks || 100), 0);
-            const sortedStds = students.map(std => {
-                const stdMarks = marksData[std.id] || {};
-                const hasAnyMark = subjects.some(s => stdMarks[s.id] !== undefined && stdMarks[s.id] !== '' && stdMarks[s.id] !== null);
-                const totalObtained = subjects.reduce((sum, s) => sum + (parseFloat(stdMarks[s.id] || '0') || 0), 0);
-                
-                const percentage = totalPossible > 0 ? (totalObtained / totalPossible) * 100 : 0;
-                const division = getDivision(totalObtained, totalPossible);
-                const failed = division === 'রাসিব';
-
-                return {
-                    ...std,
-                    totalObtained,
-                    percentage,
-                    division,
-                    failed,
-                    hasAnyMark
-                };
-            }).sort((a, b) => {
-                if (a.hasAnyMark && !b.hasAnyMark) return -1;
-                if (!a.hasAnyMark && b.hasAnyMark) return 1;
-                if (a.failed && !b.failed) return 1;
-                if (!a.failed && b.failed) return -1;
-                return b.totalObtained - a.totalObtained;
-            });
-
-            let currentRank = 1;
-            let validCount = 0;
-            const rankedStds = sortedStds.map((std) => {
-                if (!std.hasAnyMark) {
-                    return {
-                        ...std,
-                        rank: null
-                    };
-                }
-                if (validCount > 0) {
-                    const prev = sortedStds[validCount - 1];
-                    const isTie = prev.totalObtained === std.totalObtained && prev.failed === std.failed;
-                    if (!isTie) {
-                        currentRank++;
-                    }
-                }
-                validCount++;
-                return {
-                    ...std,
-                    rank: currentRank
-                };
-            });
+            const { rankedStds, totalPossible } = computeBefaqRankings(subjects, students, marksData);
 
             const parseRoll = (r: any) => {
                 const normalized = String(r ?? '').trim().replace(/[০-৯]/g, d => String('০১২৩৪৫৬৭৮৯'.indexOf(d)));
@@ -3949,7 +3913,7 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
                         <h3 className="text-lg sm:text-2xl font-black font-noto truncate pt-1">{topStudent?.student_name || 'N/A'}</h3>
                         {topStudent && (
                           <p className="text-[10px] font-bold text-blue-100 mt-1 opacity-90">
-                            রোল: {topStudent.roll} | প্রাপ্ত নম্বর: {topStudent.totalObtained} | শতকরা: {topStudent.percentage.toFixed(1)}% | {topStudent.division}
+                            রোল: {topStudent.roll} | প্রাপ্ত নম্বর: {topStudent.totalObtained}/{totalPossible} | শতকরা: {topStudent.percentage.toFixed(1)}% | {topStudent.division}
                           </p>
                         )}
                     </div>
@@ -3969,7 +3933,7 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
                                         {item.student_name}
                                     </h5>
                                     <p className="text-[7px] font-black text-slate-400 uppercase tracking-tighter truncate opacity-80">
-                                        ROLL: {item.roll} | {item.totalObtained} | {(() => {
+                                        ROLL: {item.roll} | {item.totalObtained}/{totalPossible} | {(() => {
                                             const avgValue = subjects.length > 0 ? (item.totalObtained / subjects.length) : 0;
                                             const rounded = Math.round(avgValue * 10) / 10;
                                             return rounded % 1 === 0 ? String(Math.round(rounded)) : rounded.toFixed(1);
@@ -4013,9 +3977,14 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
                                             </span>
                                         </>
                                     ) : (
-                                        <span className="px-1.5 py-0.5 bg-red-50 text-red-500 rounded-md text-[7px] font-black border border-red-50">
-                                            রাসিব
-                                        </span>
+                                        <>
+                                            <span className="px-1.5 py-0.5 bg-slate-50 text-slate-500 rounded-md text-[7px] font-black border border-slate-100">
+                                                {item.percentage.toFixed(1)}%
+                                            </span>
+                                            <span className="px-1.5 py-0.5 bg-red-50 text-red-500 rounded-md text-[7px] font-black border border-red-50">
+                                                রাসিব
+                                            </span>
+                                        </>
                                     )}
                                 </div>
                             </div>
@@ -4346,24 +4315,61 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
           <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border border-slate-800' : 'bg-white'} w-full max-w-sm rounded-[3rem] p-8 space-y-6 animate-in zoom-in-95`}>
              <div className="flex items-center justify-between">
                <h3 className={`text-xl font-black ${madrasah?.theme === 'dark' ? 'text-blue-400' : 'text-[#1E3A8A]'}`}>{editingSubject ? 'কিতাব এডিট করুন' : 'কিতাব যোগ করুন'}</h3>
-               <button onClick={() => { setShowAddSubject(false); setEditingSubject(null); setSubName(''); setSortOrder('0'); }} className={`w-9 h-9 ${madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-500' : 'bg-slate-50 text-slate-400'} rounded-xl flex items-center justify-center`}><X size={18} /></button>
+               <button onClick={() => { setShowAddSubject(false); setEditingSubject(null); setSubName(''); setTotalMarks('100'); setPassingMarks('33'); setSortOrder('0'); }} className={`w-9 h-9 ${madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-500' : 'bg-slate-50 text-slate-400'} rounded-xl flex items-center justify-center`}><X size={18} /></button>
              </div>
              <div className="space-y-4">
-                <div className="relative"><input type="text" className={`w-full h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 text-white' : 'bg-slate-50 text-[#1E293B]'} rounded-2xl px-12 font-black text-sm outline-none border-2 border-transparent focus:border-emerald-600/20 transition-all`} placeholder="কিতাবের নাম" value={subName} onChange={(e) => setSubName(e.target.value)} /><BookOpen size={20} className="absolute left-4 top-4 text-slate-300 dark:text-slate-600" /></div>
-                <div className="grid grid-cols-2 gap-4">
-                    <div className="relative"><input type="number" className={`w-full h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 text-white' : 'bg-slate-50 text-[#1E293B]'} rounded-2xl px-12 font-black text-sm outline-none border-2 border-transparent focus:border-emerald-600/20 transition-all`} placeholder="মোট নম্বর" value={totalMarks} onChange={(e) => setTotalMarks(e.target.value)} /><CreditCard className="absolute left-4 top-4 text-slate-300 dark:text-slate-600" size={20}/></div>
-                    <div className="relative"><input type="number" className={`w-full h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 text-white' : 'bg-slate-50 text-[#1E293B]'} rounded-2xl px-12 font-black text-sm outline-none border-2 border-transparent focus:border-emerald-600/20 transition-all`} placeholder="পাস নম্বর" value={passingMarks} onChange={(e) => setPassingMarks(e.target.value)} /><CreditCard className="absolute left-4 top-4 text-slate-300 dark:text-slate-600" size={20}/></div>
+                <div>
+                    <label className="text-[11px] font-black text-slate-500 dark:text-slate-400 block ml-2 mb-1 font-noto">কিতাব / বিষয়ের নাম</label>
+                    <div className="relative"><input type="text" className={`w-full h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 text-white' : 'bg-slate-50 text-[#1E293B]'} rounded-2xl px-12 font-black text-sm outline-none border-2 border-transparent focus:border-emerald-600/20 transition-all`} placeholder="যেমন: ইয়াদ / তাজবিদ / কুরআন" value={subName} onChange={(e) => setSubName(e.target.value)} /><BookOpen size={20} className="absolute left-4 top-4 text-slate-300 dark:text-slate-600" /></div>
                 </div>
-                <div className="relative">
-                    <input 
-                      type="number" 
-                      className={`w-full h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 text-white' : 'bg-slate-50 text-[#1E293B]'} rounded-2xl px-12 font-black text-sm outline-none border-2 border-transparent focus:border-[#2563EB]/20 transition-all`} 
-                      placeholder="সিরিয়াল নম্বর (Sort Order)" 
-                      value={sortOrder} 
-                      onChange={(e) => setSortOrder(e.target.value)} 
-                    />
-                    <Hash className="absolute left-4 top-4 text-slate-300 dark:text-slate-600" size={20}/>
-                    <p className="text-[10px] text-slate-400 font-bold ml-4 mt-1">বিষয়টি কোন সিরিয়ালে থাকবে তা এখানে লিখুন (যেমন: ১, ২, ৩...)</p>
+                <div className="grid grid-cols-2 gap-4">
+                    <div>
+                        <label className="text-[11px] font-black text-slate-500 dark:text-slate-400 block ml-2 mb-1 font-noto">মোট নম্বর (পূর্ণমান)</label>
+                        <div className="relative">
+                            <input
+                                type="number"
+                                min="1"
+                                className={`w-full h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 text-white' : 'bg-slate-50 text-[#1E293B]'} rounded-2xl px-12 font-black text-sm outline-none border-2 border-transparent focus:border-emerald-600/20 transition-all`}
+                                placeholder="১০০"
+                                value={totalMarks}
+                                onChange={(e) => {
+                                    const nextVal = e.target.value;
+                                    const prevTotal = parseInt(totalMarks, 10);
+                                    const prevAutoPass = !isNaN(prevTotal) && prevTotal > 0 ? String(Math.ceil(prevTotal * 0.33)) : '';
+                                    const newTotal = parseInt(nextVal, 10);
+                                    setTotalMarks(nextVal);
+                                    if (!isNaN(newTotal) && newTotal > 0) {
+                                        const currPass = parseInt(passingMarks, 10);
+                                        if (passingMarks === '' || passingMarks === prevAutoPass || (!isNaN(currPass) && currPass > newTotal)) {
+                                            setPassingMarks(String(Math.ceil(newTotal * 0.33)));
+                                        }
+                                    }
+                                }}
+                            />
+                            <CreditCard className="absolute left-4 top-4 text-slate-300 dark:text-slate-600" size={20}/>
+                        </div>
+                    </div>
+                    <div>
+                        <label className="text-[11px] font-black text-slate-500 dark:text-slate-400 block ml-2 mb-1 font-noto">পাস নম্বর</label>
+                        <div className="relative"><input type="number" min="0" className={`w-full h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 text-white' : 'bg-slate-50 text-[#1E293B]'} rounded-2xl px-12 font-black text-sm outline-none border-2 border-transparent focus:border-emerald-600/20 transition-all`} placeholder="৩৩" value={passingMarks} onChange={(e) => setPassingMarks(e.target.value)} /><CreditCard className="absolute left-4 top-4 text-slate-300 dark:text-slate-600" size={20}/></div>
+                    </div>
+                </div>
+                <p className="text-[10px] text-amber-600 dark:text-amber-400 font-bold ml-2 -mt-2 leading-snug font-noto">
+                  বিঃদ্রঃ একটি পরীক্ষা কয়েকটি অংশে ভাগ থাকলে প্রতিটি অংশের আসল পূর্ণমান লিখুন (যেমন: ৬০, ২০, ১০, ১০ — মোট ১০০)।
+                </p>
+                <div>
+                    <label className="text-[11px] font-black text-slate-500 dark:text-slate-400 block ml-2 mb-1 font-noto">সিরিয়াল নম্বর (Sort Order)</label>
+                    <div className="relative">
+                        <input 
+                          type="number" 
+                          className={`w-full h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 text-white' : 'bg-slate-50 text-[#1E293B]'} rounded-2xl px-12 font-black text-sm outline-none border-2 border-transparent focus:border-[#2563EB]/20 transition-all`} 
+                          placeholder="সিরিয়াল নম্বর (Sort Order)" 
+                          value={sortOrder} 
+                          onChange={(e) => setSortOrder(e.target.value)} 
+                        />
+                        <Hash className="absolute left-4 top-4 text-slate-300 dark:text-slate-600" size={20}/>
+                        <p className="text-[10px] text-slate-400 font-bold ml-2 mt-1">বিষয়টি কোন সিরিয়ালে থাকবে তা এখানে লিখুন (যেমন: ১, ২, ৩...)</p>
+                    </div>
                 </div>
                 <button onClick={handleAddSubject} disabled={isSaving} className="w-full py-5 bg-emerald-600 text-white font-black rounded-full shadow-premium flex items-center justify-center gap-3 active:scale-95 transition-all">
                   {isSaving ? <Loader2 className="animate-spin" /> : 'কিতাব সেভ করুন'}
