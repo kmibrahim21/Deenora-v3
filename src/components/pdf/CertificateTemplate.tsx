@@ -34,6 +34,11 @@ export const CertificateTemplate: React.FC<CertificateTemplateProps> = ({ madras
     return numStr.replace(/\d/g, (d) => bnNumbers[parseInt(d)]);
   };
 
+  const bnToEnNumber = (numStr: string) => {
+    const bnDigits = '০১২৩৪৫৬৭৮৯';
+    return numStr.replace(/[০-৯]/g, (d) => String(bnDigits.indexOf(d)));
+  };
+
   const currentYearSuffix = dateStr.slice(-2);
   const bnYearSuffix = enToBnNumber(currentYearSuffix);
 
@@ -234,12 +239,20 @@ export const CertificateTemplate: React.FC<CertificateTemplateProps> = ({ madras
                      <Field value={student.mother_name || ''} minWidth="300px" stretch />
                    </div>
                    <p className="text-justify mt-2" style={{ lineHeight: '1.9' }}>
-                     <span>address:</span>
+                     <span>Address:</span>
                    <Field value={student.address || ''} minWidth="340px" />
-                   
                    <span>. He/She appeared in the final examination of class</span>
                    <Field value={student.className || ''} minWidth="180px" />
-                    <span>. During his/her stay in this institution, his/her character and academic performance were found to be very good. I wish him/her every success in life.</span>
+                   <span>in the academic year 20</span>
+                   <Field value={currentYearSuffix} minWidth="60px" />
+                   <span>bearing Roll No.</span>
+                   <Field value={student.roll ? bnToEnNumber(String(student.roll)) : ''} minWidth="90px" />
+                   <span>and passed securing GPA</span>
+                   <Field value={student.gpa ? bnToEnNumber(student.gpa) : ''} minWidth="90px" />
+                   <span>out of 5.00. His/Her date of birth is</span>
+                   <Field value={student.date_of_birth ? new Date(student.date_of_birth).toLocaleDateString('en-GB') : ''} minWidth="160px" />
+                   <span>.</span><br/>
+                   <span className="mr-2 mt-3 inline-block">During his/her stay in this institution, his/her character and academic performance were found to be very good. I wish him/her every success in life.</span>
                   </p>
                   </div>
                 )}
@@ -305,7 +318,7 @@ export const CertificateTemplate: React.FC<CertificateTemplateProps> = ({ madras
                       <span>from this institution in the academic year 20</span>
                       <Field value={currentYearSuffix} minWidth="60px" />
                       <span>. He/She has achieved GPA</span>
-                      <Field value={student.gpa || ''} minWidth="90px" />
+                      <Field value={student.gpa ? bnToEnNumber(student.gpa) : ''} minWidth="90px" />
                       <span> out of 5.00. His/Her Roll Number was</span>
                       <Field value={String(student.roll || '')} minWidth="90px" />
                       <span>. During his/her stay in this institution, his/her character and academic performance were found to be very good. According to the admission register, his/her date of birth is</span>

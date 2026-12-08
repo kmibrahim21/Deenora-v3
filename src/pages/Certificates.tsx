@@ -65,91 +65,99 @@ const Certificates: React.FC<CertificatesProps> = ({ lang, madrasah, onBack, pro
   }, [selectedClassId]);
 
   useEffect(() => {
-    if (selectedStudentId && selectedClassId) {
-      const fetchStudentGpa = async () => {
-        if (!madrasah) return;
-        try {
-          setGpa(''); // Reset
-          const { data: latestExam } = await supabase
-            .from('exams')
-            .select('*')
-            .eq('class_id', selectedClassId)
-            .order('exam_date', { ascending: false })
-            .limit(1)
-            .single();
-            
-          if (!latestExam) return;
-          
-          const { data: subjects } = await supabase
-            .from('exam_subjects')
-            .select('*')
-            .eq('exam_id', latestExam.id);
-            
-          if (!subjects || subjects.length === 0) return;
-          
-          const { data: marks } = await supabase
-            .from('exam_marks')
-            .select('*')
-            .eq('exam_id', latestExam.id)
-            .eq('student_id', selectedStudentId);
-            
-          if (!marks || marks.length === 0) return;
-          
-          let passStatus = true;
-          let pointsSum = 0;
-          let numMainSubjects = 0;
-          const rs = (madrasah.config_json as any)?.result_system || 'grading';
-
-          subjects.forEach(sub => {
-            const mark = marks.find(m => m.subject_id === sub.id)?.marks_obtained || 0;
-            const score = typeof mark === 'string' ? parseFloat(mark) : mark;
-            const passMarks = sub.pass_marks || 33;
-            const fullMarks = sub.full_marks || 100;
-            const failed = score < passMarks;
-            const isOptionalEffectively = !!sub.is_optional && rs === 'grading_optional';
-            
-            if (!isOptionalEffectively && failed) passStatus = false;
-            
-            const pct = (score / fullMarks) * 100;
-            
-            let gp = 0;
-            if (!failed) {
-              if (pct >= 80) gp = 5.00;
-              else if (pct >= 70) gp = 4.00;
-              else if (pct >= 60) gp = 3.50;
-              else if (pct >= 50) gp = 3.00;
-              else if (pct >= 40) gp = 2.00;
-              else gp = 1.00;
-            }
-            
-            if (rs === 'grading_optional') {
-              if (!isOptionalEffectively) {
-                pointsSum += gp;
-                numMainSubjects++;
-              } else {
-                 if (gp > 2) pointsSum += (gp - 2);
-              }
-            } else {
-                pointsSum += gp;
-                numMainSubjects++;
-            }
-          });
-          
-          if (!passStatus) {
-             setGpa('0.00');
-             return;
-          }
-          
-          const finalGpa = numMainSubjects > 0 ? Math.min(5.00, pointsSum / numMainSubjects) : 0;
-          setGpa(finalGpa.toFixed(2));
-          
-        } catch (err) {
-           console.error("Error computing GPA:", err);
-        }
-      };
-
-      fetchStudentGpa();
+    if (!selectedStudentId || !selectedClassId || !madrasah) {
+      setGpa('');
+      return;
     }
+
+    let cancelled = false;
+    const fetchStudentGpa = async () => {
+      try {
+        setGpa('');
+        const { data: latestExam } = await supabase
+          .from('exams')
+          .select('*')
+          .eq('institution_id', madrasah.id)
+          .eq('class_id', selectedClassId)
+          .order('exam_date', { ascending: false, nullsFirst: false })
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+
+        if (!latestExam || cancelled) return;
+
+        const [{ data: subjects }, { data: marks }] = await Promise.all([
+          supabase.from('exam_subjects').select('*').eq('exam_id', latestExam.id),
+          supabase.from('exam_marks').select('*').eq('exam_id', latestExam.id).eq('student_id', selectedStudentId)
+        ]);
+
+        if (!subjects || subjects.length === 0 || !marks || marks.length === 0 || cancelled) return;
+
+        let passStatus = true;
+        let pointsSum = 0;
+        let numMainSubjects = 0;
+        const cfg = (madrasah.config_json as any) || {};
+        const rs = cfg.class_result_engines?.[selectedClassId] || cfg.result_system || 'grading';
+        const hasOptionalSupport = rs === 'grading_optional' || rs === 'high_school';
+
+        subjects.forEach(sub => {
+          const markRow = marks.find(m => m.subject_id === sub.id);
+          const rawMark = markRow?.marks_obtained;
+          const hasMark = rawMark !== undefined && rawMark !== null && rawMark !== '';
+          const score = hasMark ? (typeof rawMark === 'string' ? parseFloat(rawMark) : Number(rawMark)) : 0;
+          const fullMarks = Number(sub.full_marks) > 0 ? Number(sub.full_marks) : 100;
+          const rawPass = sub.pass_marks;
+          const passMarks = (rawPass !== null && rawPass !== undefined && String(rawPass).trim() !== '' && !isNaN(Number(rawPass)))
+            ? Number(rawPass)
+            : Math.ceil(fullMarks * 0.33);
+          const failed = !hasMark || score < passMarks;
+          const isOptionalEffectively = !!sub.is_optional && hasOptionalSupport;
+
+          if (!isOptionalEffectively && failed) passStatus = false;
+
+          const pct = (score / fullMarks) * 100;
+
+          let gp = 0;
+          if (!failed) {
+            if (pct >= 80) gp = 5.00;
+            else if (pct >= 70) gp = 4.00;
+            else if (pct >= 60) gp = 3.50;
+            else if (pct >= 50) gp = 3.00;
+            else if (pct >= 40) gp = 2.00;
+            else gp = 1.00;
+          }
+
+          if (hasOptionalSupport) {
+            if (!isOptionalEffectively) {
+              pointsSum += gp;
+              numMainSubjects++;
+            } else if (gp > 2) {
+              pointsSum += (gp - 2);
+            }
+          } else {
+            pointsSum += gp;
+            numMainSubjects++;
+          }
+        });
+
+        if (cancelled) return;
+
+        if (!passStatus) {
+          setGpa('0.00');
+          return;
+        }
+
+        const finalGpa = numMainSubjects > 0 ? Math.min(5.00, pointsSum / numMainSubjects) : 0;
+        setGpa(finalGpa.toFixed(2));
+      } catch (err) {
+        console.error('Error computing GPA:', err);
+      }
+    };
+
+    fetchStudentGpa();
+    return () => {
+      cancelled = true;
+    };
   }, [selectedStudentId, selectedClassId, madrasah]);
 
   useEffect(() => {
@@ -247,7 +255,7 @@ const Certificates: React.FC<CertificatesProps> = ({ lang, madrasah, onBack, pro
     if (!student) return null;
     return {
        ...student,
-       className: selectedClassMap[selectedStudentId] || classes.find(c => c.id === selectedClassId)?.class_name || '',
+       className: selectedClassMap[selectedClassId] || classes.find(c => c.id === selectedClassId)?.class_name || '',
        gpa: gpa
     };
   };
@@ -550,6 +558,27 @@ const Certificates: React.FC<CertificatesProps> = ({ lang, madrasah, onBack, pro
                     {lang === 'bn' ? 'এই শ্রেণীতে কোন শিক্ষার্থী নেই' : 'No students in this class'}
                   </div>
                 )}
+              </div>
+            )}
+
+            {/* GPA (Out of 5.00) for Testimonial & Exam Certificate */}
+            {(selectedType === 'testimonial' || selectedType === 'exam_cert') && (
+              <div>
+                <label className="block text-xs font-black text-slate-400 uppercase tracking-widest mb-2 pl-1">
+                  {lang === 'bn' ? 'জিপিএ (৫.০০ এর মধ্যে)' : 'GPA (Out of 5.00)'}
+                </label>
+                <input
+                  type="text"
+                  value={gpa}
+                  onChange={(e) => setGpa(e.target.value)}
+                  placeholder={lang === 'bn' ? 'যেমন: ৫.০০ বা 4.85' : 'e.g. 5.00 or 4.85'}
+                  className="w-full bg-slate-50 border border-slate-200 text-slate-700 text-sm font-bold rounded-2xl px-4 py-3.5 focus:outline-none focus:ring-2 focus:ring-amber-500 focus:border-amber-500"
+                />
+                <p className="text-[11px] font-semibold text-slate-400 mt-1.5 pl-1">
+                  {lang === 'bn'
+                    ? 'সর্বশেষ পরীক্ষার ফলাফল থেকে স্বয়ংক্রিয়ভাবে আসে; প্রয়োজনে সরাসরি লিখতে বা পরিবর্তন করতে পারবেন।'
+                    : 'Auto-filled from latest exam result if available; you can edit or enter manually.'}
+                </p>
               </div>
             )}
 
