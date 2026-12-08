@@ -1,14 +1,16 @@
 
 import React, { useState, useEffect, useCallback, Suspense } from 'react';
 import { createPortal } from 'react-dom';
-import { Search, Clock, User as UserIcon, PhoneCall, X, MessageCircle, Phone, Trash2, AlertTriangle, Loader2, Users, BookOpen, GraduationCap, Wallet, TrendingUp, DollarSign, CheckCircle2, Banknote, ClipboardList, ChevronRight, Trophy, Zap, Mic } from 'lucide-react';
-import { supabase, offlineApi } from 'supabase';
+import { Search, Clock, User as UserIcon, PhoneCall, X, MessageCircle, Phone, Trash2, AlertTriangle, Loader2, Users, BookOpen, GraduationCap, Wallet, TrendingUp, DollarSign, CheckCircle2, Banknote, ClipboardList, ChevronRight, Trophy, Zap, Mic, Building2, BarChart3 } from 'lucide-react';
+import { supabase, offlineApi, getAuthHeaders } from 'supabase';
 import { Student, Language, Institution } from 'types';
 import { t } from 'translations';
 import { isValidUUID } from 'utils/validation';
 import { CacheService } from 'services/cacheService';
 import { getTodayDateString, getTodayMonthString } from 'utils/calendarUtils';
 import { requestManager, CACHE_TTLS } from 'services/RequestManager';
+import { ConsolidatedBranchDashboardModal } from 'components/branch/ConsolidatedBranchDashboardModal';
+import { toLocaleDigits } from 'components/pdf/ConsolidatedBranchPdfTemplate';
 
 const StudentRiskAnalysis = React.lazy(() => import('components/StudentRiskAnalysis'));
 const AttendanceAnalyticsDashboard = React.lazy(() => import('components/AttendanceAnalyticsDashboard'));
@@ -40,9 +42,10 @@ interface HomeProps {
   onNavigateToMessages?: () => void;
   onNavigateToCertificates?: () => void;
   onNavigateToDonations?: () => void;
+  onSwitchBranch?: (branchId: string) => void;
 }
 
-const Home: React.FC<HomeProps> = ({ onStudentClick, lang, dataVersion, triggerRefresh, institutionId, madrasah, profile, activeYear, onNavigateToWallet, onNavigateToAccounting, onNavigateToAttendance, onNavigateToExams, onNavigateToClasses, onNavigateToTeachers, onNavigateToVoiceBroadcast, onNavigateToMessages, onNavigateToCertificates, onNavigateToDonations }) => {
+const Home: React.FC<HomeProps> = ({ onStudentClick, lang, dataVersion, triggerRefresh, institutionId, madrasah, profile, activeYear, onNavigateToWallet, onNavigateToAccounting, onNavigateToAttendance, onNavigateToExams, onNavigateToClasses, onNavigateToTeachers, onNavigateToVoiceBroadcast, onNavigateToMessages, onNavigateToCertificates, onNavigateToDonations, onSwitchBranch }) => {
   const role = profile?.role || 'teacher';
   const isAdmin = role === 'madrasah_admin' || role === 'super_admin' || role === 'manager';
   const canSendSMS = isAdmin || !!profile?.permissions?.can_send_sms;
@@ -72,6 +75,55 @@ const Home: React.FC<HomeProps> = ({ onStudentClick, lang, dataVersion, triggerR
 
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [isClearing, setIsClearing] = useState(false);
+  const [showConsolidatedModal, setShowConsolidatedModal] = useState(false);
+  const [multiBranchOverview, setMultiBranchOverview] = useState<{
+    childCount: number;
+    totalBranches: number;
+    totalStudentsAllBranches: number;
+  } | null>(null);
+
+  const isMainCampusAccount = React.useMemo(() => {
+    let cfg = madrasah?.config_json as any;
+    if (typeof cfg === 'string') {
+      try { cfg = JSON.parse(cfg); } catch { cfg = {}; }
+    }
+    return isAdmin && Boolean(madrasah?.id) && !cfg?.parent_institution_id;
+  }, [isAdmin, madrasah]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!isMainCampusAccount || !institutionId) {
+      setMultiBranchOverview(null);
+      return;
+    }
+    (async () => {
+      try {
+        const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+        const res = await fetch('/api/branches', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ action: 'get-branches', institutionId }),
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (cancelled) return;
+        const list = Array.isArray(data?.branches) ? data.branches : [];
+        const childCount = list.filter((b: any) => !b.isMain && b.status !== 'deleted').length;
+        if (childCount > 0) {
+          setMultiBranchOverview({
+            childCount,
+            totalBranches: childCount + 1,
+            totalStudentsAllBranches: Number(data.totalStudentsAllBranches) || 0,
+          });
+        } else {
+          setMultiBranchOverview(null);
+        }
+      } catch {
+        // Non-blocking overview check
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [isMainCampusAccount, institutionId, dataVersion]);
 
   // Dynamic module configuration
   const modules = React.useMemo(() => {
@@ -495,6 +547,44 @@ const Home: React.FC<HomeProps> = ({ onStudentClick, lang, dataVersion, triggerR
   return (
     <div className="space-y-6 lg:space-y-8 animate-in fade-in duration-500 pb-20 lg:pb-8">
 
+      {isMainCampusAccount && multiBranchOverview && multiBranchOverview.childCount > 0 && (
+        <div
+          className={`mx-1 md:mx-0 p-4 sm:p-5 rounded-[1.75rem] border flex flex-col sm:flex-row sm:items-center justify-between gap-3.5 transition-all ${
+            madrasah?.theme === 'dark'
+              ? 'bg-gradient-to-r from-indigo-950/70 via-slate-800/90 to-blue-950/60 border-indigo-500/30 text-white'
+              : 'bg-gradient-to-r from-blue-50 via-indigo-50/70 to-white border-indigo-200/80 text-slate-900 shadow-sm'
+          }`}
+        >
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white flex items-center justify-center shadow-md shadow-indigo-600/25 shrink-0">
+              <Building2 size={20} />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-sm sm:text-base font-black font-noto tracking-tight truncate">
+                {lang === 'bn'
+                  ? `সমন্বিত শাখা ড্যাশবোর্ড (${toLocaleDigits(multiBranchOverview.totalBranches, lang)} টি ক্যাম্পাস)`
+                  : `Multi-Branch Overview (${multiBranchOverview.totalBranches} Campuses)`}
+              </h3>
+              <p className={`text-xs font-bold font-noto tabular-nums ${madrasah?.theme === 'dark' ? 'text-slate-300' : 'text-slate-600'}`}>
+                {lang === 'bn'
+                  ? `মূল ক্যাম্পাস + ${toLocaleDigits(multiBranchOverview.childCount, lang)} টি শাখা • সম্মিলিত মোট শিক্ষার্থী: ${toLocaleDigits(multiBranchOverview.totalStudentsAllBranches.toLocaleString('en-US'), lang)} জন`
+                  : `Main + ${multiBranchOverview.childCount} Branches • Combined Students: ${multiBranchOverview.totalStudentsAllBranches.toLocaleString('en-US')}`}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowConsolidatedModal(true)}
+            className="px-4 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-sm font-black font-noto flex items-center justify-center gap-2 shadow-md shadow-indigo-600/25 transition-all active:scale-95 shrink-0"
+          >
+            <BarChart3 size={16} />
+            <span>{lang === 'bn' ? 'সকল শাখার রিপোর্ট' : 'Consolidated Report'}</span>
+            <ChevronRight size={15} />
+          </button>
+        </div>
+      )}
+
       <div className={`grid grid-cols-2 sm:grid-cols-3 ${topKpiCount === 5 ? 'lg:grid-cols-5' : 'lg:grid-cols-4'} gap-3 lg:gap-5 px-1 md:px-0`}>
 
         {canManageStudents && (
@@ -694,6 +784,17 @@ const Home: React.FC<HomeProps> = ({ onStudentClick, lang, dataVersion, triggerR
             </div>
           </div>
         </div>
+      )}
+
+      {isMainCampusAccount && (
+        <ConsolidatedBranchDashboardModal
+          isOpen={showConsolidatedModal}
+          onClose={() => setShowConsolidatedModal(false)}
+          madrasah={madrasah}
+          lang={lang}
+          activeBranchId={institutionId}
+          onSwitchBranch={onSwitchBranch}
+        />
       )}
     </div>
   );

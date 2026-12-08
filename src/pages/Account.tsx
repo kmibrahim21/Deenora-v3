@@ -186,7 +186,22 @@ const Account: React.FC<AccountProps> = ({
 
   const [featureStudentAttSms, setFeatureStudentAttSms] = useState((initialMadrasah?.config_json as any)?.features?.student_attendance_sms ?? false);
   const [featureFeeSms, setFeatureFeeSms] = useState((initialMadrasah?.config_json as any)?.features?.fee_collection_sms ?? false);
-  const [featureTeacherDeduction, setFeatureTeacherDeduction] = useState((initialMadrasah?.config_json as any)?.features?.teacher_attendance_deduction ?? false);
+  const [featureTeacherDeduction, setFeatureTeacherDeduction] = useState(
+    (initialMadrasah?.config_json as any)?.payroll_settings?.deduct_for_absent ??
+      (initialMadrasah?.config_json as any)?.features?.teacher_attendance_deduction ??
+      false
+  );
+  const [payrollWorkingDaysBasis, setPayrollWorkingDaysBasis] = useState<'calendar_days' | 'working_days_excluding_friday' | 'fixed_30'>(
+    (initialMadrasah?.config_json as any)?.payroll_settings?.working_days_basis || 'fixed_30'
+  );
+  const [payrollLateGraceCount, setPayrollLateGraceCount] = useState<number>(
+    Number((initialMadrasah?.config_json as any)?.payroll_settings?.late_grace_count ?? 0) || 0
+  );
+  const [payrollLateCutoffTime, setPayrollLateCutoffTime] = useState<string>(
+    (initialMadrasah?.config_json as any)?.payroll_settings?.late_cutoff_time ||
+      (initialMadrasah?.config_json as any)?.attendance_settings?.teacher_start_time ||
+      '08:30'
+  );
   
   const [copiedId, setCopiedId] = useState(false);
   const [rechargeTrx, setRechargeTrx] = useState('');
@@ -872,6 +887,17 @@ const Account: React.FC<AccountProps> = ({
           student_attendance_sms: featureStudentAttSms,
           fee_collection_sms: featureFeeSms,
           teacher_attendance_deduction: featureTeacherDeduction
+        },
+        payroll_settings: {
+          ...(currentConfig.payroll_settings || {}),
+          working_days_basis: payrollWorkingDaysBasis,
+          deduct_for_absent: featureTeacherDeduction,
+          late_grace_count: Math.max(0, Math.floor(Number(payrollLateGraceCount) || 0)),
+          late_cutoff_time: payrollLateCutoffTime || '08:30'
+        },
+        attendance_settings: {
+          ...(currentConfig.attendance_settings || {}),
+          teacher_start_time: payrollLateCutoffTime || (currentConfig.attendance_settings?.teacher_start_time || '08:30')
         }
       };
       
@@ -2456,6 +2482,52 @@ const Account: React.FC<AccountProps> = ({
                         </p>
                       </div>
                     </label>
+
+                    <div className={`p-3 rounded-xl border space-y-2.5 ${madrasah?.theme === 'dark' ? 'bg-slate-900/50 border-slate-700' : 'bg-white border-slate-200'}`}>
+                      <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">
+                        {lang === 'bn' ? 'শিক্ষক বেতন নিয়মাবলি (Payroll Rules)' : 'Teacher Payroll Rules'}
+                      </p>
+                      <div className="space-y-1">
+                        <label className="text-[10px] font-bold text-slate-500 block">
+                          {lang === 'bn' ? 'দৈনিক বেতন হিসাবের ভিত্তি' : 'Working Days Basis'}
+                        </label>
+                        <select
+                          value={payrollWorkingDaysBasis}
+                          onChange={(e) => setPayrollWorkingDaysBasis(e.target.value as any)}
+                          className={`w-full h-9 px-3 rounded-lg border text-xs font-bold outline-none ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-50 border-slate-200 text-slate-800'}`}
+                        >
+                          <option value="fixed_30">{lang === 'bn' ? 'নির্দিষ্ট ৩০ দিন' : 'Fixed 30 Days'}</option>
+                          <option value="calendar_days">{lang === 'bn' ? 'মাসের মোট দিন (২৮–৩১)' : 'Calendar Days (28–31)'}</option>
+                          <option value="working_days_excluding_friday">{lang === 'bn' ? 'শুক্রবার বাদে কর্মদিবস' : 'Working Days (Excl. Friday)'}</option>
+                        </select>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div className="space-y-1">
+                          <label className="text-[10px] font-bold text-slate-500 block">
+                            {lang === 'bn' ? 'কত বিলম্বে ১ দিন কর্তন' : 'Lates = 1 Absent'}
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            max={31}
+                            value={payrollLateGraceCount}
+                            onChange={(e) => setPayrollLateGraceCount(Math.max(0, parseInt(e.target.value || '0', 10) || 0))}
+                            className={`w-full h-9 px-3 rounded-lg border text-xs font-bold outline-none ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-50 border-slate-200 text-slate-800'}`}
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[10px] font-bold text-slate-500 block">
+                            {lang === 'bn' ? 'বিলম্বের সময়সীমা' : 'Late Cutoff Time'}
+                          </label>
+                          <input
+                            type="time"
+                            value={payrollLateCutoffTime}
+                            onChange={(e) => setPayrollLateCutoffTime(e.target.value)}
+                            className={`w-full h-9 px-3 rounded-lg border text-xs font-bold outline-none ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-50 border-slate-200 text-slate-800'}`}
+                          />
+                        </div>
+                      </div>
+                    </div>
                  </div>
               </div>
               <div className="flex gap-2 pt-2 shrink-0">

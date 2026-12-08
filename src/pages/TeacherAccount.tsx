@@ -1,10 +1,19 @@
 import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { LogOut, User as UserIcon, ShieldCheck, Key, Copy, Activity, Calendar as CalendarIcon, MapPin, Play, MessageCircle, MessageSquareText, Headset, Check, X, CheckCircle2, Loader2, CreditCard, GraduationCap, LayoutDashboard, Smartphone, Mail, Box, ArrowLeft, ArrowRight, ChevronRight, Languages, Clock, AlertCircle, Percent, ChevronDown, ChevronUp, Info, TrendingUp, Eye, EyeOff, UserCheck, Banknote, Settings, Edit3, BookOpen, BedDouble, Utensils } from 'lucide-react';
+import { LogOut, User as UserIcon, ShieldCheck, Key, Copy, Activity, Calendar as CalendarIcon, MapPin, Play, MessageCircle, MessageSquareText, Headset, Check, X, CheckCircle2, Loader2, CreditCard, GraduationCap, LayoutDashboard, Smartphone, Mail, Box, ArrowLeft, ArrowRight, ChevronRight, Languages, Clock, AlertCircle, Percent, ChevronDown, ChevronUp, Info, TrendingUp, Eye, EyeOff, UserCheck, Banknote, Settings, Edit3, BookOpen, BedDouble, Utensils, FileText, Download } from 'lucide-react';
 import { supabase } from 'supabase';
 import { Institution, Language, View, Profile } from 'types';
 import { t } from 'translations';
 import { useBackHandler } from '../utils/backHandler';
+import {
+  TeacherPayrollRow,
+  calculateTeacherMonthlyPayroll,
+  formatMoney,
+  getEffectivePayrollSettings,
+  normalizeTeacherAttendanceStatus,
+  parseConfigJson,
+} from '../utils/payrollCalculator';
+import { generateTeacherPayslipPDF } from '../utils/pdfGenerator';
 
 interface TeacherAccountProps {
   lang: Language;
@@ -92,6 +101,7 @@ const TeacherAccount: React.FC<TeacherAccountProps> = ({
   const [attendanceTab, setAttendanceTab] = useState<'monthly' | 'yearly'>('monthly');
   const [selectedAttendanceYear, setSelectedAttendanceYear] = useState<string>(new Date().getFullYear().toString());
   const [selectedAttendanceMonth, setSelectedAttendanceMonth] = useState<string>('all');
+  const [downloadingPayslipMonth, setDownloadingPayslipMonth] = useState<string | null>(null);
 
   const supportNumber = '01629780297';
 
@@ -138,14 +148,16 @@ const TeacherAccount: React.FC<TeacherAccountProps> = ({
         config = {};
       }
     }
-    const configObj = config || {};
+    const configObj = parseConfigJson(madrasah?.config_json);
     return {
       class_routine: configObj.modules?.class_routine ?? false,
       messages: configObj.modules?.messages ?? true,
       live_chat: configObj.modules?.live_chat === true,
       hifz_tracker: configObj.modules?.hifz_tracker === true,
       hostel_management: configObj.modules?.hostel_management === true,
-      teacher_attendance: configObj.teacher_attendance || {}
+      teacher_attendance: configObj.teacher_attendance || {},
+      payroll_settings: getEffectivePayrollSettings(configObj),
+      payroll_adjustments: configObj.payroll_adjustments || {}
     };
   }, [madrasah?.config_json]);
 
@@ -223,7 +235,7 @@ const TeacherAccount: React.FC<TeacherAccountProps> = ({
     
     Object.keys(allAttendance).forEach(date => {
       const dayData = allAttendance[date] || {};
-      const status = dayData[profile.id];
+      const status = normalizeTeacherAttendanceStatus(dayData[profile.id]);
       if (status) {
         if (status === 'present') present++;
         else if (status === 'absent') absent++;
@@ -306,28 +318,36 @@ const TeacherAccount: React.FC<TeacherAccountProps> = ({
       const mStr = `${selectedSalaryYear}-${m.toString().padStart(2, '0')}`;
       
       const monthData = salariesByMonth[mStr] || { month: mStr, paid: 0, transactions: [] };
-      const due = Math.max(0, basicSalary - monthData.paid);
-      
-      let status = 'unpaid';
-      if (basicSalary > 0) {
-        if (monthData.paid >= basicSalary) status = 'paid';
-        else if (monthData.paid > 0) status = 'partial';
-      } else {
-        if (monthData.paid > 0) status = 'paid';
-      }
+      const monthAdj = modules.payroll_adjustments?.[mStr]?.[String(teacherInfo.id)] || null;
+      const payrollRow = calculateTeacherMonthlyPayroll({
+        teacher: teacherInfo,
+        monthStr: mStr,
+        attendanceMap: modules.teacher_attendance || {},
+        settings: modules.payroll_settings,
+        adjustment: monthAdj,
+        ledgerTransactions: monthData.transactions.map((tx: any) => ({
+          id: tx.id,
+          amount: Number(tx.amount) || 0,
+          description: tx.description || '',
+          transaction_date: tx.transaction_date || '',
+          category: tx.category || ''
+        }))
+      });
       
       list.push({
         month: mStr,
-        basicSalary,
-        paid: monthData.paid,
-        due,
-        status,
-        transactions: monthData.transactions
+        basicSalary: payrollRow.basicSalary,
+        netPayable: payrollRow.netPayable,
+        paid: payrollRow.alreadyPaid,
+        due: payrollRow.remainingDue,
+        status: payrollRow.status,
+        transactions: payrollRow.transactions,
+        payrollRow
       });
     }
 
     return list;
-  }, [teacherInfo, teacherLedgerLogs, selectedSalaryYear]);
+  }, [teacherInfo, teacherLedgerLogs, selectedSalaryYear, modules]);
 
   const availableSalaryYears = React.useMemo(() => {
     const yearsSet = new Set<string>();
@@ -1664,8 +1684,10 @@ const TeacherAccount: React.FC<TeacherAccountProps> = ({
                       <div className="space-y-3.5">
                         {teacherMonthlySalaries.map(sal => {
                           const isExpanded = expandedSalaryMonth === sal.month;
-                          const percentPaid = sal.basicSalary > 0 
-                            ? Math.min(100, Math.round((sal.paid / sal.basicSalary) * 100)) 
+                          const payrollRow: TeacherPayrollRow = sal.payrollRow;
+                          const targetAmount = sal.netPayable ?? sal.basicSalary;
+                          const percentPaid = targetAmount > 0 
+                            ? Math.min(100, Math.round((sal.paid / targetAmount) * 100)) 
                             : sal.paid > 0 ? 100 : 0;
 
                           // Status decor
@@ -1716,40 +1738,109 @@ const TeacherAccount: React.FC<TeacherAccountProps> = ({
 
                               {/* Card Details Panel */}
                               <div className={`transition-all duration-300 border-t border-slate-100 dark:border-slate-800/60 overflow-hidden ${
-                                isExpanded ? 'max-h-[1000px] p-4 sm:p-6 opacity-100 bg-slate-50/20 dark:bg-slate-900/10' : 'max-h-0 opacity-0 pointer-events-none'
+                                isExpanded ? 'max-h-[1400px] p-4 sm:p-6 opacity-100 bg-slate-50/20 dark:bg-slate-900/10' : 'max-h-0 opacity-0 pointer-events-none'
                               }`}>
                                 <div className="space-y-4 sm:space-y-5">
-                                  {/* Sleek Progress Bar */}
-                                  <div className="space-y-1.5">
-                                    <div className="flex justify-between items-center text-[8px] sm:text-[10px] font-black uppercase tracking-wider text-slate-400">
-                                      <span>{lang === 'bn' ? 'পরিশোধের অগ্রগতি' : 'Payment Progress'}</span>
-                                      <span className="font-mono text-xs font-black">{convertDigits(percentPaid)}%</span>
+                                  {/* Sleek Progress Bar + Payslip Download Button */}
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div className="flex-1 min-w-[160px] space-y-1.5">
+                                      <div className="flex justify-between items-center text-[8px] sm:text-[10px] font-black uppercase tracking-wider text-slate-400">
+                                        <span>{lang === 'bn' ? 'পরিশোধের অগ্রগতি' : 'Payment Progress'}</span>
+                                        <span className="text-xs font-black tabular-nums">{convertDigits(percentPaid)}%</span>
+                                      </div>
+                                      <div className="w-full h-2.5 sm:h-3 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                                        <div 
+                                          className={`h-full rounded-full transition-all duration-700 ease-out ${
+                                            sal.status === 'paid' ? 'bg-emerald-500' : sal.status === 'partial' ? 'bg-amber-500' : 'bg-rose-500'
+                                          }`}
+                                          style={{ width: `${percentPaid}%` }}
+                                        ></div>
+                                      </div>
                                     </div>
-                                    <div className="w-full h-2.5 sm:h-3 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                                      <div 
-                                        className={`h-full rounded-full transition-all duration-700 ease-out ${
-                                          sal.status === 'paid' ? 'bg-emerald-500' : sal.status === 'partial' ? 'bg-amber-500' : 'bg-rose-500'
-                                        }`}
-                                        style={{ width: `${percentPaid}%` }}
-                                      ></div>
-                                    </div>
+                                    <button
+                                      type="button"
+                                      disabled={downloadingPayslipMonth === sal.month}
+                                      onClick={async (e) => {
+                                        e.stopPropagation();
+                                        setDownloadingPayslipMonth(sal.month);
+                                        try {
+                                          await generateTeacherPayslipPDF(
+                                            madrasah,
+                                            sal.month,
+                                            payrollRow,
+                                            modules.payroll_settings,
+                                            lang
+                                          );
+                                        } catch (pdfErr) {
+                                          console.error('Teacher payslip PDF failed:', pdfErr);
+                                        } finally {
+                                          setDownloadingPayslipMonth(null);
+                                        }
+                                      }}
+                                      className={`px-3.5 py-2 rounded-xl border text-xs font-black flex items-center gap-1.5 transition-all active:scale-95 disabled:opacity-50 ${
+                                        isDark
+                                          ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/25'
+                                          : 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100'
+                                      }`}
+                                    >
+                                      {downloadingPayslipMonth === sal.month ? (
+                                        <Loader2 size={14} className="animate-spin" />
+                                      ) : (
+                                        <Download size={14} />
+                                      )}
+                                      <span>{lang === 'bn' ? 'পে-স্লিপ PDF' : 'Download Payslip'}</span>
+                                    </button>
                                   </div>
 
                                   {/* Metrics Row - High-density design */}
                                   <div className="grid grid-cols-3 gap-1.5 sm:gap-3">
                                     <div className={`p-2 sm:p-4 rounded-xl sm:rounded-2xl text-center border ${isDark ? 'bg-slate-900/30 border-slate-800' : 'bg-slate-50/50 border-slate-100'}`}>
-                                      <span className="text-[8px] sm:text-[9px] font-bold text-slate-400 uppercase tracking-wider block leading-tight truncate">{lang === 'bn' ? 'মূল বেতন' : 'Salary target'}</span>
-                                      <p className={`text-xs sm:text-sm font-black mt-1 ${isDark ? 'text-white' : 'text-slate-800'}`}>{convertDigits(sal.basicSalary)} ৳</p>
+                                      <span className="text-[8px] sm:text-[9px] font-bold text-slate-400 uppercase tracking-wider block leading-tight truncate">{lang === 'bn' ? 'নিট বেতন' : 'Net Payable'}</span>
+                                      <p className={`text-xs sm:text-sm font-black mt-1 tabular-nums ${isDark ? 'text-white' : 'text-slate-800'}`}>৳{formatMoney(targetAmount, lang)}</p>
+                                      {targetAmount !== sal.basicSalary && (
+                                        <span className="text-[9px] font-bold text-slate-400 block mt-0.5">
+                                          {lang === 'bn' ? `মূল: ৳${formatMoney(sal.basicSalary, lang)}` : `Basic: ৳${formatMoney(sal.basicSalary, lang)}`}
+                                        </span>
+                                      )}
                                     </div>
                                     <div className={`p-2 sm:p-4 rounded-xl sm:rounded-2xl text-center border ${isDark ? 'bg-emerald-500/5 border-emerald-500/10' : 'bg-emerald-50/20 border-emerald-100/30'}`}>
                                       <span className="text-[8px] sm:text-[9px] font-bold text-slate-400 uppercase tracking-wider block leading-tight truncate">{lang === 'bn' ? 'প্রাপ্তি' : 'Received'}</span>
-                                      <p className="text-xs sm:text-sm font-black text-emerald-500 mt-1">{convertDigits(sal.paid)} ৳</p>
+                                      <p className="text-xs sm:text-sm font-black text-emerald-500 mt-1 tabular-nums">৳{formatMoney(sal.paid, lang)}</p>
                                     </div>
                                     <div className={`p-2 sm:p-4 rounded-xl sm:rounded-2xl text-center border ${sal.due > 0 ? (isDark ? 'bg-rose-500/5 border-rose-500/10' : 'bg-rose-50/20 border-rose-100/30') : (isDark ? 'bg-slate-900/30 border-slate-800' : 'bg-slate-50/50 border-slate-100')}`}>
                                       <span className="text-[8px] sm:text-[9px] font-bold text-slate-400 uppercase tracking-wider block leading-tight truncate">{lang === 'bn' ? 'বকেয়া' : 'Remaining Due'}</span>
-                                      <p className={`text-xs sm:text-sm font-black mt-1 ${sal.due > 0 ? 'text-rose-500' : 'text-slate-400'}`}>{convertDigits(sal.due)} ৳</p>
+                                      <p className={`text-xs sm:text-sm font-black mt-1 tabular-nums ${sal.due > 0 ? 'text-rose-500' : 'text-slate-400'}`}>৳{formatMoney(sal.due, lang)}</p>
                                     </div>
                                   </div>
+
+                                  {/* Breakdown badges for attendance deduction, advance, bonus, other */}
+                                  {(payrollRow.attendanceDeduction > 0 ||
+                                    payrollRow.advanceDeduction > 0 ||
+                                    payrollRow.otherDeduction > 0 ||
+                                    payrollRow.bonusAmount > 0) && (
+                                    <div className="flex flex-wrap gap-1.5 text-[10px] font-bold">
+                                      {payrollRow.attendanceDeduction > 0 && (
+                                        <span className={`px-2.5 py-1 rounded-lg border ${isDark ? 'bg-rose-500/10 border-rose-500/30 text-rose-300' : 'bg-rose-50 border-rose-200 text-rose-700'}`}>
+                                          {lang === 'bn' ? 'হাজিরা কর্তন' : 'Attendance Ded.'}: -৳{formatMoney(payrollRow.attendanceDeduction, lang)}
+                                        </span>
+                                      )}
+                                      {payrollRow.advanceDeduction > 0 && (
+                                        <span className={`px-2.5 py-1 rounded-lg border ${isDark ? 'bg-orange-500/10 border-orange-500/30 text-orange-300' : 'bg-orange-50 border-orange-200 text-orange-700'}`}>
+                                          {lang === 'bn' ? 'অগ্রিম কর্তন' : 'Advance'}: -৳{formatMoney(payrollRow.advanceDeduction, lang)}
+                                        </span>
+                                      )}
+                                      {payrollRow.otherDeduction > 0 && (
+                                        <span className={`px-2.5 py-1 rounded-lg border ${isDark ? 'bg-rose-500/10 border-rose-500/30 text-rose-300' : 'bg-rose-50 border-rose-200 text-rose-700'}`}>
+                                          {lang === 'bn' ? 'অন্যান্য কর্তন' : 'Other Ded.'}: -৳{formatMoney(payrollRow.otherDeduction, lang)}
+                                        </span>
+                                      )}
+                                      {payrollRow.bonusAmount > 0 && (
+                                        <span className={`px-2.5 py-1 rounded-lg border ${isDark ? 'bg-blue-500/10 border-blue-500/30 text-blue-300' : 'bg-blue-50 border-blue-200 text-blue-700'}`}>
+                                          {lang === 'bn' ? 'বোনাস' : 'Bonus'}: +৳{formatMoney(payrollRow.bonusAmount, lang)}
+                                        </span>
+                                      )}
+                                    </div>
+                                  )}
 
                                   {/* Transactions timeline */}
                                   <div className="pt-1.5">
@@ -1781,10 +1872,10 @@ const TeacherAccount: React.FC<TeacherAccountProps> = ({
                                                   <span className={`text-[11px] sm:text-xs font-black block leading-snug break-words ${isDark ? 'text-white' : 'text-slate-800'}`}>
                                                     {t.description?.replace(/\[ID:.*?\]\s*/g, '') || (lang === 'bn' ? 'বেতন ফান্ড বিতরণ' : 'Salary Fund Disbursement')}
                                                   </span>
-                                                  <span className="text-[9px] sm:text-[10px] text-slate-400 font-mono font-bold leading-none mt-0.5 block">{formattedDate}</span>
+                                                  <span className="text-[9px] sm:text-[10px] text-slate-400 font-bold leading-none mt-0.5 block tabular-nums">{formattedDate}</span>
                                                 </div>
                                               </div>
-                                              <span className="text-xs sm:text-sm font-black text-emerald-500 font-mono shrink-0">+{convertDigits(t.amount)} ৳</span>
+                                              <span className="text-xs sm:text-sm font-black text-emerald-500 shrink-0 tabular-nums">+৳{formatMoney(t.amount, lang)}</span>
                                             </div>
                                           );
                                         })}

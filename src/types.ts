@@ -3,6 +3,27 @@
  * Global Type Definitions for Madrasah SaaS Management System
  */
 
+export type PayrollWorkingDaysBasis =
+  | 'calendar_days'
+  | 'working_days_excluding_friday'
+  | 'fixed_30';
+
+export interface PayrollSettings {
+  working_days_basis: PayrollWorkingDaysBasis;
+  deduct_for_absent: boolean;
+  late_grace_count: number;
+  late_cutoff_time?: string;
+}
+
+export interface TeacherPayrollAdjustment {
+  advance_deduction?: number;
+  bonus_amount?: number;
+  other_deduction?: number;
+  attendance_deduction_override?: number | null;
+  notes?: string;
+  updated_at?: string;
+}
+
 export type Language = 'bn' | 'en';
 
 export type UserRole = 'super_admin' | 'madrasah_admin' | 'manager' | 'accountant' | 'teacher' | 'parent' | 'marketer';
@@ -130,6 +151,9 @@ export interface Institution {
       teacher_attendance_deduction?: boolean;
       teacher_salary_sms?: boolean;
     };
+    payroll_settings?: PayrollSettings;
+    payroll_adjustments?: Record<string, Record<string, TeacherPayrollAdjustment>>;
+    teacher_attendance?: Record<string, Record<string, any>>;
     hifz_settings?: {
       class_departments?: Record<string, 'hifz' | 'nazera' | 'qaida' | 'off'>;
     };

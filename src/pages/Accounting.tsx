@@ -15,8 +15,9 @@ import { CacheService } from 'services/cacheService';
 import { requestManager, CACHE_TTLS } from 'services/RequestManager';
 import { SmartDatePicker } from 'components/common/SmartDatePicker';
 import Donations from 'pages/Donations';
+import { TeacherPayrollManager } from 'components/finance/TeacherPayrollManager';
 
-type AccountingTab = 'overview' | 'ledger' | 'automation' | 'fees' | 'donations' | 'sms' | 'summary' | 'structures' | 'add-ledger';
+type AccountingTab = 'overview' | 'ledger' | 'automation' | 'fees' | 'donations' | 'payroll' | 'sms' | 'summary' | 'structures' | 'add-ledger';
 
 interface LedgerCategoryItem {
   name: string;
@@ -1259,6 +1260,12 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
               {lang === 'bn' ? 'দান ও অনুদান' : 'Donations'}
             </button>
           )}
+          <button
+            onClick={() => { setActiveTab('payroll'); setSelectedStudentForDetail(null); }}
+            className={`flex-1 min-w-[100px] py-3 text-[10px] font-black uppercase tracking-widest rounded-[1.5rem] transition-all duration-300 whitespace-nowrap ${activeTab === 'payroll' ? (isDark ? 'bg-slate-900 text-blue-400 shadow-sm border border-slate-700/50' : 'bg-white text-[#2563EB] shadow-sm border border-slate-200/50') : 'text-slate-400 hover:text-slate-600'}`}
+          >
+            {lang === 'bn' ? 'শিক্ষক বেতন' : 'Payroll'}
+          </button>
           <button 
             onClick={() => { setActiveTab('ledger'); setSelectedStudentForDetail(null); }} 
             className={`flex-1 min-w-[90px] py-3 text-[10px] font-black uppercase tracking-widest rounded-[1.5rem] transition-all duration-300 whitespace-nowrap ${activeTab === 'ledger' ? (isDark ? 'bg-slate-900 text-blue-400 shadow-sm border border-slate-700/50' : 'bg-white text-[#2563EB] shadow-sm border border-slate-200/50') : 'text-slate-400 hover:text-slate-600'}`}
@@ -1309,6 +1316,16 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
               activeYear={activeYear}
               triggerRefresh={handleTriggerRefresh}
               embeddedInAccounting={true}
+            />
+          )}
+
+          {activeTab === 'payroll' && madrasah && (
+            <TeacherPayrollManager
+              madrasah={madrasah}
+              lang={lang}
+              role={role}
+              triggerRefresh={handleTriggerRefresh}
+              refreshKey={refreshKey}
             />
           )}
 

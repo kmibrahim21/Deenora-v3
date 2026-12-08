@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Building2, Plus, Users, GraduationCap, Check, MapPin, Phone, Loader2, ArrowRight, Sparkles, AlertCircle, Trash2, Info, LayoutGrid, ShieldCheck, Mail, Coins, Smartphone, PhoneCall, Send, ArrowRightLeft } from 'lucide-react';
+import { X, Building2, Plus, Users, GraduationCap, Check, MapPin, Phone, Loader2, ArrowRight, Sparkles, AlertCircle, Trash2, Info, LayoutGrid, ShieldCheck, Mail, Coins, Smartphone, PhoneCall, Send, ArrowRightLeft, BarChart3 } from 'lucide-react';
 import { Institution, Language } from 'types';
 import { BranchStudentTransferModal } from './BranchStudentTransferModal';
+import { ConsolidatedBranchDashboardModal } from './ConsolidatedBranchDashboardModal';
 import { getAuthHeaders } from 'supabase';
 
 interface BranchItem {
@@ -77,6 +78,7 @@ export const BranchManagementModal: React.FC<BranchManagementModalProps> = ({
   // Zero-Balance Student Transfer State
   const [showTransferModal, setShowTransferModal] = useState<boolean>(false);
   const [transferInitialBranchId, setTransferInitialBranchId] = useState<string | null>(null);
+  const [showConsolidatedModal, setShowConsolidatedModal] = useState<boolean>(false);
 
   const isDark = madrasah?.theme === 'dark';
 
@@ -409,15 +411,13 @@ export const BranchManagementModal: React.FC<BranchManagementModalProps> = ({
             </div>
           </div>
 
-          {/* Primary Branch Actions (Add New Branch + Zero-Balance Student Transfer) */}
-          {!showAddForm && ((branchLimit > 0 && childBranches.length < branchLimit) || canTransferStudents) && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {/* Primary Branch Actions (Add New Branch + Student Transfer + Consolidated Report) */}
+          {!showAddForm && ((branchLimit > 0 && childBranches.length < branchLimit) || canTransferStudents || branches.length > 0) && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
               {branchLimit > 0 && childBranches.length < branchLimit && (
                 <button
                   onClick={() => { setShowAddForm(true); setError(''); setSuccessMessage(''); }}
-                  className={`group p-4 rounded-2xl border-2 border-dashed border-blue-500/25 hover:border-blue-500 bg-blue-500/5 hover:bg-blue-500/10 text-blue-600 dark:text-blue-400 font-black text-xs sm:text-sm flex items-center justify-center gap-3 transition-all active:scale-[0.98] ${
-                    !canTransferStudents ? 'sm:col-span-2' : ''
-                  }`}
+                  className="group p-3.5 sm:p-4 rounded-2xl border-2 border-dashed border-blue-500/25 hover:border-blue-500 bg-blue-500/5 hover:bg-blue-500/10 text-blue-600 dark:text-blue-400 font-black text-xs sm:text-sm flex items-center justify-start sm:justify-center gap-3 transition-all active:scale-[0.98]"
                 >
                   <div className="w-8 h-8 rounded-xl bg-blue-600 text-white flex items-center justify-center group-hover:rotate-90 transition-transform duration-300 shrink-0">
                     <Plus size={18} strokeWidth={3} />
@@ -434,15 +434,32 @@ export const BranchManagementModal: React.FC<BranchManagementModalProps> = ({
                     setError('');
                     setSuccessMessage('');
                   }}
-                  className={`group p-3.5 sm:p-4 rounded-2xl border border-emerald-500/30 hover:border-emerald-500 bg-emerald-500/5 hover:bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 font-black text-xs sm:text-sm flex items-center justify-start sm:justify-center gap-3 transition-all active:scale-[0.98] ${
-                    !(branchLimit > 0 && childBranches.length < branchLimit) ? 'sm:col-span-2' : ''
-                  }`}
+                  className="group p-3.5 sm:p-4 rounded-2xl border border-emerald-500/30 hover:border-emerald-500 bg-emerald-500/5 hover:bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 font-black text-xs sm:text-sm flex items-center justify-start sm:justify-center gap-3 transition-all active:scale-[0.98]"
                 >
                   <div className="w-8 h-8 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
                     <ArrowRightLeft size={16} strokeWidth={2.5} />
                   </div>
                   <span className="font-noto text-left sm:text-center leading-snug">
                     {lang === 'bn' ? 'শাখায় শিক্ষার্থী ট্রান্সফার' : 'Transfer Students to Branch'}
+                  </span>
+                </button>
+              )}
+
+              {branches.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowConsolidatedModal(true);
+                    setError('');
+                    setSuccessMessage('');
+                  }}
+                  className="group p-3.5 sm:p-4 rounded-2xl border border-indigo-500/30 hover:border-indigo-500 bg-indigo-500/5 hover:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 font-black text-xs sm:text-sm flex items-center justify-start sm:justify-center gap-3 transition-all active:scale-[0.98]"
+                >
+                  <div className="w-8 h-8 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                    <BarChart3 size={16} strokeWidth={2.5} />
+                  </div>
+                  <span className="font-noto text-left sm:text-center leading-snug">
+                    {lang === 'bn' ? 'সকল শাখার রিপোর্ট' : 'Consolidated Report'}
                   </span>
                 </button>
               )}
@@ -845,6 +862,19 @@ export const BranchManagementModal: React.FC<BranchManagementModalProps> = ({
           }}
         />
       )}
+
+      {/* Multi-Branch Consolidated Dashboard & Comparison Modal */}
+      <ConsolidatedBranchDashboardModal
+        isOpen={showConsolidatedModal}
+        onClose={() => setShowConsolidatedModal(false)}
+        madrasah={madrasah}
+        lang={lang}
+        activeBranchId={currentActiveId || undefined}
+        onSwitchBranch={(branchId) => {
+          onSwitchBranch(branchId);
+          onClose();
+        }}
+      />
     </div>,
     document.body
   );

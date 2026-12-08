@@ -22,6 +22,20 @@ import { SubscriptionMatrixTemplate } from '../components/pdf/SubscriptionMatrix
 import { NoticePDFTemplate } from '../components/pdf/NoticePDFTemplate';
 import { SyllabusPDFTemplate } from '../components/pdf/SyllabusPDFTemplate';
 import { DiaryPDFTemplate } from '../components/pdf/DiaryPDFTemplate';
+import {
+    MonthlyPayrollSheetPageTemplate,
+    TeacherPayslipTemplate,
+} from '../components/pdf/PayrollPdfTemplate';
+import {
+    ConsolidatedBranchPdfPageTemplate,
+    ConsolidatedReportData,
+    ConsolidatedBranchBreakdown,
+} from '../components/pdf/ConsolidatedBranchPdfTemplate';
+import { PayrollSettings } from '../types';
+import {
+    TeacherPayrollRow,
+    summarizePayrollRows,
+} from './payrollCalculator';
 import { solaimanLipiBase64 } from './fonts';
 import { saveJsPdf } from './fileDownloader';
 import { downloadServerPdf, wrapHtmlForPdf } from './serverPdfHelper';
@@ -2660,3 +2674,285 @@ export const generateMessagePDF = async (
         onProgress?.(100);
     }
 };
+
+// --- MONTHLY CONSOLIDATED TEACHER PAYROLL SHEET PDF (LANDSCAPE A4) ---
+export const generateMonthlyPayrollSheetPDF = async (
+    madrasah: Institution | null,
+    monthStr: string,
+    rows: TeacherPayrollRow[],
+    settings: PayrollSettings,
+    lang: 'en' | 'bn' = 'bn'
+) => {
+    const [logoDataUrl, signatureDataUrl] = await Promise.all([
+        loadImageSafe(madrasah?.logo_url),
+        loadImageSafe(madrasah?.config_json?.signature_url),
+    ]);
+
+    const summary = summarizePayrollRows(rows);
+    const ROWS_PER_FIRST_PAGE = 10;
+    const ROWS_PER_NEXT_PAGE = 13;
+
+    const pages: { rows: TeacherPayrollRow[]; startIndex: number }[] = [];
+    if (rows.length === 0) {
+        pages.push({ rows: [], startIndex: 0 });
+    } else {
+        let cursor = 0;
+        while (cursor < rows.length) {
+            const limit = pages.length === 0 ? ROWS_PER_FIRST_PAGE : ROWS_PER_NEXT_PAGE;
+            pages.push({ rows: rows.slice(cursor, cursor + limit), startIndex: cursor });
+            cursor += limit;
+        }
+    }
+
+    const container = document.createElement('div');
+    container.style.position = 'fixed';
+    container.style.left = '-9999px';
+    container.style.top = '0';
+    container.style.background = '#ffffff';
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    try {
+        await new Promise<void>((resolve) => {
+            root.render(
+                <div id="payroll-sheet-wrapper">
+                    {pages.map((p, idx) => (
+                        <MonthlyPayrollSheetPageTemplate
+                            key={idx}
+                            madrasah={madrasah}
+                            monthStr={monthStr}
+                            rows={p.rows}
+                            summary={summary}
+                            settings={settings}
+                            lang={lang}
+                            logoDataUrl={logoDataUrl}
+                            signatureDataUrl={signatureDataUrl}
+                            startIndex={p.startIndex}
+                            pageIndex={idx}
+                            totalPages={pages.length}
+                            isLastPage={idx === pages.length - 1}
+                        />
+                    ))}
+                </div>
+            );
+            setTimeout(resolve, 600);
+        });
+
+        const doc = new jsPDF('l', 'mm', 'a4');
+        const pageWidth = doc.internal.pageSize.getWidth();
+        const pageHeight = doc.internal.pageSize.getHeight();
+
+        const wrapper = container.querySelector('#payroll-sheet-wrapper');
+        const pageEls = wrapper ? Array.from(wrapper.children) as HTMLElement[] : [];
+
+        for (let i = 0; i < pageEls.length; i++) {
+            const pageEl = pageEls[i];
+            const naturalHeight = Math.max(794, pageEl.scrollHeight);
+            const imgData = await toJpeg(pageEl, {
+                pixelRatio: 2,
+                quality: 0.92,
+                backgroundColor: '#ffffff',
+                width: 1123,
+                height: naturalHeight,
+                skipFonts: true,
+                fontEmbedCSS: solaimanLipiFontEmbedCSS,
+            });
+            if (i > 0) doc.addPage();
+            const renderedHeightMm = (naturalHeight * pageWidth) / 1123;
+            const drawHeight = Math.min(pageHeight, renderedHeightMm);
+            doc.addImage(imgData, 'JPEG', 0, 0, pageWidth, drawHeight, undefined, 'FAST');
+        }
+
+        const safeName = (madrasah?.name || 'Deenora').replace(/[^a-zA-Z0-9_\u0980-\u09FF-]/g, '_');
+        await saveJsPdf(doc, `Salary_Sheet_${safeName}_${monthStr}.pdf`);
+    } finally {
+        try {
+            root.unmount();
+        } catch {}
+        if (container.parentNode) {
+            document.body.removeChild(container);
+        }
+    }
+};
+
+// --- INDIVIDUAL TEACHER PAYSLIP PDF (PORTRAIT A4) ---
+export const generateTeacherPayslipPDF = async (
+    madrasah: Institution | null,
+    monthStr: string,
+    row: TeacherPayrollRow,
+    settings: PayrollSettings,
+    lang: 'en' | 'bn' = 'bn'
+) => {
+    const [logoDataUrl, signatureDataUrl] = await Promise.all([
+        loadImageSafe(madrasah?.logo_url),
+        loadImageSafe(madrasah?.config_json?.signature_url),
+    ]);
+
+    const container = document.createElement('div');
+    container.style.position = 'fixed';
+    container.style.left = '-9999px';
+    container.style.top = '0';
+    container.style.background = '#ffffff';
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    try {
+        await new Promise<void>((resolve) => {
+            root.render(
+                <div id="teacher-payslip-wrapper">
+                    <TeacherPayslipTemplate
+                        madrasah={madrasah}
+                        monthStr={monthStr}
+                        row={row}
+                        settings={settings}
+                        lang={lang}
+                        logoDataUrl={logoDataUrl}
+                        signatureDataUrl={signatureDataUrl}
+                    />
+                </div>
+            );
+            setTimeout(resolve, 600);
+        });
+
+        const wrapper = container.querySelector('#teacher-payslip-wrapper');
+        const pageEl = wrapper?.firstElementChild as HTMLElement | null;
+        if (!pageEl) throw new Error('Payslip template failed to render');
+
+        const naturalHeight = Math.max(1123, pageEl.scrollHeight);
+        const imgData = await toJpeg(pageEl, {
+            pixelRatio: 2,
+            quality: 0.92,
+            backgroundColor: '#ffffff',
+            width: 794,
+            height: naturalHeight,
+            skipFonts: true,
+            fontEmbedCSS: solaimanLipiFontEmbedCSS,
+        });
+
+        const doc = new jsPDF('p', 'mm', 'a4');
+        const pageWidth = doc.internal.pageSize.getWidth();
+        const pageHeight = doc.internal.pageSize.getHeight();
+        const renderedHeightMm = (naturalHeight * pageWidth) / 794;
+
+        let heightLeft = renderedHeightMm;
+        let position = 0;
+
+        doc.addImage(imgData, 'JPEG', 0, position, pageWidth, renderedHeightMm, undefined, 'FAST');
+        heightLeft -= pageHeight;
+
+        while (heightLeft > 2) {
+            position -= pageHeight;
+            doc.addPage();
+            doc.addImage(imgData, 'JPEG', 0, position, pageWidth, renderedHeightMm, undefined, 'FAST');
+            heightLeft -= pageHeight;
+        }
+
+        const safeTeacher = (row.teacherName || 'Teacher').replace(/[^a-zA-Z0-9_\u0980-\u09FF-]/g, '_');
+        await saveJsPdf(doc, `Payslip_${safeTeacher}_${monthStr}.pdf`);
+    } finally {
+        try {
+            root.unmount();
+        } catch {}
+        if (container.parentNode) {
+            document.body.removeChild(container);
+        }
+    }
+};
+
+// --- MULTI-BRANCH CONSOLIDATED COMPARISON REPORT PDF (LANDSCAPE A4) ---
+export const generateConsolidatedBranchReportPDF = async (
+    madrasah: Institution | null,
+    report: ConsolidatedReportData,
+    lang: 'en' | 'bn' = 'bn'
+) => {
+    const [logoDataUrl, signatureDataUrl] = await Promise.all([
+        loadImageSafe(madrasah?.logo_url),
+        loadImageSafe(madrasah?.config_json?.signature_url),
+    ]);
+
+    const rows = report.branchesBreakdown || [];
+    const ROWS_FIRST_PAGE = 9;
+    const ROWS_NEXT_PAGE = 13;
+
+    const pages: { rows: ConsolidatedBranchBreakdown[]; startIndex: number }[] = [];
+    if (rows.length === 0) {
+        pages.push({ rows: [], startIndex: 0 });
+    } else {
+        let cursor = 0;
+        while (cursor < rows.length) {
+            const limit = pages.length === 0 ? ROWS_FIRST_PAGE : ROWS_NEXT_PAGE;
+            pages.push({ rows: rows.slice(cursor, cursor + limit), startIndex: cursor });
+            cursor += limit;
+        }
+    }
+
+    const container = document.createElement('div');
+    container.style.position = 'fixed';
+    container.style.left = '-9999px';
+    container.style.top = '0';
+    container.style.background = '#ffffff';
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    try {
+        await new Promise<void>((resolve) => {
+            root.render(
+                <div id="consolidated-branch-pdf-wrapper">
+                    {pages.map((p, idx) => (
+                        <ConsolidatedBranchPdfPageTemplate
+                            key={idx}
+                            madrasah={madrasah}
+                            report={report}
+                            rows={p.rows}
+                            lang={lang}
+                            logoDataUrl={logoDataUrl}
+                            signatureDataUrl={signatureDataUrl}
+                            startIndex={p.startIndex}
+                            pageIndex={idx}
+                            totalPages={pages.length}
+                            isLastPage={idx === pages.length - 1}
+                        />
+                    ))}
+                </div>
+            );
+            setTimeout(resolve, 600);
+        });
+
+        const doc = new jsPDF('l', 'mm', 'a4');
+        const pageWidth = doc.internal.pageSize.getWidth();
+        const pageHeight = doc.internal.pageSize.getHeight();
+
+        const wrapper = container.querySelector('#consolidated-branch-pdf-wrapper');
+        const pageEls = wrapper ? (Array.from(wrapper.children) as HTMLElement[]) : [];
+
+        for (let i = 0; i < pageEls.length; i++) {
+            const pageEl = pageEls[i];
+            const naturalHeight = Math.max(794, pageEl.scrollHeight);
+            const imgData = await toJpeg(pageEl, {
+                pixelRatio: 2,
+                quality: 0.92,
+                backgroundColor: '#ffffff',
+                width: 1123,
+                height: naturalHeight,
+                skipFonts: true,
+                fontEmbedCSS: solaimanLipiFontEmbedCSS,
+            });
+            if (i > 0) doc.addPage();
+            const renderedHeightMm = (naturalHeight * pageWidth) / 1123;
+            const drawHeight = Math.min(pageHeight, renderedHeightMm);
+            doc.addImage(imgData, 'JPEG', 0, 0, pageWidth, drawHeight, undefined, 'FAST');
+        }
+
+        const safeName = (madrasah?.name || 'Deenora').replace(/[^a-zA-Z0-9_\u0980-\u09FF-]/g, '_');
+        await saveJsPdf(doc, `Consolidated_Branches_${safeName}_${report.month}.pdf`);
+    } finally {
+        try {
+            root.unmount();
+        } catch {}
+        if (container.parentNode) {
+            document.body.removeChild(container);
+        }
+    }
+};
+
+

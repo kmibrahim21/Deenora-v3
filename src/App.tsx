@@ -968,6 +968,7 @@ const AuthenticatedApp: React.FC = () => {
             onNavigateToExams={() => setView("exams")}
             onNavigateToClasses={() => setView("classes")}
             onNavigateToTeachers={() => setView("teachers")}
+            onSwitchBranch={switchBranch}
             onNavigateToVoiceBroadcast={() => {
               setView("voice-broadcast");
             }}
@@ -1716,6 +1717,7 @@ const AuthenticatedApp: React.FC = () => {
             onNavigateToExams={() => setView("exams")}
             onNavigateToClasses={() => setView("classes")}
             onNavigateToTeachers={() => setView("teachers")}
+            onSwitchBranch={switchBranch}
             onNavigateToVoiceBroadcast={() => {
               setView("voice-broadcast");
             }}

@@ -155,9 +155,437 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   const supabase = getSupabaseAdmin();
   const { action } = req.body || req.query || {};
 
+  // Helper to safely paginate large Supabase queries past the default 1,000 row limit
+  const fetchAllRows = async <T = any>(
+    buildQuery: (from: number, to: number) => any,
+    pageSize = 1000,
+    maxPages = 25
+  ): Promise<T[]> => {
+    const all: T[] = [];
+    for (let page = 0; page < maxPages; page++) {
+      const from = page * pageSize;
+      const to = from + pageSize - 1;
+      const { data, error } = await buildQuery(from, to);
+      if (error) throw error;
+      if (!data || data.length === 0) break;
+      all.push(...data);
+      if (data.length < pageSize) break;
+    }
+    return all;
+  };
+
   try {
+    // 0. CONSOLIDATED MULTI-BRANCH REPORT (Root Admin / Super Admin / Manager Only)
+    if (action === 'get-consolidated-report') {
+      const institutionId = String(req.body?.institutionId || req.query?.institutionId || '').trim();
+      if (!institutionId || !/^[0-9a-fA-F-]{32,36}$/.test(institutionId)) {
+        return res.status(400).json({ error: 'Valid institutionId is required' });
+      }
+
+      const authCheck = await verifyInstitutionAccess(req, supabase, institutionId, { requireRootAdmin: true });
+      if (!authCheck.ok) {
+        return res.status(authCheck.status).json({ error: authCheck.error });
+      }
+
+      // Compute Asia/Dhaka defaults for date (YYYY-MM-DD) and month (YYYY-MM)
+      const dhakaToday = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Dhaka',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(new Date());
+      const dhakaCurrentMonth = dhakaToday.slice(0, 7);
+
+      const rawMonth = String(req.body?.month || req.query?.month || '').trim();
+      const rawDate = String(req.body?.date || req.query?.date || '').trim();
+
+      if (rawMonth && !/^\d{4}-(0[1-9]|1[0-2])$/.test(rawMonth)) {
+        return res.status(400).json({ error: 'Invalid month format. Expected YYYY-MM.' });
+      }
+      if (rawDate && !/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawDate)) {
+        return res.status(400).json({ error: 'Invalid date format. Expected YYYY-MM-DD.' });
+      }
+
+      const targetMonth = rawMonth || dhakaCurrentMonth;
+      const targetDate = rawDate || dhakaToday;
+
+      // Compute inclusive start & end dates for targetMonth
+      const [yStr, mStr] = targetMonth.split('-');
+      const yearNum = Number(yStr);
+      const monthNum = Number(mStr);
+      const lastDay = new Date(yearNum, monthNum, 0).getDate();
+      const monthStart = `${targetMonth}-01`;
+      const monthEnd = `${targetMonth}-${String(lastDay).padStart(2, '0')}`;
+      const monthEndTimestamp = `${monthEnd}T23:59:59.999Z`;
+
+      // Resolve rootId (supports Main Account admin even when currently viewing a child campus)
+      const { data: currentInstRow, error: currInstErr } = await supabase
+        .from('institutions')
+        .select('id, config_json')
+        .eq('id', institutionId)
+        .maybeSingle();
+
+      if (currInstErr || !currentInstRow) {
+        return res.status(404).json({ error: 'Institution not found' });
+      }
+
+      const rootId = parseBranchCfg(currentInstRow.config_json)?.parent_institution_id || currentInstRow.id;
+
+      // Fetch Root Institution + Child Branches strictly under rootId
+      const [{ data: rootInst, error: rootErr }, { data: childBranchesRaw, error: childErr }] = await Promise.all([
+        supabase
+          .from('institutions')
+          .select('id, name, address, phone, logo_url, institution_type, status, is_active, config_json, sms_balance, balance, created_at')
+          .eq('id', rootId)
+          .single(),
+        supabase
+          .from('institutions')
+          .select('id, name, address, phone, logo_url, institution_type, status, is_active, config_json, sms_balance, balance, created_at')
+          .filter('config_json->>parent_institution_id', 'eq', rootId),
+      ]);
+
+      if (rootErr || !rootInst) {
+        return res.status(404).json({ error: 'Main institution not found' });
+      }
+      if (childErr) throw childErr;
+
+      const activeChildBranches = (childBranchesRaw || []).filter(
+        (b: any) => b.status !== 'deleted' && parseBranchCfg(b.config_json)?.deleted !== true
+      );
+
+      const allBranchRecords = [
+        { ...rootInst, isMain: true },
+        ...activeChildBranches.map((b: any) => ({ ...b, isMain: false })),
+      ];
+      const allIds = allBranchRecords.map((b: any) => b.id);
+
+      // Parallel paginated queries across Main + all Child Branches (strictly scoped to allIds)
+      const [students, teachers, classes, attendanceRows, ledgerRows, feeRows] = await Promise.all([
+        fetchAllRows<{ id: string; institution_id: string; class_id: string | null }>((from, to) =>
+          supabase
+            .from('students')
+            .select('id, institution_id, class_id')
+            .in('institution_id', allIds)
+            .neq('is_active', false)
+            .range(from, to)
+        ),
+        fetchAllRows<{ id: string; institution_id: string; status: string | null }>((from, to) =>
+          supabase
+            .from('teachers')
+            .select('id, institution_id, status')
+            .in('institution_id', allIds)
+            .eq('status', 'active')
+            .range(from, to)
+        ),
+        fetchAllRows<{ id: string; institution_id: string }>((from, to) =>
+          supabase
+            .from('classes')
+            .select('id, institution_id')
+            .in('institution_id', allIds)
+            .range(from, to)
+        ),
+        fetchAllRows<{ institution_id: string; student_id: string; class_id: string | null; status: string }>((from, to) =>
+          supabase
+            .from('attendance')
+            .select('institution_id, student_id, class_id, status')
+            .in('institution_id', allIds)
+            .eq('date', targetDate)
+            .range(from, to)
+        ),
+        fetchAllRows<{ institution_id: string; type: string; amount: number; category: string | null; description: string | null; transaction_date: string }>((from, to) =>
+          supabase
+            .from('ledger')
+            .select('institution_id, type, amount, category, description, transaction_date')
+            .in('institution_id', allIds)
+            .gte('transaction_date', monthStart)
+            .lte('transaction_date', monthEndTimestamp)
+            .range(from, to)
+        ),
+        fetchAllRows<{ id: string; institution_id: string; amount_paid: number; month: string | null }>((from, to) =>
+          supabase
+            .from('fees')
+            .select('id, institution_id, amount_paid, month')
+            .in('institution_id', allIds)
+            .eq('month', targetMonth)
+            .range(from, to)
+        ),
+      ]);
+
+      // Group records by institution_id for O(N) aggregation
+      const studentsByBranch = new Map<string, { id: string; class_id: string | null }[]>();
+      const teachersByBranch = new Map<string, { id: string }[]>();
+      const classesByBranch = new Map<string, number>();
+      const attByBranch = new Map<string, { student_id: string; class_id: string | null; status: string }[]>();
+      const ledgerByBranch = new Map<string, { type: string; amount: number; category: string | null; description: string | null }[]>();
+      const feesByBranch = new Map<string, { id: string; amount_paid: number }[]>();
+
+      allIds.forEach((id) => {
+        studentsByBranch.set(id, []);
+        teachersByBranch.set(id, []);
+        classesByBranch.set(id, 0);
+        attByBranch.set(id, []);
+        ledgerByBranch.set(id, []);
+        feesByBranch.set(id, []);
+      });
+
+      students.forEach((s) => studentsByBranch.get(s.institution_id)?.push(s));
+      teachers.forEach((t) => teachersByBranch.get(t.institution_id)?.push(t));
+      classes.forEach((c) => classesByBranch.set(c.institution_id, (classesByBranch.get(c.institution_id) || 0) + 1));
+      attendanceRows.forEach((a) => attByBranch.get(a.institution_id)?.push(a));
+      ledgerRows.forEach((l) => ledgerByBranch.get(l.institution_id)?.push(l));
+      feeRows.forEach((f) => feesByBranch.get(f.institution_id)?.push(f));
+
+      const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+      const feeCategoryRegex = /fee|tuition|admission|exam|session|student|বেতন|ফি|ভর্তি|মাসিক/i;
+
+      const rootCfg = parseBranchCfg(rootInst.config_json);
+      const isSharedWallet = rootCfg.shared_branch_wallet === true;
+
+      const branchesBreakdown = allBranchRecords.map((b: any) => {
+        const bStudents = studentsByBranch.get(b.id) || [];
+        const bTeachers = teachersByBranch.get(b.id) || [];
+        const bClassesCount = classesByBranch.get(b.id) || 0;
+        const bAtt = attByBranch.get(b.id) || [];
+        const bLedger = ledgerByBranch.get(b.id) || [];
+        const bFees = feesByBranch.get(b.id) || [];
+
+        // Student Attendance calculation matching Home.tsx precedence (leave > late > half_day > present > absent)
+        const studentClassMap = new Map<string, string | null>();
+        bStudents.forEach((s) => studentClassMap.set(s.id, s.class_id));
+
+        const recordedClassIds = new Set<string>();
+        const studentStatusesMap = new Map<string, string[]>();
+
+        bAtt.forEach((a) => {
+          if (a.class_id) recordedClassIds.add(a.class_id);
+          const expectedClassId = studentClassMap.get(a.student_id);
+          if (a.class_id && expectedClassId && a.class_id !== expectedClassId) return;
+          if (!studentStatusesMap.has(a.student_id)) studentStatusesMap.set(a.student_id, []);
+          studentStatusesMap.get(a.student_id)!.push(String(a.status || '').toLowerCase());
+        });
+
+        bStudents.forEach((s) => {
+          if (s.class_id && studentStatusesMap.has(s.id)) {
+            recordedClassIds.add(s.class_id);
+          }
+        });
+
+        let studentPresent = 0;
+        let studentOnTime = 0;
+        let studentLate = 0;
+        let studentAbsent = 0;
+        let studentLeave = 0;
+
+        bStudents.forEach((s) => {
+          const hasClassAtt = s.class_id ? recordedClassIds.has(s.class_id) : studentStatusesMap.has(s.id);
+          if (!hasClassAtt) return;
+          const statuses = studentStatusesMap.get(s.id) || [];
+          let finalStatus = 'absent';
+          if (statuses.length === 0) finalStatus = 'absent';
+          else if (statuses.includes('leave')) finalStatus = 'leave';
+          else if (statuses.includes('late')) finalStatus = 'late';
+          else if (statuses.includes('half_day')) finalStatus = 'half_day';
+          else if (statuses.includes('present')) finalStatus = 'present';
+          else finalStatus = 'absent';
+
+          if (finalStatus === 'present') {
+            studentPresent++;
+            studentOnTime++;
+          } else if (finalStatus === 'late') {
+            studentPresent++;
+            studentLate++;
+          } else if (finalStatus === 'half_day') {
+            studentPresent++;
+          } else if (finalStatus === 'leave') {
+            studentLeave++;
+          } else {
+            studentAbsent++;
+          }
+        });
+
+        const studentAttendancePct =
+          bStudents.length > 0 ? Math.round((studentPresent / bStudents.length) * 1000) / 10 : 0;
+
+        // Teacher Attendance from config_json.teacher_attendance[targetDate]
+        const bCfg = parseBranchCfg(b.config_json);
+        const teacherAttDay = bCfg?.teacher_attendance?.[targetDate];
+        const activeTeacherIds = new Set(bTeachers.map((t) => t.id));
+
+        let teacherPresent = 0;
+        let teacherOnTime = 0;
+        let teacherLate = 0;
+        let teacherAbsent = 0;
+        let teacherLeave = 0;
+
+        if (teacherAttDay && typeof teacherAttDay === 'object') {
+          Object.entries(teacherAttDay).forEach(([tid, rawVal]) => {
+            if (activeTeacherIds.size > 0 && !activeTeacherIds.has(tid)) return;
+            const statusStr = String(
+              typeof rawVal === 'string' ? rawVal : (rawVal as any)?.status || ''
+            ).toLowerCase();
+            if (statusStr === 'present') {
+              teacherPresent++;
+              teacherOnTime++;
+            } else if (statusStr === 'late') {
+              teacherPresent++;
+              teacherLate++;
+            } else if (statusStr === 'half_day') {
+              teacherPresent++;
+            } else if (statusStr === 'leave') {
+              teacherLeave++;
+            } else if (statusStr === 'absent') {
+              teacherAbsent++;
+            }
+          });
+        }
+
+        const teacherAttendancePct =
+          bTeachers.length > 0 ? Math.round((teacherPresent / bTeachers.length) * 1000) / 10 : 0;
+
+        // Monthly Financials (Ledger as single source of truth for Income & Expense to match Home.tsx with zero double-counting)
+        let totalIncome = 0;
+        let totalExpense = 0;
+        let ledgerFeeIncome = 0;
+
+        bLedger.forEach((entry) => {
+          const amt = Number(entry.amount) || 0;
+          if (amt <= 0) return;
+          if (entry.type === 'income') {
+            totalIncome += amt;
+            const desc = String(entry.description || '');
+            const cat = String(entry.category || '');
+            if (desc.includes('FEE_ID:') || feeCategoryRegex.test(cat)) {
+              ledgerFeeIncome += amt;
+            }
+          } else if (entry.type === 'expense') {
+            totalExpense += amt;
+          }
+        });
+
+        const feesTableSum = bFees.reduce((sum, f) => sum + (Number(f.amount_paid) || 0), 0);
+        // Use ledger fee income (actual cash collected during targetMonth) when present, fallback to fees table for targetMonth
+        const totalFeeCollected = ledgerFeeIncome > 0 ? ledgerFeeIncome : feesTableSum;
+        if (totalIncome === 0 && feesTableSum > 0) {
+          totalIncome = feesTableSum;
+        }
+        const netBalance = totalIncome - totalExpense;
+
+        return {
+          id: b.id,
+          name: b.name,
+          isMain: Boolean(b.isMain),
+          address: b.address || '',
+          phone: b.phone || '',
+          institution_type: b.institution_type || 'madrasah',
+          status: b.status || 'active',
+          is_active: b.is_active !== false,
+          totalStudents: bStudents.length,
+          totalTeachers: bTeachers.length,
+          totalClasses: bClassesCount,
+          attendance: {
+            studentPresent,
+            studentOnTime,
+            studentLate,
+            studentAbsent,
+            studentLeave,
+            studentAttendancePct,
+            teacherPresent,
+            teacherOnTime,
+            teacherLate,
+            teacherAbsent,
+            teacherLeave,
+            teacherAttendancePct,
+          },
+          financials: {
+            totalIncome: round2(totalIncome),
+            totalFeeCollected: round2(totalFeeCollected),
+            totalExpense: round2(totalExpense),
+            netBalance: round2(netBalance),
+          },
+          wallet: {
+            balance: round2(Number(b.balance) || 0),
+            sms_balance: Math.round(Number(b.sms_balance) || 0),
+            isSharedPool: !b.isMain && isSharedWallet && Number(b.sms_balance || 0) === 0 && Number(b.balance || 0) === 0,
+          },
+        };
+      });
+
+      // Compute Grand Totals across Main + all Child Branches
+      const totals = branchesBreakdown.reduce(
+        (acc, b) => {
+          acc.totalBranches += 1;
+          acc.totalStudents += b.totalStudents;
+          acc.totalTeachers += b.totalTeachers;
+          acc.totalClasses += b.totalClasses;
+          acc.studentPresent += b.attendance.studentPresent;
+          acc.studentOnTime += b.attendance.studentOnTime;
+          acc.studentLate += b.attendance.studentLate;
+          acc.studentAbsent += b.attendance.studentAbsent;
+          acc.studentLeave += b.attendance.studentLeave;
+          acc.teacherPresent += b.attendance.teacherPresent;
+          acc.teacherOnTime += b.attendance.teacherOnTime;
+          acc.teacherLate += b.attendance.teacherLate;
+          acc.teacherAbsent += b.attendance.teacherAbsent;
+          acc.teacherLeave += b.attendance.teacherLeave;
+          acc.totalIncome += b.financials.totalIncome;
+          acc.totalFeeCollected += b.financials.totalFeeCollected;
+          acc.totalExpense += b.financials.totalExpense;
+          acc.netBalance += b.financials.netBalance;
+          acc.totalVoiceBalance += b.wallet.balance;
+          acc.totalSmsBalance += b.wallet.sms_balance;
+          return acc;
+        },
+        {
+          totalBranches: 0,
+          totalStudents: 0,
+          totalTeachers: 0,
+          totalClasses: 0,
+          studentPresent: 0,
+          studentOnTime: 0,
+          studentLate: 0,
+          studentAbsent: 0,
+          studentLeave: 0,
+          teacherPresent: 0,
+          teacherOnTime: 0,
+          teacherLate: 0,
+          teacherAbsent: 0,
+          teacherLeave: 0,
+          totalIncome: 0,
+          totalFeeCollected: 0,
+          totalExpense: 0,
+          netBalance: 0,
+          totalVoiceBalance: 0,
+          totalSmsBalance: 0,
+        }
+      );
+
+      const summaryTotals = {
+        ...totals,
+        studentAttendancePct:
+          totals.totalStudents > 0 ? Math.round((totals.studentPresent / totals.totalStudents) * 1000) / 10 : 0,
+        teacherAttendancePct:
+          totals.totalTeachers > 0 ? Math.round((totals.teacherPresent / totals.totalTeachers) * 1000) / 10 : 0,
+        totalIncome: round2(totals.totalIncome),
+        totalFeeCollected: round2(totals.totalFeeCollected),
+        totalExpense: round2(totals.totalExpense),
+        netBalance: round2(totals.netBalance),
+        totalVoiceBalance: round2(totals.totalVoiceBalance),
+        sharedPoolSmsBalance: Math.round(Number(rootInst.sms_balance) || 0),
+        sharedPoolVoiceBalance: round2(Number(rootInst.balance) || 0),
+      };
+
+      return res.status(200).json({
+        success: true,
+        rootId,
+        month: targetMonth,
+        date: targetDate,
+        summaryTotals,
+        branchesBreakdown,
+      });
+    }
+
     // 1. GET ALL BRANCHES FOR AN INSTITUTION
-    if (action === 'get-branches' || req.method === 'GET') {
+    if (action === 'get-branches' || (req.method === 'GET' && !action)) {
       const institutionId = (req.body?.institutionId || req.query?.institutionId) as string;
       if (!institutionId) {
         return res.status(400).json({ error: 'institutionId is required' });
