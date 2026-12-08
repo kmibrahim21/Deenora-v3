@@ -57,6 +57,34 @@ export interface SmsProviderConfig {
   eps_vault?: string;
 }
 
+export interface FeeReminderRunSummary {
+  month: string;
+  run_at: string;
+  trigger: 'cron' | 'manual';
+  status: 'success' | 'partial' | 'insufficient_balance' | 'no_due_students' | 'failed';
+  eligible_students: number;
+  sms_sent: number;
+  sms_failed: number;
+  sms_parts_used: number;
+  voice_sent: number;
+  voice_cost: number;
+  message: string;
+}
+
+export interface FeeReminderSchedule {
+  enabled: boolean;
+  day_of_month: number;
+  send_time_dhaka: string;
+  channel: 'sms' | 'voice' | 'both';
+  min_due_amount: number;
+  sms_template_text: string;
+  voice_template_id?: string | null;
+  last_run_month?: string | null;
+  last_run_at?: string | null;
+  last_run_status?: FeeReminderRunSummary['status'] | null;
+  last_run_summary?: FeeReminderRunSummary | null;
+}
+
 export interface Institution {
   id: string;
   name: string;
@@ -138,6 +166,7 @@ export interface Institution {
     marketer_commission_rate?: number;
     marketer_base_deduction?: number;
     weekly_holidays?: number[];
+    fee_reminder_schedule?: FeeReminderSchedule;
     seal_url?: string;
     signature_url?: string;
     signature_height?: number;

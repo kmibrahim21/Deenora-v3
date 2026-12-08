@@ -5,6 +5,11 @@ import dns from 'node:dns/promises';
 import net from 'node:net';
 import { getSupabaseAdmin } from '../lib/supabase-admin.js';
 import {
+  getDhakaNowInfo,
+  parseConfigJsonSafe,
+  runFeeReminderForInstitution,
+} from '../lib/fee-reminder-runner.js';
+import {
   JATRABARI_19_BOOKS,
   generateChaptersForBook,
   generateQuestionsForBook,
@@ -142,6 +147,84 @@ async function verifySeedAdminAccess(req: VercelRequest, supabase: any): Promise
     return { ok: true };
   } catch {
     return { ok: false, status: 401, error: 'Unauthorized: Failed to verify administrator credentials.' };
+  }
+}
+
+const FEE_REMINDER_SUPER_ADMIN_EMAILS = new Set([
+  'kmibrahim@gmail.com',
+  'thedevomix@gmail.com',
+  'ibrahimkhan269596@gmail.com',
+  'admin@deenora.com',
+]);
+
+async function verifyInstitutionAdminForReminder(
+  req: VercelRequest,
+  supabase: any,
+  targetInstitutionId: string
+): Promise<{ ok: boolean; status: number; error?: string }> {
+  const authHeader = String(req.headers.authorization || '').trim();
+  const token = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+  if (!token || token === 'undefined' || token === 'null') {
+    return { ok: false, status: 401, error: 'Unauthorized: Missing access token.' };
+  }
+
+  try {
+    const { data: userData, error: userErr } = await supabase.auth.getUser(token);
+    if (userErr || !userData?.user?.id) {
+      return { ok: false, status: 401, error: 'Unauthorized: Invalid or expired token.' };
+    }
+
+    const user = userData.user;
+    const userEmail = (user.email || '').trim().toLowerCase();
+
+    const [{ data: profile }, { data: callerInst }, { data: callerTeacher }] = await Promise.all([
+      supabase.from('profiles').select('id, role, institution_id').eq('id', user.id).maybeSingle(),
+      supabase.from('institutions').select('id, is_super_admin').eq('id', user.id).maybeSingle(),
+      supabase.from('teachers').select('id, institution_id').eq('id', user.id).maybeSingle(),
+    ]);
+
+    const role = String(profile?.role || user.app_metadata?.role || '').toLowerCase();
+    const isSuperOrManager =
+      FEE_REMINDER_SUPER_ADMIN_EMAILS.has(userEmail) ||
+      Boolean(callerInst?.is_super_admin) ||
+      role === 'super_admin' ||
+      role === 'manager';
+
+    if (isSuperOrManager) {
+      return { ok: true, status: 200 };
+    }
+
+    // Teachers are not allowed to run bulk automated fee reminders
+    if (role === 'teacher' && Boolean(callerTeacher?.id)) {
+      return { ok: false, status: 403, error: 'Forbidden: Only institution administrators can run due reminders.' };
+    }
+
+    const { data: targetInst } = await supabase
+      .from('institutions')
+      .select('id, email, config_json')
+      .eq('id', targetInstitutionId)
+      .maybeSingle();
+
+    if (!targetInst) {
+      return { ok: false, status: 404, error: 'Institution not found.' };
+    }
+
+    const targetCfg = parseConfigJsonSafe(targetInst.config_json);
+    const parentId = targetCfg?.parent_institution_id || null;
+    const callerInstIds = new Set<string>([user.id, profile?.institution_id, callerInst?.id].filter(Boolean) as string[]);
+
+    const isDirectOwner =
+      callerInstIds.has(targetInst.id) ||
+      (Boolean(targetInst.email) && String(targetInst.email).trim().toLowerCase() === userEmail);
+    const isParentOwner = Boolean(parentId && callerInstIds.has(parentId));
+
+    if (isDirectOwner || isParentOwner) {
+      return { ok: true, status: 200 };
+    }
+
+    return { ok: false, status: 403, error: 'Forbidden: Cross-institution access denied.' };
+  } catch {
+    return { ok: false, status: 401, error: 'Unauthorized: Failed to verify session.' };
   }
 }
 
@@ -283,6 +366,134 @@ function upsample8kTo16k(wavBuffer: Buffer): Buffer {
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   const url = new URL(req.url || '', `http://${req.headers.host || 'localhost'}`);
   const pathname = url.pathname;
+  const queryAction = String(req.query.action || url.searchParams.get('action') || (req.body as any)?.action || '').trim();
+
+  // Automated Monthly Due-Fee Reminder Scheduler (Vercel Cron + Manual Admin "Run Now")
+  if (queryAction === 'run-fee-reminders') {
+    if (req.method === 'OPTIONS') {
+      return res.status(200).end();
+    }
+    if (req.method !== 'GET' && req.method !== 'POST') {
+      return res.status(405).json({ error: 'Method Not Allowed' });
+    }
+
+    try {
+      const supabase = getSupabaseAdmin();
+      const authHeader = String(req.headers.authorization || '').trim();
+      const bearerToken = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+      const cronSecret = (process.env.CRON_SECRET || '').trim();
+      const isCronAuthorized = Boolean(cronSecret && bearerToken && timingSafeCompare(bearerToken, cronSecret));
+
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const requestedInstId = String(body.institutionId || req.query.institutionId || '').trim();
+      const dryRun = body.dryRun === true || req.query.dryRun === 'true';
+      const rawMonthOverride = String(body.month || req.query.month || '').trim();
+      if (rawMonthOverride && !/^\d{4}-(0[1-9]|1[0-2])$/.test(rawMonthOverride)) {
+        return res.status(400).json({ error: 'Invalid month format. Expected YYYY-MM.' });
+      }
+
+      // Fetch shared global system_settings once
+      const { data: sysSettings } = await supabase
+        .from('system_settings')
+        .select('*')
+        .eq('id', '00000000-0000-0000-0000-000000000001')
+        .maybeSingle();
+
+      // Mode A: Manual Run (Authenticated Institution Admin / Super Admin / Manager)
+      if (!isCronAuthorized) {
+        if (!requestedInstId || !/^[0-9a-fA-F-]{32,36}$/.test(requestedInstId)) {
+          return res.status(401).json({
+            error: 'Unauthorized: Valid CRON_SECRET or authenticated admin institutionId is required.',
+          });
+        }
+        const adminAuth = await verifyInstitutionAdminForReminder(req, supabase, requestedInstId);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({ error: adminAuth.error });
+        }
+
+        const { data: inst, error: instErr } = await supabase
+          .from('institutions')
+          .select('*')
+          .eq('id', requestedInstId)
+          .single();
+
+        if (instErr || !inst) {
+          return res.status(404).json({ error: 'Institution not found.' });
+        }
+
+        if (inst.is_active === false || inst.status === 'suspended') {
+          return res.status(403).json({ error: 'Institution account is inactive or suspended.' });
+        }
+
+        const result = await runFeeReminderForInstitution(supabase, inst, sysSettings || {}, {
+          trigger: 'manual',
+          force: true,
+          dryRun,
+          monthOverride: rawMonthOverride || undefined,
+        });
+
+        return res.status(200).json({
+          success: true,
+          mode: 'manual',
+          dhaka: getDhakaNowInfo(),
+          result,
+        });
+      }
+
+      // Mode B: Scheduled Vercel Cron Run (CRON_SECRET verified)
+      let instQuery = supabase
+        .from('institutions')
+        .select('*')
+        .eq('is_active', true)
+        .neq('status', 'suspended');
+
+      if (requestedInstId && /^[0-9a-fA-F-]{32,36}$/.test(requestedInstId)) {
+        instQuery = instQuery.eq('id', requestedInstId);
+      }
+
+      const { data: activeInstitutions, error: listErr } = await instQuery;
+      if (listErr) throw listErr;
+
+      const enabledInstitutions = (activeInstitutions || []).filter((inst: any) => {
+        const cfg = parseConfigJsonSafe(inst.config_json);
+        return cfg?.fee_reminder_schedule?.enabled === true;
+      });
+
+      const results: any[] = [];
+      for (const inst of enabledInstitutions) {
+        try {
+          const r = await runFeeReminderForInstitution(supabase, inst, sysSettings || {}, {
+            trigger: 'cron',
+            force: false,
+            dryRun,
+            monthOverride: rawMonthOverride || undefined,
+          });
+          results.push(r);
+        } catch (instRunErr: any) {
+          console.error(`[CronFeeReminders] Failed for institution ${inst.id}:`, instRunErr);
+          results.push({
+            institutionId: inst.id,
+            institutionName: inst.name,
+            skipped: false,
+            error: instRunErr?.message || 'Execution error',
+          });
+        }
+      }
+
+      return res.status(200).json({
+        success: true,
+        mode: 'cron',
+        dhaka: getDhakaNowInfo(),
+        checked: enabledInstitutions.length,
+        processed: results.filter((r) => !r.skipped).length,
+        skipped: results.filter((r) => r.skipped).length,
+        results,
+      });
+    } catch (err: any) {
+      console.error('[Run Fee Reminders Error]:', err);
+      return res.status(500).json({ error: err?.message || 'Failed to execute due-fee reminders.' });
+    }
+  }
   
   // Basic routing within the system handler
   if (pathname.includes('/health')) {

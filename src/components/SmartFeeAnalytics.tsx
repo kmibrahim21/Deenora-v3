@@ -1,10 +1,10 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { supabase, smsApi, getAuthHeaders } from 'supabase';
-import { Language, Class, SMSTemplate, Institution, UserRole, Profile } from 'types';
+import { Language, Class, SMSTemplate, Institution, UserRole, Profile, FeeReminderSchedule } from 'types';
 import { t } from 'translations';
 import { ShortcodeService } from 'services/ShortcodeService';
-import { TrendingUp, DollarSign, BarChart3, AlertCircle, Send, Loader2, CheckCircle2, MessageSquare, Smartphone, PieChart, Users, Filter, Calendar, Wallet, BookOpen, ChevronDown, Info, PhoneCall, Download, X, Wifi } from 'lucide-react';
+import { TrendingUp, DollarSign, BarChart3, AlertCircle, Send, Loader2, CheckCircle2, MessageSquare, Smartphone, PieChart, Users, Filter, Calendar, Wallet, BookOpen, ChevronDown, Info, PhoneCall, Download, X, Wifi, BellRing, Settings2 } from 'lucide-react';
 import { isValidUUID } from 'utils/validation';
 import {
   getInternetVoiceFeatureConfig,
@@ -12,6 +12,11 @@ import {
   parseConfigJson,
   sendInternetVoiceBroadcast,
 } from '../utils/internetVoiceCall';
+import {
+  AutoFeeReminderSettingsModal,
+  extractFeeReminderSchedule,
+} from './finance/AutoFeeReminderSettingsModal';
+import { toLocaleDigits, formatConsolidatedMonth } from './pdf/ConsolidatedBranchPdfTemplate';
 
 import { createPortal } from 'react-dom';
 
@@ -173,6 +178,15 @@ const SmartFeeAnalytics: React.FC<SmartFeeAnalyticsProps> = ({ institutionId, la
   const [voiceRate, setVoiceRate] = useState(madrasah?.voice_rate || 0.45);
 
   const isSuperAdmin = role === 'super_admin' || Boolean((madrasah as any)?.is_super_admin);
+  const canManageAutoReminder = !role || role === 'madrasah_admin' || role === 'super_admin' || role === 'manager' || isSuperAdmin;
+  const [showAutoReminderModal, setShowAutoReminderModal] = useState(false);
+  const [autoReminderSchedule, setAutoReminderSchedule] = useState<FeeReminderSchedule>(() =>
+    extractFeeReminderSchedule(madrasah)
+  );
+
+  useEffect(() => {
+    setAutoReminderSchedule(extractFeeReminderSchedule(madrasah));
+  }, [madrasah?.id, madrasah?.config_json]);
   const canUseInternetVoiceCall = React.useMemo(() => {
     const cfg = parseConfigJson(madrasah?.config_json);
     return (
@@ -1362,6 +1376,97 @@ const SmartFeeAnalytics: React.FC<SmartFeeAnalyticsProps> = ({ institutionId, la
             </div>
             </div>
 
+            {/* Automated Monthly Due-Fee Reminder Scheduler Card (Admins Only) */}
+            {canManageAutoReminder && (
+              <div
+                className={`p-4 sm:p-5 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3.5 transition-all ${
+                  autoReminderSchedule.enabled
+                    ? madrasah?.theme === 'dark'
+                      ? 'bg-indigo-950/35 border-indigo-500/35'
+                      : 'bg-gradient-to-r from-indigo-50/80 via-blue-50/50 to-white border-indigo-200/80'
+                    : madrasah?.theme === 'dark'
+                    ? 'bg-slate-900/70 border-slate-700'
+                    : 'bg-slate-50 border-slate-200/80'
+                }`}
+              >
+                <div className="flex items-start gap-3 min-w-0">
+                  <div
+                    className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                      autoReminderSchedule.enabled
+                        ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/25'
+                        : madrasah?.theme === 'dark'
+                        ? 'bg-slate-800 text-slate-400'
+                        : 'bg-slate-200/70 text-slate-500'
+                    }`}
+                  >
+                    <BellRing size={18} />
+                  </div>
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h4 className="text-xs sm:text-sm font-black font-noto">
+                        {lang === 'bn' ? 'অটো রিমাইন্ডার সেটিংস (Auto Due Reminder)' : 'Auto Monthly Due Reminder'}
+                      </h4>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                          autoReminderSchedule.enabled
+                            ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                            : 'bg-slate-500/15 text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {autoReminderSchedule.enabled
+                          ? lang === 'bn'
+                            ? 'চালু'
+                            : 'Active'
+                          : lang === 'bn'
+                          ? 'বন্ধ'
+                          : 'Paused'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 font-noto tabular-nums leading-relaxed">
+                      {autoReminderSchedule.enabled
+                        ? lang === 'bn'
+                          ? `প্রতি মাসের ${toLocaleDigits(autoReminderSchedule.day_of_month, lang)} তারিখ • চ্যানেল: ${
+                              autoReminderSchedule.channel === 'both'
+                                ? 'SMS + ভয়েস'
+                                : autoReminderSchedule.channel === 'voice'
+                                ? 'Awaj ভয়েস'
+                                : 'SMS'
+                            } • ন্যূনতম বকেয়া ৳${toLocaleDigits(autoReminderSchedule.min_due_amount, lang)}`
+                          : `Day ${autoReminderSchedule.day_of_month} monthly • Channel: ${autoReminderSchedule.channel.toUpperCase()} • Min Due: ৳${autoReminderSchedule.min_due_amount}`
+                        : lang === 'bn'
+                        ? 'প্রতি মাসের নির্দিষ্ট তারিখে বকেয়া শিক্ষার্থীদের অভিভাবকদের অটো SMS বা Awaj ভয়েস কল পাঠাতে সেট করুন।'
+                        : 'Configure automatic monthly SMS or Awaj voice call reminders for guardians with unpaid fees.'}
+                    </p>
+                    {autoReminderSchedule.last_run_summary && (
+                      <p
+                        className={`text-[11px] font-bold font-noto ${
+                          autoReminderSchedule.last_run_status === 'insufficient_balance' ||
+                          autoReminderSchedule.last_run_status === 'failed'
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-emerald-600 dark:text-emerald-400'
+                        }`}
+                      >
+                        {lang === 'bn' ? 'সর্বশেষ রান' : 'Last run'}
+                        {autoReminderSchedule.last_run_month
+                          ? ` (${formatConsolidatedMonth(autoReminderSchedule.last_run_month, lang)})`
+                          : ''}
+                        : {autoReminderSchedule.last_run_summary.message}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setShowAutoReminderModal(true)}
+                  className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black font-noto flex items-center justify-center gap-2 shadow-md shadow-indigo-600/20 transition-all active:scale-95 shrink-0"
+                >
+                  <Settings2 size={15} />
+                  <span>{lang === 'bn' ? 'সেটিংস ও টেস্ট রান' : 'Configure / Run Now'}</span>
+                </button>
+              </div>
+            )}
+
             {/* Template Selection */}
             <div className="relative">
               <div className="flex items-center justify-between px-1 mb-1.5">
@@ -1685,6 +1790,20 @@ const SmartFeeAnalytics: React.FC<SmartFeeAnalyticsProps> = ({ institutionId, la
           </div>
         </div>,
         document.body
+      )}
+
+      {/* Auto Monthly Due-Fee Reminder Settings Modal */}
+      {canManageAutoReminder && (
+        <AutoFeeReminderSettingsModal
+          isOpen={showAutoReminderModal}
+          onClose={() => setShowAutoReminderModal(false)}
+          institutionId={institutionId}
+          madrasah={madrasah}
+          lang={lang}
+          onSaved={(nextSched) => {
+            setAutoReminderSchedule(nextSched);
+          }}
+        />
       )}
     </div>
   );

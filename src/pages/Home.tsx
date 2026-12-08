@@ -12,7 +12,6 @@ import { requestManager, CACHE_TTLS } from 'services/RequestManager';
 import { ConsolidatedBranchDashboardModal } from 'components/branch/ConsolidatedBranchDashboardModal';
 import { toLocaleDigits } from 'components/pdf/ConsolidatedBranchPdfTemplate';
 
-const StudentRiskAnalysis = React.lazy(() => import('components/StudentRiskAnalysis'));
 const AttendanceAnalyticsDashboard = React.lazy(() => import('components/AttendanceAnalyticsDashboard'));
 const SmartFeeAnalytics = React.lazy(() => import('components/SmartFeeAnalytics'));
 const SmartResultAnalytics = React.lazy(() => import('components/SmartResultAnalytics'));
@@ -726,23 +725,6 @@ const Home: React.FC<HomeProps> = ({ onStudentClick, lang, dataVersion, triggerR
             {canManageAttendance && modules.modules.attendance && (
               <div className="space-y-6 lg:space-y-8 xl:col-span-7">
                 <div className="px-1 space-y-8">
-                  <div className="space-y-4">
-                    <div className="flex items-center gap-3 px-3">
-                       <div className="w-1.5 h-6 bg-emerald-600 rounded-full"></div>
-                       <h2 className={`text-sm lg:text-base font-black uppercase tracking-[0.2em] ${madrasah?.theme === 'dark' ? 'text-slate-300' : 'text-slate-700'}`}>
-                         {lang === 'bn' ? 'ঝুঁকি বিশ্লেষণ' : 'Risk Analysis'}
-                       </h2>
-                    </div>
-                    <Suspense fallback={<AnalyticsCardFallback />}>
-                      <StudentRiskAnalysis 
-                        institutionId={institutionId} 
-                        lang={lang} 
-                        onStudentClick={onStudentClick} 
-                        madrasah={madrasah}
-                      />
-                    </Suspense>
-                  </div>
-
                   <div className="space-y-4">
                     <div className="flex items-center gap-3 px-3">
                        <div className="w-1.5 h-6 bg-blue-600 rounded-full"></div>
