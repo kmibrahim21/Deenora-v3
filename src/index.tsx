@@ -86,8 +86,45 @@ if (typeof window !== 'undefined') {
     originalWarn.apply(console, args);
   };
 
-  // Prevent "Unhandled Rejection" overlays for these specific benign background network events
+  // Auto-recover from stale deployment chunks (lazy imports / Vite preload errors)
+  const isStaleChunkError = (reason: any) => {
+    const msg = String(reason?.message || reason || '');
+    return (
+      msg.includes('Failed to fetch dynamically imported module') ||
+      msg.includes('Importing a module script failed') ||
+      msg.includes('error loading dynamically imported module') ||
+      msg.includes('Loading chunk') ||
+      msg.includes('Loading CSS chunk')
+    );
+  };
+
+  const triggerStaleChunkRecovery = (reason: string) => {
+    const globalRecover = (window as any).__deenoraRecoverStaleChunk;
+    if (typeof globalRecover === 'function') {
+      globalRecover(reason);
+      return;
+    }
+    const GUARD_KEY = '_deenora_chunk_recovered_at';
+    try {
+      const last = Number(sessionStorage.getItem(GUARD_KEY) || '0');
+      if (last && Date.now() - last < 15000) return;
+      sessionStorage.setItem(GUARD_KEY, String(Date.now()));
+    } catch {}
+    window.location.reload();
+  };
+
+  window.addEventListener('vite:preloadError', (event) => {
+    event.preventDefault();
+    triggerStaleChunkRecovery('vite:preloadError');
+  });
+
+  // Prevent "Unhandled Rejection" overlays for benign background network events and recover stale chunks
   window.addEventListener('unhandledrejection', (event) => {
+    if (isStaleChunkError(event.reason)) {
+      event.preventDefault();
+      triggerStaleChunkRecovery(String(event.reason?.message || event.reason));
+      return;
+    }
     if (isBenignError(event.reason)) {
       event.preventDefault();
       event.stopPropagation();
@@ -104,12 +141,22 @@ root.render(
   </ErrorBoundary>
 );
 
-// Register PWA service worker explicitly for Mobile & Desktop Push Notifications
+// Register PWA service worker explicitly for Mobile & Desktop Push Notifications + Auto-Updates
 const registerServiceWorker = () => {
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('/sw.js', { scope: '/' })
+    navigator.serviceWorker
+      .register('/sw.js', { scope: '/', updateViaCache: 'none' })
       .then((reg) => {
         console.log('[SW] ServiceWorker registered with scope:', reg.scope);
+        // Proactively check for new deployments on load and when returning to the app
+        reg.update().catch(() => {});
+        let lastCheckedAt = Date.now();
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'visible' && Date.now() - lastCheckedAt > 5 * 60 * 1000) {
+            lastCheckedAt = Date.now();
+            reg.update().catch(() => {});
+          }
+        });
       })
       .catch((err) => {
         console.warn('[SW] ServiceWorker registration notice:', err);

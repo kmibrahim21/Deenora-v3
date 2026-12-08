@@ -1,16 +1,91 @@
-// Deenora Service Worker for PWA & Push Notifications
-const CACHE_NAME = 'deenora-cache-v2';
+// Deenora Service Worker (Dev Fallback — Production dist/sw.js is compiled from src/sw.ts via VitePWA injectManifest)
+const SHELL_CACHE = 'deenora-shell-v3';
+const RUNTIME_CACHE = 'deenora-runtime-v3';
 
 self.addEventListener('install', (event) => {
-  self.skipWaiting();
+  event.waitUntil(
+    caches
+      .open(SHELL_CACHE)
+      .then((cache) =>
+        Promise.allSettled(
+          ['/Deenora192.png', '/Deenora512.png', '/manifest.webmanifest'].map((url) =>
+            fetch(url, { cache: 'no-store' })
+              .then((res) => (res.ok ? cache.put(url, res) : undefined))
+              .catch(() => undefined)
+          )
+        )
+      )
+      .then(() => self.skipWaiting())
+  );
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    clients.claim().then(() => {
-      console.log('[Deenora SW] Activated and claimed clients');
-    })
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(
+          keys.map((key) => (key !== SHELL_CACHE && key !== RUNTIME_CACHE ? caches.delete(key) : false))
+        )
+      )
+      .then(() => clients.claim())
+      .then(() => {
+        console.log('[Deenora SW] Activated and claimed clients');
+      })
   );
+});
+
+// Network-First for HTML navigations so deployments never get stuck on stale HTML
+self.addEventListener('fetch', (event) => {
+  const { request } = event;
+  if (request.method !== 'GET') return;
+
+  let url;
+  try {
+    url = new URL(request.url);
+  } catch {
+    return;
+  }
+
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
+
+  const isSameOrigin = url.origin === self.location.origin;
+  if (
+    isSameOrigin &&
+    (url.pathname.startsWith('/api/') ||
+      url.pathname.startsWith('/iclock') ||
+      url.pathname.startsWith('/hdata.aspx') ||
+      url.pathname.startsWith('/ebkn') ||
+      url.pathname.startsWith('/fkweb') ||
+      url.pathname.startsWith('/ISAPI/'))
+  ) {
+    return;
+  }
+
+  if (
+    request.mode === 'navigate' ||
+    (isSameOrigin && (url.pathname === '/' || url.pathname === '/index.html'))
+  ) {
+    event.respondWith(
+      fetch(request, { cache: 'no-store' })
+        .then((networkRes) => {
+          const contentType = networkRes.headers.get('content-type') || '';
+          if (networkRes.ok && contentType.includes('text/html')) {
+            const copy = networkRes.clone();
+            caches.open(SHELL_CACHE).then((cache) => cache.put('/index.html', copy)).catch(() => {});
+          }
+          return networkRes;
+        })
+        .catch(async () => {
+          const cached = await caches.match('/index.html', { ignoreSearch: true });
+          if (cached) return cached;
+          return new Response('Offline — please check your internet connection and retry.', {
+            status: 503,
+            headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+          });
+        })
+    );
+  }
 });
 
 // Helper to display incoming call notification on lock screen / mobile screen
@@ -18,10 +93,10 @@ function showCallNotification(payload) {
   const callerName = payload.callerName || payload.caller || 'শিক্ষা প্রতিষ্ঠান';
   const studentName = payload.studentName ? `শিক্ষার্থী: ${payload.studentName}` : '';
   const callId = payload.callId || '';
-  
+
   const title = `📞 ইনকামিং কল: ${callerName}`;
-  const body = studentName 
-    ? `${studentName}\nরিসিভ করতে এখানে ট্যাপ করুন` 
+  const body = studentName
+    ? `${studentName}\nরিসিভ করতে এখানে ট্যাপ করুন`
     : 'প্রতিষ্ঠান থেকে ভয়েস কল আসছে | রিসিভ করতে ট্যাপ করুন';
 
   const options = {
@@ -54,7 +129,9 @@ function showCallNotification(payload) {
 function dismissCallNotification() {
   return self.registration.getNotifications({ tag: 'incoming-voice-call' }).then((notifications) => {
     notifications.forEach((notif) => {
-      try { notif.close(); } catch {}
+      try {
+        notif.close();
+      } catch {}
     });
   });
 }
@@ -63,7 +140,9 @@ function dismissCallNotification() {
 self.addEventListener('message', (event) => {
   if (!event.data) return;
 
-  if (event.data.type === 'SHOW_INCOMING_CALL') {
+  if (event.data.type === 'SKIP_WAITING') {
+    event.waitUntil(self.skipWaiting());
+  } else if (event.data.type === 'SHOW_INCOMING_CALL') {
     event.waitUntil(showCallNotification(event.data));
   } else if (event.data.type === 'DISMISS_CALL_NOTIFICATION') {
     event.waitUntil(dismissCallNotification());
@@ -90,7 +169,10 @@ self.addEventListener('push', (event) => {
     String(data.call_id || data.callId || '').startsWith('ivc_')
   ) {
     const callId = data.call_id || data.callId || '';
-    const alertUrl = data.click_action || data.url || `/parent-portal?action=auto_voice_alert&call_id=${encodeURIComponent(callId)}`;
+    const alertUrl =
+      data.click_action ||
+      data.url ||
+      `/parent-portal?action=auto_voice_alert&call_id=${encodeURIComponent(callId)}`;
     const options = {
       body: data.body || 'প্রতিষ্ঠান থেকে একটি ভয়েস বার্তা এসেছে। শুনতে ট্যাপ করুন।',
       icon: data.icon || '/Deenora192.png',
@@ -108,9 +190,7 @@ self.addEventListener('push', (event) => {
         institution_name: data.institution_name || '',
         url: alertUrl
       },
-      actions: [
-        { action: 'open_voice_alert', title: '🔊 শুনুন' }
-      ]
+      actions: [{ action: 'open_voice_alert', title: '🔊 শুনুন' }]
     };
     event.waitUntil(
       self.registration.showNotification(data.title || 'প্রতিষ্ঠান থেকে ভয়েস বার্তা', options)
@@ -119,7 +199,11 @@ self.addEventListener('push', (event) => {
   }
 
   // Check if 1-to-1 incoming voice call push
-  if (data.type === 'incoming_call' || data.tag === 'incoming-voice-call' || (data.title && data.title.includes('ইনকামিং'))) {
+  if (
+    data.type === 'incoming_call' ||
+    data.tag === 'incoming-voice-call' ||
+    (data.title && data.title.includes('ইনকামিং'))
+  ) {
     event.waitUntil(showCallNotification(data));
     return;
   }
@@ -132,14 +216,10 @@ self.addEventListener('push', (event) => {
     data: {
       url: data.url || '/'
     },
-    actions: [
-      { action: 'open', title: 'ওপেন করুন' }
-    ]
+    actions: [{ action: 'open', title: 'ওপেন করুন' }]
   };
 
-  event.waitUntil(
-    self.registration.showNotification(data.title || 'Deenora', options)
-  );
+  event.waitUntil(self.registration.showNotification(data.title || 'Deenora', options));
 });
 
 // Handle notification click (Lock screen & heads-up interactive buttons)
@@ -165,7 +245,7 @@ self.addEventListener('notificationclick', (event) => {
               audio_url: notifData.audio_url,
               title: notifData.title,
               body: notifData.body,
-              institution_name: notifData.institution_name,
+              institution_name: notifData.institution_name
             });
             return;
           }
@@ -195,7 +275,7 @@ self.addEventListener('notificationclick', (event) => {
             client.focus();
           }
           client.postMessage({
-            type: action === 'answer' ? 'ACCEPT_CALL_FROM_NOTIFICATION' : 'ACCEPT_CALL_FROM_NOTIFICATION',
+            type: 'ACCEPT_CALL_FROM_NOTIFICATION',
             callId: notifData.callId,
             action: action || 'incoming_call'
           });

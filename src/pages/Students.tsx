@@ -1,8 +1,8 @@
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowLeft, Plus, Search, CheckCircle2, MessageSquare, X, BookOpen, ChevronDown, Check, PhoneCall, Smartphone, Loader2, ListChecks, MessageCircle, Phone, AlertCircle, AlertTriangle, Zap, UserX, Mic, Hash, Sparkles, Trash2, Eye, RefreshCw, Settings2, Users, Fingerprint, UserCheck } from 'lucide-react';
-import { supabase, offlineApi, smsApi } from 'supabase';
+import { ArrowLeft, Plus, Search, CheckCircle2, MessageSquare, X, BookOpen, ChevronDown, Check, PhoneCall, Smartphone, Loader2, ListChecks, MessageCircle, Phone, AlertCircle, AlertTriangle, Zap, UserX, Mic, Hash, Sparkles, Trash2, Eye, RefreshCw, Settings2, Users, Fingerprint, UserCheck, ArrowRightLeft } from 'lucide-react';
+import { supabase, offlineApi, smsApi, getAuthHeaders } from 'supabase';
 import { Class, Student, Language, Institution } from 'types';
 import { t } from 'translations';
 import { useOfflineStatus } from 'hooks/useOffline';
@@ -13,6 +13,7 @@ import { extractStudentExtraFields, packStudentNotesWithExtra } from 'utils/stud
 import { filterAndRankStudents } from 'utils/studentSearch';
 import { isValidUUID } from 'utils/validation';
 import { useVoiceCall } from '../context/CallContext';
+import { BranchStudentTransferModal, TransferBranchOption } from '../components/branch/BranchStudentTransferModal';
 
 interface StudentsProps {
   selectedClass: Class;
@@ -59,6 +60,59 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
   const { startCall } = useVoiceCall();
   const [academicYears, setAcademicYears] = useState<any[]>([]);
   const [allClassesMap, setAllClassesMap] = useState<Record<string, string>>({});
+  const [childBranches, setChildBranches] = useState<TransferBranchOption[]>([]);
+  const [showBranchTransferModal, setShowBranchTransferModal] = useState(false);
+
+  const parsedMadrasahConfig = useMemo(() => {
+    let cfg = madrasah?.config_json as any;
+    if (typeof cfg === 'string') {
+      try { cfg = JSON.parse(cfg); } catch { cfg = {}; }
+    }
+    return cfg && typeof cfg === 'object' ? cfg : {};
+  }, [madrasah?.config_json]);
+
+  const isMainAccountAdmin = useMemo(() => {
+    if (!effectiveInstitutionId || readOnly) return false;
+    if (parsedMadrasahConfig?.parent_institution_id) return false;
+    const roleLower = String(profile?.role || '').toLowerCase();
+    return roleLower === 'madrasah_admin' || roleLower === 'super_admin' || roleLower === 'manager';
+  }, [effectiveInstitutionId, readOnly, parsedMadrasahConfig, profile?.role]);
+
+  const fetchChildBranches = useCallback(async () => {
+    if (!isMainAccountAdmin || !effectiveInstitutionId || !isOnline) {
+      setChildBranches([]);
+      return;
+    }
+    try {
+      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch('/api/branches', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          action: 'get-branches',
+          institutionId: effectiveInstitutionId
+        })
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      const activeChildren: TransferBranchOption[] = (data.branches || [])
+        .filter((b: any) => !b.isMain && b.status !== 'suspended' && b.is_active !== false)
+        .map((b: any) => ({
+          id: b.id,
+          name: b.name,
+          studentCount: Number(b.studentCount || 0),
+          status: b.status,
+          is_active: b.is_active
+        }));
+      setChildBranches(activeChildren);
+    } catch (err) {
+      console.warn('Could not load child branches for student transfer:', err);
+    }
+  }, [isMainAccountAdmin, effectiveInstitutionId, isOnline]);
+
+  useEffect(() => {
+    fetchChildBranches();
+  }, [fetchChildBranches]);
 
   useEffect(() => {
     if (effectiveInstitutionId) {
@@ -760,6 +814,48 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
     }
   };
 
+  const handleBranchTransferComplete = useCallback(async (transferredIds?: string[]) => {
+    const movedSet = new Set(transferredIds || []);
+    if (movedSet.size > 0) {
+      setStudents(prev => prev.filter(s => !movedSet.has(s.id)));
+    }
+    setSelectedIds(new Set());
+    setIsSelectionMode(false);
+
+    // Invalidate all student, class, attendance, fee, and stats caches immediately
+    requestManager.invalidatePattern('fetch:students:');
+    requestManager.invalidatePattern('v6_students:');
+    requestManager.invalidatePattern('v10_students:');
+    requestManager.invalidatePattern('v10_sub_students:');
+    requestManager.invalidatePattern('students');
+    requestManager.invalidatePattern('classes');
+    requestManager.invalidatePattern('attendance');
+    requestManager.invalidatePattern('fees');
+    requestManager.invalidatePattern('student_counts:');
+    requestManager.invalidatePattern('stats:');
+    requestManager.invalidatePattern('dashboard_');
+
+    if (effectiveInstitutionId) {
+      offlineApi.removeCache(`students_${effectiveInstitutionId}`);
+      offlineApi.removeCache(`classes_${effectiveInstitutionId}`);
+      try {
+        await Promise.all([
+          CacheService.clearCache('students', effectiveInstitutionId),
+          CacheService.clearCache('attendance', effectiveInstitutionId),
+          CacheService.clearCache('attendance_daily', effectiveInstitutionId),
+          CacheService.clearCache('fees', effectiveInstitutionId),
+          CacheService.clearCache('stats', effectiveInstitutionId),
+        ]);
+      } catch (e) {
+        console.warn('CacheService clear warning after branch transfer:', e);
+      }
+    }
+
+    triggerRefresh();
+    fetchChildBranches();
+    fetchStudents(true);
+  }, [effectiveInstitutionId, triggerRefresh, fetchChildBranches, fetchStudents]);
+
   const canSendSystemSMS = true;
   const canSendFreeSMS = true;
   const isDark = madrasah?.theme === 'dark';
@@ -816,6 +912,15 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
           >
             {isSelectionMode ? <X size={22} strokeWidth={3} /> : <MessageSquare size={22} strokeWidth={2.5} />}
           </button>
+          {!isSelectionMode && isMainAccountAdmin && childBranches.length > 0 && (
+            <button
+              onClick={() => setShowBranchTransferModal(true)}
+              title={lang === 'bn' ? 'শাখায় ট্রান্সফার' : 'Transfer to Branch'}
+              className="w-11 h-11 rounded-[1.2rem] bg-emerald-500/90 hover:bg-emerald-500 backdrop-blur-2xl text-white border border-white/30 flex items-center justify-center active:scale-90 transition-all shadow-xl"
+            >
+              <ArrowRightLeft size={19} strokeWidth={2.5} />
+            </button>
+          )}
           {!isSelectionMode && (
             <button 
               onClick={() => setShowRegNoModal(true)}
@@ -1111,6 +1216,20 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
                 </button>
               )}
             </div>
+            {isMainAccountAdmin && childBranches.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowBranchTransferModal(true)}
+                className="w-full h-11 bg-blue-600 hover:bg-blue-700 text-white rounded-full font-black text-xs font-noto shadow-lg flex items-center justify-center gap-2 transition-colors active:scale-[0.98]"
+              >
+                <ArrowRightLeft size={15} strokeWidth={2.5} />
+                <span>
+                  {lang === 'bn'
+                    ? `শাখায় ট্রান্সফার (${selectedIds.size} জন)`
+                    : `Transfer to Branch (${selectedIds.size})`}
+                </span>
+              </button>
+            )}
             <p className="text-[9px] font-black text-[#2563EB] uppercase tracking-widest text-center">{selectedIds.size} {t('selected', lang)}</p>
           </div>
         </div>
@@ -1449,6 +1568,20 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
           </div>
         </div>,
         document.body
+      )}
+      {isMainAccountAdmin && childBranches.length > 0 && effectiveInstitutionId && (
+        <BranchStudentTransferModal
+          isOpen={showBranchTransferModal}
+          onClose={() => setShowBranchTransferModal(false)}
+          mainCampusId={effectiveInstitutionId}
+          mainCampusName={madrasah?.name || (lang === 'bn' ? 'মেইন ক্যাম্পাস' : 'Main Campus')}
+          childBranches={childBranches}
+          initialSourceClassId={selectedClass.id}
+          initialSelectedStudentIds={isSelectionMode ? Array.from(selectedIds) : []}
+          isDark={isDark}
+          lang={lang}
+          onTransferComplete={handleBranchTransferComplete}
+        />
       )}
     </div>
   );

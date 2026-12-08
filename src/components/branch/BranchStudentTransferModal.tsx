@@ -4,23 +4,20 @@ import {
   X,
   ArrowRightLeft,
   Building2,
-  Calendar,
   BookOpen,
   Users,
   Search,
-  Check,
   AlertTriangle,
   AlertCircle,
   Loader2,
-  ChevronLeft,
-  ChevronRight,
   CheckCircle2,
-  PlusCircle,
   ShieldAlert,
   RefreshCw,
+  SlidersHorizontal,
+  ChevronDown,
 } from 'lucide-react';
 import { Language } from 'types';
-import { supabase } from 'supabase';
+import { getAuthHeaders, offlineApi } from 'supabase';
 import { requestManager } from '../../services/RequestManager';
 import { CacheService } from '../../services/cacheService';
 
@@ -68,6 +65,7 @@ interface SourceStudentItem {
 interface TransferReport {
   transferredCount: number;
   failedCount: number;
+  transferredIds: string[];
   createdClasses: Array<{ id: string; class_name: string }>;
   transferred: Array<{
     old_id: string;
@@ -75,6 +73,7 @@ interface TransferReport {
     student_name: string;
     target_class_name: string;
     new_roll: number;
+    new_registration_number?: string | null;
   }>;
   failed: Array<{
     student_id: string;
@@ -82,6 +81,7 @@ interface TransferReport {
     reason: string;
   }>;
   targetBranchName: string;
+  targetClassName: string;
   targetAcademicYearName: string;
   zeroBalanceStartMonth: string;
   message: string;
@@ -94,13 +94,15 @@ interface BranchStudentTransferModalProps {
   mainCampusName: string;
   childBranches: TransferBranchOption[];
   initialTargetBranchId?: string | null;
+  initialSourceClassId?: string | null;
+  initialSelectedStudentIds?: string[];
   isDark: boolean;
   lang: Language;
-  onTransferComplete: () => void;
+  onTransferComplete: (transferredIds?: string[]) => void;
 }
 
 type ClassMappingMode = 'auto_match' | 'existing' | 'create_new';
-type RollStrategy = 'keep_or_next' | 'auto_sequential';
+type RollStrategy = 'next_sequential' | 'keep_or_next';
 
 const MAX_TRANSFER_BATCH = 500;
 
@@ -132,6 +134,8 @@ export const BranchStudentTransferModal: React.FC<BranchStudentTransferModalProp
   mainCampusName,
   childBranches,
   initialTargetBranchId,
+  initialSourceClassId,
+  initialSelectedStudentIds,
   isDark,
   lang,
   onTransferComplete,
@@ -141,17 +145,19 @@ export const BranchStudentTransferModal: React.FC<BranchStudentTransferModalProp
     [childBranches]
   );
 
-  // Wizard Step: 1 = Target & Rules, 2 = Student Selection, 3 = Review & Confirm, 4 = Result
-  const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
+  // Clean 2-view modal: 'select' (single-screen transfer) -> 'result' (report)
+  const [view, setView] = useState<'select' | 'result'>('select');
+  const [showAdvanced, setShowAdvanced] = useState<boolean>(false);
+  const [showConfirmDialog, setShowConfirmDialog] = useState<boolean>(false);
 
-  // Destination & Rules State
+  // Destination & Smart Defaults State
   const [targetBranchId, setTargetBranchId] = useState<string>('');
   const [targetAcademicYearId, setTargetAcademicYearId] = useState<string>('');
   const [classMappingMode, setClassMappingMode] = useState<ClassMappingMode>('auto_match');
   const [targetClassId, setTargetClassId] = useState<string>('');
   const [newClassName, setNewClassName] = useState<string>('');
   const [zeroBalanceStartMonth, setZeroBalanceStartMonth] = useState<string>(getDefaultStartMonth);
-  const [rollStrategy, setRollStrategy] = useState<RollStrategy>('keep_or_next');
+  const [rollStrategy, setRollStrategy] = useState<RollStrategy>('next_sequential');
 
   // Loaded Metadata State
   const [loadingMeta, setLoadingMeta] = useState<boolean>(false);
@@ -162,53 +168,30 @@ export const BranchStudentTransferModal: React.FC<BranchStudentTransferModalProp
   const [targetAcademicYears, setTargetAcademicYears] = useState<TargetAcademicYearItem[]>([]);
   const [targetClasses, setTargetClasses] = useState<TargetClassItem[]>([]);
 
-  // Selection State (Step 2)
+  // Selection State
   const [sourceYearFilter, setSourceYearFilter] = useState<string>('ALL');
   const [sourceClassFilter, setSourceClassFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedStudentIds, setSelectedStudentIds] = useState<Set<string>>(new Set());
   const [selectionLimitNotice, setSelectionLimitNotice] = useState<string>('');
 
-  // Confirmation & Execution State (Step 3 & 4)
-  const [confirmChecked, setConfirmChecked] = useState<boolean>(false);
+  // Execution State
   const [isTransferring, setIsTransferring] = useState<boolean>(false);
   const [transferError, setTransferError] = useState<string>('');
   const [transferReport, setTransferReport] = useState<TransferReport | null>(null);
 
   const wasOpenRef = useRef<boolean>(false);
-
-  const getFreshAccessToken = async (): Promise<string> => {
-    const { data: sessionData } = await supabase.auth.getSession();
-    let session = sessionData?.session;
-    const nowSec = Math.floor(Date.now() / 1000);
-    if (!session?.access_token || (session.expires_at && session.expires_at - nowSec < 60)) {
-      const { data: refreshed } = await supabase.auth.refreshSession();
-      if (refreshed?.session?.access_token) {
-        session = refreshed.session;
-      }
-    }
-    if (!session?.access_token) {
-      throw new Error(
-        lang === 'bn'
-          ? 'সেশন পাওয়া যায়নি। অনুগ্রহ করে পুনরায় লগইন করুন।'
-          : 'Session expired. Please log in again.'
-      );
-    }
-    return session.access_token;
-  };
+  const initialSelectionAppliedRef = useRef<boolean>(false);
 
   const loadMetadata = async (branchId: string) => {
     if (!mainCampusId || !branchId) return;
     setLoadingMeta(true);
     setMetaError('');
     try {
-      const accessToken = await getFreshAccessToken();
+      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await fetch('/api/branches', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${accessToken}`,
-        },
+        headers,
         body: JSON.stringify({
           action: 'get-transfer-metadata',
           parent_institution_id: mainCampusId,
@@ -217,20 +200,56 @@ export const BranchStudentTransferModal: React.FC<BranchStudentTransferModalProp
       });
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || (lang === 'bn' ? 'তথ্য লোড করতে ব্যর্থ হয়েছে।' : 'Failed to load transfer metadata.'));
+        throw new Error(
+          data.error ||
+            (lang === 'bn' ? 'তথ্য লোড করতে ব্যর্থ হয়েছে।' : 'Failed to load transfer metadata.')
+        );
       }
+
       const srcYears: TargetAcademicYearItem[] = data.sourceAcademicYears || [];
+      const srcClasses: SourceClassItem[] = data.sourceClasses || [];
+      const srcStudents: SourceStudentItem[] = data.sourceStudents || [];
+      const years: TargetAcademicYearItem[] = data.targetAcademicYears || [];
+      const classes: TargetClassItem[] = data.targetClasses || [];
+
       setSourceAcademicYears(srcYears);
       setSourceYearFilter((prev) =>
         prev !== 'ALL' && !srcYears.some((y) => y.id === prev) ? 'ALL' : prev
       );
-      setSourceClasses(data.sourceClasses || []);
-      setSourceStudents(data.sourceStudents || []);
-      const years: TargetAcademicYearItem[] = data.targetAcademicYears || [];
-      const classes: TargetClassItem[] = data.targetClasses || [];
+      setSourceClasses(srcClasses);
+      setSourceStudents(srcStudents);
       setTargetAcademicYears(years);
       setTargetClasses(classes);
       setTargetAcademicYearId(data.targetActiveYearId || years[0]?.id || '');
+
+      // Auto-select source class if initialSourceClassId exists in Main Account classes
+      setSourceClassFilter((prev) => {
+        if (prev !== 'ALL' && srcClasses.some((c) => c.id === prev)) return prev;
+        if (initialSourceClassId && srcClasses.some((c) => c.id === initialSourceClassId)) {
+          return initialSourceClassId;
+        }
+        return prev === 'ALL' ? 'ALL' : 'ALL';
+      });
+
+      // Prune or initialize pre-selected student IDs against live source students
+      const validIds = new Set(srcStudents.map((s) => s.id));
+      if (!initialSelectionAppliedRef.current) {
+        initialSelectionAppliedRef.current = true;
+        if (Array.isArray(initialSelectedStudentIds) && initialSelectedStudentIds.length > 0) {
+          const validPreselected = initialSelectedStudentIds
+            .filter((id) => validIds.has(id))
+            .slice(0, MAX_TRANSFER_BATCH);
+          setSelectedStudentIds(new Set(validPreselected));
+        }
+      } else {
+        setSelectedStudentIds((prev) => {
+          const pruned = new Set<string>();
+          prev.forEach((id) => {
+            if (validIds.has(id)) pruned.add(id);
+          });
+          return pruned;
+        });
+      }
 
       if (classes.length > 0) {
         setTargetClassId((prev) => (classes.some((c) => c.id === prev) ? prev : classes[0].id));
@@ -240,16 +259,19 @@ export const BranchStudentTransferModal: React.FC<BranchStudentTransferModalProp
       }
     } catch (err: any) {
       console.error('Transfer metadata load error:', err);
-      setMetaError(err.message || (lang === 'bn' ? 'তথ্য লোড করতে সমস্যা হয়েছে।' : 'Failed to load data.'));
+      setMetaError(
+        err.message || (lang === 'bn' ? 'তথ্য লোড করতে সমস্যা হয়েছে।' : 'Failed to load data.')
+      );
     } finally {
       setLoadingMeta(false);
     }
   };
 
-  // Initialize wizard state ONLY when transitioning from closed -> open
+  // Initialize modal state ONLY on closed -> open transition
   useEffect(() => {
     if (!isOpen) {
       wasOpenRef.current = false;
+      initialSelectionAppliedRef.current = false;
       return;
     }
 
@@ -260,27 +282,31 @@ export const BranchStudentTransferModal: React.FC<BranchStudentTransferModalProp
 
     if (!wasOpenRef.current) {
       wasOpenRef.current = true;
-      setStep(1);
+      initialSelectionAppliedRef.current = false;
+      setView('select');
+      setShowAdvanced(false);
+      setShowConfirmDialog(false);
       setTargetBranchId(defaultBranch);
       setTargetAcademicYearId('');
       setClassMappingMode('auto_match');
       setTargetClassId('');
       setNewClassName('');
       setZeroBalanceStartMonth(getDefaultStartMonth());
-      setRollStrategy('keep_or_next');
+      setRollStrategy('next_sequential');
       setSourceYearFilter('ALL');
-      setSourceClassFilter('ALL');
+      setSourceClassFilter(initialSourceClassId || 'ALL');
       setSearchQuery('');
-      setSelectedStudentIds(new Set());
+      setSelectedStudentIds(
+        new Set((initialSelectedStudentIds || []).slice(0, MAX_TRANSFER_BATCH))
+      );
       setSelectionLimitNotice('');
-      setConfirmChecked(false);
       setTransferError('');
       setTransferReport(null);
       setMetaError('');
     } else if (defaultBranch) {
       setTargetBranchId((prev) => prev || defaultBranch);
     }
-  }, [isOpen, initialTargetBranchId, activeBranches]);
+  }, [isOpen, initialTargetBranchId, initialSourceClassId, initialSelectedStudentIds, activeBranches]);
 
   // Fetch metadata whenever target branch changes while open
   useEffect(() => {
@@ -294,16 +320,6 @@ export const BranchStudentTransferModal: React.FC<BranchStudentTransferModalProp
     sourceAcademicYears.forEach((y) => map.set(y.id, y.year_name));
     return map;
   }, [sourceAcademicYears]);
-
-  const sourceStudentCountByYear = useMemo(() => {
-    const counts: Record<string, number> = {};
-    sourceStudents.forEach((s) => {
-      if (s.academic_year_id) {
-        counts[s.academic_year_id] = (counts[s.academic_year_id] || 0) + 1;
-      }
-    });
-    return counts;
-  }, [sourceStudents]);
 
   const studentsInSelectedYear = useMemo(() => {
     if (sourceYearFilter === 'ALL') return sourceStudents;
@@ -347,7 +363,7 @@ export const BranchStudentTransferModal: React.FC<BranchStudentTransferModalProp
     [sourceStudents, selectedStudentIds]
   );
 
-  // Preview which classes will be matched vs auto-created in Step 3
+  // Target class preview for confirmation dialog
   const classMappingPreview = useMemo(() => {
     const targetByLower = new Map<string, TargetClassItem>();
     targetClasses.forEach((c) => targetByLower.set(c.class_name.trim().toLowerCase(), c));
@@ -375,7 +391,6 @@ export const BranchStudentTransferModal: React.FC<BranchStudentTransferModalProp
       ];
     }
 
-    // auto_match: group selected students by source class name
     const countsByName = new Map<string, number>();
     selectedStudentsList.forEach((s) => {
       const clsName = (s.class_id && sourceClassNameMap.get(s.class_id)) || 'সাধারণ ক্লাস';
@@ -397,17 +412,15 @@ export const BranchStudentTransferModal: React.FC<BranchStudentTransferModalProp
     if (next.has(id)) {
       next.delete(id);
       setSelectedStudentIds(next);
-      if (next.size < MAX_TRANSFER_BATCH) {
-        setSelectionLimitNotice('');
-      }
+      if (next.size < MAX_TRANSFER_BATCH) setSelectionLimitNotice('');
       return;
     }
 
     if (next.size >= MAX_TRANSFER_BATCH) {
       setSelectionLimitNotice(
         lang === 'bn'
-          ? `একবারে সর্বোচ্চ ${MAX_TRANSFER_BATCH} জন শিক্ষার্থী ট্রান্সফার করা যাবে। বাকি শিক্ষার্থীদের পরবর্তী ব্যাচে ট্রান্সফার করুন।`
-          : `Maximum ${MAX_TRANSFER_BATCH} students can be transferred per batch. Please transfer the remaining students in the next batch.`
+          ? `একবারে সর্বোচ্চ ${MAX_TRANSFER_BATCH} জন শিক্ষার্থী ট্রান্সফার করা যাবে।`
+          : `Maximum ${MAX_TRANSFER_BATCH} students can be transferred per batch.`
       );
       return;
     }
@@ -443,35 +456,35 @@ export const BranchStudentTransferModal: React.FC<BranchStudentTransferModalProp
     if (skippedCount > 0) {
       setSelectionLimitNotice(
         lang === 'bn'
-          ? `একবারে সর্বোচ্চ ${MAX_TRANSFER_BATCH} জন শিক্ষার্থী সিলেক্ট করা যাবে। প্রথম ${MAX_TRANSFER_BATCH} জন সিলেক্ট করা হয়েছে (${skippedCount} জন পরবর্তী ব্যাচের জন্য বাকি রয়েছে)।`
-          : `Maximum ${MAX_TRANSFER_BATCH} students can be selected per batch. Selected up to ${MAX_TRANSFER_BATCH} (${skippedCount} left for the next batch).`
+          ? `সর্বোচ্চ ${MAX_TRANSFER_BATCH} জন সিলেক্ট করা হয়েছে (${skippedCount} জন পরবর্তী ব্যাচের জন্য বাকি)।`
+          : `Selected up to ${MAX_TRANSFER_BATCH} (${skippedCount} remaining for next batch).`
       );
     } else {
       setSelectionLimitNotice('');
     }
   };
 
-  const canProceedStep1 =
+  const canTriggerTransfer =
     Boolean(targetBranchId) &&
     Boolean(targetAcademicYearId) &&
     !loadingMeta &&
+    !isTransferring &&
+    selectedStudentIds.size > 0 &&
+    selectedStudentIds.size <= MAX_TRANSFER_BATCH &&
     (classMappingMode === 'auto_match' ||
       (classMappingMode === 'existing' && Boolean(targetClassId)) ||
       (classMappingMode === 'create_new' && newClassName.trim().length > 0));
 
   const handleExecuteTransfer = async () => {
-    if (!confirmChecked || selectedStudentIds.size === 0 || isTransferring) return;
+    if (!canTriggerTransfer) return;
     setIsTransferring(true);
     setTransferError('');
 
     try {
-      const accessToken = await getFreshAccessToken();
+      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await fetch('/api/branches', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${accessToken}`,
-        },
+        headers,
         body: JSON.stringify({
           action: 'transfer-students',
           parent_institution_id: mainCampusId,
@@ -488,25 +501,47 @@ export const BranchStudentTransferModal: React.FC<BranchStudentTransferModalProp
 
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || (lang === 'bn' ? 'ট্রান্সফার সম্পন্ন করা যায়নি।' : 'Transfer failed.'));
+        throw new Error(
+          data.error || (lang === 'bn' ? 'ট্রান্সফার সম্পন্ন করা যায়নি।' : 'Transfer failed.')
+        );
       }
+
+      const transferredIds: string[] =
+        Array.isArray(data.transferredIds)
+          ? data.transferredIds
+          : (data.transferred || []).map((t: any) => t.old_id).filter(Boolean);
 
       setTransferReport({
         transferredCount: Number(data.transferredCount || 0),
         failedCount: Number(data.failedCount || 0),
+        transferredIds,
         createdClasses: data.createdClasses || [],
         transferred: data.transferred || [],
         failed: data.failed || [],
         targetBranchName: data.targetBranchName || selectedBranchObj?.name || '',
+        targetClassName: data.targetClassName || '',
         targetAcademicYearName: data.targetAcademicYearName || selectedYearObj?.year_name || '',
         zeroBalanceStartMonth: data.zeroBalanceStartMonth || zeroBalanceStartMonth,
         message: data.message || '',
       });
 
-      // Invalidate local caches so Main Account & Branch lists reflect updated counts immediately
+      // Immediately remove transferred students from local modal state so they can never be re-submitted
+      const movedSet = new Set(transferredIds);
+      if (movedSet.size > 0) {
+        setSourceStudents((prev) => prev.filter((s) => !movedSet.has(s.id)));
+        setSelectedStudentIds((prev) => {
+          const next = new Set(prev);
+          movedSet.forEach((id) => next.delete(id));
+          return next;
+        });
+      }
+
+      // Aggressively invalidate all student/class/attendance/fee/dashboard caches so Main & Branch stay 100% synced
       try {
         requestManager.invalidatePattern('fetch:students:');
         requestManager.invalidatePattern('v6_students:');
+        requestManager.invalidatePattern('v10_students:');
+        requestManager.invalidatePattern('v10_sub_students:');
         requestManager.invalidatePattern('students');
         requestManager.invalidatePattern(`student_counts:${mainCampusId}`);
         requestManager.invalidatePattern(`student_counts:${targetBranchId}`);
@@ -514,29 +549,46 @@ export const BranchStudentTransferModal: React.FC<BranchStudentTransferModalProp
         requestManager.invalidatePattern(`stats:${targetBranchId}`);
         requestManager.invalidatePattern(`fees:${mainCampusId}`);
         requestManager.invalidatePattern(`fees:${targetBranchId}`);
+        requestManager.invalidatePattern('attendance');
         requestManager.invalidatePattern('dashboard_');
         requestManager.invalidatePattern('classes');
 
-        const transferredOldIds = new Set((data.transferred || []).map((t: any) => t.old_id));
-        if (transferredOldIds.size > 0) {
-          const cached = await CacheService.getCachedData('students', mainCampusId);
-          if (Array.isArray(cached)) {
+        offlineApi.removeCache(`classes_${mainCampusId}`);
+        offlineApi.removeCache(`classes_${targetBranchId}`);
+        offlineApi.removeCache(`students_${mainCampusId}`);
+        offlineApi.removeCache(`students_${targetBranchId}`);
+
+        if (movedSet.size > 0) {
+          const cachedMain = await CacheService.getCachedData('students', mainCampusId);
+          if (Array.isArray(cachedMain) && cachedMain.length > 0) {
             await CacheService.cacheData(
               'students',
               mainCampusId,
-              cached.filter((s: any) => !transferredOldIds.has(s.id))
+              cachedMain.filter((s: any) => !movedSet.has(s.id))
             );
           }
+          await Promise.all([
+            CacheService.clearCache('students', targetBranchId),
+            CacheService.clearCache('fees', mainCampusId),
+            CacheService.clearCache('fees', targetBranchId),
+            CacheService.clearCache('attendance', mainCampusId),
+            CacheService.clearCache('attendance_daily', mainCampusId),
+            CacheService.clearCache('stats', mainCampusId),
+            CacheService.clearCache('stats', targetBranchId),
+          ]);
         }
       } catch (cacheErr) {
         console.warn('Non-fatal cache invalidation error after transfer:', cacheErr);
       }
 
-      setStep(4);
-      onTransferComplete();
+      setShowConfirmDialog(false);
+      setView('result');
+      onTransferComplete(transferredIds);
     } catch (err: any) {
       console.error('Transfer execution error:', err);
-      setTransferError(err.message || (lang === 'bn' ? 'ট্রান্সফার ব্যর্থ হয়েছে।' : 'Transfer failed.'));
+      setTransferError(
+        err.message || (lang === 'bn' ? 'ট্রান্সফার ব্যর্থ হয়েছে।' : 'Transfer failed.')
+      );
     } finally {
       setIsTransferring(false);
     }
@@ -544,39 +596,46 @@ export const BranchStudentTransferModal: React.FC<BranchStudentTransferModalProp
 
   if (!isOpen) return null;
 
-  const surfaceBg = isDark ? 'bg-slate-900 border-slate-800 text-slate-100' : 'bg-white border-slate-200 text-slate-900';
+  const surfaceBg = isDark
+    ? 'bg-slate-900 border-slate-800 text-slate-100'
+    : 'bg-white border-slate-200 text-slate-900';
   const subtleBorder = isDark ? 'border-slate-800' : 'border-slate-200';
   const inputBg = isDark
     ? 'bg-slate-950 border-slate-700 text-slate-100 focus:border-blue-500'
     : 'bg-white border-slate-300 text-slate-900 focus:border-blue-600';
   const mutedText = isDark ? 'text-slate-400' : 'text-slate-500';
+  const subtleSurface = isDark ? 'bg-slate-950/60' : 'bg-slate-50';
 
-  const stepsMeta = [
-    { num: 1, label: lang === 'bn' ? 'গন্তব্য ও নিয়ম' : 'Destination' },
-    { num: 2, label: lang === 'bn' ? 'শিক্ষার্থী নির্বাচন' : 'Students' },
-    { num: 3, label: lang === 'bn' ? 'নিশ্চিতকরণ' : 'Confirm' },
-    { num: 4, label: lang === 'bn' ? 'ফলাফল' : 'Report' },
-  ];
+  const classRuleSummary =
+    classMappingMode === 'auto_match'
+      ? lang === 'bn'
+        ? 'একই ক্লাস (অটো ম্যাচ)'
+        : 'Auto-match class'
+      : classMappingMode === 'existing'
+      ? targetClasses.find((c) => c.id === targetClassId)?.class_name || '—'
+      : newClassName.trim() || (lang === 'bn' ? 'নতুন ক্লাস' : 'New class');
 
   return createPortal(
-    <div className="fixed inset-0 z-[10000] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/70 backdrop-blur-sm animate-in fade-in duration-200">
+    <div className="fixed inset-0 z-[10000] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/70 backdrop-blur-sm animate-in fade-in duration-150">
       <div
-        className={`w-full max-w-3xl h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh] flex flex-col rounded-none sm:rounded-3xl border-0 sm:border shadow-2xl overflow-hidden ${surfaceBg}`}
+        className={`relative w-full max-w-3xl h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[90dvh] flex flex-col rounded-none sm:rounded-2xl border-0 sm:border shadow-2xl overflow-hidden ${surfaceBg}`}
       >
-        {/* Top Bar */}
-        <div className={`px-4 sm:px-7 py-3.5 sm:py-5 border-b flex items-center justify-between gap-3 shrink-0 ${subtleBorder}`}>
+        {/* Modal Header */}
+        <div
+          className={`px-4 sm:px-6 py-3.5 sm:py-4 border-b flex items-center justify-between gap-3 shrink-0 ${subtleBorder}`}
+        >
           <div className="flex items-center gap-3 min-w-0 flex-1">
-            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-blue-600/10 text-blue-600 dark:text-blue-400 border border-blue-500/20 flex items-center justify-center shrink-0">
-              <ArrowRightLeft size={18} className="sm:w-5 sm:h-5" />
+            <div className="w-9 h-9 rounded-xl bg-blue-600/10 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+              <ArrowRightLeft size={18} />
             </div>
             <div className="min-w-0 flex-1">
-              <h3 className="text-sm sm:text-lg font-black font-noto tracking-tight leading-snug line-clamp-1">
-                {lang === 'bn' ? 'শাখায় শূন্য ব্যালেন্স শিক্ষার্থী ট্রান্সফার' : 'Zero-Balance Student Transfer'}
+              <h3 className="text-sm sm:text-base font-bold font-noto tracking-tight truncate">
+                {lang === 'bn' ? 'শাখায় শিক্ষার্থী ট্রান্সফার' : 'Transfer Students to Branch'}
               </h3>
-              <p className={`text-[11px] sm:text-xs font-medium truncate ${mutedText}`}>
+              <p className={`text-xs truncate font-noto ${mutedText}`}>
                 {lang === 'bn'
-                  ? `উৎস: ${mainCampusName} → মেইন অ্যাকাউন্ট থেকে মুছে শাখায় নতুন সৃষ্টি`
-                  : `Source: ${mainCampusName} → Fresh zero-balance creation in Branch`}
+                  ? `উৎস: ${mainCampusName} · মেইন থেকে মুছে শাখায় নতুন শিক্ষার্থী হিসেবে যুক্ত হবে`
+                  : `From: ${mainCampusName} · Moves permanently as fresh students`}
               </p>
             </div>
           </div>
@@ -584,7 +643,7 @@ export const BranchStudentTransferModal: React.FC<BranchStudentTransferModalProp
             type="button"
             disabled={isTransferring}
             onClick={onClose}
-            className={`w-9 h-9 rounded-xl flex items-center justify-center transition-colors shrink-0 ${
+            className={`w-10 h-10 rounded-xl flex items-center justify-center transition-colors shrink-0 ${
               isDark ? 'hover:bg-slate-800 text-slate-400' : 'hover:bg-slate-100 text-slate-500'
             } disabled:opacity-40`}
             aria-label="Close"
@@ -593,67 +652,31 @@ export const BranchStudentTransferModal: React.FC<BranchStudentTransferModalProp
           </button>
         </div>
 
-        {/* 4-Step Progress Strip */}
-        <div className={`px-3 sm:px-7 py-2.5 sm:py-3 border-b shrink-0 ${subtleBorder} ${isDark ? 'bg-slate-950/40' : 'bg-slate-50/70'}`}>
-          <div className="grid grid-cols-4 gap-1.5 sm:gap-2">
-            {stepsMeta.map((item) => {
-              const isCurrent = step === item.num;
-              const isDone = step > item.num;
-              return (
-                <div key={item.num} className="flex flex-col sm:flex-row items-center text-center sm:text-left gap-1 sm:gap-2 min-w-0">
-                  <div
-                    className={`w-6 h-6 rounded-lg text-[11px] sm:text-xs font-bold tabular-nums flex items-center justify-center shrink-0 border transition-colors ${
-                      isDone
-                        ? 'bg-emerald-600 border-emerald-600 text-white'
-                        : isCurrent
-                        ? 'bg-blue-600 border-blue-600 text-white'
-                        : isDark
-                        ? 'bg-slate-900 border-slate-700 text-slate-500'
-                        : 'bg-white border-slate-300 text-slate-400'
-                    }`}
-                  >
-                    {isDone ? <Check size={13} strokeWidth={3} /> : item.num}
-                  </div>
-                  <span
-                    className={`text-[10px] sm:text-xs font-bold font-noto leading-tight line-clamp-2 sm:line-clamp-none sm:truncate w-full sm:w-auto ${
-                      isCurrent
-                        ? isDark
-                          ? 'text-white'
-                          : 'text-slate-900'
-                        : isDone
-                        ? 'text-emerald-600 dark:text-emerald-400'
-                        : mutedText
-                    }`}
-                  >
-                    {item.label}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-
         {/* Scrollable Body */}
-        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-4 sm:px-7 py-4 sm:py-5 space-y-4 sm:space-y-5 custom-scrollbar">
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-4 sm:px-6 py-4 space-y-4 custom-scrollbar">
           {activeBranches.length === 0 ? (
-            <div className={`py-14 px-6 text-center rounded-2xl border border-dashed ${subtleBorder} space-y-3`}>
-              <Building2 size={32} className="mx-auto text-slate-400" />
+            <div
+              className={`py-14 px-6 text-center rounded-xl border border-dashed ${subtleBorder} space-y-2.5`}
+            >
+              <Building2 size={30} className="mx-auto text-slate-400" />
               <p className="text-sm font-bold font-noto">
-                {lang === 'bn' ? 'ট্রান্সফার করার জন্য কোনো সক্রিয় শাখা নেই' : 'No active branches available'}
+                {lang === 'bn'
+                  ? 'ট্রান্সফার করার জন্য কোনো সক্রিয় শাখা নেই'
+                  : 'No active branches available'}
               </p>
-              <p className={`text-xs max-w-sm mx-auto ${mutedText}`}>
+              <p className={`text-xs max-w-sm mx-auto font-noto ${mutedText}`}>
                 {lang === 'bn'
                   ? 'প্রথমে শাখা পরিচালনা প্যানেল থেকে একটি শাখা তৈরি করুন, তারপর শিক্ষার্থী ট্রান্সফার করতে পারবেন।'
                   : 'Create an active branch first before transferring students.'}
               </p>
             </div>
-          ) : (
+          ) : view === 'select' ? (
             <>
               {metaError && (
-                <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-600 dark:text-rose-400 flex items-center justify-between gap-3 text-xs font-bold">
-                  <div className="flex items-center gap-2.5">
-                    <AlertCircle size={16} className="shrink-0" />
-                    <span>{metaError}</span>
+                <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-600 dark:text-rose-400 flex items-center justify-between gap-3 text-xs font-semibold">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <AlertCircle size={15} className="shrink-0" />
+                    <span className="truncate">{metaError}</span>
                   </div>
                   <button
                     type="button"
@@ -666,319 +689,106 @@ export const BranchStudentTransferModal: React.FC<BranchStudentTransferModalProp
                 </div>
               )}
 
-              {/* STEP 1: DESTINATION & RULES */}
-              {step === 1 && (
-                <div className="space-y-5">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    {/* Target Branch */}
-                    <div className="space-y-1.5">
-                      <label className="text-xs font-bold flex items-center gap-1.5 font-noto">
-                        <Building2 size={14} className="text-blue-600 dark:text-blue-400" />
-                        <span>{lang === 'bn' ? 'টার্গেট শাখা নির্বাচন করুন' : 'Target Branch'}</span>
-                      </label>
-                      <select
-                        value={targetBranchId}
-                        onChange={(e) => {
-                          setTargetBranchId(e.target.value);
-                          setSelectedStudentIds(new Set());
-                          setSelectionLimitNotice('');
-                        }}
-                        className={`w-full h-11 px-3.5 rounded-xl text-sm font-bold border outline-none transition-colors ${inputBg}`}
-                      >
-                        {activeBranches.map((b) => (
-                          <option key={b.id} value={b.id}>
-                            {b.name} ({b.studentCount} {lang === 'bn' ? 'জন' : 'students'})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
+              {/* 1. Top Selectors: Target Branch + Source Class */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-xs font-bold font-noto flex items-center gap-1.5">
+                    <Building2 size={14} className="text-blue-600 dark:text-blue-400 shrink-0" />
+                    <span>{lang === 'bn' ? 'কোন শাখায় যাবে' : 'Target Branch'}</span>
+                  </label>
+                  <select
+                    value={targetBranchId}
+                    onChange={(e) => {
+                      setTargetBranchId(e.target.value);
+                      setTransferError('');
+                    }}
+                    className={`w-full h-11 px-3 rounded-xl text-sm font-semibold border outline-none transition-colors ${inputBg}`}
+                  >
+                    {activeBranches.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name} ({b.studentCount} {lang === 'bn' ? 'জন' : 'students'})
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-                    {/* Target Academic Year */}
-                    <div className="space-y-1.5">
-                      <label className="text-xs font-bold flex items-center gap-1.5 font-noto">
-                        <Calendar size={14} className="text-blue-600 dark:text-blue-400" />
-                        <span>{lang === 'bn' ? 'টার্গেট শাখার শিক্ষাবর্ষ' : 'Target Academic Year'}</span>
-                      </label>
-                      {loadingMeta ? (
-                        <div className={`h-11 px-3.5 rounded-xl border flex items-center gap-2 text-xs ${subtleBorder} ${mutedText}`}>
-                          <Loader2 size={14} className="animate-spin" />
-                          <span>{lang === 'bn' ? 'শিক্ষাবর্ষ লোড হচ্ছে...' : 'Loading sessions...'}</span>
-                        </div>
-                      ) : targetAcademicYears.length === 0 ? (
-                        <div className="h-11 px-3.5 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400 flex items-center text-xs font-bold">
-                          {lang === 'bn' ? 'এই শাখায় কোনো শিক্ষাবর্ষ নেই — আগে শিক্ষাবর্ষ তৈরি করুন' : 'No academic year in this branch'}
-                        </div>
-                      ) : (
-                        <select
-                          value={targetAcademicYearId}
-                          onChange={(e) => setTargetAcademicYearId(e.target.value)}
-                          className={`w-full h-11 px-3.5 rounded-xl text-sm font-bold border outline-none transition-colors ${inputBg}`}
-                        >
-                          {targetAcademicYears.map((y) => (
-                            <option key={y.id} value={y.id}>
-                              {y.year_name}
-                              {y.status === 'active' ? (lang === 'bn' ? ' (চলমান)' : ' (Active)') : ''}
-                            </option>
-                          ))}
-                        </select>
-                      )}
-                    </div>
-                  </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-bold font-noto flex items-center gap-1.5">
+                    <BookOpen size={14} className="text-blue-600 dark:text-blue-400 shrink-0" />
+                    <span>{lang === 'bn' ? 'ক্লাস বাছাই (মেইন অ্যাকাউন্ট)' : 'Source Class'}</span>
+                  </label>
+                  <select
+                    value={sourceClassFilter}
+                    onChange={(e) => setSourceClassFilter(e.target.value)}
+                    className={`w-full h-11 px-3 rounded-xl text-sm font-semibold border outline-none transition-colors ${inputBg}`}
+                  >
+                    <option value="ALL">
+                      {lang === 'bn'
+                        ? `সকল ক্লাস (${studentsInSelectedYear.length} জন)`
+                        : `All Classes (${studentsInSelectedYear.length})`}
+                    </option>
+                    {sourceClasses.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.class_name} ({sourceStudentCountByClass[c.id] || 0}{' '}
+                        {lang === 'bn' ? 'জন' : 'students'})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
 
-                  {/* Class Mapping Mode */}
-                  <div className={`p-3.5 sm:p-4 rounded-2xl border space-y-3.5 ${subtleBorder}`}>
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <BookOpen size={15} className="text-blue-600 dark:text-blue-400 shrink-0" />
-                        <span className="text-xs sm:text-sm font-bold font-noto">
-                          {lang === 'bn' ? 'টার্গেট শাখায় ক্লাস নির্ধারণ পদ্ধতি' : 'Target Class Assignment'}
-                        </span>
-                      </div>
-                      <span className={`text-[11px] font-semibold tabular-nums shrink-0 ${mutedText}`}>
-                        {lang === 'bn'
-                          ? `শাখায় বর্তমান ক্লাস: ${targetClasses.length}টি`
-                          : `Branch classes: ${targetClasses.length}`}
-                      </span>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                      <button
-                        type="button"
-                        onClick={() => setClassMappingMode('auto_match')}
-                        className={`p-3 rounded-xl border text-left transition-all ${
-                          classMappingMode === 'auto_match'
-                            ? 'border-blue-600 bg-blue-600/10 text-blue-700 dark:text-blue-300'
-                            : `${subtleBorder} hover:border-slate-400 dark:hover:border-slate-600`
-                        }`}
-                      >
-                        <div className="text-xs font-black font-noto">
-                          {lang === 'bn' ? 'অটো ম্যাচ / অটো তৈরি' : 'Auto-Match / Create'}
-                        </div>
-                        <p className={`text-[11px] mt-1 leading-snug ${mutedText}`}>
-                          {lang === 'bn'
-                            ? 'মূল ক্লাসের নামে ম্যাচ করবে; না থাকলে অটো তৈরি হবে'
-                            : 'Match by source class name, auto-create if missing'}
-                        </p>
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={targetClasses.length === 0}
-                        onClick={() => setClassMappingMode('existing')}
-                        className={`p-3 rounded-xl border text-left transition-all disabled:opacity-45 disabled:cursor-not-allowed ${
-                          classMappingMode === 'existing'
-                            ? 'border-blue-600 bg-blue-600/10 text-blue-700 dark:text-blue-300'
-                            : `${subtleBorder} hover:border-slate-400 dark:hover:border-slate-600`
-                        }`}
-                      >
-                        <div className="text-xs font-black font-noto">
-                          {lang === 'bn' ? 'বিদ্যমান ক্লাস সিলেক্ট' : 'Existing Branch Class'}
-                        </div>
-                        <p className={`text-[11px] mt-1 leading-snug ${mutedText}`}>
-                          {lang === 'bn'
-                            ? 'নির্বাচিত সবাইকে শাখার একটি নির্দিষ্ট ক্লাসে রাখবে'
-                            : 'Place all selected students into one branch class'}
-                        </p>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setClassMappingMode('create_new')}
-                        className={`p-3 rounded-xl border text-left transition-all ${
-                          classMappingMode === 'create_new'
-                            ? 'border-blue-600 bg-blue-600/10 text-blue-700 dark:text-blue-300'
-                            : `${subtleBorder} hover:border-slate-400 dark:hover:border-slate-600`
-                        }`}
-                      >
-                        <div className="text-xs font-black font-noto flex items-center gap-1">
-                          <PlusCircle size={13} />
-                          <span>{lang === 'bn' ? 'নতুন ক্লাস তৈরি করুন' : 'Create New Class'}</span>
-                        </div>
-                        <p className={`text-[11px] mt-1 leading-snug ${mutedText}`}>
-                          {lang === 'bn'
-                            ? 'শাখায় নতুন নামে ক্লাস তৈরি করে শিক্ষার্থী যুক্ত করবে'
-                            : 'Create a custom class name in target branch'}
-                        </p>
-                      </button>
-                    </div>
-
-                    {classMappingMode === 'existing' && targetClasses.length > 0 && (
-                      <div className="pt-1">
-                        <label className={`block text-[11px] font-bold mb-1.5 ${mutedText}`}>
-                          {lang === 'bn' ? 'টার্গেট শাখার ক্লাস নির্বাচন করুন' : 'Select Target Branch Class'}
-                        </label>
-                        <select
-                          value={targetClassId}
-                          onChange={(e) => setTargetClassId(e.target.value)}
-                          className={`w-full h-11 px-3.5 rounded-xl text-sm font-bold border outline-none ${inputBg}`}
-                        >
-                          {targetClasses.map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.class_name} ({c.studentCount || 0} {lang === 'bn' ? 'জন' : 'students'})
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    )}
-
-                    {classMappingMode === 'create_new' && (
-                      <div className="pt-1">
-                        <label className={`block text-[11px] font-bold mb-1.5 ${mutedText}`}>
-                          {lang === 'bn' ? 'নতুন ক্লাসের নাম লিখুন' : 'New Class Name'}
-                        </label>
-                        <input
-                          type="text"
-                          value={newClassName}
-                          onChange={(e) => setNewClassName(e.target.value)}
-                          placeholder={lang === 'bn' ? 'যেমন: হিফজ বিভাগ / শ্রেণি ৫' : 'e.g. Grade 5 / Hifz Section'}
-                          className={`w-full h-11 px-3.5 rounded-xl text-sm font-bold border outline-none ${inputBg}`}
-                        />
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Zero Balance Start Month & Roll Strategy */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div className="space-y-1.5 min-w-0">
-                      <label className="text-xs font-bold font-noto block">
-                        {lang === 'bn' ? 'শূন্য ব্যালেন্স হিসাব শুরুর মাস' : 'Zero-Balance Fee Start Month'}
-                      </label>
-                      <input
-                        type="month"
-                        value={zeroBalanceStartMonth}
-                        onChange={(e) => setZeroBalanceStartMonth(e.target.value)}
-                        className={`w-full min-w-0 max-w-full h-11 px-3.5 rounded-xl text-sm font-bold tabular-nums border outline-none ${inputBg}`}
-                      />
-                      <p className={`text-[11px] leading-relaxed ${mutedText}`}>
-                        {lang === 'bn'
-                          ? 'এই মাস থেকে শাখায় নতুন ফি গণনা শুরু হবে; পূর্বের কোনো বকেয়া (০ টাকা) দেখাবে না।'
-                          : 'Branch fee calculation starts from this month with 0 BDT prior due.'}
-                      </p>
-                    </div>
-
-                    <div className="space-y-1.5 min-w-0">
-                      <label className="text-xs font-bold font-noto block">
-                        {lang === 'bn' ? 'রোল নম্বর নির্ধারণ নীতি' : 'Roll Number Handling'}
-                      </label>
-                      <select
-                        value={rollStrategy}
-                        onChange={(e) => setRollStrategy(e.target.value as RollStrategy)}
-                        className={`w-full min-w-0 max-w-full h-11 px-3.5 rounded-xl text-sm font-bold border outline-none ${inputBg}`}
-                      >
-                        <option value="keep_or_next">
-                          {lang === 'bn'
-                            ? 'আগের রোল রাখুন (মিললে পরবর্তী খালি রোল)'
-                            : 'Keep original roll (next free if taken)'}
-                        </option>
-                        <option value="auto_sequential">
-                          {lang === 'bn'
-                            ? 'শাখায় নতুন ধারাবাহিক রোল অটো দিন'
-                            : 'Assign fresh sequential rolls'}
-                        </option>
-                      </select>
-                      <p className={`text-[11px] leading-relaxed ${mutedText}`}>
-                        {lang === 'bn'
-                          ? 'টার্গেট ক্লাসে ডুপ্লিকেট রোল এড়াতে স্বয়ংক্রিয়ভাবে রোল সমন্বয় হবে।'
-                          : 'Prevents duplicate rolls inside the target branch class.'}
-                      </p>
-                    </div>
-                  </div>
+              {/* Warning if target branch has no academic year */}
+              {!loadingMeta && targetBranchId && targetAcademicYears.length === 0 && (
+                <div className="p-3 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300 flex items-center gap-2 text-xs font-semibold font-noto">
+                  <AlertTriangle size={15} className="shrink-0" />
+                  <span>
+                    {lang === 'bn'
+                      ? 'এই শাখায় কোনো শিক্ষাবর্ষ পাওয়া যায়নি। প্রথমে শাখাটিতে একটি শিক্ষাবর্ষ তৈরি করুন।'
+                      : 'No academic year found in this branch. Create an academic year in the branch first.'}
+                  </span>
                 </div>
               )}
 
-              {/* STEP 2: STUDENT SELECTION */}
-              {step === 2 && (
-                <div className="space-y-4">
-                  {/* Filter & Search Toolbar */}
-                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-                    {/* Main Account Academic Year Filter */}
-                    <div className="sm:col-span-6">
-                      <select
-                        value={sourceYearFilter}
-                        onChange={(e) => setSourceYearFilter(e.target.value)}
-                        className={`w-full h-10 px-3 rounded-xl text-xs font-bold border outline-none ${inputBg}`}
-                        aria-label={lang === 'bn' ? 'মেইন অ্যাকাউন্টের শিক্ষাবর্ষ ফিল্টার' : 'Main Account Academic Year Filter'}
-                      >
-                        <option value="ALL">
-                          {lang === 'bn'
-                            ? `সকল শিক্ষাবর্ষ (${sourceStudents.length} জন)`
-                            : `All Sessions (${sourceStudents.length})`}
-                        </option>
-                        {sourceAcademicYears.map((y) => (
-                          <option key={y.id} value={y.id}>
-                            {y.year_name}
-                            {y.status === 'active' ? (lang === 'bn' ? ' (চলমান)' : ' (Active)') : ''} (
-                            {sourceStudentCountByYear[y.id] || 0} {lang === 'bn' ? 'জন' : 'students'})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    {/* Main Account Class Filter */}
-                    <div className="sm:col-span-6">
-                      <select
-                        value={sourceClassFilter}
-                        onChange={(e) => setSourceClassFilter(e.target.value)}
-                        className={`w-full h-10 px-3 rounded-xl text-xs font-bold border outline-none ${inputBg}`}
-                        aria-label={lang === 'bn' ? 'মেইন অ্যাকাউন্টের ক্লাস ফিল্টার' : 'Main Account Class Filter'}
-                      >
-                        <option value="ALL">
-                          {lang === 'bn'
-                            ? `সকল ক্লাস (${studentsInSelectedYear.length} জন)`
-                            : `All Classes (${studentsInSelectedYear.length})`}
-                        </option>
-                        {sourceClasses.map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {c.class_name} ({sourceStudentCountByClass[c.id] || 0}{' '}
-                            {lang === 'bn' ? 'জন' : 'students'})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    {/* Search Input */}
-                    <div className="sm:col-span-12 relative">
-                      <Search
-                        size={15}
-                        className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
-                      />
-                      <input
-                        type="text"
-                        value={searchQuery}
-                        onChange={(e) => setSearchQuery(e.target.value)}
-                        placeholder={
-                          lang === 'bn'
-                            ? 'শিক্ষার্থীর নাম, রোল বা মোবাইল নম্বর খুঁজুন...'
-                            : 'Search by name, roll, or phone...'
-                        }
-                        className={`w-full h-10 pl-9 pr-3.5 rounded-xl text-xs font-semibold border outline-none ${inputBg}`}
-                      />
-                    </div>
+              {/* 2. Student Checklist (Immediately visible on the same screen) */}
+              <div className={`rounded-xl border overflow-hidden ${subtleBorder}`}>
+                {/* Search & Select All Bar */}
+                <div className={`p-3 border-b space-y-2.5 ${subtleBorder} ${subtleSurface}`}>
+                  <div className="relative">
+                    <Search
+                      size={15}
+                      className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
+                    />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder={
+                        lang === 'bn'
+                          ? 'নাম, রোল বা মোবাইল নম্বর দিয়ে খুঁজুন...'
+                          : 'Search by name, roll, or phone...'
+                      }
+                      className={`w-full h-10 pl-9 pr-3 rounded-lg text-xs sm:text-sm font-medium border outline-none ${inputBg}`}
+                    />
                   </div>
 
-                  {/* Selection Control Strip */}
-                  <div
-                    className={`px-3.5 py-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 ${subtleBorder} ${
-                      isDark ? 'bg-slate-950/50' : 'bg-slate-50'
-                    }`}
-                  >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <div className="flex items-center gap-3">
                       <button
                         type="button"
                         onClick={handleToggleSelectFiltered}
-                        disabled={filteredStudents.length === 0}
-                        className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-40 whitespace-nowrap"
+                        disabled={filteredStudents.length === 0 || loadingMeta}
+                        className="font-bold text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-40 whitespace-nowrap"
                       >
                         {allFilteredSelected
                           ? lang === 'bn'
-                            ? 'এই তালিকা আনসিলেক্ট করুন'
-                            : 'Deselect visible'
+                            ? 'সব আনসিলেক্ট করুন'
+                            : 'Deselect all'
                           : sourceClassFilter !== 'ALL'
                           ? lang === 'bn'
-                            ? `পুরো ক্লাস সিলেক্ট করুন (${filteredStudents.length} জন)`
-                            : `Select entire class (${filteredStudents.length})`
+                            ? `ক্লাসের সকলকে সিলেক্ট করুন (${filteredStudents.length})`
+                            : `Select All in Class (${filteredStudents.length})`
                           : lang === 'bn'
-                          ? `সবাই সিলেক্ট করুন (${filteredStudents.length} জন)`
+                          ? `সকলকে সিলেক্ট করুন (${filteredStudents.length})`
                           : `Select all visible (${filteredStudents.length})`}
                       </button>
 
@@ -989,472 +799,516 @@ export const BranchStudentTransferModal: React.FC<BranchStudentTransferModalProp
                             setSelectedStudentIds(new Set());
                             setSelectionLimitNotice('');
                           }}
-                          className="text-xs font-bold text-rose-600 dark:text-rose-400 hover:underline whitespace-nowrap"
+                          className="font-semibold text-rose-600 dark:text-rose-400 hover:underline whitespace-nowrap"
                         >
-                          {lang === 'bn' ? 'সিলেকশন মুছুন' : 'Clear all'}
+                          {lang === 'bn' ? 'সিলেকশন মুছুন' : 'Clear'}
                         </button>
                       )}
                     </div>
 
-                    <div className="text-xs font-bold tabular-nums">
+                    <div className="font-semibold tabular-nums">
                       {lang === 'bn' ? 'নির্বাচিত: ' : 'Selected: '}
                       <span
                         className={
                           selectedStudentIds.size >= MAX_TRANSFER_BATCH
-                            ? 'text-amber-600 dark:text-amber-400'
-                            : 'text-blue-600 dark:text-blue-400'
+                            ? 'text-amber-600 dark:text-amber-400 font-bold'
+                            : 'text-blue-600 dark:text-blue-400 font-bold'
                         }
                       >
                         {selectedStudentIds.size}
                       </span>
-                      <span className={mutedText}> / {sourceStudents.length}</span>
+                      <span className={mutedText}> / {filteredStudents.length}</span>
                     </div>
                   </div>
 
-                  {/* 500-Student Batch Limit Notice */}
                   {selectionLimitNotice && (
-                    <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 flex items-start gap-2.5 text-xs font-bold font-noto">
-                      <AlertTriangle size={15} className="shrink-0 mt-0.5" />
+                    <div className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 flex items-center gap-1.5">
+                      <AlertTriangle size={13} className="shrink-0" />
                       <span>{selectionLimitNotice}</span>
                     </div>
                   )}
+                </div>
 
-                  {/* Compact Student Data Grid */}
-                  {loadingMeta ? (
-                    <div className={`rounded-2xl border divide-y ${subtleBorder} ${isDark ? 'divide-slate-800' : 'divide-slate-100'}`}>
-                      {[1, 2, 3, 4, 5].map((n) => (
-                        <div key={n} className="px-4 py-3 flex items-center justify-between animate-pulse">
-                          <div className="flex items-center gap-3">
-                            <div className="w-4 h-4 rounded bg-slate-200 dark:bg-slate-800" />
+                {/* High-Density Student Rows */}
+                {loadingMeta ? (
+                  <div className={`divide-y ${isDark ? 'divide-slate-800' : 'divide-slate-100'}`}>
+                    {[1, 2, 3, 4, 5].map((n) => (
+                      <div
+                        key={n}
+                        className="px-3.5 py-3 flex items-center justify-between animate-pulse"
+                      >
+                        <div className="flex items-center gap-3">
+                          <div className="w-4 h-4 rounded bg-slate-200 dark:bg-slate-800" />
+                          <div className="space-y-1.5">
                             <div className="w-36 h-3.5 rounded bg-slate-200 dark:bg-slate-800" />
+                            <div className="w-24 h-2.5 rounded bg-slate-200 dark:bg-slate-800" />
                           </div>
-                          <div className="w-16 h-3 rounded bg-slate-200 dark:bg-slate-800" />
                         </div>
-                      ))}
-                    </div>
-                  ) : filteredStudents.length === 0 ? (
-                    <div className={`py-12 px-4 text-center rounded-2xl border border-dashed ${subtleBorder} space-y-2`}>
-                      <Users size={26} className="mx-auto text-slate-400" />
-                      <p className="text-sm font-bold font-noto">
-                        {sourceStudents.length === 0
-                          ? lang === 'bn'
-                            ? 'মেইন অ্যাকাউন্টে ট্রান্সফার করার মতো কোনো শিক্ষার্থী নেই'
-                            : 'No active students found in Main Campus'
-                          : lang === 'bn'
-                          ? 'এই ফিল্টার বা সার্চে কোনো শিক্ষার্থী পাওয়া যায়নি'
-                          : 'No students match this filter'}
-                      </p>
-                    </div>
-                  ) : (
-                    <div
-                      className={`rounded-2xl border overflow-hidden ${subtleBorder}`}
-                    >
-                      <div className="max-h-[42dvh] sm:max-h-[340px] overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 custom-scrollbar">
-                        {filteredStudents.map((st) => {
-                          const isChecked = selectedStudentIds.has(st.id);
-                          const clsName = (st.class_id && sourceClassNameMap.get(st.class_id)) || '—';
-                          const yearName = st.academic_year_id ? sourceYearNameMap.get(st.academic_year_id) : null;
-                          return (
-                            <label
-                              key={st.id}
-                              className={`px-3.5 sm:px-4 py-3 flex items-center justify-between gap-2.5 sm:gap-3 cursor-pointer transition-colors ${
-                                isChecked
-                                  ? isDark
-                                    ? 'bg-blue-600/10'
-                                    : 'bg-blue-50/70'
-                                  : isDark
-                                  ? 'hover:bg-slate-800/40'
-                                  : 'hover:bg-slate-50'
-                              }`}
-                            >
-                              <div className="flex items-center gap-3 min-w-0">
-                                <input
-                                  type="checkbox"
-                                  checked={isChecked}
-                                  onChange={() => toggleStudent(st.id)}
-                                  className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 shrink-0"
-                                />
-                                <div className="min-w-0">
-                                  <div className="text-xs sm:text-sm font-bold font-noto truncate">
-                                    {st.student_name}
-                                  </div>
-                                  <div className={`text-[11px] flex items-center gap-1.5 flex-wrap ${mutedText}`}>
-                                    <span className="truncate">{clsName}</span>
-                                    {yearName && (
-                                      <span
-                                        className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold tabular-nums shrink-0 ${
-                                          isDark
-                                            ? 'bg-slate-800 text-slate-300 border border-slate-700'
-                                            : 'bg-slate-100 text-slate-600 border border-slate-200'
-                                        }`}
-                                      >
-                                        {yearName}
-                                      </span>
-                                    )}
-                                    {st.guardian_phone && <span className="truncate">· {st.guardian_phone}</span>}
-                                  </div>
-                                </div>
-                              </div>
-                              <div className={`text-xs font-bold tabular-nums shrink-0 ${mutedText}`}>
-                                {lang === 'bn' ? 'রোল' : 'Roll'}: {st.roll ?? '—'}
-                              </div>
-                            </label>
-                          );
-                        })}
+                        <div className="w-14 h-3 rounded bg-slate-200 dark:bg-slate-800" />
                       </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* STEP 3: DESTRUCTIVE REVIEW & CONFIRMATION */}
-              {step === 3 && (
-                <div className="space-y-4">
-                  {/* Structured Summary Grid */}
-                  <div className={`rounded-2xl border divide-y ${subtleBorder} ${isDark ? 'divide-slate-800' : 'divide-slate-200'}`}>
-                    <div className="px-3.5 sm:px-4 py-2.5 sm:py-3 flex items-center justify-between gap-3 text-xs">
-                      <span className={`shrink-0 ${mutedText}`}>{lang === 'bn' ? 'উৎস ক্যাম্পাস' : 'Source Campus'}</span>
-                      <span className="font-bold text-right truncate min-w-0">{mainCampusName}</span>
-                    </div>
-                    <div className="px-3.5 sm:px-4 py-2.5 sm:py-3 flex items-center justify-between gap-3 text-xs">
-                      <span className={`shrink-0 ${mutedText}`}>{lang === 'bn' ? 'গন্তব্য শাখা' : 'Target Branch'}</span>
-                      <span className="font-bold text-right text-blue-600 dark:text-blue-400 truncate min-w-0">
-                        {selectedBranchObj?.name || '—'}
-                      </span>
-                    </div>
-                    <div className="px-3.5 sm:px-4 py-2.5 sm:py-3 flex items-center justify-between gap-3 text-xs">
-                      <span className={`shrink-0 ${mutedText}`}>{lang === 'bn' ? 'টার্গেট শিক্ষাবর্ষ' : 'Target Session'}</span>
-                      <span className="font-bold text-right tabular-nums truncate min-w-0">
-                        {selectedYearObj?.year_name || '—'}
-                      </span>
-                    </div>
-                    <div className="px-3.5 sm:px-4 py-2.5 sm:py-3 flex items-center justify-between gap-3 text-xs">
-                      <span className={`shrink-0 ${mutedText}`}>{lang === 'bn' ? 'মোট নির্বাচিত শিক্ষার্থী' : 'Selected Students'}</span>
-                      <span className="font-black text-right tabular-nums text-sm shrink-0">
-                        {selectedStudentIds.size} {lang === 'bn' ? 'জন' : 'Students'}
-                      </span>
-                    </div>
-                    <div className="px-3.5 sm:px-4 py-2.5 sm:py-3 flex items-center justify-between gap-3 text-xs">
-                      <span className={mutedText}>{lang === 'bn' ? 'হিসাব শুরুর মাস (শূন্য ব্যালেন্স)' : 'Zero-Balance Start Month'}</span>
-                      <span className="font-bold text-right text-emerald-600 dark:text-emerald-400 tabular-nums shrink-0">
-                        {formatMonthDisplay(zeroBalanceStartMonth, lang)} (৳ 0)
-                      </span>
-                    </div>
+                    ))}
                   </div>
-
-                  {/* Class Mapping Breakdown */}
-                  <div className={`rounded-2xl border p-3.5 sm:p-4 space-y-2.5 ${subtleBorder}`}>
-                    <div className="text-xs font-bold font-noto">
-                      {lang === 'bn' ? 'শাখায় ক্লাস বিন্যাস প্রিভিউ' : 'Target Branch Class Preview'}
-                    </div>
-                    <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                      {classMappingPreview.map((row) => (
-                        <div key={row.className} className="py-2 flex items-start justify-between gap-2 text-xs">
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
-                            <span className="font-bold break-words">{row.className}</span>
-                            {row.willAutoCreate && (
-                              <span className="text-[11px] font-bold text-amber-600 dark:text-amber-400">
-                                ({lang === 'bn' ? 'শাখায় নতুন ক্লাস অটো তৈরি হবে' : 'Auto-create in branch'})
-                              </span>
-                            )}
+                ) : filteredStudents.length === 0 ? (
+                  <div className="py-10 px-4 text-center space-y-1.5">
+                    <Users size={24} className="mx-auto text-slate-400" />
+                    <p className="text-sm font-bold font-noto">
+                      {sourceStudents.length === 0
+                        ? lang === 'bn'
+                          ? 'মেইন অ্যাকাউন্টে ট্রান্সফার করার মতো কোনো শিক্ষার্থী নেই'
+                          : 'No active students found in Main Campus'
+                        : lang === 'bn'
+                        ? 'এই ক্লাস বা সার্চে কোনো শিক্ষার্থী পাওয়া যায়নি'
+                        : 'No students match this class or search'}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="max-h-[38dvh] sm:max-h-[300px] overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 custom-scrollbar">
+                    {filteredStudents.map((st) => {
+                      const isChecked = selectedStudentIds.has(st.id);
+                      const clsName = (st.class_id && sourceClassNameMap.get(st.class_id)) || '—';
+                      const yearName = st.academic_year_id
+                        ? sourceYearNameMap.get(st.academic_year_id)
+                        : null;
+                      return (
+                        <label
+                          key={st.id}
+                          className={`min-h-[48px] px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer transition-colors ${
+                            isChecked
+                              ? isDark
+                                ? 'bg-blue-600/15'
+                                : 'bg-blue-50/80'
+                              : isDark
+                              ? 'hover:bg-slate-800/50'
+                              : 'hover:bg-slate-50'
+                          }`}
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={() => toggleStudent(st.id)}
+                              className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 shrink-0"
+                            />
+                            <div className="min-w-0">
+                              <div className="text-sm font-bold font-noto truncate">
+                                {st.student_name}
+                              </div>
+                              <div className={`text-xs flex items-center gap-1.5 truncate ${mutedText}`}>
+                                <span className="truncate">{clsName}</span>
+                                {yearName && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="tabular-nums shrink-0">{yearName}</span>
+                                  </>
+                                )}
+                                {st.guardian_phone && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="tabular-nums truncate">{st.guardian_phone}</span>
+                                  </>
+                                )}
+                              </div>
+                            </div>
                           </div>
-                          <span className={`font-bold tabular-nums shrink-0 ${mutedText}`}>
-                            {row.studentCount} {lang === 'bn' ? 'জন' : 'students'}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
+                          <div className={`text-xs font-semibold tabular-nums shrink-0 ${mutedText}`}>
+                            {lang === 'bn' ? 'রোল' : 'Roll'}: {st.roll ?? '—'}
+                          </div>
+                        </label>
+                      );
+                    })}
                   </div>
+                )}
+              </div>
 
-                  {/* Selected Student Names Preview */}
-                  <div className={`rounded-2xl border p-4 space-y-2 ${subtleBorder}`}>
-                    <div className="text-xs font-bold font-noto">
-                      {lang === 'bn'
-                        ? `নির্বাচিত শিক্ষার্থী তালিকা (${selectedStudentsList.length} জন)`
-                        : `Selected Students (${selectedStudentsList.length})`}
+              {/* 3. Smart "New Student" Defaults + Collapsible Advanced Options */}
+              <div className={`rounded-xl border ${subtleBorder}`}>
+                <button
+                  type="button"
+                  onClick={() => setShowAdvanced((v) => !v)}
+                  className="w-full min-h-[44px] px-3.5 py-2.5 flex items-center justify-between gap-3 text-left transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 text-xs font-bold font-noto">
+                      <SlidersHorizontal size={14} className="text-blue-600 dark:text-blue-400 shrink-0" />
+                      <span>{lang === 'bn' ? 'অ্যাডভান্সড সেটিংস (ঐচ্ছিক)' : 'Advanced Options (Optional)'}</span>
                     </div>
-                    <div className="max-h-32 overflow-y-auto text-xs space-y-1 custom-scrollbar">
-                      {selectedStudentsList.map((st, idx) => (
-                        <div key={st.id} className="flex items-center justify-between gap-2 py-0.5">
-                          <span className="truncate font-medium">
-                            <span className={`tabular-nums mr-1.5 ${mutedText}`}>{idx + 1}.</span>
-                            {st.student_name}
-                          </span>
-                          <span className={`tabular-nums shrink-0 ${mutedText}`}>
-                            {(st.class_id && sourceClassNameMap.get(st.class_id)) || '—'} ·{' '}
-                            {lang === 'bn' ? 'রোল' : 'Roll'} {st.roll ?? '—'}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
+                    <p className={`text-[11px] mt-0.5 truncate tabular-nums ${mutedText}`}>
+                      {selectedYearObj?.year_name || '—'} · {classRuleSummary} ·{' '}
+                      {rollStrategy === 'next_sequential'
+                        ? lang === 'bn'
+                          ? 'নতুন রোল'
+                          : 'Fresh roll'
+                        : lang === 'bn'
+                        ? 'আগের রোল'
+                        : 'Keep roll'}{' '}
+                      · {formatMonthDisplay(zeroBalanceStartMonth, lang)} (৳ 0)
+                    </p>
                   </div>
-
-                  {/* Destructive Warning Box */}
-                  <div className="p-4 rounded-2xl bg-rose-500/10 border border-rose-500/30 space-y-3">
-                    <div className="flex items-start gap-3 text-rose-600 dark:text-rose-400">
-                      <ShieldAlert size={20} className="shrink-0 mt-0.5" />
-                      <div className="space-y-1 text-xs leading-relaxed font-noto">
-                        <p className="font-black">
-                          {lang === 'bn'
-                            ? 'স্থায়ী অপসারণ সতর্কবার্তা (পূর্বাবস্থায় ফেরানো যাবে না)'
-                            : 'Permanent Deletion Warning (Irreversible)'}
-                        </p>
-                        <p className="font-medium">
-                          {lang === 'bn'
-                            ? 'ট্রান্সফার নিশ্চিত করলে নির্বাচিত শিক্ষার্থীদের সকল ব্যক্তিগত রেকর্ড (ফি বকেয়া, হাজিরা, পরীক্ষার নম্বর ইত্যাদি) মেইন অ্যাকাউন্ট থেকে স্থায়ীভাবে মুছে যাবে এবং টার্গেট শাখায় শূন্য ব্যালেন্সে নতুন করে তৈরি হবে। মেইন অ্যাকাউন্টের অতীতের ক্যাশ লেজার (Ledger) অক্ষুণ্ণ থাকবে।'
-                            : 'Selected students and their operational records will be permanently removed from Main Campus and created fresh in the branch at 0 balance. Historical Main Campus cash ledger entries remain untouched.'}
-                        </p>
-                      </div>
-                    </div>
-
-                    <label className="flex items-start gap-2.5 cursor-pointer pt-1">
-                      <input
-                        type="checkbox"
-                        checked={confirmChecked}
-                        onChange={(e) => setConfirmChecked(e.target.checked)}
-                        className="mt-0.5 w-4 h-4 rounded border-rose-400 text-rose-600 focus:ring-rose-500 shrink-0"
-                      />
-                      <span className="text-xs font-bold text-rose-700 dark:text-rose-300 font-noto">
-                        {lang === 'bn'
-                          ? `আমি নিশ্চিত করছি যে এই ${selectedStudentIds.size} জন শিক্ষার্থী মেইন অ্যাকাউন্ট থেকে মুছে "${selectedBranchObj?.name || ''}" শাখায় শূন্য ব্যালেন্সে যুক্ত হবে।`
-                          : `I understand these ${selectedStudentIds.size} students will be deleted from Main Campus and recreated in "${selectedBranchObj?.name || ''}" at zero balance.`}
-                      </span>
-                    </label>
-                  </div>
-
-                  {transferError && (
-                    <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-600 dark:text-rose-400 flex items-start gap-2.5 text-xs font-bold">
-                      <AlertTriangle size={16} className="shrink-0 mt-0.5" />
-                      <span>{transferError}</span>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* STEP 4: RESULT REPORT */}
-              {step === 4 && transferReport && (
-                <div className="space-y-4">
-                  <div
-                    className={`p-5 rounded-2xl border flex items-start gap-3.5 ${
-                      transferReport.failedCount === 0
-                        ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
-                        : 'bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-300'
+                  <ChevronDown
+                    size={16}
+                    className={`shrink-0 transition-transform ${mutedText} ${
+                      showAdvanced ? 'rotate-180' : ''
                     }`}
-                  >
-                    <CheckCircle2 size={24} className="shrink-0 mt-0.5" />
-                    <div className="space-y-1">
-                      <h4 className="text-sm sm:text-base font-black font-noto">
-                        {transferReport.failedCount === 0
-                          ? lang === 'bn'
-                            ? 'শূন্য ব্যালেন্স শিক্ষার্থী ট্রান্সফার সম্পন্ন হয়েছে!'
-                            : 'Zero-Balance Transfer Completed!'
-                          : lang === 'bn'
-                          ? 'ট্রান্সফার আংশিকভাবে সম্পন্ন হয়েছে'
-                          : 'Transfer Partially Completed'}
-                      </h4>
-                      <p className="text-xs font-semibold">{transferReport.message}</p>
+                  />
+                </button>
+
+                {showAdvanced && (
+                  <div className={`px-3.5 pb-4 pt-3 border-t space-y-3.5 ${subtleBorder}`}>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {/* Target Academic Year */}
+                      <div className="space-y-1">
+                        <label className={`text-[11px] font-bold block ${mutedText}`}>
+                          {lang === 'bn' ? 'টার্গেট শাখার শিক্ষাবর্ষ' : 'Target Academic Year'}
+                        </label>
+                        <select
+                          value={targetAcademicYearId}
+                          onChange={(e) => setTargetAcademicYearId(e.target.value)}
+                          disabled={targetAcademicYears.length === 0}
+                          className={`w-full h-10 px-3 rounded-lg text-xs font-semibold border outline-none ${inputBg}`}
+                        >
+                          {targetAcademicYears.map((y) => (
+                            <option key={y.id} value={y.id}>
+                              {y.year_name}
+                              {y.status === 'active'
+                                ? lang === 'bn'
+                                  ? ' (চলমান)'
+                                  : ' (Active)'
+                                : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {/* Zero-Balance Start Month */}
+                      <div className="space-y-1">
+                        <label className={`text-[11px] font-bold block ${mutedText}`}>
+                          {lang === 'bn' ? 'শূন্য ব্যালেন্স হিসাব শুরুর মাস' : 'Zero-Balance Start Month'}
+                        </label>
+                        <input
+                          type="month"
+                          value={zeroBalanceStartMonth}
+                          onChange={(e) => setZeroBalanceStartMonth(e.target.value)}
+                          className={`w-full h-10 px-3 rounded-lg text-xs font-semibold tabular-nums border outline-none ${inputBg}`}
+                        />
+                      </div>
+
+                      {/* Roll Strategy */}
+                      <div className="space-y-1">
+                        <label className={`text-[11px] font-bold block ${mutedText}`}>
+                          {lang === 'bn' ? 'রোল নম্বর নির্ধারণ' : 'Roll Number Assignment'}
+                        </label>
+                        <select
+                          value={rollStrategy}
+                          onChange={(e) => setRollStrategy(e.target.value as RollStrategy)}
+                          className={`w-full h-10 px-3 rounded-lg text-xs font-semibold border outline-none ${inputBg}`}
+                        >
+                          <option value="next_sequential">
+                            {lang === 'bn'
+                              ? 'শাখায় নতুন ধারাবাহিক রোল (প্রস্তাবিত)'
+                              : 'Fresh sequential roll (Recommended)'}
+                          </option>
+                          <option value="keep_or_next">
+                            {lang === 'bn'
+                              ? 'আগের রোল রাখুন (খালি থাকলে)'
+                              : 'Keep old roll if available'}
+                          </option>
+                        </select>
+                      </div>
+
+                      {/* Source Session Filter */}
+                      <div className="space-y-1">
+                        <label className={`text-[11px] font-bold block ${mutedText}`}>
+                          {lang === 'bn' ? 'মেইন শিক্ষাবর্ষ ফিল্টার' : 'Main Campus Session Filter'}
+                        </label>
+                        <select
+                          value={sourceYearFilter}
+                          onChange={(e) => setSourceYearFilter(e.target.value)}
+                          className={`w-full h-10 px-3 rounded-lg text-xs font-semibold border outline-none ${inputBg}`}
+                        >
+                          <option value="ALL">
+                            {lang === 'bn'
+                              ? `সকল শিক্ষাবর্ষ (${sourceStudents.length} জন)`
+                              : `All Sessions (${sourceStudents.length})`}
+                          </option>
+                          {sourceAcademicYears.map((y) => (
+                            <option key={y.id} value={y.id}>
+                              {y.year_name}
+                              {y.status === 'active'
+                                ? lang === 'bn'
+                                  ? ' (চলমান)'
+                                  : ' (Active)'
+                                : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    {/* Target Class Mapping */}
+                    <div className="space-y-2 pt-1">
+                      <label className={`text-[11px] font-bold block ${mutedText}`}>
+                        {lang === 'bn' ? 'টার্গেট শাখায় ক্লাস নির্ধারণ' : 'Target Branch Class Mapping'}
+                      </label>
+                      <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-lg bg-slate-100 dark:bg-slate-950">
+                        <button
+                          type="button"
+                          onClick={() => setClassMappingMode('auto_match')}
+                          className={`flex-1 min-w-[110px] py-2 px-2.5 rounded-md text-xs font-bold transition-colors whitespace-nowrap ${
+                            classMappingMode === 'auto_match'
+                              ? isDark
+                                ? 'bg-slate-800 text-white shadow-sm'
+                                : 'bg-white text-slate-900 shadow-sm'
+                              : mutedText
+                          }`}
+                        >
+                          {lang === 'bn' ? 'অটো ম্যাচ / তৈরি' : 'Auto-Match'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={targetClasses.length === 0}
+                          onClick={() => setClassMappingMode('existing')}
+                          className={`flex-1 min-w-[110px] py-2 px-2.5 rounded-md text-xs font-bold transition-colors whitespace-nowrap disabled:opacity-40 ${
+                            classMappingMode === 'existing'
+                              ? isDark
+                                ? 'bg-slate-800 text-white shadow-sm'
+                                : 'bg-white text-slate-900 shadow-sm'
+                              : mutedText
+                          }`}
+                        >
+                          {lang === 'bn' ? 'শাখার ক্লাস বাছাই' : 'Existing Class'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setClassMappingMode('create_new')}
+                          className={`flex-1 min-w-[110px] py-2 px-2.5 rounded-md text-xs font-bold transition-colors whitespace-nowrap ${
+                            classMappingMode === 'create_new'
+                              ? isDark
+                                ? 'bg-slate-800 text-white shadow-sm'
+                                : 'bg-white text-slate-900 shadow-sm'
+                              : mutedText
+                          }`}
+                        >
+                          {lang === 'bn' ? 'নতুন ক্লাস নাম' : 'New Class Name'}
+                        </button>
+                      </div>
+
+                      {classMappingMode === 'existing' && targetClasses.length > 0 && (
+                        <select
+                          value={targetClassId}
+                          onChange={(e) => setTargetClassId(e.target.value)}
+                          className={`w-full h-10 px-3 rounded-lg text-xs font-semibold border outline-none ${inputBg}`}
+                        >
+                          {targetClasses.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.class_name} ({c.studentCount || 0}{' '}
+                              {lang === 'bn' ? 'জন' : 'students'})
+                            </option>
+                          ))}
+                        </select>
+                      )}
+
+                      {classMappingMode === 'create_new' && (
+                        <input
+                          type="text"
+                          value={newClassName}
+                          onChange={(e) => setNewClassName(e.target.value)}
+                          placeholder={
+                            lang === 'bn'
+                              ? 'যেমন: হিফজ বিভাগ / শ্রেণি ৫'
+                              : 'e.g. Grade 5 / Hifz Section'
+                          }
+                          className={`w-full h-10 px-3 rounded-lg text-xs font-semibold border outline-none ${inputBg}`}
+                        />
+                      )}
                     </div>
                   </div>
+                )}
+              </div>
 
-                  {/* Result Metrics */}
-                  <div className="grid grid-cols-3 gap-2 sm:gap-3">
-                    <div className={`p-2.5 sm:p-3.5 rounded-xl border ${subtleBorder}`}>
-                      <div className={`text-[10px] sm:text-[11px] font-bold ${mutedText}`}>
-                        {lang === 'bn' ? 'সফল ট্রান্সফার' : 'Transferred'}
-                      </div>
-                      <div className="text-lg sm:text-xl font-black tabular-nums text-emerald-600 dark:text-emerald-400 mt-1">
-                        {transferReport.transferredCount}
-                      </div>
-                    </div>
-                    <div className={`p-2.5 sm:p-3.5 rounded-xl border ${subtleBorder}`}>
-                      <div className={`text-[10px] sm:text-[11px] font-bold ${mutedText}`}>
-                        {lang === 'bn' ? 'ব্যর্থ' : 'Failed'}
-                      </div>
-                      <div
-                        className={`text-lg sm:text-xl font-black tabular-nums mt-1 ${
-                          transferReport.failedCount > 0 ? 'text-rose-600 dark:text-rose-400' : mutedText
-                        }`}
-                      >
-                        {transferReport.failedCount}
-                      </div>
-                    </div>
-                    <div className={`p-2.5 sm:p-3.5 rounded-xl border ${subtleBorder}`}>
-                      <div className={`text-[10px] sm:text-[11px] font-bold ${mutedText}`}>
-                        {lang === 'bn' ? 'নতুন ক্লাস তৈরি' : 'Auto Classes'}
-                      </div>
-                      <div className="text-lg sm:text-xl font-black tabular-nums text-blue-600 dark:text-blue-400 mt-1">
-                        {transferReport.createdClasses.length}
-                      </div>
-                    </div>
-                  </div>
-
-                  {transferReport.createdClasses.length > 0 && (
-                    <div className={`p-3.5 rounded-xl border text-xs ${subtleBorder}`}>
-                      <span className="font-bold">
-                        {lang === 'bn' ? 'শাখায় অটো তৈরি হওয়া ক্লাস: ' : 'Auto-created branch classes: '}
-                      </span>
-                      <span className={mutedText}>
-                        {transferReport.createdClasses.map((c) => c.class_name).join(', ')}
-                      </span>
-                    </div>
-                  )}
-
-                  {transferReport.transferred.length > 0 && (
-                    <div className={`rounded-2xl border overflow-hidden ${subtleBorder}`}>
-                      <div
-                        className={`px-4 py-2.5 text-xs font-bold border-b ${subtleBorder} ${
-                          isDark ? 'bg-slate-950/50' : 'bg-slate-50'
-                        }`}
-                      >
-                        {lang === 'bn'
-                          ? `ট্রান্সফারকৃত শিক্ষার্থী (${transferReport.targetBranchName} · ${transferReport.targetAcademicYearName})`
-                          : `Transferred Students (${transferReport.targetBranchName})`}
-                      </div>
-                      <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 custom-scrollbar">
-                        {transferReport.transferred.map((item) => (
-                          <div key={item.new_id} className="px-4 py-2 flex items-center justify-between gap-2 text-xs">
-                            <span className="font-bold truncate">{item.student_name}</span>
-                            <span className={`tabular-nums shrink-0 ${mutedText}`}>
-                              {item.target_class_name} · {lang === 'bn' ? 'নতুন রোল' : 'New Roll'} {item.new_roll}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {transferReport.failed.length > 0 && (
-                    <div className="rounded-2xl border border-rose-500/30 overflow-hidden">
-                      <div className="px-4 py-2.5 text-xs font-bold bg-rose-500/10 text-rose-600 dark:text-rose-400 border-b border-rose-500/20">
-                        {lang === 'bn' ? 'যেসব শিক্ষার্থীর ক্ষেত্রে সমস্যা হয়েছে' : 'Failed Items'}
-                      </div>
-                      <div className="max-h-36 overflow-y-auto divide-y divide-rose-500/15 custom-scrollbar">
-                        {transferReport.failed.map((f) => (
-                          <div key={f.student_id} className="px-4 py-2 text-xs space-y-0.5">
-                            <div className="font-bold">{f.student_name}</div>
-                            <div className="text-rose-600 dark:text-rose-400 text-[11px]">{f.reason}</div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
+              {transferError && !showConfirmDialog && (
+                <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-600 dark:text-rose-400 flex items-start gap-2 text-xs font-semibold">
+                  <AlertTriangle size={15} className="shrink-0 mt-0.5" />
+                  <span>{transferError}</span>
                 </div>
               )}
             </>
+          ) : (
+            /* RESULT SUMMARY SCREEN */
+            transferReport && (
+              <div className="space-y-4">
+                <div
+                  className={`p-4 rounded-xl border flex items-start gap-3 ${
+                    transferReport.failedCount === 0
+                      ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-300'
+                  }`}
+                >
+                  <CheckCircle2 size={22} className="shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <h4 className="text-sm sm:text-base font-bold font-noto">
+                      {transferReport.failedCount === 0
+                        ? lang === 'bn'
+                          ? 'শিক্ষার্থী ট্রান্সফার সফল হয়েছে!'
+                          : 'Student Transfer Completed!'
+                        : lang === 'bn'
+                        ? 'ট্রান্সফার আংশিকভাবে সম্পন্ন হয়েছে'
+                        : 'Transfer Partially Completed'}
+                    </h4>
+                    <p className="text-xs font-medium font-noto">{transferReport.message}</p>
+                  </div>
+                </div>
+
+                {/* Result Metrics */}
+                <div className="grid grid-cols-3 gap-2.5">
+                  <div className={`p-3 rounded-xl border ${subtleBorder}`}>
+                    <div className={`text-[11px] font-semibold ${mutedText}`}>
+                      {lang === 'bn' ? 'সফল ট্রান্সফার' : 'Transferred'}
+                    </div>
+                    <div className="text-xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400 mt-0.5">
+                      {transferReport.transferredCount}
+                    </div>
+                  </div>
+                  <div className={`p-3 rounded-xl border ${subtleBorder}`}>
+                    <div className={`text-[11px] font-semibold ${mutedText}`}>
+                      {lang === 'bn' ? 'ব্যর্থ / বাদ' : 'Skipped'}
+                    </div>
+                    <div
+                      className={`text-xl font-bold tabular-nums mt-0.5 ${
+                        transferReport.failedCount > 0 ? 'text-rose-600 dark:text-rose-400' : mutedText
+                      }`}
+                    >
+                      {transferReport.failedCount}
+                    </div>
+                  </div>
+                  <div className={`p-3 rounded-xl border ${subtleBorder}`}>
+                    <div className={`text-[11px] font-semibold ${mutedText}`}>
+                      {lang === 'bn' ? 'নতুন ক্লাস' : 'New Classes'}
+                    </div>
+                    <div className="text-xl font-bold tabular-nums text-blue-600 dark:text-blue-400 mt-0.5">
+                      {transferReport.createdClasses.length}
+                    </div>
+                  </div>
+                </div>
+
+                {transferReport.createdClasses.length > 0 && (
+                  <div className={`px-3.5 py-2.5 rounded-xl border text-xs ${subtleBorder}`}>
+                    <span className="font-bold">
+                      {lang === 'bn' ? 'শাখায় অটো তৈরি ক্লাস: ' : 'Auto-created branch classes: '}
+                    </span>
+                    <span className={mutedText}>
+                      {transferReport.createdClasses.map((c) => c.class_name).join(', ')}
+                    </span>
+                  </div>
+                )}
+
+                {transferReport.transferred.length > 0 && (
+                  <div className={`rounded-xl border overflow-hidden ${subtleBorder}`}>
+                    <div
+                      className={`px-3.5 py-2.5 text-xs font-bold border-b ${subtleBorder} ${subtleSurface}`}
+                    >
+                      {lang === 'bn'
+                        ? `নতুন শিক্ষার্থী তালিকা · ${transferReport.targetBranchName} (${transferReport.targetAcademicYearName})`
+                        : `Transferred Students · ${transferReport.targetBranchName}`}
+                    </div>
+                    <div className="max-h-52 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 custom-scrollbar">
+                      {transferReport.transferred.map((item) => (
+                        <div
+                          key={item.new_id}
+                          className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-bold font-noto truncate">{item.student_name}</div>
+                            {item.new_registration_number && (
+                              <div className={`text-[11px] tabular-nums ${mutedText}`}>
+                                {lang === 'bn' ? 'নতুন রেজি:' : 'New Reg:'}{' '}
+                                {item.new_registration_number}
+                              </div>
+                            )}
+                          </div>
+                          <span className={`tabular-nums shrink-0 ${mutedText}`}>
+                            {item.target_class_name} · {lang === 'bn' ? 'রোল' : 'Roll'}{' '}
+                            {item.new_roll}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {transferReport.failed.length > 0 && (
+                  <div className="rounded-xl border border-rose-500/30 overflow-hidden">
+                    <div className="px-3.5 py-2.5 text-xs font-bold bg-rose-500/10 text-rose-600 dark:text-rose-400 border-b border-rose-500/20">
+                      {lang === 'bn' ? 'যেসব শিক্ষার্থীর ক্ষেত্রে সমস্যা হয়েছে' : 'Failed Items'}
+                    </div>
+                    <div className="max-h-36 overflow-y-auto divide-y divide-rose-500/15 custom-scrollbar">
+                      {transferReport.failed.map((f) => (
+                        <div key={f.student_id} className="px-3.5 py-2 text-xs space-y-0.5">
+                          <div className="font-bold font-noto">{f.student_name}</div>
+                          <div className="text-rose-600 dark:text-rose-400 text-[11px] font-noto">
+                            {f.reason}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )
           )}
         </div>
 
-        {/* Bottom Action Bar */}
+        {/* Bottom Sticky Footer */}
         <div
-          className={`px-4 sm:px-7 py-3 sm:py-4 pb-[max(0.875rem,env(safe-area-inset-bottom))] border-t flex items-center justify-between gap-2 sm:gap-3 shrink-0 z-10 ${subtleBorder} ${
+          className={`px-4 sm:px-6 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t flex items-center justify-between gap-2.5 shrink-0 ${subtleBorder} ${
             isDark ? 'bg-slate-900' : 'bg-white'
           }`}
         >
-          {step === 1 && (
+          {view === 'select' ? (
             <>
               <button
                 type="button"
+                disabled={isTransferring}
                 onClick={onClose}
-                className={`px-3.5 sm:px-5 h-11 rounded-xl text-xs font-bold transition-colors shrink-0 ${
-                  isDark ? 'bg-slate-800 hover:bg-slate-700 text-slate-300' : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                className={`px-4 h-11 rounded-xl text-xs sm:text-sm font-bold transition-colors shrink-0 ${
+                  isDark
+                    ? 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+                    : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
                 }`}
               >
                 {lang === 'bn' ? 'বাতিল' : 'Cancel'}
               </button>
               <button
                 type="button"
-                disabled={!canProceedStep1 || activeBranches.length === 0}
-                onClick={() => setStep(2)}
-                className="flex-1 sm:flex-initial justify-center px-3.5 sm:px-6 h-11 rounded-xl text-xs font-black bg-blue-600 hover:bg-blue-700 text-white flex items-center gap-1.5 sm:gap-2 transition-colors disabled:opacity-45 min-w-0"
-              >
-                <span className="truncate">
-                  {lang === 'bn' ? 'পরবর্তী: শিক্ষার্থী নির্বাচন' : 'Next: Select Students'}
-                </span>
-                <ChevronRight size={16} className="shrink-0" />
-              </button>
-            </>
-          )}
-
-          {step === 2 && (
-            <>
-              <button
-                type="button"
-                onClick={() => setStep(1)}
-                className={`px-3 sm:px-4 h-11 rounded-xl text-xs font-bold flex items-center gap-1 transition-colors shrink-0 ${
-                  isDark ? 'bg-slate-800 hover:bg-slate-700 text-slate-300' : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
-                }`}
-              >
-                <ChevronLeft size={16} className="shrink-0" />
-                <span>{lang === 'bn' ? 'পূর্ববর্তী' : 'Back'}</span>
-              </button>
-              <button
-                type="button"
-                disabled={selectedStudentIds.size === 0 || selectedStudentIds.size > MAX_TRANSFER_BATCH}
+                disabled={!canTriggerTransfer}
                 onClick={() => {
-                  setConfirmChecked(false);
                   setTransferError('');
-                  setStep(3);
+                  setShowConfirmDialog(true);
                 }}
-                className="flex-1 sm:flex-initial justify-center px-3.5 sm:px-6 h-11 rounded-xl text-xs font-black bg-blue-600 hover:bg-blue-700 text-white flex items-center gap-1.5 sm:gap-2 transition-colors disabled:opacity-45 min-w-0 tabular-nums"
+                className="flex-1 sm:flex-initial justify-center px-5 h-11 rounded-xl text-xs sm:text-sm font-bold bg-blue-600 hover:bg-blue-700 text-white flex items-center gap-2 transition-colors disabled:opacity-45 whitespace-nowrap tabular-nums"
               >
-                <span className="truncate">
+                <ArrowRightLeft size={15} className="shrink-0" />
+                <span>
                   {lang === 'bn'
-                    ? `পরবর্তী: যাচাই করুন (${selectedStudentIds.size} জন)`
-                    : `Next: Review (${selectedStudentIds.size})`}
+                    ? `শাখায় ট্রান্সফার করুন (${selectedStudentIds.size} জন)`
+                    : `Transfer to Branch (${selectedStudentIds.size})`}
                 </span>
-                <ChevronRight size={16} className="shrink-0" />
               </button>
             </>
-          )}
-
-          {step === 3 && (
-            <>
-              <button
-                type="button"
-                disabled={isTransferring}
-                onClick={() => setStep(2)}
-                className={`px-3 sm:px-4 h-11 rounded-xl text-xs font-bold flex items-center gap-1 transition-colors disabled:opacity-40 shrink-0 ${
-                  isDark ? 'bg-slate-800 hover:bg-slate-700 text-slate-300' : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
-                }`}
-              >
-                <ChevronLeft size={16} className="shrink-0" />
-                <span>{lang === 'bn' ? 'পূর্ববর্তী' : 'Back'}</span>
-              </button>
-              <button
-                type="button"
-                disabled={!confirmChecked || isTransferring}
-                onClick={handleExecuteTransfer}
-                className="flex-1 sm:flex-initial justify-center px-3.5 sm:px-6 h-11 rounded-xl text-xs font-black bg-rose-600 hover:bg-rose-700 text-white flex items-center gap-1.5 sm:gap-2 transition-colors disabled:opacity-45 min-w-0"
-              >
-                {isTransferring ? (
-                  <>
-                    <Loader2 size={16} className="animate-spin shrink-0" />
-                    <span className="truncate">{lang === 'bn' ? 'ট্রান্সফার হচ্ছে...' : 'Transferring...'}</span>
-                  </>
-                ) : (
-                  <>
-                    <ArrowRightLeft size={15} className="shrink-0" />
-                    <span className="truncate">{lang === 'bn' ? 'নিশ্চিত ও ট্রান্সফার করুন' : 'Confirm & Transfer'}</span>
-                  </>
-                )}
-              </button>
-            </>
-          )}
-
-          {step === 4 && (
-            <div className="w-full flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 sm:gap-3">
+          ) : (
+            <div className="w-full flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2">
               <button
                 type="button"
                 onClick={() => {
-                  setStep(1);
-                  setSelectedStudentIds(new Set());
-                  setSelectionLimitNotice('');
-                  setConfirmChecked(false);
+                  setView('select');
                   setTransferReport(null);
+                  setTransferError('');
+                  setSelectedStudentIds(new Set());
                   if (targetBranchId) loadMetadata(targetBranchId);
                 }}
-                className={`w-full sm:w-auto px-5 h-11 rounded-xl text-xs font-bold transition-colors ${
-                  isDark ? 'bg-slate-800 hover:bg-slate-700 text-slate-300' : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                className={`w-full sm:w-auto px-4 h-11 rounded-xl text-xs sm:text-sm font-bold transition-colors ${
+                  isDark
+                    ? 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+                    : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
                 }`}
               >
                 {lang === 'bn' ? 'আরও ট্রান্সফার করুন' : 'Transfer More'}
@@ -1462,13 +1316,107 @@ export const BranchStudentTransferModal: React.FC<BranchStudentTransferModalProp
               <button
                 type="button"
                 onClick={onClose}
-                className="w-full sm:w-auto px-7 h-11 rounded-xl text-xs font-black bg-blue-600 hover:bg-blue-700 text-white transition-colors"
+                className="w-full sm:w-auto px-6 h-11 rounded-xl text-xs sm:text-sm font-bold bg-blue-600 hover:bg-blue-700 text-white transition-colors"
               >
                 {lang === 'bn' ? 'সম্পন্ন' : 'Done'}
               </button>
             </div>
           )}
         </div>
+
+        {/* Clean One-Click Confirmation Overlay */}
+        {showConfirmDialog && view === 'select' && (
+          <div className="absolute inset-0 z-20 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150">
+            <div
+              className={`w-full max-w-md rounded-2xl border p-5 shadow-2xl space-y-4 ${surfaceBg}`}
+            >
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-rose-500/10 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+                  <ShieldAlert size={20} />
+                </div>
+                <div className="space-y-1">
+                  <h4 className="text-sm sm:text-base font-bold font-noto">
+                    {lang === 'bn' ? 'ট্রান্সফার নিশ্চিত করুন' : 'Confirm Student Transfer'}
+                  </h4>
+                  <p className="text-xs leading-relaxed font-noto text-rose-700 dark:text-rose-300">
+                    {lang === 'bn'
+                      ? 'এই শিক্ষার্থীরা মেইন অ্যাকাউন্ট থেকে স্থায়ীভাবে মুছে যাবে এবং নির্বাচিত শাখায় একদম নতুন শিক্ষার্থী হিসেবে যুক্ত হবে (ডাবল থাকবে না)।'
+                      : 'These students will be permanently removed from the Main Account and created as brand-new students in the selected branch (no duplicates).'}
+                  </p>
+                </div>
+              </div>
+
+              <div className={`rounded-xl border divide-y text-xs ${subtleBorder} ${isDark ? 'divide-slate-800' : 'divide-slate-100'}`}>
+                <div className="px-3 py-2 flex items-center justify-between gap-2">
+                  <span className={mutedText}>{lang === 'bn' ? 'গন্তব্য শাখা' : 'Target Branch'}</span>
+                  <span className="font-bold text-blue-600 dark:text-blue-400 truncate">
+                    {selectedBranchObj?.name || '—'}
+                  </span>
+                </div>
+                <div className="px-3 py-2 flex items-center justify-between gap-2">
+                  <span className={mutedText}>{lang === 'bn' ? 'শিক্ষার্থী সংখ্যা' : 'Students'}</span>
+                  <span className="font-bold tabular-nums">
+                    {selectedStudentIds.size} {lang === 'bn' ? 'জন' : 'selected'}
+                  </span>
+                </div>
+                <div className="px-3 py-2 flex items-center justify-between gap-2">
+                  <span className={mutedText}>{lang === 'bn' ? 'শাখার ক্লাস' : 'Target Class'}</span>
+                  <span className="font-semibold truncate text-right">
+                    {classMappingPreview
+                      .map((p) => `${p.className}${p.willAutoCreate ? (lang === 'bn' ? ' (নতুন)' : ' (New)') : ''}`)
+                      .join(', ')}
+                  </span>
+                </div>
+                <div className="px-3 py-2 flex items-center justify-between gap-2">
+                  <span className={mutedText}>{lang === 'bn' ? 'হিসাব শুরু (শূন্য ব্যালেন্স)' : 'Zero-Balance Start'}</span>
+                  <span className="font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                    {formatMonthDisplay(zeroBalanceStartMonth, lang)} (৳ 0)
+                  </span>
+                </div>
+              </div>
+
+              {transferError && (
+                <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/25 text-rose-600 dark:text-rose-400 text-xs font-semibold flex items-start gap-2">
+                  <AlertTriangle size={14} className="shrink-0 mt-0.5" />
+                  <span>{transferError}</span>
+                </div>
+              )}
+
+              <div className="flex items-center gap-2.5 pt-1">
+                <button
+                  type="button"
+                  disabled={isTransferring}
+                  onClick={() => setShowConfirmDialog(false)}
+                  className={`flex-1 h-11 rounded-xl text-xs font-bold transition-colors ${
+                    isDark
+                      ? 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+                      : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                  } disabled:opacity-40`}
+                >
+                  {lang === 'bn' ? 'ফিরে যান' : 'Cancel'}
+                </button>
+                <button
+                  type="button"
+                  disabled={isTransferring}
+                  onClick={handleExecuteTransfer}
+                  className="flex-[1.4] h-11 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white flex items-center justify-center gap-2 transition-colors disabled:opacity-50 whitespace-nowrap"
+                >
+                  {isTransferring ? (
+                    <>
+                      <Loader2 size={15} className="animate-spin shrink-0" />
+                      <span>{lang === 'bn' ? 'ট্রান্সফার হচ্ছে...' : 'Transferring...'}</span>
+                    </>
+                  ) : (
+                    <>
+                      <ArrowRightLeft size={14} className="shrink-0" />
+                      <span>{lang === 'bn' ? 'নিশ্চিত ও ট্রান্সফার' : 'Confirm & Transfer'}</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>,
     document.body

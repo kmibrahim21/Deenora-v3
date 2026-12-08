@@ -114,9 +114,37 @@ async function verifyInstitutionAccess(
   return { ok: true, status: 200, userId: user.id, isSuperOrManager: false };
 }
 
+const isTrustedBranchOrigin = (origin: string, hostHeader?: string): boolean => {
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol === 'capacitor:' || parsed.protocol === 'ionic:') return true;
+    const hostname = parsed.hostname.toLowerCase();
+    if (hostname === 'localhost' || hostname === '127.0.0.1') return true;
+    if (hostHeader) {
+      const hostNameOnly = hostHeader.split(':')[0].toLowerCase();
+      if (hostname === hostNameOnly) return true;
+    }
+    if (
+      hostname === 'deenora.com' ||
+      hostname.endsWith('.deenora.com') ||
+      hostname.endsWith('.vercel.app') ||
+      hostname.endsWith('.run.app')
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+};
+
 export default async function handler(req: VercelRequest, res: VercelResponse) {
-  // Set CORS & headers
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  // Set trusted-origin CORS headers
+  const origin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
+  if (origin && isTrustedBranchOrigin(origin, req.headers.host)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+  }
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 
@@ -1080,7 +1108,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       });
     }
 
-    // 8. ZERO-BALANCE STUDENT TRANSFER (Delete from Main -> Fresh Create in Branch)
+    // 8. ZERO-BALANCE STUDENT TRANSFER (Single-Copy: Fresh Create in Branch -> Permanent Delete from Main)
     if (action === 'transfer-students') {
       const {
         parent_institution_id,
@@ -1091,7 +1119,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         new_class_name,
         student_ids,
         zero_balance_start_month,
-        roll_strategy = 'keep_or_next'
+        roll_strategy = 'next_sequential'
       } = req.body || {};
 
       if (!parent_institution_id || typeof parent_institution_id !== 'string') {
@@ -1119,6 +1147,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       if (uniqueStudentIds.length > 500) {
         return res.status(400).json({ error: 'একবারে সর্বোচ্চ ৫০০ জন শিক্ষার্থী ট্রান্সফার করা যাবে।' });
       }
+
+      const normalizedRollStrategy =
+        roll_strategy === 'keep_or_next' ? 'keep_or_next' : 'next_sequential';
 
       const authCheck = await verifyMainAccountAdmin(parent_institution_id);
       if (!authCheck.ok) {
@@ -1157,7 +1188,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
       // Validate zero-balance start month (YYYY-MM)
       const now = new Date();
-      const defaultMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+      const todayDateStr = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Dhaka',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+      }).format(now);
+      const defaultMonth = todayDateStr.slice(0, 7);
       const startMonth =
         typeof zero_balance_start_month === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(zero_balance_start_month.trim())
           ? zero_balance_start_month.trim()
@@ -1184,7 +1221,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
       if (fetchStudErr) throw fetchStudErr;
       if (!sourceStudents || sourceStudents.length === 0) {
-        return res.status(404).json({ error: 'নির্বাচিত শিক্ষার্থীরা মেইন অ্যাকাউন্টে খুঁজে পাওয়া যায়নি।' });
+        return res.status(404).json({ error: 'নির্বাচিত শিক্ষার্থীরা মেইন অ্যাকাউন্টে খুঁজে পাওয়া যায়নি (সম্ভবত ইতিমধ্যেই ট্রান্সফার হয়ে গেছে)।' });
       }
 
       // Fetch source & target classes
@@ -1278,16 +1315,45 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         }
       }
 
-      // Fetch existing rolls in all resolved target classes to prevent duplicates
+      // Fetch existing students in target classes for roll allocation + duplicate guard
       const resolvedClassIds = Array.from(
         new Set(Array.from(studentTargetClassMap.values()).map((c) => c.id))
       );
-      const { data: existingTargetStudents } = await supabase
-        .from('students')
-        .select('class_id, roll')
-        .eq('institution_id', target_branch_id)
-        .in('class_id', resolvedClassIds);
 
+      let existingTargetStudents: any[] = [];
+      {
+        const { data: extRows, error: extErr } = await supabase
+          .from('students')
+          .select('id, class_id, roll, student_name, guardian_phone, is_active')
+          .eq('institution_id', target_branch_id)
+          .in('class_id', resolvedClassIds);
+        if (!extErr && extRows) {
+          existingTargetStudents = extRows;
+        } else {
+          const { data: fallbackRows } = await supabase
+            .from('students')
+            .select('id, class_id, roll, student_name, guardian_phone')
+            .eq('institution_id', target_branch_id)
+            .in('class_id', resolvedClassIds);
+          existingTargetStudents = fallbackRows || [];
+        }
+      }
+
+      const normalizeNameKey = (val: any): string =>
+        String(val || '').trim().replace(/\s+/g, ' ').toLowerCase();
+      const normalizePhoneKey = (val: any): string => {
+        const digits = String(val || '').replace(/\D/g, '');
+        return digits.length > 10 ? digits.slice(-10) : digits;
+      };
+      const makeDuplicateKey = (classId: string, name: any, phone: any): string | null => {
+        const n = normalizeNameKey(name);
+        const p = normalizePhoneKey(phone);
+        if (!n || !p) return null;
+        return `${classId}::${n}::${p}`;
+      };
+
+      const existingTargetIds = new Set<string>();
+      const existingTargetDuplicateKeys = new Set<string>();
       const usedRollsByClass: Record<string, Set<number>> = {};
       const maxRollByClass: Record<string, number> = {};
       resolvedClassIds.forEach((cid) => {
@@ -1295,7 +1361,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         maxRollByClass[cid] = 0;
       });
 
-      (existingTargetStudents || []).forEach((s: any) => {
+      existingTargetStudents.forEach((s: any) => {
+        if (s.id) existingTargetIds.add(String(s.id));
         const cid = s.class_id;
         const r = Number(s.roll);
         if (cid && Number.isInteger(r) && r > 0) {
@@ -1305,13 +1372,84 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             maxRollByClass[cid] = r;
           }
         }
+        if (cid && s.is_active !== false) {
+          const dupKey = makeDuplicateKey(cid, s.student_name, s.guardian_phone);
+          if (dupKey) existingTargetDuplicateKeys.add(dupKey);
+        }
       });
+
+      // Optional fresh registration number generator when target branch has a configured registration prefix/pattern
+      const rawRegPattern =
+        typeof branchCfg.registration_pattern === 'string' && branchCfg.registration_pattern.trim()
+          ? branchCfg.registration_pattern.trim()
+          : typeof branchCfg.registration_prefix === 'string' && branchCfg.registration_prefix.trim()
+          ? branchCfg.registration_prefix.trim()
+          : typeof branchCfg.reg_prefix === 'string' && branchCfg.reg_prefix.trim()
+          ? branchCfg.reg_prefix.trim()
+          : typeof branchCfg.student_id_prefix === 'string' && branchCfg.student_id_prefix.trim()
+          ? branchCfg.student_id_prefix.trim()
+          : '';
+
+      let regPrefix = '';
+      let regPadLen = 3;
+      let nextRegSeq = 1;
+      const usedBranchRegNos = new Set<string>();
+
+      if (rawRegPattern) {
+        const patternMatch = rawRegPattern.match(/^(.*?)([0-9]+)$/);
+        if (patternMatch) {
+          regPrefix = patternMatch[1];
+          regPadLen = Math.max(1, patternMatch[2].length);
+          nextRegSeq = Math.max(1, parseInt(patternMatch[2], 10) || 1);
+        } else {
+          regPrefix = rawRegPattern;
+          regPadLen = 3;
+          nextRegSeq = 1;
+        }
+
+        try {
+          const { data: branchRegRows } = await supabase
+            .from('students')
+            .select('registration_number')
+            .eq('institution_id', target_branch_id)
+            .not('registration_number', 'is', null);
+
+          (branchRegRows || []).forEach((row: any) => {
+            const val = String(row.registration_number || '').trim();
+            if (!val) return;
+            usedBranchRegNos.add(val.toLowerCase());
+            if (val.startsWith(regPrefix)) {
+              const tail = val.slice(regPrefix.length);
+              if (/^\d+$/.test(tail)) {
+                const n = parseInt(tail, 10);
+                if (Number.isFinite(n) && n >= nextRegSeq) {
+                  nextRegSeq = n + 1;
+                }
+              }
+            }
+          });
+        } catch {
+          // registration_number column optional; skip pattern lookup if absent
+        }
+      }
+
+      const allocateFreshRegistrationNumber = (): string | null => {
+        if (!regPrefix) return null;
+        let candidate = `${regPrefix}${String(nextRegSeq).padStart(regPadLen, '0')}`;
+        while (usedBranchRegNos.has(candidate.toLowerCase())) {
+          nextRegSeq += 1;
+          candidate = `${regPrefix}${String(nextRegSeq).padStart(regPadLen, '0')}`;
+        }
+        usedBranchRegNos.add(candidate.toLowerCase());
+        nextRegSeq += 1;
+        return candidate;
+      };
 
       const allocateRoll = (targetClassId: string, originalRoll: any): number => {
         const used = usedRollsByClass[targetClassId] || (usedRollsByClass[targetClassId] = new Set<number>());
         const parsedOrig = Number(originalRoll);
         if (
-          roll_strategy === 'keep_or_next' &&
+          normalizedRollStrategy === 'keep_or_next' &&
           Number.isInteger(parsedOrig) &&
           parsedOrig > 0 &&
           !used.has(parsedOrig)
@@ -1332,7 +1470,34 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return candidate;
       };
 
-      // Sanitize student notes: strip old [ACC_START:...] & old biometric_id/fee fields inside [ADM_EXTRA:...], add new zero-balance [ACC_START:YYYY-MM-01]
+      // Allowlist of core personal & family identity fields preserved in [ADM_EXTRA:...]
+      const ALLOWED_PERSONAL_EXTRA_KEYS = new Set([
+        'father_name',
+        'father_occupation',
+        'father_nid',
+        'mother_name',
+        'mother_occupation',
+        'mother_nid',
+        'guardian_relation',
+        'gender',
+        'nationality',
+        'religion',
+        'whatsapp_number',
+        'emergency_phone',
+        'permanent_address',
+        'village',
+        'post_office',
+        'upazila',
+        'district',
+        'nid',
+        'birth_reg_no',
+        'birth_certificate_no',
+        'blood_group',
+        'department',
+        'residential_status'
+      ]);
+
+      // Sanitize student notes: strip old [ACC_START:...], retain ONLY personal/family identity inside [ADM_EXTRA:...], add fresh [ACC_START:YYYY-MM-01]
       const buildZeroBalanceNotes = (rawNotes: any): string => {
         let cleaned = typeof rawNotes === 'string' ? rawNotes : '';
         cleaned = cleaned.replace(/\[ACC_START:.*?\]/g, '').trim();
@@ -1360,7 +1525,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             try {
               parsed = JSON.parse(jsonStr);
             } catch {
-              // Fallback for nested objects/arrays or whitespace before closing ']'
               const braceStart = cleaned.indexOf('{', contentStart);
               if (braceStart !== -1) {
                 let depth = 0;
@@ -1402,14 +1566,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             }
 
             if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-              delete parsed.biometric_id;
-              delete parsed.admission_fee;
-              delete parsed.monthly_fee;
-              delete parsed.receipt_number;
+              const sanitizedExtra: Record<string, any> = {};
+              for (const [k, v] of Object.entries(parsed)) {
+                if (ALLOWED_PERSONAL_EXTRA_KEYS.has(k) && v !== undefined && v !== null && String(v).trim() !== '') {
+                  sanitizedExtra[k] = v;
+                }
+              }
               const before = cleaned.slice(0, startIdx).trim();
               const after = cleaned.slice(tagEndIdx).trim();
-              const hasKeys = Object.keys(parsed).length > 0;
-              const rebuiltTag = hasKeys ? `[ADM_EXTRA:${JSON.stringify(parsed)}]` : '';
+              const hasKeys = Object.keys(sanitizedExtra).length > 0;
+              const rebuiltTag = hasKeys ? `[ADM_EXTRA:${JSON.stringify(sanitizedExtra)}]` : '';
               cleaned = [before, rebuiltTag, after].filter(Boolean).join('\n');
             }
           }
@@ -1418,9 +1584,25 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return cleaned ? `${cleaned}\n${accStartTag}` : accStartTag;
       };
 
-      // Dependent operational tables linked to student_id in Main Account (NOTE: historical `ledger` is intentionally preserved!)
+      // Historical cash tables: NEVER delete historical cash amounts! Only detach nullable student_id FK so student deletion succeeds cleanly.
+      const historicalFinancialTables = ['ledger', 'transactions'];
+      const detachHistoricalFinancialLinks = async (studentId: string) => {
+        await Promise.all(
+          historicalFinancialTables.map(async (table) => {
+            try {
+              await supabase.from(table).update({ student_id: null }).eq('student_id', studentId);
+            } catch {
+              // ignore when table or student_id column does not exist
+            }
+          })
+        );
+      };
+
+      // Dependent operational tables linked to student_id in Main Account
       const studentDependentTables = [
         'attendance',
+        'attendance_logs',
+        'biometric_logs',
         'fees',
         'student_fee_settings',
         'exam_marks',
@@ -1433,7 +1615,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         'library_issues',
         'app_notifications',
         'student_sponsorships',
-        'promotion_logs'
+        'promotion_logs',
+        'student_diaries',
+        'diaries',
+        'messages',
+        'call_signals'
       ];
 
       const deleteSourceDependentRecords = async (studentId: string) => {
@@ -1462,6 +1648,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         student_name: string;
         target_class_name: string;
         new_roll: number;
+        new_registration_number: string | null;
       }> = [];
       const failed: Array<{
         student_id: string;
@@ -1471,7 +1658,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
       const nowIso = new Date().toISOString();
 
-      // Safe Create-First, Then Delete per student (with automatic rollback if source delete fails)
+      // Safe Single-Copy Flow: Duplicate Check -> Create Fresh Student in Branch -> Detach Financial FKs -> Delete from Main (with Rollback)
       for (const srcStudent of orderedStudents) {
         const targetClass = studentTargetClassMap.get(srcStudent.id);
         if (!targetClass) {
@@ -1483,10 +1670,22 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           continue;
         }
 
+        // Idempotency / duplicate guard: prevent accidental double-click or retry from creating duplicates in target branch
+        const dupKey = makeDuplicateKey(targetClass.id, srcStudent.student_name, srcStudent.guardian_phone);
+        if (existingTargetIds.has(String(srcStudent.id)) || (dupKey && existingTargetDuplicateKeys.has(dupKey))) {
+          failed.push({
+            student_id: srcStudent.id,
+            student_name: srcStudent.student_name || 'Unknown',
+            reason: 'এই শিক্ষার্থী ইতিমধ্যেই টার্গেট শাখার নির্বাচিত ক্লাসে রয়েছে (ডুপ্লিকেট রোধ করা হয়েছে)।'
+          });
+          continue;
+        }
+
         const newStudentId = crypto.randomUUID();
         const allocatedRoll = allocateRoll(targetClass.id, srcStudent.roll);
+        const freshRegistrationNo = allocateFreshRegistrationNumber();
 
-        // Clone only authoritative columns present in source row, overriding tenant & zero-balance fields
+        // Clone authoritative personal/family columns from source row and reset all operational & admission fields
         const insertPayload: Record<string, any> = { ...srcStudent };
         delete insertPayload.id;
         delete insertPayload.created_at;
@@ -1498,15 +1697,21 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         insertPayload.academic_year_id = target_academic_year_id;
         insertPayload.roll = allocatedRoll;
         insertPayload.notes = buildZeroBalanceNotes(srcStudent.notes);
-        insertPayload.is_active = true;
-        insertPayload.created_at = nowIso;
+        if ('is_active' in srcStudent) insertPayload.is_active = true;
+        if ('created_at' in srcStudent) insertPayload.created_at = nowIso;
 
-        // Clear campus-bound references so no cross-tenant ID leaks into the branch
+        // Fresh "new student" resets (only touch columns that actually exist on the students table)
+        if ('admission_date' in insertPayload) insertPayload.admission_date = todayDateStr;
+        if ('registration_number' in insertPayload) insertPayload.registration_number = freshRegistrationNo;
+        if ('admission_number' in insertPayload) insertPayload.admission_number = null;
         if ('sub_class_id' in insertPayload) insertPayload.sub_class_id = null;
         if ('sponsor_id' in insertPayload) insertPayload.sponsor_id = null;
         if ('biometric_id' in insertPayload) insertPayload.biometric_id = null;
         if ('room_id' in insertPayload) insertPayload.room_id = null;
         if ('bed_id' in insertPayload) insertPayload.bed_id = null;
+        if ('previous_due' in insertPayload) insertPayload.previous_due = 0;
+        if ('discount' in insertPayload) insertPayload.discount = 0;
+        if ('scholarship' in insertPayload) insertPayload.scholarship = 0;
 
         try {
           // Step A: Create fresh zero-balance student in Target Branch FIRST
@@ -1525,7 +1730,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             continue;
           }
 
-          // Step B: Permanently delete source student from Main Account FIRST (avoids premature operational record deletion on non-FK errors)
+          // Step B: Detach nullable student_id links in historical ledger/transactions FIRST (preserves Main Account cash history & prevents FK/cascade issues)
+          await detachHistoricalFinancialLinks(srcStudent.id);
+
+          // Step C: Permanently delete source student from Main Account
           let { error: delErr } = await supabase
             .from('students')
             .delete()
@@ -1533,11 +1741,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             .eq('institution_id', parent_institution_id);
 
           if (!delErr) {
-            // Sweep any remaining rows in non-FK-constrained operational tables (historical ledger remains untouched)
+            // Sweep any remaining rows in non-FK-constrained operational tables
             await deleteSourceDependentRecords(srcStudent.id);
           } else if (delErr.code === '23503') {
-            // FK constraint rejected direct deletion; clean dependent operational records then retry deleting student
+            // FK constraint rejected direct deletion; clean operational records + detach financial links again, then retry delete
             await deleteSourceDependentRecords(srcStudent.id);
+            await detachHistoricalFinancialLinks(srcStudent.id);
             const retryResult = await supabase
               .from('students')
               .delete()
@@ -1547,7 +1756,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           }
 
           if (delErr) {
-            // Rollback newly created branch student to avoid duplicates
+            // Rollback newly created branch student so the student NEVER exists in both places
             await supabase
               .from('students')
               .delete()
@@ -1562,12 +1771,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             continue;
           }
 
+          if (dupKey) existingTargetDuplicateKeys.add(dupKey);
+          existingTargetIds.add(createdRow.id);
+
           transferred.push({
             old_id: srcStudent.id,
             new_id: createdRow.id,
             student_name: srcStudent.student_name || '',
             target_class_name: targetClass.class_name,
-            new_roll: allocatedRoll
+            new_roll: allocatedRoll,
+            new_registration_number: 'registration_number' in insertPayload ? freshRegistrationNo : null
           });
         } catch (stErr: any) {
           failed.push({
@@ -1578,19 +1791,28 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         }
       }
 
+      const distinctTargetClassNames = Array.from(new Set(transferred.map((t) => t.target_class_name)));
+      const targetClassNameSummary =
+        distinctTargetClassNames.length === 1
+          ? distinctTargetClassNames[0]
+          : distinctTargetClassNames.join(', ');
+      const transferredIds = transferred.map((t) => t.old_id);
+
       return res.status(200).json({
         success: transferred.length > 0,
         transferredCount: transferred.length,
         failedCount: failed.length,
+        transferredIds,
         createdClasses,
         transferred,
         failed,
         targetBranchName: branchInst.name,
+        targetClassName: targetClassNameSummary,
         targetAcademicYearName: targetYearRow.year_name,
         zeroBalanceStartMonth: startMonth,
         message:
           failed.length === 0
-            ? `${transferred.length} জন শিক্ষার্থী সফলভাবে "${branchInst.name}" শাখায় শূন্য ব্যালেন্সে ট্রান্সফার হয়েছে।`
+            ? `${transferred.length} জন শিক্ষার্থী মেইন অ্যাকাউন্ট থেকে স্থায়ীভাবে মুছে "${branchInst.name}" শাখায় নতুন শিক্ষার্থী হিসেবে যুক্ত হয়েছে।`
             : `${transferred.length} জন শিক্ষার্থী ট্রান্সফার হয়েছে এবং ${failed.length} জনের ক্ষেত্রে সমস্যা হয়েছে।`
       });
     }

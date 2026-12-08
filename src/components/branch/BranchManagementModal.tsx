@@ -442,7 +442,7 @@ export const BranchManagementModal: React.FC<BranchManagementModalProps> = ({
                     <ArrowRightLeft size={16} strokeWidth={2.5} />
                   </div>
                   <span className="font-noto text-left sm:text-center leading-snug">
-                    {lang === 'bn' ? 'শাখায় শিক্ষার্থী ট্রান্সফার (শূন্য ব্যালেন্স)' : 'Zero-Balance Student Transfer'}
+                    {lang === 'bn' ? 'শাখায় শিক্ষার্থী ট্রান্সফার' : 'Transfer Students to Branch'}
                   </span>
                 </button>
               )}
@@ -829,7 +829,7 @@ export const BranchManagementModal: React.FC<BranchManagementModalProps> = ({
         </div>
       )}
 
-      {/* Zero-Balance Student Transfer Wizard Modal */}
+      {/* Simplified Single-Screen Student Transfer Modal */}
       {mainCampus && (
         <BranchStudentTransferModal
           isOpen={showTransferModal}
@@ -840,7 +840,9 @@ export const BranchManagementModal: React.FC<BranchManagementModalProps> = ({
           initialTargetBranchId={transferInitialBranchId}
           isDark={isDark}
           lang={lang}
-          onTransferComplete={fetchBranches}
+          onTransferComplete={() => {
+            fetchBranches();
+          }}
         />
       )}
     </div>,

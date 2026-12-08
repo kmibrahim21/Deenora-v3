@@ -117,6 +117,9 @@ export default defineConfig(({ mode }) => {
         tsconfigPaths(), 
         vercelApiPlugin(env),
         VitePWA({
+          strategies: 'injectManifest',
+          srcDir: 'src',
+          filename: 'sw.ts',
           registerType: 'autoUpdate',
           injectRegister: 'auto',
           devOptions: {
@@ -125,14 +128,14 @@ export default defineConfig(({ mode }) => {
           },
           includeAssets: ['Deenora192.png', 'Deenora512.png'],
           manifest: {
+            id: "/",
             name: "Deenora",
             short_name: "Deenora",
             description: "Professional Institute Management System",
-            id: "/",
             start_url: "/",
             scope: "/",
             display: "standalone",
-            background_color: "#ffffff",
+            background_color: "#0F172A",
             theme_color: "#2563EB",
             orientation: "portrait",
             icons: [
@@ -140,49 +143,25 @@ export default defineConfig(({ mode }) => {
                 src: "/Deenora192.png",
                 sizes: "192x192",
                 type: "image/png",
-                purpose: "any maskable"
+                purpose: "any"
               },
               {
                 src: "/Deenora512.png",
                 sizes: "512x512",
                 type: "image/png",
-                purpose: "any maskable"
+                purpose: "any"
+              },
+              {
+                src: "/Deenora512.png",
+                sizes: "512x512",
+                type: "image/png",
+                purpose: "maskable"
               }
             ]
           },
-          workbox: {
-            cleanupOutdatedCaches: true,
-            maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
-            runtimeCaching: [
-              {
-                urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
-                handler: 'CacheFirst',
-                options: {
-                  cacheName: 'google-fonts-cache',
-                  expiration: {
-                    maxEntries: 10,
-                    maxAgeSeconds: 60 * 60 * 24 * 365
-                  },
-                  cacheableResponse: {
-                    statuses: [0, 200]
-                  }
-                }
-              },
-              {
-                urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
-                handler: 'CacheFirst',
-                options: {
-                  cacheName: 'gstatic-fonts-cache',
-                  expiration: {
-                    maxEntries: 10,
-                    maxAgeSeconds: 60 * 60 * 24 * 365
-                  },
-                  cacheableResponse: {
-                    statuses: [0, 200]
-                  }
-                }
-              }
-            ]
+          injectManifest: {
+            globPatterns: ['**/*.{js,css,ico,png,svg,woff2}'],
+            maximumFileSizeToCacheInBytes: 5 * 1024 * 1024
           }
         })
       ],
