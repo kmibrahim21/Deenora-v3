@@ -63,8 +63,6 @@ interface SourceStudentItem {
   guardian_phone?: string | null;
   academic_year_id?: string | null;
   photo_url?: string | null;
-  student_type?: string | null;
-  department?: string | null;
 }
 
 interface TransferReport {

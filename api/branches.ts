@@ -965,7 +965,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           .order('class_name', { ascending: true }),
         supabase
           .from('students')
-          .select('id, student_name, name_en, roll, class_id, guardian_name, guardian_phone, academic_year_id, photo_url, student_type, department, is_active')
+          .select('id, student_name, name_en, roll, class_id, guardian_name, guardian_phone, academic_year_id, photo_url, is_active')
           .eq('institution_id', parent_institution_id)
           .neq('is_active', false)
           .order('roll', { ascending: true })
@@ -974,7 +974,26 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
       if (sayErr) throw sayErr;
       if (scErr) throw scErr;
-      if (ssErr) throw ssErr;
+
+      let resolvedSourceStudents = sourceStudents;
+      if (ssErr) {
+        const msg = String(ssErr.message || '');
+        const isMissingCol =
+          ssErr.code === '42703' ||
+          ssErr.code === 'PGRST204' ||
+          /column .* does not exist|Could not find the .* column/i.test(msg);
+        if (!isMissingCol) throw ssErr;
+
+        const { data: fallbackStudents, error: fallbackErr } = await supabase
+          .from('students')
+          .select('id, student_name, roll, class_id, guardian_name, guardian_phone, academic_year_id, is_active')
+          .eq('institution_id', parent_institution_id)
+          .neq('is_active', false)
+          .order('roll', { ascending: true })
+          .order('student_name', { ascending: true });
+        if (fallbackErr) throw fallbackErr;
+        resolvedSourceStudents = fallbackStudents as any;
+      }
 
       const sourceAcademicYears = sourceYears || [];
       const parentCfg = authCheck.parseCfg(authCheck.parentInst.config_json);
@@ -1054,7 +1073,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         sourceAcademicYears,
         sourceActiveYearId,
         sourceClasses: sourceClasses || [],
-        sourceStudents: sourceStudents || [],
+        sourceStudents: resolvedSourceStudents || [],
         targetAcademicYears,
         targetClasses,
         targetActiveYearId
