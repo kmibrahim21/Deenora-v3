@@ -781,8 +781,6 @@ const DataManagement: React.FC<DataManagementProps> = ({ lang, madrasah, onBack,
         'Class': 'Class 1',
         'Roll': 1,
         'Student Name': 'Abdur Rahman',
-        'Registration No': 'REG-001',
-        'Biometric ID': 101,
         'Guardian Name': 'Abdullah',
         'Phone 1': '01700000000',
         'Phone 2': '',
@@ -790,7 +788,9 @@ const DataManagement: React.FC<DataManagementProps> = ({ lang, madrasah, onBack,
         'Admission ID': '12345',
         'Address': 'Dhaka, Bangladesh',
         'Date of birth': '2010-01-01',
-        'English Name': 'Abdur Rahman'
+        'English Name': 'Abdur Rahman',
+        'Registration No': 'REG-001',
+        'Biometric ID': 101
       }
     ];
     
@@ -846,8 +846,6 @@ const DataManagement: React.FC<DataManagementProps> = ({ lang, madrasah, onBack,
           'Class': info.className, 
           'Roll': s.roll || '', 
           'Student Name': s.student_name || '', 
-          'Registration No': s.registration_number || '',
-          'Biometric ID': bioId,
           'Guardian Name': s.guardian_name || '',
           'Phone 1': s.guardian_phone || '',
           'Phone 2': s.guardian_phone_2 || '',
@@ -855,7 +853,9 @@ const DataManagement: React.FC<DataManagementProps> = ({ lang, madrasah, onBack,
           'Admission ID': s.admission_number || '',
           'Address': s.address || '',
           'Date of birth': s.date_of_birth || '',
-          'English Name': s.name_en || ''
+          'English Name': s.name_en || '',
+          'Registration No': s.registration_number || '',
+          'Biometric ID': bioId
         };
       });
       
@@ -1049,15 +1049,36 @@ const DataManagement: React.FC<DataManagementProps> = ({ lang, madrasah, onBack,
           const jsonData = XLSX.utils.sheet_to_json(sheet, { header: 'A', defval: '' }) as any[];
 
           const headerRow = jsonData[0] || {};
-          let regColKey = '';
-          let bioColKey = '';
+          const colMap: Record<string, string> = {};
+          const headerRules: Array<{ field: string; pattern: RegExp }> = [
+            { field: 'className', pattern: /^(class|class name|marhala|শ্রেণি|শ্রেণী|মারহালা)$/ },
+            { field: 'roll', pattern: /^(roll|roll no|roll number|রোল|রোল নং|রোল নম্বর)$/ },
+            { field: 'studentName', pattern: /^(student name|student|name|শিক্ষার্থীর নাম|নাম)$/ },
+            { field: 'guardianName', pattern: /^(guardian name|guardian|father name|অভিভাবকের নাম|অভিভাবক|পিতার নাম)$/ },
+            { field: 'phone', pattern: /^(phone 1|phone|mobile|mobile 1|guardian phone|মোবাইল|ফোন|ফোন ১|মোবাইল ১)$/ },
+            { field: 'phone2', pattern: /^(phone 2|mobile 2|guardian phone 2|ফোন ২|মোবাইল ২)$/ },
+            { field: 'section', pattern: /^(section|group|শাখা|বিভাগ)$/ },
+            { field: 'admissionNumber', pattern: /^(admission id|admission no|admission number|ভর্তি নং|ভর্তি আইডি)$/ },
+            { field: 'address', pattern: /^(address|ঠিকানা)$/ },
+            { field: 'dob', pattern: /^(date of birth|dob|birth date|জন্ম তারিখ)$/ },
+            { field: 'nameEn', pattern: /^(english name|name en|ইংরেজি নাম)$/ },
+            { field: 'regNo', pattern: /reg|রেজি/ },
+            { field: 'bioId', pattern: /bio|বায়ো|বায়ো/ }
+          ];
+
           Object.keys(headerRow).forEach(key => {
-            const val = String(headerRow[key] || '').toLowerCase();
-            if (/reg|রেজি/.test(val)) regColKey = key;
-            if (/bio|বায়ো|বায়ো/.test(val)) bioColKey = key;
+            const val = String(headerRow[key] || '').trim().toLowerCase().replace(/\s+/g, ' ');
+            if (!val) return;
+            for (const rule of headerRules) {
+              if (!colMap[rule.field] && rule.pattern.test(val)) {
+                colMap[rule.field] = key;
+                break;
+              }
+            }
           });
 
-          let rows = jsonData.slice(1);
+          const hasHeaderRow = Object.keys(colMap).length >= 2;
+          let rows = hasHeaderRow ? jsonData.slice(1) : jsonData;
           if (rows.length === 0) throw new Error("File is empty");
 
           let total = rows.length;
@@ -1093,22 +1114,32 @@ const DataManagement: React.FC<DataManagementProps> = ({ lang, madrasah, onBack,
           let skippedCount = 0;
           const localSkipped: Array<{ row: number; name: string; class: string; reason: string }> = [];
 
+          const getCell = (row: any, field: string, fallbackCol: string) => {
+            if (hasHeaderRow) {
+              return colMap[field] ? row[colMap[field]] : '';
+            }
+            return row[fallbackCol];
+          };
+
           for (let i = 0; i < rows.length; i++) {
             const row = rows[i];
-            const className = String(row.A || '').trim();
-            const rollValue = parseInt(row.B);
+            const className = String(getCell(row, 'className', 'A') || '').trim();
+            const rawRoll = String(getCell(row, 'roll', 'B') || '')
+              .replace(/[০-৯]/g, (d: string) => String('০১২৩৪৫৬৭৮৯'.indexOf(d)))
+              .trim();
+            const rollValue = parseInt(rawRoll, 10);
             const roll = isNaN(rollValue) ? null : rollValue;
-            const studentName = String(row.C || '').trim();
-            const guardianName = String(row.D || '').trim();
-            const phone = String(row.E || '').trim();
-            const phone2 = String(row.F || '').trim();
-            const sectionValue = String(row.G || '').trim();
-            const admissionNumber = String(row.H || '').trim();
-            const address = String(row.I || '').trim();
-            const dob = excelDateToISO(row.J);
-            const nameEn = String(row.K || '').trim();
-            const regNoVal = String(regColKey ? row[regColKey] : (row.L || '')).trim();
-            const rawBioId = String(bioColKey ? row[bioColKey] : (row.M || '')).trim();
+            const studentName = String(getCell(row, 'studentName', 'C') || '').trim();
+            const guardianName = String(getCell(row, 'guardianName', 'D') || '').trim();
+            const phone = String(getCell(row, 'phone', 'E') || '').trim();
+            const phone2 = String(getCell(row, 'phone2', 'F') || '').trim();
+            const sectionValue = String(getCell(row, 'section', 'G') || '').trim();
+            const admissionNumber = String(getCell(row, 'admissionNumber', 'H') || '').trim();
+            const address = String(getCell(row, 'address', 'I') || '').trim();
+            const dob = excelDateToISO(getCell(row, 'dob', 'J'));
+            const nameEn = String(getCell(row, 'nameEn', 'K') || '').trim();
+            const regNoVal = String(getCell(row, 'regNo', 'L') || '').trim();
+            const rawBioId = String(getCell(row, 'bioId', 'M') || '').trim();
             const cleanBioId = rawBioId
               ? rawBioId.replace(/[০-৯]/g, (d: string) => String('০১২৩৪৫৬৭৮৯'.indexOf(d))).replace(/\D/g, '')
               : '';
@@ -1712,19 +1743,21 @@ const DataManagement: React.FC<DataManagementProps> = ({ lang, madrasah, onBack,
             <FileSpreadsheet size={16} /> {lang === 'bn' ? 'স্যাম্পল ফাইল' : 'Sample File'}
           </button>
         </div>
-        <p className={`text-xs font-bold ${isDark ? 'text-slate-400' : 'text-slate-400'} leading-relaxed px-1`}>{lang === 'bn' ? 'আপনার এক্সেল ফাইলটি নিচের ১১টি কলামের ফরম্যাটে হতে হবে (অথবা স্যাম্পল ফাইলটি ডাউনলোড করুন):' : 'Your Excel file must match the following 11 column format (or download the sample file):'}</p>
-        <div className="grid grid-cols-5 lg:grid-cols-11 gap-3">
-           <div className={`${isDark ? 'bg-slate-700' : 'bg-slate-50'} p-4 rounded-2xl text-center`}><p className="text-[10px] font-black text-slate-400 uppercase mb-1">Col A</p><p className={`font-black ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>Class</p></div>
-           <div className={`${isDark ? 'bg-slate-700' : 'bg-slate-50'} p-4 rounded-2xl text-center`}><p className="text-[10px] font-black text-slate-400 uppercase mb-1">Col B</p><p className={`font-black ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>Roll</p></div>
-           <div className={`${isDark ? 'bg-slate-700' : 'bg-slate-50'} p-4 rounded-2xl text-center`}><p className="text-[10px] font-black text-slate-400 uppercase mb-1">Col C</p><p className={`font-black ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>Student Name</p></div>
-           <div className={`${isDark ? 'bg-slate-700' : 'bg-slate-50'} p-4 rounded-2xl text-center`}><p className="text-[10px] font-black text-slate-400 uppercase mb-1">Col D</p><p className={`font-black ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>Guardian Name</p></div>
-           <div className={`${isDark ? 'bg-slate-700' : 'bg-slate-50'} p-4 rounded-2xl text-center`}><p className="text-[10px] font-black text-slate-400 uppercase mb-1">Col E</p><p className={`font-black ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>Phone 1</p></div>
-           <div className={`${isDark ? 'bg-slate-700' : 'bg-slate-50'} p-4 rounded-2xl text-center`}><p className="text-[10px] font-black text-slate-400 uppercase mb-1">Col F</p><p className={`font-black ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>Phone 2</p></div>
-           <div className={`${isDark ? 'bg-slate-700' : 'bg-slate-50'} p-4 rounded-2xl text-center`}><p className="text-[10px] font-black text-slate-400 uppercase mb-1">Col G</p><p className={`font-black ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>Section</p></div>
-           <div className={`${isDark ? 'bg-slate-700' : 'bg-slate-50'} p-4 rounded-2xl text-center`}><p className="text-[10px] font-black text-slate-400 uppercase mb-1">Col H</p><p className={`font-black ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>Admission ID</p></div>
-           <div className={`${isDark ? 'bg-slate-700' : 'bg-slate-50'} p-4 rounded-2xl text-center`}><p className="text-[10px] font-black text-slate-400 uppercase mb-1">Col I</p><p className={`font-black ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>Address</p></div>
-           <div className={`${isDark ? 'bg-slate-700' : 'bg-slate-50'} p-4 rounded-2xl text-center`}><p className="text-[10px] font-black text-slate-400 uppercase mb-1">Col J</p><p className={`font-black ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>Date of birth</p></div>
-           <div className={`${isDark ? 'bg-slate-700' : 'bg-slate-50'} p-4 rounded-2xl text-center`}><p className="text-[10px] font-black text-slate-400 uppercase mb-1">Col K</p><p className={`font-black ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>English Name</p></div>
+        <p className={`text-xs font-bold ${isDark ? 'text-slate-400' : 'text-slate-400'} leading-relaxed px-1`}>{lang === 'bn' ? 'আপনার এক্সেল ফাইলটি নিচের ১৩টি কলামের ফরম্যাটে হতে হবে (অথবা স্যাম্পল ফাইলটি ডাউনলোড করুন):' : 'Your Excel file must match the following 13 column format (or download the sample file):'}</p>
+        <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-7 gap-3">
+           <div className={`${isDark ? 'bg-slate-700' : 'bg-slate-50'} p-3.5 rounded-2xl text-center`}><p className="text-[10px] font-black text-slate-400 uppercase mb-1">Col A</p><p className={`text-xs sm:text-sm font-black break-words ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>Class</p></div>
+           <div className={`${isDark ? 'bg-slate-700' : 'bg-slate-50'} p-3.5 rounded-2xl text-center`}><p className="text-[10px] font-black text-slate-400 uppercase mb-1">Col B</p><p className={`text-xs sm:text-sm font-black break-words ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>Roll</p></div>
+           <div className={`${isDark ? 'bg-slate-700' : 'bg-slate-50'} p-3.5 rounded-2xl text-center`}><p className="text-[10px] font-black text-slate-400 uppercase mb-1">Col C</p><p className={`text-xs sm:text-sm font-black break-words ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>Student Name</p></div>
+           <div className={`${isDark ? 'bg-slate-700' : 'bg-slate-50'} p-3.5 rounded-2xl text-center`}><p className="text-[10px] font-black text-slate-400 uppercase mb-1">Col D</p><p className={`text-xs sm:text-sm font-black break-words ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>Guardian Name</p></div>
+           <div className={`${isDark ? 'bg-slate-700' : 'bg-slate-50'} p-3.5 rounded-2xl text-center`}><p className="text-[10px] font-black text-slate-400 uppercase mb-1">Col E</p><p className={`text-xs sm:text-sm font-black break-words ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>Phone 1</p></div>
+           <div className={`${isDark ? 'bg-slate-700' : 'bg-slate-50'} p-3.5 rounded-2xl text-center`}><p className="text-[10px] font-black text-slate-400 uppercase mb-1">Col F</p><p className={`text-xs sm:text-sm font-black break-words ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>Phone 2</p></div>
+           <div className={`${isDark ? 'bg-slate-700' : 'bg-slate-50'} p-3.5 rounded-2xl text-center`}><p className="text-[10px] font-black text-slate-400 uppercase mb-1">Col G</p><p className={`text-xs sm:text-sm font-black break-words ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>Section</p></div>
+           <div className={`${isDark ? 'bg-slate-700' : 'bg-slate-50'} p-3.5 rounded-2xl text-center`}><p className="text-[10px] font-black text-slate-400 uppercase mb-1">Col H</p><p className={`text-xs sm:text-sm font-black break-words ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>Admission ID</p></div>
+           <div className={`${isDark ? 'bg-slate-700' : 'bg-slate-50'} p-3.5 rounded-2xl text-center`}><p className="text-[10px] font-black text-slate-400 uppercase mb-1">Col I</p><p className={`text-xs sm:text-sm font-black break-words ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>Address</p></div>
+           <div className={`${isDark ? 'bg-slate-700' : 'bg-slate-50'} p-3.5 rounded-2xl text-center`}><p className="text-[10px] font-black text-slate-400 uppercase mb-1">Col J</p><p className={`text-xs sm:text-sm font-black break-words ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>Date of birth</p></div>
+           <div className={`${isDark ? 'bg-slate-700' : 'bg-slate-50'} p-3.5 rounded-2xl text-center`}><p className="text-[10px] font-black text-slate-400 uppercase mb-1">Col K</p><p className={`text-xs sm:text-sm font-black break-words ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>English Name</p></div>
+           <div className={`${isDark ? 'bg-slate-700' : 'bg-slate-50'} p-3.5 rounded-2xl text-center`}><p className="text-[10px] font-black text-slate-400 uppercase mb-1">Col L</p><p className={`text-xs sm:text-sm font-black break-words ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>Registration No</p></div>
+           <div className={`${isDark ? 'bg-slate-700' : 'bg-slate-50'} p-3.5 rounded-2xl text-center`}><p className="text-[10px] font-black text-slate-400 uppercase mb-1">Col M</p><p className={`text-xs sm:text-sm font-black break-words ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>Biometric ID</p></div>
         </div>
       </div>
     </div>
