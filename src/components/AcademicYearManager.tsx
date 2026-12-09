@@ -23,7 +23,114 @@ import {
   GraduationCap,
   TrendingUp,
   RefreshCw,
+  Copy,
+  Info,
 } from "lucide-react";
+
+interface CopySetupOptions {
+  copyFeeStructures: boolean;
+  copyExamSubjects: boolean;
+}
+
+interface CopySetupResult {
+  copiedFees: number;
+  skippedDuplicateFees: number;
+  feesSkippedLegacySchema: boolean;
+  copiedExams: number;
+  skippedDuplicateExams: number;
+  copiedSubjects: number;
+  notes: string[];
+}
+
+const BN_DIGITS = ["০", "১", "২", "৩", "৪", "৫", "৬", "৭", "৮", "৯"];
+const toLocaleNum = (n: number, lang: "en" | "bn"): string =>
+  lang === "bn"
+    ? String(n).replace(/\d/g, (d) => BN_DIGITS[Number(d)] ?? d)
+    : String(n);
+
+const generateSafeUuid = (): string => {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === "x" ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+};
+
+const isMissingColumnErr = (err: any, colName?: string): boolean => {
+  if (!err) return false;
+  const code = String(err.code || "");
+  const msg = String(err.message || err.details || "").toLowerCase();
+  const isMissing =
+    code === "42703" ||
+    code === "PGRST204" ||
+    msg.includes("does not exist") ||
+    msg.includes("could not find");
+  if (!isMissing) return false;
+  if (!colName) return true;
+  return msg.includes(colName.toLowerCase()) || code === "42703";
+};
+
+const getMonthLastDay = (ym: string): string => {
+  const [yStr, mStr] = ym.split("-");
+  const y = Number(yStr);
+  const m = Number(mStr);
+  if (!y || !m || m < 1 || m > 12) return `${ym}-28`;
+  const lastDay = new Date(y, m, 0).getDate();
+  return `${yStr}-${mStr.padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`;
+};
+
+const alignFeeDatesForTargetYear = (
+  src: { start_date?: string | null; due_date?: string | null },
+  targetYear: AcademicYear,
+): { start_date: string | null; due_date: string | null } => {
+  const hasStart = Boolean(src.start_date);
+  const hasDue = Boolean(src.due_date);
+  if (!hasStart && !hasDue) {
+    return { start_date: null, due_date: null };
+  }
+
+  const targetStartYm =
+    targetYear.start_date && /^\d{4}-\d{2}/.test(targetYear.start_date)
+      ? targetYear.start_date.slice(0, 7)
+      : null;
+  const targetEndYm =
+    targetYear.end_date && /^\d{4}-\d{2}/.test(targetYear.end_date)
+      ? targetYear.end_date.slice(0, 7)
+      : null;
+
+  return {
+    start_date: targetStartYm ? `${targetStartYm}-01` : (src.start_date ?? null),
+    due_date: targetEndYm ? getMonthLastDay(targetEndYm) : (src.due_date ?? null),
+  };
+};
+
+const shiftExamDateForTargetYear = (
+  srcDate: string | null | undefined,
+  targetYear: AcademicYear,
+): string | null => {
+  const targetYearPrefix =
+    targetYear.start_date && /^\d{4}/.test(targetYear.start_date)
+      ? targetYear.start_date.slice(0, 4)
+      : null;
+
+  if (!srcDate) {
+    return targetYear.start_date || null;
+  }
+  const cleanSrc = String(srcDate).slice(0, 10);
+  if (!targetYearPrefix || !/^\d{4}-\d{2}-\d{2}$/.test(cleanSrc)) {
+    return cleanSrc;
+  }
+
+  const [, mm, dd] = cleanSrc.split("-");
+  const yNum = Number(targetYearPrefix);
+  const mNum = Number(mm);
+  const maxDay = new Date(yNum, mNum, 0).getDate();
+  const safeDay = String(Math.min(Number(dd) || 1, maxDay)).padStart(2, "0");
+  return `${targetYearPrefix}-${mm}-${safeDay}`;
+};
 
 import { sortMadrasahClasses } from "pages/Classes";
 import { ModernDatePicker } from "components/common/ModernDatePicker";
@@ -93,6 +200,21 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
   // New Year Modal State
   const [showNewYearModal, setShowNewYearModal] = useState(false);
   const [isCreatingYear, setIsCreatingYear] = useState(false);
+
+  // 1-Click Setup Copy State (New Year Modal, Promotion Wizard, and Existing Year Mini Modal)
+  const [newYearCopySourceId, setNewYearCopySourceId] = useState<string>("");
+  const [newYearCopyFees, setNewYearCopyFees] = useState<boolean>(true);
+  const [newYearCopyExams, setNewYearCopyExams] = useState<boolean>(false);
+
+  const [promoCopyFees, setPromoCopyFees] = useState<boolean>(true);
+  const [promoCopyExams, setPromoCopyExams] = useState<boolean>(false);
+
+  const [copyModalTargetYear, setCopyModalTargetYear] = useState<AcademicYear | null>(null);
+  const [copyModalSourceId, setCopyModalSourceId] = useState<string>("");
+  const [copyModalCopyFees, setCopyModalCopyFees] = useState<boolean>(true);
+  const [copyModalCopyExams, setCopyModalCopyExams] = useState<boolean>(false);
+  const [isCopyingSetup, setIsCopyingSetup] = useState<boolean>(false);
+  const [copyModalError, setCopyModalError] = useState<string>("");
 
   const [confirmModal, setConfirmModal] = useState<{
     show: boolean;
@@ -276,6 +398,523 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
     }
   };
 
+  const formatCopySetupSummary = (res: CopySetupResult): string => {
+    const parts: string[] = [];
+    if (res.copiedFees > 0) {
+      parts.push(
+        lang === "bn"
+          ? `${toLocaleNum(res.copiedFees, "bn")}টি ফি স্ট্রাকচার`
+          : `${res.copiedFees} fee structure(s)`,
+      );
+    }
+    if (res.copiedExams > 0) {
+      parts.push(
+        lang === "bn"
+          ? `${toLocaleNum(res.copiedExams, "bn")}টি পরীক্ষার ${toLocaleNum(res.copiedSubjects, "bn")}টি বিষয়`
+          : `${res.copiedExams} exam(s) with ${res.copiedSubjects} subject(s)`,
+      );
+    }
+
+    const totalSkipped = res.skippedDuplicateFees + res.skippedDuplicateExams;
+    let summary = "";
+
+    if (parts.length > 0) {
+      summary =
+        lang === "bn"
+          ? `${parts.join(" ও ")} সফলভাবে কপি হয়েছে।`
+          : `Successfully copied ${parts.join(" and ")}.`;
+    } else if (totalSkipped > 0) {
+      summary =
+        lang === "bn"
+          ? "নির্বাচিত সেটআপ ইতিমধ্যেই এই শিক্ষাবর্ষে বিদ্যমান আছে (কোনো ডুপ্লিকেট তৈরি করা হয়নি)।"
+          : "Selected setup already exists in this academic year (no duplicates created).";
+    } else if (res.feesSkippedLegacySchema) {
+      summary =
+        lang === "bn"
+          ? "ফি স্ট্রাকচার গ্লোবাল থাকায় অটোমেটিক নতুন বছরে পাওয়া যাবে।"
+          : "Fee structures are shared globally and already available in the new year.";
+    } else {
+      summary =
+        lang === "bn"
+          ? "আগের শিক্ষাবর্ষে কপি করার মতো নতুন কোনো ফি স্ট্রাকচার বা পরীক্ষা পাওয়া যায়নি।"
+          : "No new fee structures or exam templates were found in the source year to copy.";
+    }
+
+    if (totalSkipped > 0 && parts.length > 0) {
+      summary +=
+        lang === "bn"
+          ? ` (${toLocaleNum(totalSkipped, "bn")}টি ডুপ্লিকেট বাদ দেওয়া হয়েছে)`
+          : ` (${totalSkipped} duplicate(s) skipped)`;
+    }
+
+    if (res.notes.length > 0) {
+      summary += `\n${res.notes.join(" ")}`;
+    }
+
+    return summary;
+  };
+
+  /**
+   * Safe, idempotent, zero-data-loss setup copier.
+   * ONLY reads from sourceYearId and inserts brand-new rows into targetYear.id.
+   * NEVER duplicates classes or fee_categories, NEVER modifies/deletes old year data,
+   * and NEVER copies students, attendance, fees, ledger, exam_marks, befaq_exam_marks, or befaq_results.
+   */
+  const copyAcademicSetupToYear = async (
+    sourceYearId: string,
+    targetYear: AcademicYear,
+    options: CopySetupOptions,
+  ): Promise<CopySetupResult> => {
+    const result: CopySetupResult = {
+      copiedFees: 0,
+      skippedDuplicateFees: 0,
+      feesSkippedLegacySchema: false,
+      copiedExams: 0,
+      skippedDuplicateExams: 0,
+      copiedSubjects: 0,
+      notes: [],
+    };
+
+    if (
+      !sourceYearId ||
+      !targetYear?.id ||
+      sourceYearId === targetYear.id ||
+      (!options.copyFeeStructures && !options.copyExamSubjects)
+    ) {
+      return result;
+    }
+
+    // Parse existing institution fee_structure_categories mapping (read-only)
+    let instConfigObj: Record<string, any> = {};
+    if (institution?.config_json) {
+      if (typeof institution.config_json === "string") {
+        try {
+          instConfigObj = JSON.parse(institution.config_json);
+        } catch {
+          instConfigObj = {};
+        }
+      } else {
+        instConfigObj = institution.config_json as Record<string, any>;
+      }
+    }
+    const existingFeeCategoryMap: Record<string, string> =
+      instConfigObj?.fee_structure_categories || {};
+
+    // =========================================================================
+    // A. Copy Fee Structures (strictly idempotent + monthly date alignment)
+    // =========================================================================
+    if (options.copyFeeStructures) {
+      const { data: srcFees, error: srcFeesErr } = await supabase
+        .from("fee_structures")
+        .select("*")
+        .eq("institution_id", institution.id)
+        .eq("academic_year_id", sourceYearId);
+
+      if (srcFeesErr) {
+        if (isMissingColumnErr(srcFeesErr, "academic_year_id")) {
+          // Legacy schema: fee_structures is global without academic_year_id — NEVER duplicate global rows
+          result.feesSkippedLegacySchema = true;
+          result.notes.push(
+            lang === "bn"
+              ? "ফি স্ট্রাকচার গ্লোবাল হিসেবে থাকায় ডুপ্লিকেট এড়াতে কপি স্কিপ করা হয়েছে।"
+              : "Skipped cloning fee structures because they are shared globally in this schema.",
+          );
+        } else {
+          console.warn("[copyAcademicSetupToYear] Failed to read source fee_structures:", srcFeesErr);
+        }
+      } else if (Array.isArray(srcFees) && srcFees.length > 0) {
+        const { data: existingTargetFees } = await supabase
+          .from("fee_structures")
+          .select("id, fee_name, class_id, amount")
+          .eq("institution_id", institution.id)
+          .eq("academic_year_id", targetYear.id);
+
+        const existingFeeKeys = new Set<string>(
+          (existingTargetFees || []).map(
+            (row: any) =>
+              `${String(row.fee_name || "").trim().toLowerCase()}|${row.class_id || ""}|${Number(row.amount || 0)}`,
+          ),
+        );
+
+        let hasCategoryIdCol = true;
+        let hasStartDateCol = true;
+        const newCategoryMappings: Record<string, string> = {};
+
+        for (const src of srcFees) {
+          const dedupKey = `${String(src.fee_name || "").trim().toLowerCase()}|${src.class_id || ""}|${Number(src.amount || 0)}`;
+          if (existingFeeKeys.has(dedupKey)) {
+            result.skippedDuplicateFees += 1;
+            continue;
+          }
+          existingFeeKeys.add(dedupKey);
+
+          const newId = generateSafeUuid();
+          const aligned = alignFeeDatesForTargetYear(src, targetYear);
+          const resolvedCategoryId =
+            src.category_id || existingFeeCategoryMap[src.id] || null;
+
+          const payload: Record<string, any> = {
+            id: newId,
+            institution_id: institution.id,
+            academic_year_id: targetYear.id,
+            class_id: src.class_id ?? null,
+            fee_name: src.fee_name,
+            amount: Number(src.amount) || 0,
+            due_date: aligned.due_date,
+          };
+          if (hasStartDateCol) {
+            payload.start_date = aligned.start_date;
+          }
+          if (hasCategoryIdCol && resolvedCategoryId) {
+            payload.category_id = resolvedCategoryId;
+          }
+
+          let insertErr: any = null;
+          const firstTry = await supabase.from("fee_structures").insert(payload);
+          insertErr = firstTry.error;
+
+          if (insertErr && isMissingColumnErr(insertErr, "category_id")) {
+            hasCategoryIdCol = false;
+            delete payload.category_id;
+            const retryCat = await supabase.from("fee_structures").insert(payload);
+            insertErr = retryCat.error;
+          }
+
+          if (insertErr && isMissingColumnErr(insertErr, "start_date")) {
+            hasStartDateCol = false;
+            delete payload.start_date;
+            const retryStart = await supabase.from("fee_structures").insert(payload);
+            insertErr = retryStart.error;
+          }
+
+          if (!insertErr) {
+            result.copiedFees += 1;
+            if (resolvedCategoryId) {
+              newCategoryMappings[newId] = resolvedCategoryId;
+            }
+          } else {
+            console.warn("[copyAcademicSetupToYear] Failed inserting fee_structure copy:", insertErr);
+          }
+        }
+
+        // Preserve category mappings in config_json for newly created structure IDs only (never modifies old IDs)
+        if (Object.keys(newCategoryMappings).length > 0) {
+          try {
+            const { data: latestInst } = await supabase
+              .from("institutions")
+              .select("config_json")
+              .eq("id", institution.id)
+              .maybeSingle();
+
+            let latestConfig: Record<string, any> = {};
+            if (latestInst?.config_json) {
+              if (typeof latestInst.config_json === "string") {
+                try {
+                  latestConfig = JSON.parse(latestInst.config_json);
+                } catch {
+                  latestConfig = {};
+                }
+              } else {
+                latestConfig = { ...latestInst.config_json };
+              }
+            }
+
+            const mergedMap = {
+              ...(latestConfig.fee_structure_categories || {}),
+              ...newCategoryMappings,
+            };
+
+            await supabase
+              .from("institutions")
+              .update({
+                config_json: {
+                  ...latestConfig,
+                  fee_structure_categories: mergedMap,
+                },
+              })
+              .eq("id", institution.id);
+          } catch (cfgErr) {
+            console.warn("[copyAcademicSetupToYear] Non-fatal category mapping save warning:", cfgErr);
+          }
+        }
+      }
+    }
+
+    // =========================================================================
+    // B. Copy Exam Templates & Subjects (WITHOUT any marks/results)
+    // =========================================================================
+    if (options.copyExamSubjects) {
+      // B1. Standard `exams` + linked `exam_subjects` (and any linked `befaq_subjects`)
+      const { data: srcExams, error: srcExamsErr } = await supabase
+        .from("exams")
+        .select("*")
+        .eq("institution_id", institution.id)
+        .eq("academic_year_id", sourceYearId);
+
+      if (srcExamsErr) {
+        if (!isMissingColumnErr(srcExamsErr, "academic_year_id")) {
+          console.warn("[copyAcademicSetupToYear] Failed reading source exams:", srcExamsErr);
+        }
+      } else if (Array.isArray(srcExams) && srcExams.length > 0) {
+        const { data: targetExams } = await supabase
+          .from("exams")
+          .select("id, exam_name, class_id")
+          .eq("institution_id", institution.id)
+          .eq("academic_year_id", targetYear.id);
+
+        const existingExamKeys = new Set<string>(
+          (targetExams || []).map(
+            (e: any) =>
+              `${String(e.exam_name || "").trim().toLowerCase()}|${e.class_id || ""}`,
+          ),
+        );
+
+        for (const srcExam of srcExams) {
+          const examKey = `${String(srcExam.exam_name || "").trim().toLowerCase()}|${srcExam.class_id || ""}`;
+          if (existingExamKeys.has(examKey)) {
+            result.skippedDuplicateExams += 1;
+            continue;
+          }
+          existingExamKeys.add(examKey);
+
+          const newExamId = generateSafeUuid();
+          const {
+            id: _oldId,
+            created_at: _c,
+            updated_at: _u,
+            classes: _cls,
+            ...examRest
+          } = srcExam;
+
+          const newExamPayload: Record<string, any> = {
+            ...examRest,
+            id: newExamId,
+            institution_id: institution.id,
+            academic_year_id: targetYear.id,
+            class_id: srcExam.class_id ?? null,
+            exam_name: srcExam.exam_name,
+            is_published: false,
+            exam_date: shiftExamDateForTargetYear(srcExam.exam_date, targetYear),
+          };
+
+          let examInsertErr: any = null;
+          const firstExamTry = await supabase.from("exams").insert(newExamPayload);
+          examInsertErr = firstExamTry.error;
+
+          if (examInsertErr && isMissingColumnErr(examInsertErr, "is_published")) {
+            delete newExamPayload.is_published;
+            const retryExam = await supabase.from("exams").insert(newExamPayload);
+            examInsertErr = retryExam.error;
+          }
+
+          if (examInsertErr) {
+            console.warn("[copyAcademicSetupToYear] Failed inserting exam copy:", examInsertErr);
+            continue;
+          }
+
+          result.copiedExams += 1;
+
+          // Copy linked school `exam_subjects`
+          try {
+            const { data: srcSchoolSubs, error: subErr } = await supabase
+              .from("exam_subjects")
+              .select("*")
+              .eq("exam_id", srcExam.id);
+
+            if (!subErr && Array.isArray(srcSchoolSubs) && srcSchoolSubs.length > 0) {
+              const subPayloads = srcSchoolSubs.map((s: any) => {
+                const {
+                  id: _sid,
+                  created_at: _sc,
+                  updated_at: _su,
+                  exam_id: _seid,
+                  pair_with_id: _pair,
+                  ...subRest
+                } = s;
+                return {
+                  ...subRest,
+                  id: generateSafeUuid(),
+                  exam_id: newExamId,
+                  ...(Object.prototype.hasOwnProperty.call(s, "pair_with_id")
+                    ? { pair_with_id: null }
+                    : {}),
+                };
+              });
+
+              const { error: insertSubErr } = await supabase
+                .from("exam_subjects")
+                .insert(subPayloads);
+
+              if (!insertSubErr) {
+                result.copiedSubjects += subPayloads.length;
+              } else {
+                console.warn("[copyAcademicSetupToYear] exam_subjects copy warning:", insertSubErr);
+              }
+            }
+          } catch {
+            // Gracefully ignore if table unavailable
+          }
+
+          // Also copy any `befaq_subjects` directly linked to `srcExam.id`
+          try {
+            const { data: srcLinkedBefaqSubs, error: bSubErr } = await supabase
+              .from("befaq_subjects")
+              .select("*")
+              .eq("exam_id", srcExam.id);
+
+            if (!bSubErr && Array.isArray(srcLinkedBefaqSubs) && srcLinkedBefaqSubs.length > 0) {
+              const bSubPayloads = srcLinkedBefaqSubs.map((s: any) => {
+                const {
+                  id: _sid,
+                  created_at: _sc,
+                  updated_at: _su,
+                  exam_id: _seid,
+                  ...subRest
+                } = s;
+                return {
+                  ...subRest,
+                  id: generateSafeUuid(),
+                  exam_id: newExamId,
+                };
+              });
+
+              const { error: insertBSubErr } = await supabase
+                .from("befaq_subjects")
+                .insert(bSubPayloads);
+
+              if (!insertBSubErr) {
+                result.copiedSubjects += bSubPayloads.length;
+              }
+            }
+          } catch {
+            // Gracefully ignore if table unavailable
+          }
+        }
+      }
+
+      // B2. Befaq / Qawmi `befaq_exams` + linked `befaq_subjects`
+      try {
+        const { data: srcBefaqExams, error: srcBefaqErr } = await supabase
+          .from("befaq_exams")
+          .select("*")
+          .eq("institution_id", institution.id)
+          .eq("academic_year_id", sourceYearId);
+
+        if (!srcBefaqErr && Array.isArray(srcBefaqExams) && srcBefaqExams.length > 0) {
+          const { data: targetBefaqExams } = await supabase
+            .from("befaq_exams")
+            .select("id, exam_name, marhala_id")
+            .eq("institution_id", institution.id)
+            .eq("academic_year_id", targetYear.id);
+
+          const existingBefaqKeys = new Set<string>(
+            (targetBefaqExams || []).map(
+              (e: any) =>
+                `${String(e.exam_name || "").trim().toLowerCase()}|${e.marhala_id || ""}`,
+            ),
+          );
+
+          for (const srcBExam of srcBefaqExams) {
+            const bKey = `${String(srcBExam.exam_name || "").trim().toLowerCase()}|${srcBExam.marhala_id || ""}`;
+            if (existingBefaqKeys.has(bKey)) {
+              result.skippedDuplicateExams += 1;
+              continue;
+            }
+            existingBefaqKeys.add(bKey);
+
+            const newBefaqExamId = generateSafeUuid();
+            const {
+              id: _oldId,
+              created_at: _c,
+              updated_at: _u,
+              classes: _cls,
+              ...bExamRest
+            } = srcBExam;
+
+            const newBefaqPayload: Record<string, any> = {
+              ...bExamRest,
+              id: newBefaqExamId,
+              institution_id: institution.id,
+              academic_year_id: targetYear.id,
+              is_published: false,
+              is_active: true,
+              ...(Object.prototype.hasOwnProperty.call(srcBExam, "exam_year")
+                ? {
+                    exam_year:
+                      targetYear.year_name ||
+                      targetYear.start_date?.slice(0, 4) ||
+                      srcBExam.exam_year,
+                  }
+                : {}),
+            };
+
+            let bInsertErr: any = null;
+            const firstB = await supabase.from("befaq_exams").insert(newBefaqPayload);
+            bInsertErr = firstB.error;
+
+            if (bInsertErr && isMissingColumnErr(bInsertErr, "is_published")) {
+              delete newBefaqPayload.is_published;
+              const retryB = await supabase.from("befaq_exams").insert(newBefaqPayload);
+              bInsertErr = retryB.error;
+            }
+
+            if (bInsertErr) {
+              console.warn("[copyAcademicSetupToYear] Failed inserting befaq_exam copy:", bInsertErr);
+              continue;
+            }
+
+            result.copiedExams += 1;
+
+            const { data: srcBSubs, error: bSubsErr } = await supabase
+              .from("befaq_subjects")
+              .select("*")
+              .eq("exam_id", srcBExam.id);
+
+            if (!bSubsErr && Array.isArray(srcBSubs) && srcBSubs.length > 0) {
+              const bSubPayloads = srcBSubs.map((s: any) => {
+                const {
+                  id: _sid,
+                  created_at: _sc,
+                  updated_at: _su,
+                  exam_id: _seid,
+                  ...subRest
+                } = s;
+                return {
+                  ...subRest,
+                  id: generateSafeUuid(),
+                  exam_id: newBefaqExamId,
+                };
+              });
+
+              const { error: insBSubErr } = await supabase
+                .from("befaq_subjects")
+                .insert(bSubPayloads);
+
+              if (!insBSubErr) {
+                result.copiedSubjects += bSubPayloads.length;
+              }
+            }
+          }
+        }
+      } catch {
+        // Gracefully ignore if befaq_exams table does not exist in this installation
+      }
+    }
+
+    // Invalidate all relevant caches
+    requestManager.invalidatePattern(`academic_years:${institution.id}`);
+    requestManager.invalidatePattern("fee_structures");
+    requestManager.invalidatePattern(`fees:${institution.id}`);
+    requestManager.invalidatePattern("exams");
+    requestManager.invalidatePattern("exam_subjects");
+    requestManager.invalidatePattern("befaq_exams");
+    requestManager.invalidatePattern("befaq_subjects");
+    requestManager.invalidatePattern(`stats:${institution.id}`);
+    requestManager.invalidatePattern("dashboard_");
+
+    return result;
+  };
+
   const handleCreateYear = async () => {
     if (!isPromotionActive) return;
     if (!newYearName || !startDate || !endDate) return;
@@ -315,8 +954,31 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
           .from("institutions")
           .update({ config_json: updatedConfig })
           .eq("id", institution.id);
-          
+
         setCurrentYear(data);
+      }
+
+      // Optionally copy setup from previous year (non-fatal so newly created year is always preserved)
+      let copySummaryText = "";
+      const shouldCopySetup =
+        !isFirstYear &&
+        Boolean(newYearCopySourceId) &&
+        (newYearCopyFees || newYearCopyExams);
+
+      if (shouldCopySetup) {
+        try {
+          const copyRes = await copyAcademicSetupToYear(newYearCopySourceId, data, {
+            copyFeeStructures: newYearCopyFees,
+            copyExamSubjects: newYearCopyExams,
+          });
+          copySummaryText = formatCopySetupSummary(copyRes);
+        } catch (copyErr) {
+          console.warn("[handleCreateYear] Non-fatal setup copy warning:", copyErr);
+          copySummaryText =
+            lang === "bn"
+              ? "শিক্ষাবর্ষ তৈরি হয়েছে, তবে সেটআপ কপিতে আংশিক সমস্যা হয়েছে। কার্ডের 'সেটআপ কপি' বাটন থেকে আবার চেষ্টা করতে পারবেন।"
+              : "Academic year created, but copying setup encountered a warning. You can retry from the year card's Copy Setup button.";
+        }
       }
 
       setAcademicYears([data, ...academicYears]);
@@ -328,11 +990,64 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
       setHijriStartDate("");
       setHijriEndDate("");
 
+      if (shouldCopySetup) {
+        setSuccessModal({
+          show: true,
+          title:
+            lang === "bn"
+              ? "নতুন শিক্ষাবর্ষ ও সেটআপ সম্পন্ন!"
+              : "New Academic Year Ready!",
+          message: `${data.year_name} ${lang === "bn" ? "শিক্ষাবর্ষ তৈরি হয়েছে।" : "academic year created."} ${copySummaryText}`,
+        });
+      }
+
       if (onUpdate) onUpdate();
     } catch (error: any) {
       alert(error.message);
     } finally {
       setIsCreatingYear(false);
+    }
+  };
+
+  const handleRunManualCopySetup = async () => {
+    if (!copyModalTargetYear || !copyModalSourceId) return;
+    if (!copyModalCopyFees && !copyModalCopyExams) {
+      setCopyModalError(
+        lang === "bn"
+          ? "কমপক্ষে একটি অপশন (ফি স্ট্রাকচার অথবা পরীক্ষা) নির্বাচন করুন।"
+          : "Please select at least one item (Fee Structures or Exam Templates) to copy.",
+      );
+      return;
+    }
+
+    setCopyModalError("");
+    setIsCopyingSetup(true);
+    try {
+      const res = await copyAcademicSetupToYear(copyModalSourceId, copyModalTargetYear, {
+        copyFeeStructures: copyModalCopyFees,
+        copyExamSubjects: copyModalCopyExams,
+      });
+
+      const targetName = copyModalTargetYear.year_name;
+      setCopyModalTargetYear(null);
+      if (onUpdate) onUpdate();
+      await fetchData();
+
+      setSuccessModal({
+        show: true,
+        title: lang === "bn" ? "সেটআপ কপি সম্পন্ন!" : "Setup Copy Complete!",
+        message: `${targetName}: ${formatCopySetupSummary(res)}`,
+      });
+    } catch (err: any) {
+      console.error("[handleRunManualCopySetup] Error:", err);
+      setCopyModalError(
+        err?.message ||
+          (lang === "bn"
+            ? "সেটআপ কপি করতে সমস্যা হয়েছে। আবার চেষ্টা করুন।"
+            : "Failed to copy setup. Please try again."),
+      );
+    } finally {
+      setIsCopyingSetup(false);
     }
   };
 
@@ -894,10 +1609,60 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
         }
       }
 
+      // Step 2.5: Optionally copy Fee Structures & Exam Templates from previous year (idempotent & non-fatal)
+      if (
+        currentYear?.id &&
+        newYearId &&
+        currentYear.id !== newYearId &&
+        (promoCopyFees || promoCopyExams)
+      ) {
+        setExecutingLog((prev) => [
+          ...prev,
+          lang === "bn"
+            ? "আগের শিক্ষাবর্ষ থেকে নির্বাচিত সেটআপ কপি করা হচ্ছে..."
+            : "Copying selected setup templates from previous year...",
+        ]);
+        try {
+          const targetYearObj: AcademicYear = {
+            id: newYearId,
+            institution_id: institution.id,
+            year_name: promoYearName,
+            start_date: promoStartDate,
+            end_date: promoEndDate,
+            hijri_start_date: promoHijriStart || undefined,
+            hijri_end_date: promoHijriEnd || undefined,
+            status: "active",
+            created_at: selectedTargetYear?.created_at || new Date().toISOString(),
+          };
+          const copyRes = await copyAcademicSetupToYear(
+            currentYear.id,
+            targetYearObj,
+            {
+              copyFeeStructures: promoCopyFees,
+              copyExamSubjects: promoCopyExams,
+            },
+          );
+          setExecutingLog((prev) => [
+            ...prev,
+            formatCopySetupSummary(copyRes).replace(/\n/g, " "),
+          ]);
+        } catch (copyErr: any) {
+          console.warn("[executePromotion] Non-fatal setup copy warning:", copyErr);
+          setExecutingLog((prev) => [
+            ...prev,
+            lang === "bn"
+              ? "সতর্কতা: সেটআপ কপিতে আংশিক সমস্যা হয়েছে (প্রমোশন সফল হয়েছে)।"
+              : "Warning: Setup copy had a partial issue (promotion succeeded).",
+          ]);
+        }
+      }
+
       // Step 3: Clear caches
       requestManager.invalidatePattern(`academic_years:${institution.id}`);
       requestManager.invalidatePattern(`students:${institution.id}`);
+      requestManager.invalidatePattern("fee_structures");
       requestManager.invalidatePattern(`fees:${institution.id}`);
+      requestManager.invalidatePattern("exams");
       requestManager.invalidatePattern(`stats:${institution.id}`);
       requestManager.invalidatePattern(`dashboard_`);
       requestManager.invalidatePattern(`fetch:ledger:`);
@@ -1026,6 +1791,9 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
                   setEndDate("");
                   setHijriStartDate("");
                   setHijriEndDate("");
+                  setNewYearCopySourceId(currentYear?.id || academicYears[0]?.id || "");
+                  setNewYearCopyFees(true);
+                  setNewYearCopyExams(false);
                   setShowNewYearModal(true);
                 }}
                 disabled={!isPromotionActive}
@@ -1155,6 +1923,36 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
                         >
                           <Archive size={14} />
                           <span>{lang === "bn" ? "আর্কাইভ করুন" : "Archive"}</span>
+                        </button>
+                      )}
+                      {academicYears.length >= 2 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!isPromotionActive) return;
+                            const otherYears = academicYears.filter((y) => y.id !== year.id);
+                            const defaultSource =
+                              currentYear && currentYear.id !== year.id
+                                ? currentYear.id
+                                : otherYears[0]?.id || "";
+                            setCopyModalTargetYear(year);
+                            setCopyModalSourceId(defaultSource);
+                            setCopyModalCopyFees(true);
+                            setCopyModalCopyExams(false);
+                            setCopyModalError("");
+                          }}
+                          disabled={!isPromotionActive}
+                          className={`py-2.5 px-3 font-black rounded-xl text-[10px] uppercase tracking-wider flex items-center justify-center gap-1.5 transition-all border shrink-0 active:scale-95 ${
+                            !isPromotionActive
+                              ? "opacity-40 bg-slate-400 text-slate-200 border-slate-300 cursor-not-allowed"
+                              : isDark
+                                ? "bg-blue-950/30 text-blue-300 border-blue-800/60 hover:bg-blue-900/40"
+                                : "bg-blue-50 text-[#2563EB] border-blue-200 hover:bg-blue-100"
+                          }`}
+                          title={lang === "bn" ? "আগের বছর থেকে সেটআপ কপি করুন" : "Copy setup from another year"}
+                        >
+                          <Copy size={13} />
+                          <span className="font-noto">{lang === "bn" ? "সেটআপ কপি" : "Copy Setup"}</span>
                         </button>
                       )}
                       <button
@@ -1776,6 +2574,93 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
               ))}
             </div>
 
+            {/* Optional Setup Carry-Over for Promotion Target Year */}
+            {currentYear && selectedTargetYear && (
+              <div
+                className={`p-5 rounded-2xl border space-y-3 ${
+                  isDark
+                    ? "bg-slate-800/60 border-slate-700"
+                    : "bg-blue-50/40 border-blue-100"
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  <Copy size={15} className="text-[#2563EB]" />
+                  <h4
+                    className={`text-xs font-black font-noto ${
+                      isDark ? "text-slate-200" : "text-[#1E3A8A]"
+                    }`}
+                  >
+                    {lang === "bn"
+                      ? `আগের বছর (${currentYear.year_name}) থেকে সেটআপ কপি (ঐচ্ছিক)`
+                      : `Copy Setup from ${currentYear.year_name} (Optional)`}
+                  </h4>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                  <label
+                    className={`flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer transition-colors ${
+                      promoCopyFees
+                        ? isDark
+                          ? "bg-blue-950/30 border-blue-700/60"
+                          : "bg-white border-blue-300"
+                        : isDark
+                          ? "bg-slate-900/50 border-slate-700"
+                          : "bg-white/70 border-slate-200"
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={promoCopyFees}
+                      onChange={(e) => setPromoCopyFees(e.target.checked)}
+                      className="mt-0.5 w-4 h-4 rounded accent-[#2563EB]"
+                    />
+                    <span className="text-xs font-bold font-noto leading-snug">
+                      {lang === "bn"
+                        ? "ফি স্ট্রাকচার কপি করুন (মাসিক ও অন্যান্য ফি)"
+                        : "Copy Fee Structures (Monthly & Other Fees)"}
+                    </span>
+                  </label>
+
+                  <label
+                    className={`flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer transition-colors ${
+                      promoCopyExams
+                        ? isDark
+                          ? "bg-blue-950/30 border-blue-700/60"
+                          : "bg-white border-blue-300"
+                        : isDark
+                          ? "bg-slate-900/50 border-slate-700"
+                          : "bg-white/70 border-slate-200"
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={promoCopyExams}
+                      onChange={(e) => setPromoCopyExams(e.target.checked)}
+                      className="mt-0.5 w-4 h-4 rounded accent-[#2563EB]"
+                    />
+                    <span className="text-xs font-bold font-noto leading-snug">
+                      {lang === "bn"
+                        ? "পরীক্ষার নাম ও বিষয় তালিকা (Subjects) কপি করুন (নম্বর ছাড়া)"
+                        : "Copy Exam Names & Subjects (Without Marks)"}
+                    </span>
+                  </label>
+                </div>
+
+                <div
+                  className={`flex items-start gap-2 text-[11px] font-semibold font-noto leading-relaxed ${
+                    isDark ? "text-slate-400" : "text-slate-500"
+                  }`}
+                >
+                  <Info size={14} className="shrink-0 mt-0.5 text-[#2563EB]" />
+                  <span>
+                    {lang === "bn"
+                      ? "শ্রেণি (Classes) ও ফি ক্যাটাগরি অটোমেটিক নতুন বছরে যুক্ত থাকবে (কোনো ডুপ্লিকেট হবে না)। পুরনো বছরের কোনো তথ্য, হাজিরা, ফি বা নম্বর পরিবর্তিত হবে না।"
+                      : "Classes and Fee Categories automatically carry over without duplication. Old academic year records remain 100% untouched."}
+                  </span>
+                </div>
+              </div>
+            )}
+
             <div className="flex justify-end pt-4">
               <button
                 onClick={handleGeneratePreview}
@@ -1925,6 +2810,46 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
               </table>
             </div>
 
+            {/* Setup Copy Confirmation Strip inside Preview Step */}
+            {currentYear && selectedTargetYear && (
+              <div
+                className={`p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                  isDark
+                    ? "bg-slate-800/60 border-slate-700"
+                    : "bg-blue-50/50 border-blue-100"
+                }`}
+              >
+                <div className="flex items-center gap-2 text-xs font-black font-noto">
+                  <Copy size={15} className="text-[#2563EB] shrink-0" />
+                  <span>
+                    {lang === "bn"
+                      ? "প্রমোশনের সাথে সেটআপ কপি:"
+                      : "Setup Copy with Promotion:"}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-4 text-xs font-bold font-noto">
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={promoCopyFees}
+                      onChange={(e) => setPromoCopyFees(e.target.checked)}
+                      className="w-4 h-4 rounded accent-[#2563EB]"
+                    />
+                    <span>{lang === "bn" ? "ফি স্ট্রাকচার" : "Fee Structures"}</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={promoCopyExams}
+                      onChange={(e) => setPromoCopyExams(e.target.checked)}
+                      className="w-4 h-4 rounded accent-[#2563EB]"
+                    />
+                    <span>{lang === "bn" ? "পরীক্ষা ও বিষয় (নম্বর ছাড়া)" : "Exams & Subjects"}</span>
+                  </label>
+                </div>
+              </div>
+            )}
+
             <div className="flex justify-between pt-4">
               <button
                 onClick={() => setStep("config")}
@@ -1973,11 +2898,11 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
       {showNewYearModal && (
         <div className="fixed inset-0 bg-slate-950/40 backdrop-blur-sm z-[10000] flex items-center justify-center p-4">
           <div
-            className={`w-full max-w-md rounded-[3rem] p-8 shadow-2xl space-y-6 animate-in zoom-in-95 duration-300 ${isDark ? "bg-slate-900 border border-slate-800" : "bg-white"}`}
+            className={`w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-[2.5rem] p-6 sm:p-8 shadow-2xl space-y-5 animate-in zoom-in-95 duration-300 ${isDark ? "bg-slate-900 border border-slate-800" : "bg-white"}`}
           >
             <div className="flex items-center justify-between">
               <h3
-                className={`text-xl font-black ${isDark ? "text-white" : "text-[#1E3A8A]"}`}
+                className={`text-xl font-black font-noto ${isDark ? "text-white" : "text-[#1E3A8A]"}`}
               >
                 {lang === "bn" ? "নতুন শিক্ষাবর্ষ যোগ করুন" : "Add New Year"}
               </h3>
@@ -2037,6 +2962,117 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
                   />
                 </div>
               )}
+
+              {/* 1-Click Setup Copy Section */}
+              {academicYears.length > 0 && (
+                <div
+                  className={`p-4 rounded-2xl border space-y-3 ${
+                    isDark
+                      ? "bg-slate-800/70 border-slate-700"
+                      : "bg-blue-50/50 border-blue-100"
+                  }`}
+                >
+                  <div className="flex items-center gap-2">
+                    <Copy size={15} className="text-[#2563EB] shrink-0" />
+                    <h4
+                      className={`text-xs font-black font-noto ${
+                        isDark ? "text-blue-300" : "text-[#1E3A8A]"
+                      }`}
+                    >
+                      {lang === "bn"
+                        ? "আগের বছর থেকে সেটআপ কপি (ঐচ্ছিক)"
+                        : "Copy Setup from Previous Year (Optional)"}
+                    </h4>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-1 block">
+                      {lang === "bn" ? "সোর্স শিক্ষাবর্ষ" : "Source Year"}
+                    </label>
+                    <select
+                      value={newYearCopySourceId}
+                      onChange={(e) => setNewYearCopySourceId(e.target.value)}
+                      className={`w-full h-10 border rounded-xl px-3 text-xs font-bold outline-none ${
+                        isDark
+                          ? "bg-slate-900 border-slate-700 text-slate-200"
+                          : "bg-white border-blue-200 text-[#1E3A8A]"
+                      }`}
+                    >
+                      {academicYears.map((y) => (
+                        <option key={y.id} value={y.id}>
+                          {y.year_name} ({y.start_date} → {y.end_date})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-2">
+                    <label
+                      className={`flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition-colors ${
+                        newYearCopyFees
+                          ? isDark
+                            ? "bg-blue-950/30 border-blue-700/60"
+                            : "bg-white border-blue-300"
+                          : isDark
+                            ? "bg-slate-900/50 border-slate-700"
+                            : "bg-white/70 border-slate-200"
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={newYearCopyFees}
+                        onChange={(e) => setNewYearCopyFees(e.target.checked)}
+                        className="mt-0.5 w-4 h-4 rounded accent-[#2563EB]"
+                      />
+                      <span className="text-xs font-bold font-noto leading-snug">
+                        {lang === "bn"
+                          ? "ফি স্ট্রাকচার কপি করুন (মাসিক ও অন্যান্য ফি)"
+                          : "Copy Fee Structures (Monthly & Other Fees)"}
+                      </span>
+                    </label>
+
+                    <label
+                      className={`flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition-colors ${
+                        newYearCopyExams
+                          ? isDark
+                            ? "bg-blue-950/30 border-blue-700/60"
+                            : "bg-white border-blue-300"
+                          : isDark
+                            ? "bg-slate-900/50 border-slate-700"
+                            : "bg-white/70 border-slate-200"
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={newYearCopyExams}
+                        onChange={(e) => setNewYearCopyExams(e.target.checked)}
+                        className="mt-0.5 w-4 h-4 rounded accent-[#2563EB]"
+                      />
+                      <span className="text-xs font-bold font-noto leading-snug">
+                        {lang === "bn"
+                          ? "পরীক্ষার নাম ও বিষয় তালিকা (Subjects) কপি করুন (নম্বর ছাড়া)"
+                          : "Copy Exam Names & Subjects (Without Marks)"}
+                      </span>
+                    </label>
+                  </div>
+
+                  <div
+                    className={`p-2.5 rounded-xl border flex items-start gap-2 text-[11px] font-semibold font-noto leading-relaxed ${
+                      isDark
+                        ? "bg-slate-900/60 border-slate-700/80 text-slate-300"
+                        : "bg-white/80 border-blue-100 text-slate-600"
+                    }`}
+                  >
+                    <Info size={14} className="shrink-0 mt-0.5 text-[#2563EB]" />
+                    <span>
+                      {lang === "bn"
+                        ? "শ্রেণি (Classes) ও ফি ক্যাটাগরি অটোমেটিক নতুন বছরে যুক্ত থাকবে (কোনো ডুপ্লিকেট হবে না)। পুরনো বছরের কোনো তথ্য, হাজিরা, ফি বা নম্বর পরিবর্তিত হবে না।"
+                        : "Classes & Fee Categories carry over automatically (no duplicates). Old year attendance, fees, and marks remain completely untouched."}
+                    </span>
+                  </div>
+                </div>
+              )}
+
               <button
                 onClick={handleCreateYear}
                 disabled={isCreatingYear || !isPromotionActive}
@@ -2049,6 +3085,184 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
                 )}
                 {lang === "bn" ? "শিক্ষাবর্ষ তৈরি করুন" : "Create Year"}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Existing Year Mini Copy Setup Modal */}
+      {copyModalTargetYear && (
+        <div
+          className="fixed inset-0 bg-slate-950/45 backdrop-blur-sm z-[10000] flex items-center justify-center p-4"
+          onClick={() => !isCopyingSetup && setCopyModalTargetYear(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-md rounded-[2.5rem] p-6 sm:p-7 shadow-2xl space-y-5 border animate-in zoom-in-95 duration-200 ${
+              isDark
+                ? "bg-slate-900 border-slate-800 text-white"
+                : "bg-white border-slate-100 text-slate-900"
+            }`}
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-2xl bg-[#2563EB]/10 text-[#2563EB] flex items-center justify-center shrink-0">
+                  <Copy size={20} />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-base font-black font-noto truncate">
+                    {lang === "bn" ? "সেটআপ কপি করুন" : "Copy Academic Setup"}
+                  </h3>
+                  <p className="text-xs font-bold text-slate-400 truncate">
+                    {lang === "bn" ? "টার্গেট:" : "Target:"}{" "}
+                    <span className={isDark ? "text-blue-400" : "text-[#2563EB]"}>
+                      {copyModalTargetYear.year_name}
+                    </span>
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isCopyingSetup}
+                onClick={() => setCopyModalTargetYear(null)}
+                className="text-slate-400 hover:text-red-500 transition-colors"
+              >
+                <X size={22} />
+              </button>
+            </div>
+
+            <div className="space-y-4">
+              <div className="space-y-1">
+                <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-1 block">
+                  {lang === "bn" ? "কোন শিক্ষাবর্ষ থেকে কপি করবেন?" : "Copy From Year"}
+                </label>
+                <select
+                  value={copyModalSourceId}
+                  onChange={(e) => setCopyModalSourceId(e.target.value)}
+                  disabled={isCopyingSetup}
+                  className={`w-full h-11 border rounded-xl px-3 text-xs font-black outline-none ${
+                    isDark
+                      ? "bg-slate-800 border-slate-700 text-slate-200"
+                      : "bg-slate-50 border-slate-200 text-[#1E3A8A]"
+                  }`}
+                >
+                  {academicYears
+                    .filter((y) => y.id !== copyModalTargetYear.id)
+                    .map((y) => (
+                      <option key={y.id} value={y.id}>
+                        {y.year_name} ({y.start_date} → {y.end_date})
+                      </option>
+                    ))}
+                </select>
+              </div>
+
+              <div className="space-y-2">
+                <label
+                  className={`flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer transition-colors ${
+                    copyModalCopyFees
+                      ? isDark
+                        ? "bg-blue-950/30 border-blue-700/60"
+                        : "bg-blue-50/50 border-blue-300"
+                      : isDark
+                        ? "bg-slate-800/50 border-slate-700"
+                        : "bg-slate-50 border-slate-200"
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={copyModalCopyFees}
+                    disabled={isCopyingSetup}
+                    onChange={(e) => {
+                      setCopyModalCopyFees(e.target.checked);
+                      setCopyModalError("");
+                    }}
+                    className="mt-0.5 w-4 h-4 rounded accent-[#2563EB]"
+                  />
+                  <span className="text-xs font-bold font-noto leading-snug">
+                    {lang === "bn"
+                      ? "ফি স্ট্রাকচার কপি করুন (মাসিক ও অন্যান্য ফি)"
+                      : "Copy Fee Structures (Monthly & Other Fees)"}
+                  </span>
+                </label>
+
+                <label
+                  className={`flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer transition-colors ${
+                    copyModalCopyExams
+                      ? isDark
+                        ? "bg-blue-950/30 border-blue-700/60"
+                        : "bg-blue-50/50 border-blue-300"
+                      : isDark
+                        ? "bg-slate-800/50 border-slate-700"
+                        : "bg-slate-50 border-slate-200"
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={copyModalCopyExams}
+                    disabled={isCopyingSetup}
+                    onChange={(e) => {
+                      setCopyModalCopyExams(e.target.checked);
+                      setCopyModalError("");
+                    }}
+                    className="mt-0.5 w-4 h-4 rounded accent-[#2563EB]"
+                  />
+                  <span className="text-xs font-bold font-noto leading-snug">
+                    {lang === "bn"
+                      ? "পরীক্ষার নাম ও বিষয় তালিকা (Subjects) কপি করুন (নম্বর ছাড়া)"
+                      : "Copy Exam Names & Subjects (Without Marks)"}
+                  </span>
+                </label>
+              </div>
+
+              <div
+                className={`p-3 rounded-xl border flex items-start gap-2 text-[11px] font-semibold font-noto leading-relaxed ${
+                  isDark
+                    ? "bg-slate-800/60 border-slate-700 text-slate-300"
+                    : "bg-slate-50 border-slate-200 text-slate-600"
+                }`}
+              >
+                <Info size={14} className="shrink-0 mt-0.5 text-[#2563EB]" />
+                <span>
+                  {lang === "bn"
+                    ? "শ্রেণি (Classes) ও ফি ক্যাটাগরি অটোমেটিক নতুন বছরে যুক্ত থাকবে (কোনো ডুপ্লিকেট হবে না)। ইতিমধ্যে থাকা আইটেম বাদ যাবে এবং পুরনো বছরের কোনো ডেটা বদলাবে না।"
+                    : "Classes & Fee Categories carry over automatically. Existing items are skipped safely and old year data is never modified."}
+                </span>
+              </div>
+
+              {copyModalError && (
+                <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/20 text-red-500 text-xs font-bold flex items-center gap-2 font-noto">
+                  <AlertTriangle size={14} className="shrink-0" />
+                  <span>{copyModalError}</span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-3 pt-1">
+                <button
+                  type="button"
+                  disabled={isCopyingSetup}
+                  onClick={() => setCopyModalTargetYear(null)}
+                  className={`py-3 rounded-2xl font-black text-xs transition-all ${
+                    isDark
+                      ? "bg-slate-800 text-slate-300 hover:bg-slate-700"
+                      : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                  }`}
+                >
+                  {lang === "bn" ? "বাতিল" : "Cancel"}
+                </button>
+                <button
+                  type="button"
+                  disabled={isCopyingSetup || !copyModalSourceId || (!copyModalCopyFees && !copyModalCopyExams)}
+                  onClick={handleRunManualCopySetup}
+                  className="py-3 rounded-2xl font-black text-xs text-white bg-[#2563EB] hover:bg-blue-700 shadow-md flex items-center justify-center gap-2 transition-all active:scale-95 disabled:opacity-50 font-noto"
+                >
+                  {isCopyingSetup ? (
+                    <Loader2 size={15} className="animate-spin" />
+                  ) : (
+                    <Copy size={14} />
+                  )}
+                  <span>{lang === "bn" ? "সেটআপ কপি করুন" : "Copy Setup"}</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -2168,7 +3382,7 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
                   {successModal.title}
                 </h3>
                 <p
-                  className={`text-sm font-bold mb-8 ${isDark ? "text-slate-400" : "text-slate-500"}`}
+                  className={`text-sm font-bold mb-8 whitespace-pre-line font-noto leading-relaxed ${isDark ? "text-slate-400" : "text-slate-500"}`}
                 >
                   {successModal.message}
                 </p>
