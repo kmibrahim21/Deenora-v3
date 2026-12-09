@@ -11,6 +11,7 @@ import { getTodayDateString, getTodayMonthString } from 'utils/calendarUtils';
 import { requestManager, CACHE_TTLS } from 'services/RequestManager';
 import { ConsolidatedBranchDashboardModal } from 'components/branch/ConsolidatedBranchDashboardModal';
 import { toLocaleDigits } from 'components/pdf/ConsolidatedBranchPdfTemplate';
+import SubscriptionExpiryBanner from 'components/SubscriptionExpiryBanner';
 
 const AttendanceAnalyticsDashboard = React.lazy(() => import('components/AttendanceAnalyticsDashboard'));
 const SmartFeeAnalytics = React.lazy(() => import('components/SmartFeeAnalytics'));
@@ -42,9 +43,10 @@ interface HomeProps {
   onNavigateToCertificates?: () => void;
   onNavigateToDonations?: () => void;
   onSwitchBranch?: (branchId: string) => void;
+  onProfileUpdate?: () => void;
 }
 
-const Home: React.FC<HomeProps> = ({ onStudentClick, lang, dataVersion, triggerRefresh, institutionId, madrasah, profile, activeYear, onNavigateToWallet, onNavigateToAccounting, onNavigateToAttendance, onNavigateToExams, onNavigateToClasses, onNavigateToTeachers, onNavigateToVoiceBroadcast, onNavigateToMessages, onNavigateToCertificates, onNavigateToDonations, onSwitchBranch }) => {
+const Home: React.FC<HomeProps> = ({ onStudentClick, lang, dataVersion, triggerRefresh, institutionId, madrasah, profile, activeYear, onNavigateToWallet, onNavigateToAccounting, onNavigateToAttendance, onNavigateToExams, onNavigateToClasses, onNavigateToTeachers, onNavigateToVoiceBroadcast, onNavigateToMessages, onNavigateToCertificates, onNavigateToDonations, onSwitchBranch, onProfileUpdate }) => {
   const role = profile?.role || 'teacher';
   const isAdmin = role === 'madrasah_admin' || role === 'super_admin' || role === 'manager';
   const canSendSMS = isAdmin || !!profile?.permissions?.can_send_sms;
@@ -545,6 +547,18 @@ const Home: React.FC<HomeProps> = ({ onStudentClick, lang, dataVersion, triggerR
 
   return (
     <div className="space-y-6 lg:space-y-8 animate-in fade-in duration-500 pb-20 lg:pb-8">
+
+      <SubscriptionExpiryBanner
+        madrasah={madrasah}
+        profileRole={role}
+        lang={lang}
+        studentCount={stats.totalStudents}
+        variant="home"
+        onPaymentSuccess={() => {
+          triggerRefresh();
+          if (onProfileUpdate) onProfileUpdate();
+        }}
+      />
 
       {isMainCampusAccount && multiBranchOverview && multiBranchOverview.childCount > 0 && (
         <div

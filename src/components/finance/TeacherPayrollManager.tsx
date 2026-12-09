@@ -25,7 +25,7 @@ import {
   ChevronDown,
   ChevronUp,
 } from 'lucide-react';
-import { supabase } from '../../supabase';
+import { supabase, getAuthHeaders } from '../../supabase';
 import {
   Institution,
   Language,
@@ -184,11 +184,34 @@ export const TeacherPayrollManager: React.FC<TeacherPayrollManagerProps> = ({
           .order('transaction_date', { ascending: false }),
       ]);
 
-      if (instRes.error) throw instRes.error;
+      let instConfigRaw: any = instRes.data?.config_json ?? null;
+      if (instRes.error || !instRes.data) {
+        try {
+          const authHeaders = await getAuthHeaders({ 'Content-Type': 'application/json' });
+          if (authHeaders.Authorization) {
+            const cfgRes = await fetch('/api/branches', {
+              method: 'POST',
+              headers: authHeaders,
+              body: JSON.stringify({
+                action: 'get-public-site-config',
+                institutionId: madrasah.id,
+              }),
+            });
+            if (cfgRes.ok) {
+              const cfgJson = await cfgRes.json().catch(() => ({}));
+              if (cfgJson?.config_json !== undefined) {
+                instConfigRaw = cfgJson.config_json;
+              }
+            }
+          }
+        } catch (cfgFallbackErr) {
+          console.warn('[Payroll] Branches config fetch fallback warning:', cfgFallbackErr);
+        }
+      }
       if (teachersRes.error) throw teachersRes.error;
       if (ledgerRes.error) throw ledgerRes.error;
 
-      const parsedCfg = parseConfigJson(instRes.data?.config_json ?? madrasah.config_json);
+      const parsedCfg = parseConfigJson(instConfigRaw ?? madrasah.config_json);
       setLiveConfig(parsedCfg);
 
       const sortedTeachers = [...(teachersRes.data || [])].sort((a: any, b: any) => {
@@ -292,19 +315,75 @@ export const TeacherPayrollManager: React.FC<TeacherPayrollManagerProps> = ({
     setShowRulesModal(true);
   };
 
+  const readLatestConfigSafely = async (): Promise<Record<string, any>> => {
+    if (!madrasah?.id) return liveConfig;
+    const { data: latestInst, error: fetchErr } = await supabase
+      .from('institutions')
+      .select('config_json')
+      .eq('id', madrasah.id)
+      .maybeSingle();
+
+    if (!fetchErr && latestInst?.config_json !== undefined) {
+      return parseConfigJson(latestInst.config_json);
+    }
+
+    const authHeaders = await getAuthHeaders({ 'Content-Type': 'application/json' });
+    if (authHeaders.Authorization) {
+      const res = await fetch('/api/branches', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          action: 'get-public-site-config',
+          institutionId: madrasah.id,
+        }),
+      });
+      if (res.ok) {
+        const json = await res.json().catch(() => ({}));
+        if (json?.config_json !== undefined) {
+          return parseConfigJson(json.config_json);
+        }
+      }
+    }
+
+    if (fetchErr) throw fetchErr;
+    return liveConfig;
+  };
+
+  const persistInstitutionConfigSafely = async (updatedConfig: Record<string, any>) => {
+    if (!madrasah?.id) return;
+    const { data: updatedRow, error: updateErr } = await supabase
+      .from('institutions')
+      .update({ config_json: updatedConfig })
+      .eq('id', madrasah.id)
+      .select('id')
+      .maybeSingle();
+
+    if (!updateErr && updatedRow?.id) {
+      return;
+    }
+
+    const authHeaders = await getAuthHeaders({ 'Content-Type': 'application/json' });
+    const res = await fetch('/api/branches', {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        action: 'update-settings',
+        institutionId: madrasah.id,
+        config_json: updatedConfig,
+      }),
+    });
+    const resJson = await res.json().catch(() => ({}));
+    if (!res.ok || !resJson?.success) {
+      throw new Error(resJson?.error || updateErr?.message || 'Failed to save institution settings');
+    }
+  };
+
   const handleSaveRules = async () => {
     if (!madrasah?.id || !canConfigureRules) return;
     setSavingRules(true);
     try {
       // Fetch latest config_json first so concurrent biometric punches are never overwritten
-      const { data: latestInst, error: fetchErr } = await supabase
-        .from('institutions')
-        .select('config_json')
-        .eq('id', madrasah.id)
-        .single();
-      if (fetchErr) throw fetchErr;
-
-      const latestCfg = parseConfigJson(latestInst?.config_json);
+      const latestCfg = await readLatestConfigSafely();
       const cleanGrace = Math.max(0, Math.floor(Number(rulesDraft.late_grace_count) || 0));
       const cleanCutoff =
         rulesDraft.late_cutoff_time && /^\d{2}:\d{2}$/.test(rulesDraft.late_cutoff_time)
@@ -331,11 +410,7 @@ export const TeacherPayrollManager: React.FC<TeacherPayrollManagerProps> = ({
         },
       };
 
-      const { error: updateErr } = await supabase
-        .from('institutions')
-        .update({ config_json: updatedConfig })
-        .eq('id', madrasah.id);
-      if (updateErr) throw updateErr;
+      await persistInstitutionConfigSafely(updatedConfig);
 
       setLiveConfig(updatedConfig);
       requestManager.invalidatePattern(`institution:${madrasah.id}`);
@@ -377,14 +452,7 @@ export const TeacherPayrollManager: React.FC<TeacherPayrollManagerProps> = ({
     if (!madrasah?.id || !adjustModalRow) return;
     setSavingAdjust(true);
     try {
-      const { data: latestInst, error: fetchErr } = await supabase
-        .from('institutions')
-        .select('config_json')
-        .eq('id', madrasah.id)
-        .single();
-      if (fetchErr) throw fetchErr;
-
-      const latestCfg = parseConfigJson(latestInst?.config_json);
+      const latestCfg = await readLatestConfigSafely();
       const prevAllAdj =
         latestCfg.payroll_adjustments && typeof latestCfg.payroll_adjustments === 'object'
           ? { ...latestCfg.payroll_adjustments }
@@ -413,11 +481,7 @@ export const TeacherPayrollManager: React.FC<TeacherPayrollManagerProps> = ({
         payroll_adjustments: prevAllAdj,
       };
 
-      const { error: updateErr } = await supabase
-        .from('institutions')
-        .update({ config_json: updatedConfig })
-        .eq('id', madrasah.id);
-      if (updateErr) throw updateErr;
+      await persistInstitutionConfigSafely(updatedConfig);
 
       setLiveConfig(updatedConfig);
       requestManager.invalidatePattern(`institution:${madrasah.id}`);

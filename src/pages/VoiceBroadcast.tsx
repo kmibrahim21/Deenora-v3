@@ -1040,13 +1040,21 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
 
       // 2. Fallback to direct client query if backend endpoint was not available
       if (!fetchSuccess) {
-        let templateQuery = supabase.from('voice_templates').select('*');
-        if (!canApproveVoice && madrasah?.id) {
-          templateQuery = templateQuery.or(
-            `institution_id.eq.${madrasah.id},and(institution_id.is.null,admin_status.eq.approved),and(institution_id.is.null,status.eq.approved)`
-          );
+        const runVoiceFallback = (includeStatusCol: boolean) => {
+          let templateQuery = supabase.from('voice_templates').select('*');
+          if (!canApproveVoice && madrasah?.id) {
+            const orExpr = includeStatusCol
+              ? `institution_id.eq.${madrasah.id},and(institution_id.is.null,admin_status.eq.approved),and(institution_id.is.null,status.eq.approved)`
+              : `institution_id.eq.${madrasah.id},and(institution_id.is.null,admin_status.eq.approved)`;
+            templateQuery = templateQuery.or(orExpr);
+          }
+          return templateQuery.order('created_at', { ascending: false });
+        };
+
+        let { data: localVoices, error: localVoicesErr } = await runVoiceFallback(true);
+        if (localVoicesErr && (localVoicesErr.code === '42703' || String(localVoicesErr.message || '').toLowerCase().includes('status'))) {
+          ({ data: localVoices } = await runVoiceFallback(false));
         }
-        const { data: localVoices } = await templateQuery.order('created_at', { ascending: false });
         if (localVoices) {
           fetchedVoices = localVoices.map((row: any) => ({
             ...row,

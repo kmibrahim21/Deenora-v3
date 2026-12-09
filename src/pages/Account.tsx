@@ -12,6 +12,7 @@ import PaymentCheckout from '../components/PaymentCheckout';
 import { hasAdmissionFormAccess } from 'utils/packageUtils';
 import { BranchManagementModal } from '../components/branch/BranchManagementModal';
 import { BranchSwitcher } from '../components/branch/BranchSwitcher';
+import SubscriptionExpiryBanner from '../components/SubscriptionExpiryBanner';
 
 const compressAndResizeImage = (file: File, maxWidth = 300, maxHeight = 300): Promise<Blob> => {
   return new Promise((resolve, reject) => {
@@ -1163,6 +1164,14 @@ const Account: React.FC<AccountProps> = ({
           </div>
         </div>
 
+        <SubscriptionExpiryBanner
+          madrasah={madrasah}
+          profileRole={role}
+          lang={lang}
+          studentCount={stats.students}
+          variant="account-inline"
+        />
+
         {/* Dynamic Dual-Column Layout on Large Screen */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 px-1">
           
@@ -1687,6 +1696,24 @@ const Account: React.FC<AccountProps> = ({
       </div>
 
 
+
+      <SubscriptionExpiryBanner
+        madrasah={madrasah}
+        profileRole={role}
+        lang={lang}
+        studentCount={stats.students}
+        variant="account"
+        onOpenRenewAccount={(suggestedMonths) => {
+          if (suggestedMonths.length > 0) {
+            setSelectedMonths(suggestedMonths);
+          }
+          setIsEditingSubscription(true);
+        }}
+        onPaymentSuccess={() => {
+          if (onProfileUpdate) onProfileUpdate();
+          fetchPaymentHistory();
+        }}
+      />
 
       {/* Main Options Grid */}
       {isTeacher ? (

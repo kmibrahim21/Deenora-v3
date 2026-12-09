@@ -50,6 +50,7 @@ import {
   Smartphone,
   Moon,
   Sun,
+  TrendingUp,
   TrendingDown,
   MessageSquareText,
   Mic,
@@ -63,6 +64,8 @@ import {
   BedDouble,
   Building2,
   DoorOpen,
+  Send,
+  Lock,
 } from 'lucide-react';
 import { ChatApp } from './ChatApp';
 import { useBackHandler } from '../utils/backHandler';
@@ -84,6 +87,11 @@ import { NotificationService, AppNotification } from '../services/NotificationSe
 import { DEPT_LABELS, GRADE_LABELS, SABQI_LABELS, TILAWAT_LABELS } from '../utils/hifzReportPdf';
 import { computeHifzParaProgress } from '../utils/studentExtraFields';
 import { InternetVoiceCallOverlay } from '../components/call/InternetVoiceCallOverlay';
+import {
+  StudentProgressCharts,
+  buildLastSixMonthsAttendanceSeries,
+  ExamProgressPoint,
+} from '../components/common/StudentProgressCharts';
 
 const parseAutoVoiceNotification = (rawMessage: any): {
   text: string;
@@ -241,7 +249,7 @@ interface ParentPortalProps {
 }
 
 const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }) => {
-  const [activeTab, setActiveTab] = useState<'home' | 'attendance' | 'results' | 'fees' | 'notices' | 'chat' | 'profile'>('home');
+  const [activeTab, setActiveTab] = useState<'home' | 'attendance' | 'results' | 'fees' | 'notices' | 'feedback' | 'chat' | 'profile'>('home');
   const [isMobileChatActive, setIsMobileChatActive] = useState(false);
   const [activeNoticeTab, setActiveNoticeTab] = useState<'notice' | 'diary' | 'hifz' | 'syllabus' | 'suggestion' | 'routine'>('notice');
 
@@ -369,6 +377,14 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
   const [studentFeeSettings, setStudentFeeSettings] = useState<any[]>(() => initialCache?.studentFeeSettings || []);
   const [results, setResults] = useState<any[]>(() => initialCache?.examResults || []);
   const [notices, setNotices] = useState<any[]>(() => initialCache?.notices || []);
+  const [parentFeedbacks, setParentFeedbacks] = useState<any[]>(() => initialCache?.parentFeedbacks || []);
+  const [feedbackCategory, setFeedbackCategory] = useState<'complaint' | 'suggestion' | 'other'>('complaint');
+  const [feedbackSubject, setFeedbackSubject] = useState('');
+  const [feedbackDetails, setFeedbackDetails] = useState('');
+  const [feedbackAnonymous, setFeedbackAnonymous] = useState(false);
+  const [feedbackSubmitting, setFeedbackSubmitting] = useState(false);
+  const [feedbackError, setFeedbackError] = useState<string | null>(null);
+  const [feedbackSuccess, setFeedbackSuccess] = useState<string | null>(null);
   const [events, setEvents] = useState<any[]>(() => initialCache?.events || []);
   const [hifzRecords, setHifzRecords] = useState<HifzRecord[]>(() => initialCache?.hifz_records || []);
   const [hostelAllocation, setHostelAllocation] = useState<any>(() => initialCache?.hostel_allocation || null);
@@ -623,6 +639,7 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
     setStudentFeeSettings(data.studentFeeSettings || []);
     setResults(data.examResults || []);
     setNotices(data.notices || []);
+    setParentFeedbacks(Array.isArray(data.parentFeedbacks) ? data.parentFeedbacks : []);
     setEvents(data.events || []);
     setHifzRecords(Array.isArray(data.hifz_records) ? data.hifz_records : []);
     setHostelAllocation(data.hostel_allocation || null);
@@ -1090,6 +1107,84 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
     hardReload();
   };
 
+  const handleSubmitFeedback = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFeedbackError(null);
+    setFeedbackSuccess(null);
+
+    const cleanSubject = feedbackSubject.trim();
+    const cleanDetails = feedbackDetails.trim();
+    if (cleanSubject.length < 2) {
+      setFeedbackError('অনুগ্রহ করে সংক্ষিপ্ত বিষয় লিখুন।');
+      return;
+    }
+    if (cleanDetails.length < 3) {
+      setFeedbackError('অনুগ্রহ করে বিস্তারিত বার্তা লিখুন।');
+      return;
+    }
+
+    let parentSession: any = {};
+    try {
+      parentSession = JSON.parse(localStorage.getItem('parent_session') || '{}');
+    } catch {}
+
+    const targetStudentId = student?.id || activeStudentId || studentId || parentSession.student_id || '';
+    const targetInstId = student?.institution_id || currentInstitution?.id || madrasah?.id || parentSession.institution_id || '';
+    const targetPhone = student?.guardian_phone || parentSession.guardian_phone || '';
+
+    if (!targetStudentId || !targetInstId || !targetPhone) {
+      setFeedbackError('শিক্ষার্থীর সেশন তথ্য পাওয়া যায়নি। দয়া করে পেজ রিফ্রেশ করে আবার চেষ্টা করুন।');
+      return;
+    }
+
+    setFeedbackSubmitting(true);
+    try {
+      const response = await fetch('/api/parents?action=submit_feedback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          student_id: targetStudentId,
+          institution_id: targetInstId,
+          guardian_phone: targetPhone,
+          category: feedbackCategory,
+          subject: cleanSubject,
+          details: cleanDetails,
+          is_anonymous: feedbackAnonymous
+        })
+      });
+      const result = await response.json();
+      if (!response.ok || !result.success || !result.feedback) {
+        throw new Error(result?.error || 'বার্তা পাঠাতে সমস্যা হয়েছে।');
+      }
+
+      const nextList = [result.feedback, ...parentFeedbacks];
+      setParentFeedbacks(nextList);
+
+      // Update local cache so immediate reload keeps the newly submitted feedback
+      try {
+        const cacheRaw = localStorage.getItem(`parent_data_v2_${targetStudentId}`);
+        if (cacheRaw) {
+          const parsedCache = JSON.parse(cacheRaw);
+          if (parsedCache?.data) {
+            parsedCache.data.parentFeedbacks = nextList;
+            localStorage.setItem(`parent_data_v2_${targetStudentId}`, JSON.stringify(parsedCache));
+          }
+        }
+      } catch {}
+
+      setFeedbackSubject('');
+      setFeedbackDetails('');
+      setFeedbackAnonymous(false);
+      setFeedbackSuccess('আপনার বার্তা গোপনীয়ভাবে প্রিন্সিপাল / অ্যাডমিনের কাছে পাঠানো হয়েছে।');
+      setNotifToast('অভিযোগ/পরামর্শ সফলভাবে পাঠানো হয়েছে!');
+      setTimeout(() => setNotifToast(null), 4000);
+    } catch (err: any) {
+      setFeedbackError(err?.message || 'বার্তা পাঠাতে সমস্যা হয়েছে। আবার চেষ্টা করুন।');
+    } finally {
+      setFeedbackSubmitting(false);
+    }
+  };
+
   const isTabActive = (tab: string) => activeTab === tab;
   const academicYearStart = madrasah?.config_json?.academic_year_start;
 
@@ -1226,6 +1321,43 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
     });
     return totalFull > 0 ? Math.round((totalObtained / totalFull) * 100) : 85;
   }, [results]);
+
+  const chartLang: 'bn' | 'en' = lang === 'en' ? 'en' : 'bn';
+
+  const progressExamSeries = useMemo<ExamProgressPoint[]>(() => {
+    if (!Array.isArray(results) || results.length === 0) return [];
+    return [...results]
+      .sort((a, b) => {
+        const tA = new Date(a?.date || 0).getTime() || 0;
+        const tB = new Date(b?.date || 0).getTime() || 0;
+        return tA - tB;
+      })
+      .map((exam) => {
+        const marksArr = Array.isArray(exam?.marks) ? exam.marks : [];
+        const obtained =
+          typeof exam?.total_marks === 'number'
+            ? exam.total_marks
+            : marksArr.reduce((sum: number, m: any) => sum + (Number(m?.obtained) || 0), 0);
+        const fullMarks =
+          typeof exam?.total_full === 'number' && exam.total_full > 0
+            ? exam.total_full
+            : marksArr.reduce((sum: number, m: any) => sum + (Number(m?.full) || 100), 0);
+        const pct = fullMarks > 0 ? Math.min(100, Math.max(0, Math.round((obtained / fullMarks) * 100))) : 0;
+        return {
+          examName: exam?.name || (chartLang === 'bn' ? 'পরীক্ষা' : 'Exam'),
+          percentage: pct,
+          obtained: Math.round(obtained * 10) / 10,
+          fullMarks,
+          grade: exam?.gpa_grade || undefined,
+          date: exam?.date || undefined,
+        };
+      });
+  }, [results, chartLang]);
+
+  const progressAttendanceSeries = useMemo(
+    () => buildLastSixMonthsAttendanceSeries(attendance || [], chartLang),
+    [attendance, chartLang]
+  );
 
   const showHifzDiary = useMemo(() => {
     return Boolean(modules.hifz_tracker === true || hifzRecords.length > 0);
@@ -1433,6 +1565,7 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
              { id: 'results', icon: GraduationCap, label: 'ফলাফল', visible: (modules.results !== false || modules.exam !== false) },
              { id: 'fees', icon: Banknote, label: 'ফি ও বকেয়া', visible: modules.accounting !== false },
              { id: 'notices', icon: Bell, label: 'নোটিশ', visible: true },
+             { id: 'feedback', icon: MessageSquare, label: 'অভিযোগ ও পরামর্শ', visible: true },
              { id: 'profile', icon: User, label: 'প্রোফাইল', visible: true }
            ].filter(t => t.visible).map(tab => (
              <button
@@ -1522,6 +1655,19 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
                     {toBanglaNum(unreadNotifCount)} নতুন
                   </span>
                 )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('feedback')}
+                className={`p-2.5 md:px-3.5 md:py-2.5 rounded-xl transition-all border flex items-center gap-1.5 font-bold text-xs font-noto cursor-pointer relative shadow-xs ${
+                  activeTab === 'feedback'
+                    ? 'bg-indigo-600 text-white border-indigo-600 shadow-indigo-500/20'
+                    : 'bg-indigo-50/70 text-indigo-700 border-indigo-200 hover:bg-indigo-100'
+                }`}
+                title="অভিযোগ ও পরামর্শ বাক্স"
+              >
+                <MessageSquare size={17} />
+                <span className="hidden lg:inline">অভিযোগ ও পরামর্শ</span>
               </button>
               <button onClick={() => fetchData()} className="p-2.5 md:p-3 bg-slate-50 rounded-xl text-slate-400 hover:text-blue-600 transition-all border border-slate-100 hover:border-blue-100 group cursor-pointer">
                 <RefreshCw size={18} className={`${refreshing ? 'animate-spin' : ''} group-active:rotate-180 transition-transform`} />
@@ -2172,6 +2318,39 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
                 </motion.div>
               ))}
             </div>
+
+            {/* Private Parent Feedback & Complaint Box Shortcut */}
+            <button
+              type="button"
+              onClick={() => setActiveTab('feedback')}
+              className="w-full bg-gradient-to-r from-indigo-50 via-white to-blue-50 border border-indigo-100 p-4 rounded-[1.75rem] flex items-center justify-between gap-3 shadow-soft hover:shadow-premium transition-all cursor-pointer text-left group"
+            >
+              <div className="flex items-center gap-3.5 min-w-0">
+                <div className="w-11 h-11 rounded-2xl bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-md shadow-indigo-500/20">
+                  <Lock size={19} />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h4 className="text-sm font-black text-slate-900 font-noto">অভিযোগ ও পরামর্শ বাক্স</h4>
+                    <span className="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700 text-[9px] font-black font-noto">
+                      গোপনীয়
+                    </span>
+                    {parentFeedbacks.some((f: any) => Boolean(f.admin_reply)) && (
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 text-[9px] font-black font-noto">
+                        উত্তর পাওয়া গেছে
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] font-bold text-slate-500 font-noto truncate mt-0.5">
+                    সরাসরি প্রিন্সিপাল / অ্যাডমিনের কাছে গোপনীয় অভিযোগ বা পরামর্শ পাঠান
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0 px-3 py-2 rounded-xl bg-white border border-indigo-100 text-indigo-700 text-[11px] font-black font-noto group-hover:bg-indigo-600 group-hover:text-white transition-colors">
+                <span>লিখুন</span>
+                <ChevronRight size={14} />
+              </div>
+            </button>
           </div>
         )}
 
@@ -2579,6 +2758,31 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
                        </div>
                     </div>
                 </div>
+              </div>
+
+              {/* Student 360° Academic & Attendance Progress */}
+              <div className="bg-white border border-slate-100 p-5 sm:p-6 rounded-[2rem] shadow-premium">
+                <div className="flex items-center gap-3 mb-4">
+                  <div className="w-10 h-10 rounded-xl bg-blue-50 border border-blue-100 text-blue-600 flex items-center justify-center shrink-0">
+                    <TrendingUp size={20} />
+                  </div>
+                  <div className="text-left font-noto min-w-0">
+                    <h3 className="text-sm sm:text-base font-black text-slate-900 truncate">
+                      {chartLang === 'en' ? '360° Academic & Attendance Progress' : 'শিক্ষার্থীর ৩৬০° প্রগ্রেস গ্রাফ'}
+                    </h3>
+                    <p className="text-[11px] font-medium text-slate-400 truncate">
+                      {chartLang === 'en'
+                        ? 'Exam progression & last 6 months attendance'
+                        : 'পরীক্ষার ফলাফলের ধারা ও গত ৬ মাসের উপস্থিতির হার'}
+                    </p>
+                  </div>
+                </div>
+                <StudentProgressCharts
+                  examSeries={progressExamSeries}
+                  attendanceSeries={progressAttendanceSeries}
+                  lang={chartLang}
+                  isDark={false}
+                />
               </div>
             </motion.div>
           )}
@@ -3055,6 +3259,31 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
                       <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">{currentExam.remarks}</p>
                     </div>
                   )}
+               </div>
+
+               {/* Student 360° Academic & Attendance Progress */}
+               <div className="bg-white border border-slate-100 p-5 sm:p-6 rounded-[2rem] shadow-premium">
+                  <div className="flex items-center gap-3 mb-4">
+                    <div className="w-10 h-10 rounded-xl bg-blue-50 border border-blue-100 text-blue-600 flex items-center justify-center shrink-0">
+                      <TrendingUp size={20} />
+                    </div>
+                    <div className="text-left font-noto min-w-0">
+                      <h3 className="text-sm sm:text-base font-black text-slate-900 truncate">
+                        {chartLang === 'en' ? '360° Academic & Attendance Progress' : 'শিক্ষার্থীর ৩৬০° প্রগ্রেস গ্রাফ'}
+                      </h3>
+                      <p className="text-[11px] font-medium text-slate-400 truncate">
+                        {chartLang === 'en'
+                          ? 'Chronological exam scores & 6-month attendance trend'
+                          : 'ধারাবাহিক পরীক্ষার ফলাফল ও ৬ মাসের উপস্থিতির গ্রাফ'}
+                      </p>
+                    </div>
+                  </div>
+                  <StudentProgressCharts
+                    examSeries={progressExamSeries}
+                    attendanceSeries={progressAttendanceSeries}
+                    lang={chartLang}
+                    isDark={false}
+                  />
                </div>
                
                {/* Action Buttons */}
@@ -4605,6 +4834,9 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
                 };
 
                 const filtered = notices.filter(n => {
+                  if (String(n.class_name || '').trim() === '__PARENT_FEEDBACK__' || String((n as any).target_class || '').trim() === '__PARENT_FEEDBACK__') {
+                    return false;
+                  }
                   let parsed: any = {};
                   try {
                     if (typeof n.message === 'string') {
@@ -4616,6 +4848,7 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
                     parsed = { desc: n.message };
                   }
 
+                  if (parsed?.type === 'parent_feedback') return false;
                   if (parsed?.status === 'draft') return false;
 
                   const msgClass = (n.class_name || '').trim();
@@ -5227,6 +5460,273 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
                   </div>
                 );
               })()}
+            </motion.div>
+          )}
+          {activeTab === 'feedback' && (
+            <motion.div
+              key="feedback"
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -12 }}
+              className="space-y-6 pb-24 max-w-3xl mx-auto text-left font-noto"
+            >
+              {/* Header Banner */}
+              <div className="bg-gradient-to-r from-indigo-600 via-blue-600 to-indigo-700 p-5 sm:p-6 rounded-[2rem] text-white shadow-lg shadow-indigo-500/20">
+                <div className="flex items-start justify-between gap-3 flex-wrap">
+                  <div className="flex items-center gap-3.5">
+                    <div className="w-12 h-12 rounded-2xl bg-white/15 border border-white/20 flex items-center justify-center shrink-0">
+                      <Lock size={22} />
+                    </div>
+                    <div>
+                      <h2 className="text-xl sm:text-2xl font-black tracking-tight">অভিযোগ ও পরামর্শ বাক্স</h2>
+                      <p className="text-xs text-blue-100 font-bold mt-0.5">
+                        আপনার পাঠানো বার্তা সম্পূর্ণ গোপনীয় — শুধুমাত্র প্রিন্সিপাল / প্রতিষ্ঠান প্রধান দেখতে পাবেন।
+                      </p>
+                    </div>
+                  </div>
+                  <span className="px-3 py-1 rounded-full bg-white/15 border border-white/20 text-[10px] font-black uppercase tracking-wider">
+                    মোট পাঠানো: {toBanglaNum(parentFeedbacks.length)}
+                  </span>
+                </div>
+              </div>
+
+              {/* Submit Form Card */}
+              <form
+                onSubmit={handleSubmitFeedback}
+                className="bg-white border border-slate-100 rounded-[2rem] p-5 sm:p-6 shadow-premium space-y-5"
+              >
+                <div>
+                  <label className="block text-xs font-black text-slate-700 mb-2.5">
+                    বার্তার ধরন নির্বাচন করুন
+                  </label>
+                  <div className="grid grid-cols-3 gap-2">
+                    {[
+                      { id: 'complaint', label: 'অভিযোগ', sub: 'Complaint', activeCls: 'bg-rose-50 text-rose-700 border-rose-300 shadow-xs' },
+                      { id: 'suggestion', label: 'পরামর্শ', sub: 'Suggestion', activeCls: 'bg-blue-50 text-blue-700 border-blue-300 shadow-xs' },
+                      { id: 'other', label: 'অন্যান্য', sub: 'Other', activeCls: 'bg-indigo-50 text-indigo-700 border-indigo-300 shadow-xs' }
+                    ].map((cat) => {
+                      const active = feedbackCategory === cat.id;
+                      return (
+                        <button
+                          key={cat.id}
+                          type="button"
+                          onClick={() => setFeedbackCategory(cat.id as any)}
+                          className={`py-2.5 px-2 rounded-2xl border text-center transition-all cursor-pointer ${
+                            active
+                              ? cat.activeCls
+                              : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                          }`}
+                        >
+                          <span className="block text-xs sm:text-sm font-black">{cat.label}</span>
+                          <span className="block text-[9px] font-bold opacity-70">{cat.sub}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="block text-xs font-black text-slate-700">
+                      বিষয় (Subject) <span className="text-rose-500">*</span>
+                    </label>
+                    <span className="text-[10px] font-bold text-slate-400">
+                      {toBanglaNum(feedbackSubject.length)} / ১৪০
+                    </span>
+                  </div>
+                  <input
+                    type="text"
+                    required
+                    maxLength={140}
+                    value={feedbackSubject}
+                    onChange={(e) => setFeedbackSubject(e.target.value)}
+                    placeholder="যেমন: শ্রেণিকক্ষের পরিচ্ছন্নতা বা পরীক্ষার সময়সূচি বিষয়ে..."
+                    className="w-full h-12 px-4 bg-slate-50 border border-slate-200 rounded-2xl text-sm font-bold text-slate-800 outline-none focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-all"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="block text-xs font-black text-slate-700">
+                      বিস্তারিত বার্তা <span className="text-rose-500">*</span>
+                    </label>
+                    <span className="text-[10px] font-bold text-slate-400">
+                      {toBanglaNum(feedbackDetails.length)} / ১৫০০
+                    </span>
+                  </div>
+                  <textarea
+                    required
+                    rows={4}
+                    maxLength={1500}
+                    value={feedbackDetails}
+                    onChange={(e) => setFeedbackDetails(e.target.value)}
+                    placeholder="আপনার অভিযোগ, পরামর্শ বা অনুরোধটি বিস্তারিত লিখুন..."
+                    className="w-full p-4 bg-slate-50 border border-slate-200 rounded-2xl text-sm font-semibold text-slate-800 outline-none focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-all resize-y min-h-[110px]"
+                  />
+                </div>
+
+                <label className="flex items-start gap-3 p-3.5 rounded-2xl bg-amber-50/70 border border-amber-200/80 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={feedbackAnonymous}
+                    onChange={(e) => setFeedbackAnonymous(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 rounded border-amber-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                  />
+                  <div className="min-w-0">
+                    <span className="block text-xs font-black text-amber-950">
+                      নাম গোপন রাখুন (Anonymous to staff, visible to Principal only)
+                    </span>
+                    <span className="block text-[10px] font-bold text-amber-800/80 mt-0.5">
+                      এটি চালু করলে ইনবক্স তালিকায় আপনার ও শিক্ষার্থীর নাম গোপন হিসেবে প্রদর্শিত হবে।
+                    </span>
+                  </div>
+                </label>
+
+                {feedbackError && (
+                  <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold flex items-center gap-2">
+                    <AlertCircle size={16} className="shrink-0" />
+                    <span>{feedbackError}</span>
+                  </div>
+                )}
+
+                {feedbackSuccess && (
+                  <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-bold flex items-center gap-2">
+                    <CheckCircle2 size={16} className="shrink-0" />
+                    <span>{feedbackSuccess}</span>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={feedbackSubmitting}
+                  className="w-full h-12 bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 text-white rounded-2xl font-black text-sm shadow-lg shadow-indigo-500/20 flex items-center justify-center gap-2 active:scale-[0.99] transition-all cursor-pointer disabled:opacity-60"
+                >
+                  {feedbackSubmitting ? (
+                    <>
+                      <Loader2 size={18} className="animate-spin" />
+                      <span>পাঠানো হচ্ছে...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Send size={16} />
+                      <span>প্রিন্সিপালের কাছে পাঠান</span>
+                    </>
+                  )}
+                </button>
+              </form>
+
+              {/* My Submissions History */}
+              <div className="space-y-3.5">
+                <div className="flex items-center justify-between px-1">
+                  <h3 className="text-sm font-black text-slate-800 flex items-center gap-2">
+                    <HistoryIcon size={16} className="text-indigo-600" />
+                    <span>আপনার পাঠানো পূর্ববর্তী বার্তাসমূহ ({toBanglaNum(parentFeedbacks.length)})</span>
+                  </h3>
+                </div>
+
+                {parentFeedbacks.length === 0 ? (
+                  <div className="bg-white border border-dashed border-slate-200 rounded-[2rem] p-8 text-center">
+                    <div className="w-12 h-12 rounded-2xl bg-indigo-50 text-indigo-500 flex items-center justify-center mx-auto mb-3">
+                      <MessageSquare size={22} />
+                    </div>
+                    <p className="text-sm font-black text-slate-700">এখনো কোনো অভিযোগ বা পরামর্শ পাঠানো হয়নি</p>
+                    <p className="text-xs font-bold text-slate-400 mt-1">
+                      উপরের ফরম থেকে আপনার বার্তা লিখলে এখানে তার অবস্থা ও উত্তর দেখতে পাবেন।
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-3.5">
+                    {parentFeedbacks.map((fb: any) => {
+                      const catLabel =
+                        fb.category === 'complaint'
+                          ? 'অভিযোগ'
+                          : fb.category === 'suggestion'
+                          ? 'পরামর্শ'
+                          : fb.category === 'leave_note'
+                          ? 'অনুরোধ'
+                          : 'অন্যান্য';
+                      const catCls =
+                        fb.category === 'complaint'
+                          ? 'bg-rose-50 text-rose-700 border-rose-200'
+                          : fb.category === 'suggestion'
+                          ? 'bg-blue-50 text-blue-700 border-blue-200'
+                          : 'bg-slate-100 text-slate-700 border-slate-200';
+                      const statusMeta =
+                        fb.status === 'resolved'
+                          ? { label: 'সমাধান হয়েছে', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' }
+                          : fb.status === 'in_review'
+                          ? { label: 'পর্যালোচনাধীন', cls: 'bg-blue-50 text-blue-700 border-blue-200' }
+                          : { label: 'অপেক্ষমাণ', cls: 'bg-amber-50 text-amber-700 border-amber-200' };
+
+                      const dateDisplay = fb.created_at
+                        ? new Date(fb.created_at).toLocaleDateString('bn-BD', {
+                            day: 'numeric',
+                            month: 'short',
+                            year: 'numeric'
+                          })
+                        : '';
+
+                      return (
+                        <div
+                          key={fb.id}
+                          className="bg-white border border-slate-100 rounded-[2rem] p-5 shadow-soft space-y-3"
+                        >
+                          <div className="flex items-start justify-between gap-2 flex-wrap">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className={`px-2.5 py-0.5 rounded-full border text-[10px] font-black ${catCls}`}>
+                                {catLabel}
+                              </span>
+                              {fb.is_anonymous && (
+                                <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-bold flex items-center gap-1">
+                                  <Lock size={10} /> গোপন
+                                </span>
+                              )}
+                              {dateDisplay && (
+                                <span className="text-[11px] font-bold text-slate-400">
+                                  {dateDisplay}
+                                </span>
+                              )}
+                            </div>
+                            <span className={`px-2.5 py-1 rounded-full border text-[10px] font-black shrink-0 ${statusMeta.cls}`}>
+                              {statusMeta.label}
+                            </span>
+                          </div>
+
+                          <div>
+                            <h4 className="text-sm sm:text-base font-black text-slate-900">{fb.subject}</h4>
+                            <p className="text-xs sm:text-sm font-medium text-slate-600 mt-1.5 whitespace-pre-wrap leading-relaxed">
+                              {fb.details}
+                            </p>
+                          </div>
+
+                          {fb.admin_reply && (
+                            <div className="p-3.5 sm:p-4 rounded-2xl bg-emerald-50/70 border border-emerald-200 space-y-1">
+                              <div className="flex items-center justify-between gap-2 flex-wrap">
+                                <span className="text-[11px] font-black text-emerald-800 flex items-center gap-1.5">
+                                  <CheckCircle2 size={14} className="text-emerald-600" />
+                                  প্রিন্সিপাল / অ্যাডমিনের উত্তর
+                                </span>
+                                {fb.replied_at && (
+                                  <span className="text-[10px] font-bold text-emerald-700/70">
+                                    {new Date(fb.replied_at).toLocaleDateString('bn-BD', {
+                                      day: 'numeric',
+                                      month: 'short',
+                                      year: 'numeric'
+                                    })}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-xs sm:text-sm font-bold text-emerald-950 whitespace-pre-wrap leading-relaxed">
+                                {fb.admin_reply}
+                              </p>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             </motion.div>
           )}
           {isLiveChatEnabled && activeTab === 'chat' && (

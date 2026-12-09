@@ -1,6 +1,7 @@
 import React from "react";
 import { solaimanLipiBase64 } from "../../utils/fonts";
 import { extractStudentExtraFields } from "../../utils/studentExtraFields";
+import { getComponentPassMark, resolvePassMark, hasHighSchoolComponentFailure } from "../../utils/resultCalculations";
 
 interface ResultSheetProps {
   student: any;
@@ -30,7 +31,14 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
     return cfg;
   }, [madrasah?.config_json]);
 
-  const isHighSchool = config?.result_system === "high_school";
+  const classEngine = exam?.class_id ? config?.class_result_engines?.[exam.class_id] : undefined;
+  const isBefaq = exam?.result_engine === "befaq" || exam?.is_befaq === true || classEngine === "befaq" || (!exam?.result_engine && !classEngine && (config?.result_engine === "befaq" || config?.result_system === "befaq"));
+  const isHighSchool = !isBefaq && (
+    exam?.result_engine === "high_school" ||
+    classEngine === "high_school" ||
+    config?.result_system === "high_school" ||
+    config?.result_engine === "high_school"
+  );
   const extraFields = extractStudentExtraFields(student);
   const resolvedFatherName = (extraFields.father_name || (student as any)?.father_name || "").trim() || "-";
   const resolvedMotherName = (student?.mother_name || "").trim() || "-";
@@ -94,12 +102,13 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
   const totalObtained = hasAnyMark ? marks.filter(m => optTotalMode !== 'exclude' || !m.is_optional).reduce((sum, m) => sum + Number(m.marks_obtained || 0), 0) : '';
   const totalFull = marks.filter(m => optTotalMode !== 'exclude' || !m.is_optional).reduce((sum, m) => sum + Number(m.full_marks ?? m.total_marks ?? 100), 0);
   
+  const hasExplicitStudentGpa = student.gpa !== undefined && student.gpa !== null && String(student.gpa).trim() !== '';
   const averageGpa = hasAnyMark ? (
-    student.gpa && student.gpa !== "0.00" 
-      ? student.gpa 
-      : marks.length > 0 
-        ? marks.some(m => m.grade === 'F') ? '0.0' : (marks.reduce((sum, m) => sum + Number(m.grade_point || 0), 0) / marks.length).toFixed(1)
-        : '0.0'
+    hasExplicitStudentGpa
+      ? String(student.gpa).trim()
+      : marks.length > 0
+        ? marks.some(m => m.grade === 'F' || m.grade === 'ফেল') ? '0.00' : (marks.reduce((sum, m) => sum + Number(m.grade_point || 0), 0) / marks.length).toFixed(2)
+        : '0.00'
   ) : '';
 
   const localizeGradeLabel = React.useCallback((raw: any): string => {
@@ -154,11 +163,11 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
     );
   };
 
+  const hasExplicitStudentGrade = student.grade !== undefined && student.grade !== null && String(student.grade).trim() !== '';
   const rawFinalGrade = hasAnyMark ? (
-    student.grade && !isFailGrade(student.grade)
-      ? student.grade
-      : isFailGrade(student.grade) ? student.grade
-      : averageGpa === '5.0' ? 'A+' : Number(averageGpa) >= 4.0 ? 'A' : Number(averageGpa) >= 3.5 ? 'A-' : Number(averageGpa) >= 3.0 ? 'B' : Number(averageGpa) >= 2.0 ? 'C' : Number(averageGpa) >= 1.0 ? 'D' : 'F'
+    hasExplicitStudentGrade
+      ? String(student.grade).trim()
+      : Number(averageGpa) >= 5.0 ? 'A+' : Number(averageGpa) >= 4.0 ? 'A' : Number(averageGpa) >= 3.5 ? 'A-' : Number(averageGpa) >= 3.0 ? 'B' : Number(averageGpa) >= 2.0 ? 'C' : Number(averageGpa) >= 1.0 ? 'D' : 'F'
   ) : '';
 
   const finalGrade = rawFinalGrade ? localizeGradeLabel(rawFinalGrade) : '';
@@ -396,6 +405,14 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
                     const children = isHighSchool ? marks.filter(child => child.pair_with_id === m.id) : [];
                     const isParent = children.length > 0;
                     const isChild = isHighSchool && !!m.pair_with_id;
+                    const rowFull = Number(m.full_marks ?? m.total_marks ?? 100) || 100;
+                    const rowPass = resolvePassMark(m.pass_marks ?? m.passing_marks, rowFull);
+                    const hasRowMark = m.marks_obtained !== undefined && m.marks_obtained !== null && m.marks_obtained !== '';
+                    const rowComponentFailed = isHighSchool && !isParent && !isChild && hasRowMark && hasHighSchoolComponentFailure(m, {
+                      cq: m.cq_marks,
+                      mcq: m.mcq_marks,
+                      practical: m.practical_marks
+                    });
 
                     rows.push({
                       sl: rowCount++,
@@ -404,12 +421,12 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
                       cq: m.cq_marks,
                       mcq: m.mcq_marks,
                       pr: m.practical_marks,
-                      full: m.full_marks ?? m.total_marks ?? 100,
-                      pass: m.pass_marks ?? m.passing_marks ?? 33,
+                      full: rowFull,
+                      pass: rowPass,
                       highest: m.class_highest || '-',
-                      obtained: (m.marks_obtained !== undefined && m.marks_obtained !== null && m.marks_obtained !== '') ? m.marks_obtained : '',
-                      gp: isParent ? '-' : (m.grade_point || '0.00'),
-                      grade: isParent ? '-' : (m.grade || '-'),
+                      obtained: hasRowMark ? m.marks_obtained : '',
+                      gp: isParent ? '-' : (rowComponentFailed ? '0.00' : (m.grade_point || '0.00')),
+                      grade: isParent ? '-' : (rowComponentFailed ? 'F' : (m.grade || '-')),
                       isChild: isChild,
                       isParentRow: false
                     });
@@ -420,11 +437,11 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
                       let cPR = Number(m.practical_marks || 0);
                       let cFull = Number(m.full_marks || 100);
                       let cObtained = Number(m.marks_obtained || 0);
-                      let cFailed = false;
-
-                      if (m.cq_full_marks && cCQ < Math.ceil(m.cq_full_marks * 0.33)) cFailed = true;
-                      if (m.mcq_full_marks && cMCQ < Math.ceil(m.mcq_full_marks * 0.33)) cFailed = true;
-                      if (m.practical_full_marks && cPR < Math.ceil(m.practical_full_marks * 0.33)) cFailed = true;
+                      let cFailed = hasHighSchoolComponentFailure(m, {
+                        cq: m.cq_marks,
+                        mcq: m.mcq_marks,
+                        practical: m.practical_marks
+                      });
 
                       children.forEach(child => {
                           cCQ += Number(child.cq_marks || 0);
@@ -433,14 +450,19 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
                           cFull += Number(child.full_marks || 100);
                           cObtained += Number(child.marks_obtained || 0);
                           
-                          if (child.cq_full_marks && Number(child.cq_marks || 0) < Math.ceil(child.cq_full_marks * 0.33)) cFailed = true;
-                          if (child.mcq_full_marks && Number(child.mcq_marks || 0) < Math.ceil(child.mcq_full_marks * 0.33)) cFailed = true;
-                          if (child.practical_full_marks && Number(child.practical_marks || 0) < Math.ceil(child.practical_full_marks * 0.33)) cFailed = true;
+                          if (hasHighSchoolComponentFailure(child, {
+                            cq: child.cq_marks,
+                            mcq: child.mcq_marks,
+                            practical: child.practical_marks
+                          })) {
+                            cFailed = true;
+                          }
                       });
 
-                      if (cObtained < Math.ceil(cFull * 0.33)) cFailed = true;
+                      const combinedPassMark = getComponentPassMark(cFull);
+                      if (cObtained < combinedPassMark) cFailed = true;
 
-                      const pct = (cObtained / cFull) * 100;
+                      const pct = cFull > 0 ? (cObtained / cFull) * 100 : 0;
                       let cGrade = 'F';
                       let cGp = '0.00';
                       if (!cFailed) {
@@ -460,6 +482,8 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
                         mcq: cMCQ,
                         pr: cPR,
                         full: cFull,
+                        pass: combinedPassMark,
+                        highest: '-',
                         obtained: cObtained,
                         gp: cGp,
                         grade: cGrade,

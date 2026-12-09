@@ -18,10 +18,36 @@ function parseCfg(cfg: any): Record<string, any> {
   return typeof cfg === 'object' ? { ...cfg } : {};
 }
 
+const VALID_FEEDBACK_STATUSES = new Set(['pending', 'in_review', 'resolved']);
+
+function parseFeedbackJson(raw: any): Record<string, any> {
+  if (!raw) return {};
+  if (typeof raw === 'object') return { ...raw };
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
+function sanitizeFeedbackInput(value: any, maxLen: number, allowNewlines = false): string {
+  const raw = String(value ?? '');
+  const cleaned = allowNewlines
+    ? raw.replace(/[\u0000-\u0009\u000B-\u001F\u007F]/g, '')
+    : raw.replace(/[\u0000-\u001F\u007F]/g, ' ').replace(/\s+/g, ' ');
+  return cleaned.trim().slice(0, maxLen);
+}
+
 async function verifyMessageWriteAccess(
   req: VercelRequest,
-  targetInstitutionId: string | null
-): Promise<{ ok: boolean; status: number; error?: string }> {
+  targetInstitutionId: string | null,
+  options?: { allowTeachers?: boolean }
+): Promise<{ ok: boolean; status: number; error?: string; actorName?: string }> {
+  const allowTeachers = options?.allowTeachers !== false;
   const authHeader = String(req.headers.authorization || '').trim();
   const token = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
   if (!token || token === 'undefined' || token === 'null') {
@@ -44,12 +70,15 @@ async function verifyMessageWriteAccess(
   ];
 
   const [{ data: callerProfile }, { data: callerInst }, { data: callerTeacher }] = await Promise.all([
-    supabase.from('profiles').select('id, role, institution_id, permissions').eq('id', user.id).maybeSingle(),
-    supabase.from('institutions').select('id, is_super_admin, config_json').eq('id', user.id).maybeSingle(),
-    supabase.from('teachers').select('id, institution_id, is_active').eq('id', user.id).maybeSingle()
+    supabase.from('profiles').select('id, role, institution_id, permissions, full_name').eq('id', user.id).maybeSingle(),
+    supabase.from('institutions').select('id, name, is_super_admin, config_json').eq('id', user.id).maybeSingle(),
+    supabase.from('teachers').select('id, name, institution_id, is_active').eq('id', user.id).maybeSingle()
   ]);
 
   const role = String(callerProfile?.role || user.app_metadata?.role || '').toLowerCase();
+  const actorName = String(
+    callerProfile?.full_name || callerInst?.name || callerTeacher?.name || user.email || 'Admin'
+  );
   const isSuperOrManager =
     superAdminEmails.includes(userEmail) ||
     Boolean(callerInst?.is_super_admin) ||
@@ -57,18 +86,29 @@ async function verifyMessageWriteAccess(
     role === 'manager';
 
   if (isSuperOrManager) {
-    return { ok: true, status: 200 };
+    return { ok: true, status: 200, actorName };
   }
 
   if (!targetInstitutionId) {
     return { ok: false, status: 403, error: 'Forbidden: Target institution not found' };
   }
 
+  if (!allowTeachers) {
+    const isAdminRole = role === 'madrasah_admin' || (Boolean(callerInst?.id) && !['teacher', 'accountant', 'marketer', 'parent', 'kitchen'].includes(role));
+    const isTeacherUser = role === 'teacher' || (Boolean(callerTeacher?.id) && role !== 'madrasah_admin' && !callerInst?.id);
+    if (isTeacherUser || !isAdminRole) {
+      return { ok: false, status: 403, error: 'Forbidden: Only institution administrators can manage parent feedback' };
+    }
+  }
+
   const callerInstIds = new Set<string>(
-    [user.id, callerProfile?.institution_id, callerTeacher?.institution_id].filter(Boolean) as string[]
+    (allowTeachers
+      ? [user.id, callerProfile?.institution_id, callerTeacher?.institution_id]
+      : [user.id, callerProfile?.institution_id]
+    ).filter(Boolean) as string[]
   );
   if (callerInstIds.has(targetInstitutionId)) {
-    return { ok: true, status: 200 };
+    return { ok: true, status: 200, actorName };
   }
 
   // Allow parent institution admin to update child branch messages
@@ -80,7 +120,7 @@ async function verifyMessageWriteAccess(
 
   const parentId = parseCfg(targetInst?.config_json)?.parent_institution_id;
   if (parentId && callerInstIds.has(parentId)) {
-    return { ok: true, status: 200 };
+    return { ok: true, status: 200, actorName };
   }
 
   return { ok: false, status: 403, error: 'Forbidden: Not authorized to modify messages for this institution' };
@@ -102,7 +142,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH') {
     res.setHeader('Cache-Control', 'no-store');
     try {
-      const { id, class_name, title, message: msgBody, sender_name } = req.body || {};
+      const { action, id, class_name, title, message: msgBody, sender_name, status: feedbackStatus, admin_reply } = req.body || {};
       if (!id) {
         return res.status(400).json({ success: false, message: 'id is required for update' });
       }
@@ -114,7 +154,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const supabase = getSupabaseAdmin();
       const { data: existingMsg, error: existingErr } = await supabase
         .from('messages')
-        .select('id, institution_id')
+        .select('*')
         .eq('id', String(id))
         .maybeSingle();
 
@@ -122,9 +162,65 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return res.status(404).json({ success: false, message: 'Message not found' });
       }
 
-      const authCheck = await verifyMessageWriteAccess(req, existingMsg.institution_id || null);
+      const existingPayload = parseFeedbackJson(existingMsg.message);
+      const isFeedbackRow =
+        action === 'update_feedback' ||
+        String(existingMsg.class_name || '').trim() === '__PARENT_FEEDBACK__' ||
+        String((existingMsg as any).target_class || '').trim() === '__PARENT_FEEDBACK__' ||
+        existingPayload?.type === 'parent_feedback';
+
+      const authCheck = await verifyMessageWriteAccess(req, existingMsg.institution_id || null, {
+        allowTeachers: !isFeedbackRow
+      });
       if (!authCheck.ok) {
         return res.status(authCheck.status).json({ success: false, message: authCheck.error });
+      }
+
+      if (isFeedbackRow) {
+        const nextStatus = String(feedbackStatus || existingPayload.status || 'pending').trim().toLowerCase();
+        if (!VALID_FEEDBACK_STATUSES.has(nextStatus)) {
+          return res.status(400).json({ success: false, message: 'Invalid feedback status' });
+        }
+
+        const hasReplyField = admin_reply !== undefined;
+        const cleanReply = hasReplyField
+          ? sanitizeFeedbackInput(admin_reply, 1500, true)
+          : String(existingPayload.admin_reply || '');
+
+        const updatedPayload = {
+          ...existingPayload,
+          type: 'parent_feedback',
+          status: nextStatus,
+          admin_reply: cleanReply,
+          replied_at: cleanReply
+            ? (hasReplyField && cleanReply !== String(existingPayload.admin_reply || '')
+                ? new Date().toISOString()
+                : (existingPayload.replied_at || new Date().toISOString()))
+            : null,
+          replied_by: sanitizeFeedbackInput(sender_name || authCheck.actorName || 'প্রিন্সিপাল / অ্যাডমিন', 100, false)
+        };
+
+        const { data: updatedRows, error: updateErr } = await supabase
+          .from('messages')
+          .update({
+            message: JSON.stringify(updatedPayload),
+            updated_at: new Date().toISOString()
+          })
+          .eq('id', String(id))
+          .select('*');
+
+        if (updateErr) {
+          return res.status(400).json({ success: false, message: updateErr.message || 'Failed to update feedback' });
+        }
+
+        return res.status(200).json({
+          success: true,
+          data: updatedRows,
+          feedback: {
+            id: existingMsg.id,
+            ...updatedPayload
+          }
+        });
       }
 
       const stringifiedMessage = typeof msgBody === 'string' ? msgBody : JSON.stringify(msgBody);
@@ -243,7 +339,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(response.status).json({ success: false, message: data.message || 'Error fetching messages' });
     }
 
-    let resultList = Array.isArray(data) ? data : [];
+    let resultList = (Array.isArray(data) ? data : []).filter((item: any) => {
+      if (String(item?.class_name || '').trim() === '__PARENT_FEEDBACK__') return false;
+      if (String(item?.target_class || '').trim() === '__PARENT_FEEDBACK__') return false;
+      const payload = parseFeedbackJson(item?.message);
+      if (payload?.type === 'parent_feedback') return false;
+      return true;
+    });
+
     if (class_name && String(class_name).toLowerCase() !== 'all') {
       const targetCls = String(class_name).trim().toLowerCase();
       resultList = resultList.filter((item: any) => {

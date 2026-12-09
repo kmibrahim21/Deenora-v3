@@ -978,6 +978,7 @@ const AuthenticatedApp: React.FC = () => {
               localStorage.setItem("open_donations_tab", "true");
               setView("accounting");
             }}
+            onProfileUpdate={refreshMadrasah}
           />
         );
       case "classes":

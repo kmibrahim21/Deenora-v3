@@ -37,6 +37,63 @@ export interface PaymentGatewayConfig {
   show_footer_banner?: boolean;
 }
 
+export interface SubscriptionExpiryReminderConfig {
+  enabled: boolean;
+  include_day_zero?: boolean;
+  template_text: string;
+  last_cron_run_at?: string | null;
+  last_cron_summary?: {
+    run_at: string;
+    trigger: 'cron' | 'manual';
+    checked: number;
+    matched: number;
+    sent: number;
+    skipped: number;
+    failed: number;
+    message: string;
+  } | null;
+}
+
+export interface SubscriptionReminderConfig {
+  sms: {
+    enabled: boolean;
+    remind_3d_before: boolean; // Dhaka day 12 (3 days before 15th)
+    remind_1d_before: boolean; // Dhaka day 14 (1 day before 15th)
+    template_bn: string;
+  };
+  voice: {
+    enabled: boolean;
+    remind_3d_before: boolean; // Dhaka day 12
+    remind_1d_before: boolean; // Dhaka day 14
+    voice_template_id: string | null;
+    voice_template_title?: string | null;
+  };
+  in_app: {
+    enabled: boolean;
+    show_3_days_before: boolean; // Dhaka days 12–13
+    show_1_day_before: boolean; // Dhaka days 14–15
+    title_bn: string;
+    message_bn: string;
+  };
+  auto_deactivate_on_16th: boolean;
+  last_cron_run_at?: string | null;
+  last_cron_summary?: {
+    run_at: string;
+    trigger: 'cron' | 'manual';
+    month: string;
+    dhaka_day: number;
+    checked: number;
+    unpaid_count: number;
+    sms_sent: number;
+    sms_failed: number;
+    voice_sent: number;
+    voice_failed: number;
+    deactivated: number;
+    skipped: number;
+    message: string;
+  } | null;
+}
+
 export interface SmsProviderConfig {
   reve: {
     masking_enabled: boolean;
@@ -55,6 +112,8 @@ export interface SmsProviderConfig {
   non_masking_rate?: number;
   payment_gateway?: PaymentGatewayConfig;
   eps_vault?: string;
+  subscription_expiry_reminders?: SubscriptionExpiryReminderConfig;
+  subscription_reminder_config?: SubscriptionReminderConfig;
 }
 
 export interface FeeReminderRunSummary {

@@ -1286,28 +1286,37 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return res.status(tplAuth.status).json({ error: tplAuth.error });
       }
 
-      let query = supabase.from('voice_templates').select('*');
-      if (onlyGlobal) {
-        if (!tplAuth.isSuperAdmin) {
-          return res.status(403).json({ error: 'Forbidden: Only Super Admin or Manager can list all global voice templates' });
-        }
-        const sysGlobalInstId = await getSystemGlobalInstitutionId();
-        if (sysGlobalInstId) {
-          query = query.or(`institution_id.is.null,institution_id.eq.${sysGlobalInstId}`);
-        } else {
-          query = query.is('institution_id', null);
-        }
-      } else if (!tplAuth.isSuperAdmin) {
-        if (!tplAuth.resolvedInstitutionId) {
-          return res.status(403).json({ error: 'Forbidden: Institution context required' });
-        }
-        query = query.or(
-          `institution_id.eq.${tplAuth.resolvedInstitutionId},and(institution_id.is.null,admin_status.eq.approved),and(institution_id.is.null,status.eq.approved)`
-        );
-      } else if (requestedInstId && isUuidString(requestedInstId)) {
-        // Super admin/manager viewing a specific institution still gets all or filtered as before; preserve super admin global listing when no specific institution filter is forced
+      if (onlyGlobal && !tplAuth.isSuperAdmin) {
+        return res.status(403).json({ error: 'Forbidden: Only Super Admin or Manager can list all global voice templates' });
       }
-      const { data, error } = await query.order('created_at', { ascending: false });
+      if (!onlyGlobal && !tplAuth.isSuperAdmin && !tplAuth.resolvedInstitutionId) {
+        return res.status(403).json({ error: 'Forbidden: Institution context required' });
+      }
+
+      const sysGlobalInstId = onlyGlobal ? await getSystemGlobalInstitutionId() : null;
+      const buildTemplatesQuery = (includeStatusColumn: boolean) => {
+        let q = supabase.from('voice_templates').select('*');
+        if (onlyGlobal) {
+          if (sysGlobalInstId) {
+            q = q.or(`institution_id.is.null,institution_id.eq.${sysGlobalInstId}`);
+          } else {
+            q = q.is('institution_id', null);
+          }
+        } else if (!tplAuth.isSuperAdmin) {
+          const orExpr = includeStatusColumn
+            ? `institution_id.eq.${tplAuth.resolvedInstitutionId},and(institution_id.is.null,admin_status.eq.approved),and(institution_id.is.null,status.eq.approved)`
+            : `institution_id.eq.${tplAuth.resolvedInstitutionId},and(institution_id.is.null,admin_status.eq.approved)`;
+          q = q.or(orExpr);
+        } else if (requestedInstId && isUuidString(requestedInstId)) {
+          // Super admin/manager viewing a specific institution still gets all or filtered as before; preserve super admin global listing when no specific institution filter is forced
+        }
+        return q.order('created_at', { ascending: false });
+      };
+
+      let { data, error } = await buildTemplatesQuery(true);
+      if (error && (error.code === '42703' || String(error.message || '').toLowerCase().includes('status'))) {
+        ({ data, error } = await buildTemplatesQuery(false));
+      }
       if (error) throw error;
 
       const rawTemplates = data || [];

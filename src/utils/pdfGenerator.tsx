@@ -39,6 +39,7 @@ import {
 import { solaimanLipiBase64 } from './fonts';
 import { saveJsPdf } from './fileDownloader';
 import { downloadServerPdf, wrapHtmlForPdf } from './serverPdfHelper';
+import { getComponentPassMark, resolvePassMark, hasHighSchoolComponentFailure } from './resultCalculations';
 
 export const solaimanLipiFontEmbedCSS = `
   @font-face {
@@ -957,13 +958,6 @@ export const generateClassResultPDF = async (
                 let combinedObtained = 0;
                 const rawParentFull = Number(s.full_marks ?? s.total_marks);
                 const parentFull = !isNaN(rawParentFull) && rawParentFull > 0 ? rawParentFull : 100;
-                const rawParentPassVal = s.pass_marks ?? s.passing_marks;
-                const rawParentPass = rawParentPassVal !== null && rawParentPassVal !== undefined && String(rawParentPassVal).trim() !== ''
-                    ? Number(rawParentPassVal)
-                    : NaN;
-                const parentPass = !isNaN(rawParentPass) && rawParentPass >= 0 && rawParentPass <= parentFull
-                    ? rawParentPass
-                    : Math.ceil(parentFull * 0.33);
                 let combinedFull = parentFull;
                 let combinedFailed = false;
 
@@ -975,14 +969,14 @@ export const generateClassResultPDF = async (
 
                 // Check Parent Breakdown
                 if (resultSystem === 'high_school') {
-                    const cq = Number(studentMarks[`${s.id}_cq`] || 0);
-                    const mcq = Number(studentMarks[`${s.id}_mcq`] || 0);
-                    const pr = Number(studentMarks[`${s.id}_practical`] || 0);
-                    if (s.cq_full_marks && cq < Math.ceil(s.cq_full_marks * 0.33)) combinedFailed = true;
-                    if (s.mcq_full_marks && mcq < Math.ceil(s.mcq_full_marks * 0.33)) combinedFailed = true;
-                    if (s.practical_full_marks && pr < Math.ceil(s.practical_full_marks * 0.33)) combinedFailed = true;
+                    if (hasHighSchoolComponentFailure(s, {
+                        cq: studentMarks[`${s.id}_cq`],
+                        mcq: studentMarks[`${s.id}_mcq`],
+                        practical: studentMarks[`${s.id}_practical`]
+                    })) {
+                        combinedFailed = true;
+                    }
                 }
-                if (markValP < parentPass) combinedFailed = true;
 
                 // Children marks
                 children.forEach(child => {
@@ -995,18 +989,19 @@ export const generateClassResultPDF = async (
 
                     // Check Child Breakdown
                     if (resultSystem === 'high_school') {
-                        const cq = Number(studentMarks[`${child.id}_cq`] || 0);
-                        const mcq = Number(studentMarks[`${child.id}_mcq`] || 0);
-                        const pr = Number(studentMarks[`${child.id}_practical`] || 0);
-                        if (child.cq_full_marks && cq < Math.ceil(child.cq_full_marks * 0.33)) combinedFailed = true;
-                        if (child.mcq_full_marks && mcq < Math.ceil(child.mcq_full_marks * 0.33)) combinedFailed = true;
-                        if (child.practical_full_marks && pr < Math.ceil(child.practical_full_marks * 0.33)) combinedFailed = true;
+                        if (hasHighSchoolComponentFailure(child, {
+                            cq: studentMarks[`${child.id}_cq`],
+                            mcq: studentMarks[`${child.id}_mcq`],
+                            practical: studentMarks[`${child.id}_practical`]
+                        })) {
+                            combinedFailed = true;
+                        }
                     }
                     processedSubjectIds.add(child.id);
                 });
 
                 // Overall combined pass
-                if (combinedObtained < Math.ceil(combinedFull * 0.33)) combinedFailed = true;
+                if (combinedObtained < getComponentPassMark(combinedFull)) combinedFailed = true;
 
                 const pct = (combinedObtained / combinedFull) * 100;
                 let gp = 0.00;
@@ -1038,13 +1033,7 @@ export const generateClassResultPDF = async (
                 const m = (rawM && typeof rawM === 'object') ? rawM.obtained : rawM;
                 const rawFull = Number(s.full_marks ?? s.total_marks);
                 const fullMarkValue = !isNaN(rawFull) && rawFull > 0 ? rawFull : 100;
-                const rawPassVal = s.pass_marks ?? s.passing_marks;
-                const rawPass = rawPassVal !== null && rawPassVal !== undefined && String(rawPassVal).trim() !== ''
-                    ? Number(rawPassVal)
-                    : NaN;
-                const passMarkValue = !isNaN(rawPass) && rawPass >= 0 && rawPass <= fullMarkValue
-                    ? rawPass
-                    : Math.ceil(fullMarkValue * 0.33);
+                const passMarkValue = resolvePassMark(s.pass_marks ?? s.passing_marks, fullMarkValue);
                 const isOptional = isSubOptional;
 
                 if (m !== undefined && m !== null && m !== '') {
@@ -1052,12 +1041,13 @@ export const generateClassResultPDF = async (
                     let failed = markVal < passMarkValue;
 
                     if (resultSystem === 'high_school') {
-                        const cq = Number(studentMarks[`${s.id}_cq`] || 0);
-                        const mcq = Number(studentMarks[`${s.id}_mcq`] || 0);
-                        const pr = Number(studentMarks[`${s.id}_practical`] || 0);
-                        if (s.cq_full_marks && cq < Math.ceil(s.cq_full_marks * 0.33)) failed = true;
-                        if (s.mcq_full_marks && mcq < Math.ceil(s.mcq_full_marks * 0.33)) failed = true;
-                        if (s.practical_full_marks && pr < Math.ceil(s.practical_full_marks * 0.33)) failed = true;
+                        if (hasHighSchoolComponentFailure(s, {
+                            cq: studentMarks[`${s.id}_cq`],
+                            mcq: studentMarks[`${s.id}_mcq`],
+                            practical: studentMarks[`${s.id}_practical`]
+                        })) {
+                            failed = true;
+                        }
                     }
 
                     const isOptionalEffectively = isOptional && (resultSystem === 'grading_optional' || resultSystem === 'high_school');
@@ -1225,9 +1215,14 @@ export const generateClassResultPDF = async (
     });
 
     let currentRank = 1;
-    validForRank.forEach((std, index) => {
-        if (index > 0) {
-            const prev = validForRank[index - 1];
+    let passedRankCount = 0;
+    validForRank.forEach((std) => {
+        if (!isBefaq && std._hasFailed) {
+            std._rank = '';
+            return;
+        }
+        if (passedRankCount > 0) {
+            const prev = validForRank[passedRankCount - 1];
             let isTie = false;
             if (meritMode === 'gpa_first' || meritMode === 'total_marks_first') {
                 const attPrev = typeof prev._att === 'number' ? prev._att : (parseFloat(String(prev._att || '0').replace(/[^0-9.]/g, '')) || 0);
@@ -1249,6 +1244,7 @@ export const generateClassResultPDF = async (
                 currentRank++;
             }
         }
+        passedRankCount++;
         std._rank = currentRank;
     });
 

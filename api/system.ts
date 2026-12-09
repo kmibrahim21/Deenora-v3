@@ -10,6 +10,16 @@ import {
   runFeeReminderForInstitution,
 } from '../lib/fee-reminder-runner.js';
 import {
+  getSubscriptionReminderConfig,
+  getSubscriptionReminderSettings,
+  listExpiringRootInstitutions,
+  listUnpaidRootInstitutionsForMonth,
+  runMonthlySubscriptionReminders,
+  runSubscriptionExpiryReminders,
+  sanitizeInAppBannerConfig,
+  sendManualSubscriptionExpirySms,
+} from '../lib/subscription-reminder-runner.js';
+import {
   JATRABARI_19_BOOKS,
   generateChaptersForBook,
   generateQuestionsForBook,
@@ -228,6 +238,98 @@ async function verifyInstitutionAdminForReminder(
   }
 }
 
+async function verifySuperAdminOrManager(
+  req: VercelRequest,
+  supabase: any
+): Promise<{ ok: boolean; status: number; error?: string; userId?: string }> {
+  const authHeader = String(req.headers.authorization || '').trim();
+  const token = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+  if (!token || token === 'undefined' || token === 'null') {
+    return { ok: false, status: 401, error: 'Unauthorized: Missing access token.' };
+  }
+
+  try {
+    const { data: userData, error: userErr } = await supabase.auth.getUser(token);
+    if (userErr || !userData?.user?.id) {
+      return { ok: false, status: 401, error: 'Unauthorized: Invalid or expired token.' };
+    }
+
+    const user = userData.user;
+    const userEmail = (user.email || '').trim().toLowerCase();
+    const [{ data: profile }, { data: callerInst }] = await Promise.all([
+      supabase.from('profiles').select('id, role').eq('id', user.id).maybeSingle(),
+      supabase.from('institutions').select('id, is_super_admin').eq('id', user.id).maybeSingle(),
+    ]);
+
+    const role = String(profile?.role || user.app_metadata?.role || '').toLowerCase();
+    const isAllowed =
+      FEE_REMINDER_SUPER_ADMIN_EMAILS.has(userEmail) ||
+      Boolean(callerInst?.is_super_admin) ||
+      role === 'super_admin' ||
+      role === 'manager';
+
+    if (!isAllowed) {
+      return { ok: false, status: 403, error: 'Forbidden: Super Admin or Manager access required.' };
+    }
+
+    return { ok: true, status: 200, userId: user.id };
+  } catch {
+    return { ok: false, status: 401, error: 'Unauthorized: Failed to verify session.' };
+  }
+}
+
+async function executeFeeRemindersCron(
+  supabase: any,
+  sysSettings: any,
+  opts: { requestedInstId?: string; dryRun?: boolean; monthOverride?: string }
+) {
+  let instQuery = supabase
+    .from('institutions')
+    .select('*')
+    .eq('is_active', true)
+    .neq('status', 'suspended');
+
+  if (opts.requestedInstId && /^[0-9a-fA-F-]{32,36}$/.test(opts.requestedInstId)) {
+    instQuery = instQuery.eq('id', opts.requestedInstId);
+  }
+
+  const { data: activeInstitutions, error: listErr } = await instQuery;
+  if (listErr) throw listErr;
+
+  const enabledInstitutions = (activeInstitutions || []).filter((inst: any) => {
+    const cfg = parseConfigJsonSafe(inst.config_json);
+    return cfg?.fee_reminder_schedule?.enabled === true;
+  });
+
+  const results: any[] = [];
+  for (const inst of enabledInstitutions) {
+    try {
+      const r = await runFeeReminderForInstitution(supabase, inst, sysSettings || {}, {
+        trigger: 'cron',
+        force: false,
+        dryRun: opts.dryRun,
+        monthOverride: opts.monthOverride || undefined,
+      });
+      results.push(r);
+    } catch (instRunErr: any) {
+      console.error(`[CronFeeReminders] Failed for institution ${inst.id}:`, instRunErr);
+      results.push({
+        institutionId: inst.id,
+        institutionName: inst.name,
+        skipped: false,
+        error: instRunErr?.message || 'Execution error',
+      });
+    }
+  }
+
+  return {
+    checked: enabledInstitutions.length,
+    processed: results.filter((r) => !r.skipped).length,
+    skipped: results.filter((r) => r.skipped).length,
+    results,
+  };
+}
+
 async function upsertInChunks(supabase: any, table: string, rows: any[], chunkSize = 200) {
   for (let i = 0; i < rows.length; i += chunkSize) {
     const chunk = rows.slice(i, i + chunkSize);
@@ -441,57 +543,542 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       }
 
       // Mode B: Scheduled Vercel Cron Run (CRON_SECRET verified)
-      let instQuery = supabase
-        .from('institutions')
-        .select('*')
-        .eq('is_active', true)
-        .neq('status', 'suspended');
-
-      if (requestedInstId && /^[0-9a-fA-F-]{32,36}$/.test(requestedInstId)) {
-        instQuery = instQuery.eq('id', requestedInstId);
-      }
-
-      const { data: activeInstitutions, error: listErr } = await instQuery;
-      if (listErr) throw listErr;
-
-      const enabledInstitutions = (activeInstitutions || []).filter((inst: any) => {
-        const cfg = parseConfigJsonSafe(inst.config_json);
-        return cfg?.fee_reminder_schedule?.enabled === true;
+      const feeSummary = await executeFeeRemindersCron(supabase, sysSettings || {}, {
+        requestedInstId,
+        dryRun,
+        monthOverride: rawMonthOverride || undefined,
       });
-
-      const results: any[] = [];
-      for (const inst of enabledInstitutions) {
-        try {
-          const r = await runFeeReminderForInstitution(supabase, inst, sysSettings || {}, {
-            trigger: 'cron',
-            force: false,
-            dryRun,
-            monthOverride: rawMonthOverride || undefined,
-          });
-          results.push(r);
-        } catch (instRunErr: any) {
-          console.error(`[CronFeeReminders] Failed for institution ${inst.id}:`, instRunErr);
-          results.push({
-            institutionId: inst.id,
-            institutionName: inst.name,
-            skipped: false,
-            error: instRunErr?.message || 'Execution error',
-          });
-        }
-      }
 
       return res.status(200).json({
         success: true,
         mode: 'cron',
         dhaka: getDhakaNowInfo(),
-        checked: enabledInstitutions.length,
-        processed: results.filter((r) => !r.skipped).length,
-        skipped: results.filter((r) => r.skipped).length,
-        results,
+        ...feeSummary,
       });
     } catch (err: any) {
       console.error('[Run Fee Reminders Error]:', err);
       return res.status(500).json({ error: err?.message || 'Failed to execute due-fee reminders.' });
+    }
+  }
+
+  // Unified Daily Vercel Cron (runs fee reminders + subscription expiry SMS alerts sequentially)
+  if (queryAction === 'daily-cron') {
+    if (req.method === 'OPTIONS') {
+      return res.status(200).end();
+    }
+    if (req.method !== 'GET' && req.method !== 'POST') {
+      return res.status(405).json({ error: 'Method Not Allowed' });
+    }
+
+    try {
+      const authHeader = String(req.headers.authorization || '').trim();
+      const bearerToken = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+      const cronSecret = (process.env.CRON_SECRET || '').trim();
+      const isCronAuthorized = Boolean(cronSecret && bearerToken && timingSafeCompare(bearerToken, cronSecret));
+
+      if (!isCronAuthorized) {
+        return res.status(401).json({ error: 'Unauthorized: Valid CRON_SECRET is required.' });
+      }
+
+      const supabase = getSupabaseAdmin();
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const dryRun = body.dryRun === true || req.query.dryRun === 'true';
+
+      const { data: sysSettings } = await supabase
+        .from('system_settings')
+        .select('*')
+        .eq('id', '00000000-0000-0000-0000-000000000001')
+        .maybeSingle();
+
+      let feeSummary: any = null;
+      let feeError: string | null = null;
+      try {
+        feeSummary = await executeFeeRemindersCron(supabase, sysSettings || {}, { dryRun });
+      } catch (err: any) {
+        feeError = err?.message || 'Fee reminder cron error';
+        console.error('[DailyCron:FeeReminders Error]:', err);
+      }
+
+      let subSummary: any = null;
+      let subError: string | null = null;
+      try {
+        subSummary = await runMonthlySubscriptionReminders(supabase, sysSettings || {}, {
+          trigger: 'cron',
+          channel: 'both',
+          dryRun,
+        });
+      } catch (err: any) {
+        subError = err?.message || 'Subscription reminder cron error';
+        console.error('[DailyCron:SubscriptionReminders Error]:', err);
+      }
+
+      return res.status(200).json({
+        success: !feeError && !subError,
+        mode: 'daily-cron',
+        dhaka: getDhakaNowInfo(),
+        feeReminders: feeError ? { error: feeError } : feeSummary,
+        subscriptionReminders: subError ? { error: subError } : subSummary,
+      });
+    } catch (err: any) {
+      console.error('[Daily Cron Error]:', err);
+      return res.status(500).json({ error: err?.message || 'Failed to execute daily cron.' });
+    }
+  }
+
+  // Sanitized In-App Monthly Banner Config (for Root Institution Home & Account dashboards)
+  if (queryAction === 'get-subscription-reminder-banner') {
+    if (req.method === 'OPTIONS') {
+      return res.status(200).end();
+    }
+    if (req.method !== 'GET') {
+      return res.status(405).json({ error: 'Method Not Allowed' });
+    }
+
+    try {
+      const supabase = getSupabaseAdmin();
+      const { data: sysSettings } = await supabase
+        .from('system_settings')
+        .select('sms_provider_config')
+        .eq('id', '00000000-0000-0000-0000-000000000001')
+        .maybeSingle();
+
+      const fullConfig = getSubscriptionReminderConfig(sysSettings || {});
+      return res.status(200).json({
+        success: true,
+        banner: sanitizeInAppBannerConfig(fullConfig),
+        dhaka: getDhakaNowInfo(),
+      });
+    } catch (err: any) {
+      console.error('[Get Subscription Reminder Banner Error]:', err);
+      return res.status(500).json({ error: err?.message || 'Failed to load banner config.' });
+    }
+  }
+
+  // Super Admin / Manager: Get Monthly 15th Billing Reminder Config, Voice Templates & Unpaid Root Institutions
+  if (queryAction === 'get-subscription-reminder-config') {
+    if (req.method === 'OPTIONS') {
+      return res.status(200).end();
+    }
+    if (req.method !== 'GET' && req.method !== 'POST') {
+      return res.status(405).json({ error: 'Method Not Allowed' });
+    }
+
+    try {
+      const supabase = getSupabaseAdmin();
+      const authCheck = await verifySuperAdminOrManager(req, supabase);
+      if (!authCheck.ok) {
+        return res.status(authCheck.status).json({ error: authCheck.error });
+      }
+
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const requestedMonth = String(body.month || req.query.month || '').trim() || undefined;
+
+      const [{ data: sysSettings }, unpaidData, { data: superInsts }] = await Promise.all([
+        supabase
+          .from('system_settings')
+          .select('*')
+          .eq('id', '00000000-0000-0000-0000-000000000001')
+          .maybeSingle(),
+        listUnpaidRootInstitutionsForMonth(supabase, requestedMonth),
+        supabase
+          .from('institutions')
+          .select('id')
+          .or('is_super_admin.eq.true,institution_type.eq.system'),
+      ]);
+
+      const superInstIds = Array.isArray(superInsts) ? superInsts.map((i: any) => i.id).filter(Boolean) : [];
+      let voiceTemplates: any[] = [];
+      try {
+        let vQuery = supabase
+          .from('voice_templates')
+          .select('id, title, file_url, provider_voice_name, duration, institution_id, admin_status, provider_status, created_at')
+          .order('created_at', { ascending: false })
+          .limit(200);
+
+        if (superInstIds.length > 0) {
+          vQuery = vQuery.or(`institution_id.is.null,institution_id.in.(${superInstIds.join(',')})`);
+        } else {
+          vQuery = vQuery.is('institution_id', null);
+        }
+        const { data: vRows } = await vQuery;
+        voiceTemplates = Array.isArray(vRows)
+          ? vRows.filter((v: any) => String(v.admin_status || 'approved').toLowerCase() !== 'rejected')
+          : [];
+      } catch (voiceErr) {
+        console.warn('[Get Subscription Reminder Config] Voice list load notice:', voiceErr);
+      }
+
+      return res.status(200).json({
+        success: true,
+        month: unpaidData.month,
+        month_label_bn: unpaidData.month_label_bn,
+        dhaka_day: unpaidData.dhaka_day,
+        today_dhaka: unpaidData.today_dhaka,
+        deadline_date: unpaidData.deadline_date,
+        deadline_bn: unpaidData.deadline_bn,
+        checked: unpaidData.checked,
+        unpaid_count: unpaidData.items.length,
+        unpaid: unpaidData.items,
+        config: getSubscriptionReminderConfig(sysSettings || {}),
+        voice_templates: voiceTemplates,
+      });
+    } catch (err: any) {
+      console.error('[Get Subscription Reminder Config Error]:', err);
+      return res.status(500).json({ error: err?.message || 'Failed to load subscription reminder config.' });
+    }
+  }
+
+  // Super Admin / Manager: Save Monthly 15th Billing Reminder Config
+  if (queryAction === 'save-subscription-reminder-config') {
+    if (req.method === 'OPTIONS') {
+      return res.status(200).end();
+    }
+    if (req.method !== 'POST') {
+      return res.status(405).json({ error: 'Method Not Allowed' });
+    }
+
+    try {
+      const supabase = getSupabaseAdmin();
+      const authCheck = await verifySuperAdminOrManager(req, supabase);
+      if (!authCheck.ok) {
+        return res.status(authCheck.status).json({ error: authCheck.error });
+      }
+
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const targetId = '00000000-0000-0000-0000-000000000001';
+
+      const { data: existingSys } = await supabase
+        .from('system_settings')
+        .select('sms_provider_config')
+        .eq('id', targetId)
+        .maybeSingle();
+
+      const existingProviderCfg =
+        existingSys?.sms_provider_config && typeof existingSys.sms_provider_config === 'object'
+          ? existingSys.sms_provider_config
+          : {};
+      const currentCfg = getSubscriptionReminderConfig({ sms_provider_config: existingProviderCfg });
+
+      const incoming = body.config && typeof body.config === 'object' ? body.config : body;
+      const inSms = incoming.sms && typeof incoming.sms === 'object' ? incoming.sms : {};
+      const inVoice = incoming.voice && typeof incoming.voice === 'object' ? incoming.voice : {};
+      const inApp = incoming.in_app && typeof incoming.in_app === 'object' ? incoming.in_app : {};
+
+      const nextVoiceTemplateId =
+        inVoice.voice_template_id === null || inVoice.voice_template_id === ''
+          ? null
+          : typeof inVoice.voice_template_id === 'string' && /^[0-9a-fA-F-]{32,36}$/.test(inVoice.voice_template_id.trim())
+            ? inVoice.voice_template_id.trim()
+            : currentCfg.voice.voice_template_id;
+
+      let nextVoiceTemplateTitle =
+        typeof inVoice.voice_template_title === 'string'
+          ? inVoice.voice_template_title.trim().slice(0, 160) || null
+          : currentCfg.voice.voice_template_title || null;
+      if (!nextVoiceTemplateId) {
+        nextVoiceTemplateTitle = null;
+      }
+
+      const nextConfig = {
+        sms: {
+          enabled: typeof inSms.enabled === 'boolean' ? inSms.enabled : currentCfg.sms.enabled,
+          remind_3d_before:
+            typeof inSms.remind_3d_before === 'boolean' ? inSms.remind_3d_before : currentCfg.sms.remind_3d_before,
+          remind_1d_before:
+            typeof inSms.remind_1d_before === 'boolean' ? inSms.remind_1d_before : currentCfg.sms.remind_1d_before,
+          template_bn:
+            typeof inSms.template_bn === 'string' && inSms.template_bn.trim().length > 0
+              ? inSms.template_bn.trim().slice(0, 600)
+              : currentCfg.sms.template_bn,
+        },
+        voice: {
+          enabled: typeof inVoice.enabled === 'boolean' ? inVoice.enabled : currentCfg.voice.enabled,
+          remind_3d_before:
+            typeof inVoice.remind_3d_before === 'boolean'
+              ? inVoice.remind_3d_before
+              : currentCfg.voice.remind_3d_before,
+          remind_1d_before:
+            typeof inVoice.remind_1d_before === 'boolean'
+              ? inVoice.remind_1d_before
+              : currentCfg.voice.remind_1d_before,
+          voice_template_id: nextVoiceTemplateId,
+          voice_template_title: nextVoiceTemplateTitle,
+        },
+        in_app: {
+          enabled: typeof inApp.enabled === 'boolean' ? inApp.enabled : currentCfg.in_app.enabled,
+          show_3_days_before:
+            typeof inApp.show_3_days_before === 'boolean'
+              ? inApp.show_3_days_before
+              : currentCfg.in_app.show_3_days_before,
+          show_1_day_before:
+            typeof inApp.show_1_day_before === 'boolean'
+              ? inApp.show_1_day_before
+              : currentCfg.in_app.show_1_day_before,
+          title_bn:
+            typeof inApp.title_bn === 'string' && inApp.title_bn.trim().length > 0
+              ? inApp.title_bn.trim().slice(0, 160)
+              : currentCfg.in_app.title_bn,
+          message_bn:
+            typeof inApp.message_bn === 'string' && inApp.message_bn.trim().length > 0
+              ? inApp.message_bn.trim().slice(0, 500)
+              : currentCfg.in_app.message_bn,
+        },
+        auto_deactivate_on_16th:
+          typeof incoming.auto_deactivate_on_16th === 'boolean'
+            ? incoming.auto_deactivate_on_16th
+            : currentCfg.auto_deactivate_on_16th,
+        last_cron_run_at: currentCfg.last_cron_run_at || null,
+        last_cron_summary: currentCfg.last_cron_summary || null,
+      };
+
+      const { error: saveErr } = await supabase
+        .from('system_settings')
+        .update({
+          sms_provider_config: {
+            ...existingProviderCfg,
+            subscription_reminder_config: nextConfig,
+          },
+        })
+        .eq('id', targetId);
+
+      if (saveErr) throw saveErr;
+
+      return res.status(200).json({
+        success: true,
+        config: nextConfig,
+      });
+    } catch (err: any) {
+      console.error('[Save Subscription Reminder Config Error]:', err);
+      return res.status(500).json({ error: err?.message || 'Failed to save subscription reminder config.' });
+    }
+  }
+
+  // Monthly 15th Subscription Reminders (Vercel Cron or Manual Super Admin / Manager Trigger)
+  if (queryAction === 'run-subscription-reminders') {
+    if (req.method === 'OPTIONS') {
+      return res.status(200).end();
+    }
+    if (req.method !== 'GET' && req.method !== 'POST') {
+      return res.status(405).json({ error: 'Method Not Allowed' });
+    }
+
+    try {
+      const supabase = getSupabaseAdmin();
+      const authHeader = String(req.headers.authorization || '').trim();
+      const bearerToken = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+      const cronSecret = (process.env.CRON_SECRET || '').trim();
+      const isCronAuthorized = Boolean(cronSecret && bearerToken && timingSafeCompare(bearerToken, cronSecret));
+
+      if (!isCronAuthorized) {
+        const authCheck = await verifySuperAdminOrManager(req, supabase);
+        if (!authCheck.ok) {
+          return res.status(authCheck.status).json({ error: authCheck.error });
+        }
+      }
+
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const dryRun = body.dryRun === true || req.query.dryRun === 'true';
+      const rawChannel = String(body.channel || req.query.channel || 'both').trim().toLowerCase();
+      const channel: 'sms' | 'voice' | 'both' =
+        rawChannel === 'sms' || rawChannel === 'voice' ? rawChannel : 'both';
+      const forceSendNow = !isCronAuthorized && body.forceSendNow === true;
+      const legacyMode = body.mode === 'legacy_expiry' || req.query.mode === 'legacy_expiry';
+
+      const voiceTemplateIdOverride =
+        typeof body.voice_template_id === 'string' && body.voice_template_id.trim().length > 0
+          ? body.voice_template_id.trim()
+          : undefined;
+      const smsTemplateOverride =
+        typeof body.sms_template_bn === 'string' && body.sms_template_bn.trim().length > 0
+          ? body.sms_template_bn.trim().slice(0, 600)
+          : undefined;
+      const institutionId =
+        typeof body.institutionId === 'string' && /^[0-9a-fA-F-]{32,36}$/.test(body.institutionId.trim())
+          ? body.institutionId.trim()
+          : undefined;
+
+      const { data: sysSettings } = await supabase
+        .from('system_settings')
+        .select('*')
+        .eq('id', '00000000-0000-0000-0000-000000000001')
+        .maybeSingle();
+
+      const result = legacyMode
+        ? await runSubscriptionExpiryReminders(supabase, sysSettings || {}, {
+            trigger: isCronAuthorized ? 'cron' : 'manual',
+            dryRun,
+          })
+        : await runMonthlySubscriptionReminders(supabase, sysSettings || {}, {
+            trigger: isCronAuthorized ? 'cron' : 'manual',
+            channel,
+            forceSendNow,
+            dryRun,
+            voiceTemplateIdOverride,
+            smsTemplateOverride,
+            institutionId,
+          });
+
+      return res.status(200).json({
+        success: true,
+        mode: isCronAuthorized ? 'cron' : 'manual',
+        dhaka: getDhakaNowInfo(),
+        result,
+      });
+    } catch (err: any) {
+      console.error('[Run Subscription Reminders Error]:', err);
+      return res.status(500).json({ error: err?.message || 'Failed to execute subscription reminders.' });
+    }
+  }
+
+  // Super Admin / Manager: List Expiring Root Institutions (<= maxDays) + Auto-Reminder Settings
+  if (queryAction === 'get-expiring-institutions') {
+    if (req.method === 'OPTIONS') {
+      return res.status(200).end();
+    }
+    if (req.method !== 'GET' && req.method !== 'POST') {
+      return res.status(405).json({ error: 'Method Not Allowed' });
+    }
+
+    try {
+      const supabase = getSupabaseAdmin();
+      const authCheck = await verifySuperAdminOrManager(req, supabase);
+      if (!authCheck.ok) {
+        return res.status(authCheck.status).json({ error: authCheck.error });
+      }
+
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const rawMaxDays = Number(body.maxDays ?? req.query.maxDays ?? 7);
+      const maxDays = Number.isFinite(rawMaxDays) ? Math.min(30, Math.max(1, Math.floor(rawMaxDays))) : 7;
+
+      const [{ data: sysSettings }, expiringData] = await Promise.all([
+        supabase
+          .from('system_settings')
+          .select('*')
+          .eq('id', '00000000-0000-0000-0000-000000000001')
+          .maybeSingle(),
+        listExpiringRootInstitutions(supabase, maxDays),
+      ]);
+
+      return res.status(200).json({
+        success: true,
+        today_dhaka: expiringData.todayDateStr,
+        expiring: expiringData.items,
+        settings: getSubscriptionReminderSettings(sysSettings || {}),
+      });
+    } catch (err: any) {
+      console.error('[Get Expiring Institutions Error]:', err);
+      return res.status(500).json({ error: err?.message || 'Failed to load expiring institutions.' });
+    }
+  }
+
+  // Super Admin / Manager: Save Subscription Auto-Reminder Settings
+  if (queryAction === 'save-subscription-reminder-settings') {
+    if (req.method === 'OPTIONS') {
+      return res.status(200).end();
+    }
+    if (req.method !== 'POST') {
+      return res.status(405).json({ error: 'Method Not Allowed' });
+    }
+
+    try {
+      const supabase = getSupabaseAdmin();
+      const authCheck = await verifySuperAdminOrManager(req, supabase);
+      if (!authCheck.ok) {
+        return res.status(authCheck.status).json({ error: authCheck.error });
+      }
+
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const targetId = '00000000-0000-0000-0000-000000000001';
+
+      const { data: existingSys } = await supabase
+        .from('system_settings')
+        .select('sms_provider_config')
+        .eq('id', targetId)
+        .maybeSingle();
+
+      const existingProviderCfg =
+        existingSys?.sms_provider_config && typeof existingSys.sms_provider_config === 'object'
+          ? existingSys.sms_provider_config
+          : {};
+      const existingSubCfg = getSubscriptionReminderSettings({ sms_provider_config: existingProviderCfg });
+
+      const nextTemplate =
+        typeof body.template_text === 'string' && body.template_text.trim().length > 0
+          ? body.template_text.trim().slice(0, 600)
+          : existingSubCfg.template_text;
+
+      const updatedSubCfg = {
+        ...existingSubCfg,
+        enabled: typeof body.enabled === 'boolean' ? body.enabled : existingSubCfg.enabled,
+        include_day_zero:
+          typeof body.include_day_zero === 'boolean' ? body.include_day_zero : existingSubCfg.include_day_zero,
+        template_text: nextTemplate,
+      };
+
+      const { error: saveErr } = await supabase
+        .from('system_settings')
+        .update({
+          sms_provider_config: {
+            ...existingProviderCfg,
+            subscription_expiry_reminders: updatedSubCfg,
+          },
+        })
+        .eq('id', targetId);
+
+      if (saveErr) throw saveErr;
+
+      return res.status(200).json({
+        success: true,
+        settings: updatedSubCfg,
+      });
+    } catch (err: any) {
+      console.error('[Save Subscription Reminder Settings Error]:', err);
+      return res.status(500).json({ error: err?.message || 'Failed to save reminder settings.' });
+    }
+  }
+
+  // Super Admin / Manager: 1-Click Manual Expiry Reminder SMS via System Gateway (Zero Customer Balance Deduction)
+  if (queryAction === 'send-expiry-sms') {
+    if (req.method === 'OPTIONS') {
+      return res.status(200).end();
+    }
+    if (req.method !== 'POST') {
+      return res.status(405).json({ error: 'Method Not Allowed' });
+    }
+
+    try {
+      const supabase = getSupabaseAdmin();
+      const authCheck = await verifySuperAdminOrManager(req, supabase);
+      if (!authCheck.ok) {
+        return res.status(authCheck.status).json({ error: authCheck.error });
+      }
+
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const institutionId = String(body.institutionId || '').trim();
+      if (!institutionId || !/^[0-9a-fA-F-]{32,36}$/.test(institutionId)) {
+        return res.status(400).json({ error: 'Valid institutionId is required.' });
+      }
+
+      const customMessage = typeof body.message === 'string' ? body.message.trim().slice(0, 600) : undefined;
+
+      const { data: sysSettings } = await supabase
+        .from('system_settings')
+        .select('*')
+        .eq('id', '00000000-0000-0000-0000-000000000001')
+        .maybeSingle();
+
+      const result = await sendManualSubscriptionExpirySms(supabase, sysSettings || {}, institutionId, customMessage);
+      if (!result.ok) {
+        return res.status(400).json({ error: result.error || 'SMS পাঠানো যায়নি।' });
+      }
+
+      return res.status(200).json({
+        success: true,
+        ...result,
+      });
+    } catch (err: any) {
+      console.error('[Send Expiry SMS Error]:', err);
+      return res.status(500).json({ error: err?.message || 'Failed to send expiry reminder SMS.' });
     }
   }
   

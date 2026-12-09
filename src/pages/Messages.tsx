@@ -37,7 +37,8 @@ import {
   PenTool,
   PlusCircle,
   Save,
-  Info
+  Info,
+  Lock
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Institution, Language } from '../types';
@@ -117,8 +118,15 @@ export default function Messages({
   const [isLoading, setIsLoading] = useState(true);
   const [editingItem, setEditingItem] = useState<any>(null);
   
+  const userRole = String(profile?.role || '').toLowerCase();
+  const canManageFeedback = userRole === 'madrasah_admin' || userRole === 'super_admin' || userRole === 'manager';
+
   // Tabs
-  const [activeTab, setActiveTab] = useState<'messages' | 'notices' | 'syllabus' | 'suggestion'>('messages');
+  const [activeTab, setActiveTab] = useState<'messages' | 'notices' | 'syllabus' | 'suggestion' | 'feedback'>('messages');
+  const [feedbackFilter, setFeedbackFilter] = useState<'all' | 'pending' | 'in_review' | 'resolved'>('all');
+  const [feedbackReplies, setFeedbackReplies] = useState<Record<string, string>>({});
+  const [feedbackSavingId, setFeedbackSavingId] = useState<string | null>(null);
+  const [feedbackToast, setFeedbackToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   // Modals
   const [showMsgModal, setShowMsgModal] = useState(false);
@@ -475,7 +483,7 @@ export default function Messages({
     setIsLoading(true);
     try {
       // Use Promise.all for parallel fetching
-      const [clsResult, historyResult] = await Promise.all([
+      const [clsResult, historyResult, feedbackResult] = await Promise.all([
         requestManager.cachedFetch(
           'classes',
           (q) => q.select('id, class_name, sort_order').eq('institution_id', madrasah.id).order('sort_order', { ascending: true }),
@@ -486,7 +494,15 @@ export default function Messages({
           .select('*')
           .eq('institution_id', madrasah.id)
           .order('created_at', { ascending: false })
-          .limit(300)
+          .limit(300),
+        canManageFeedback
+          ? supabase.from('messages')
+              .select('*')
+              .eq('institution_id', madrasah.id)
+              .eq('class_name', '__PARENT_FEEDBACK__')
+              .order('created_at', { ascending: false })
+              .limit(200)
+          : Promise.resolve({ data: [], error: null })
       ]);
 
       if (clsResult.data) {
@@ -501,7 +517,17 @@ export default function Messages({
           return sorted[0]?.class_name || '';
         });
       }
-      if (historyResult.data) setMessages(historyResult.data);
+      const mergedMap = new Map<string, any>();
+      (historyResult.data || []).forEach((row: any) => mergedMap.set(row.id, row));
+      if (canManageFeedback && Array.isArray(feedbackResult.data)) {
+        feedbackResult.data.forEach((row: any) => mergedMap.set(row.id, row));
+      }
+      const mergedList = Array.from(mergedMap.values()).filter((row: any) => {
+        if (canManageFeedback) return true;
+        return String(row?.class_name || '').trim() !== '__PARENT_FEEDBACK__' &&
+               String(row?.target_class || '').trim() !== '__PARENT_FEEDBACK__';
+      });
+      setMessages(mergedList);
 
     } catch (err: any) {
       console.error('Fetch error:', err);
@@ -1385,6 +1411,69 @@ export default function Messages({
       setIsLoading(false);
     }
   };
+  const handleUpdateFeedback = async (item: any, nextStatusOverride?: 'pending' | 'in_review' | 'resolved') => {
+    if (!item?.id || !canManageFeedback) return;
+    const nextStatus = nextStatusOverride || (item.parsedMessage?.status || 'pending');
+    const replyText =
+      feedbackReplies[item.id] !== undefined
+        ? feedbackReplies[item.id]
+        : (item.parsedMessage?.admin_reply || '');
+
+    setFeedbackSavingId(item.id);
+    setFeedbackToast(null);
+    try {
+      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch('/api/messages', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          id: item.id,
+          action: 'update_feedback',
+          status: nextStatus,
+          admin_reply: replyText,
+          sender_name: profile?.name || profile?.full_name || 'প্রিন্সিপাল / অ্যাডমিন'
+        })
+      });
+      const result = await res.json();
+      if (!res.ok || !result.success) {
+        throw new Error(result?.message || 'আপডেট সংরক্ষণ করতে সমস্যা হয়েছে।');
+      }
+
+      const updatedRow = Array.isArray(result.data) ? result.data[0] : result.data;
+      setMessages(prev =>
+        prev.map(m =>
+          m.id === item.id
+            ? (updatedRow || {
+                ...m,
+                message: JSON.stringify({
+                  ...(item.parsedMessage || {}),
+                  status: nextStatus,
+                  admin_reply: replyText.trim(),
+                  replied_at: replyText.trim() ? new Date().toISOString() : (item.parsedMessage?.replied_at || null)
+                })
+              })
+            : m
+        )
+      );
+      if (madrasah?.id) {
+        sessionStorage.removeItem(`messages_cache_${madrasah.id}`);
+      }
+      setFeedbackToast({
+        type: 'success',
+        message: 'অভিযোগ / পরামর্শের অবস্থা ও উত্তর সংরক্ষণ করা হয়েছে।'
+      });
+      setTimeout(() => setFeedbackToast(null), 4000);
+    } catch (err: any) {
+      setFeedbackToast({
+        type: 'error',
+        message: err?.message || 'সংরক্ষণ করতে সমস্যা হয়েছে।'
+      });
+      setTimeout(() => setFeedbackToast(null), 5000);
+    } finally {
+      setFeedbackSavingId(null);
+    }
+  };
+
   const parsedMessages = messages.map(msg => {
     let parsedMessage: any = {};
     try {
@@ -1411,19 +1500,34 @@ export default function Messages({
     return { ...msg, parsedMessage };
   });
 
-  const studentMsgs = parsedMessages.filter(m => {
+  const isFeedbackMessage = (m: any) =>
+    String(m?.class_name || '').trim() === '__PARENT_FEEDBACK__' ||
+    String(m?.target_class || '').trim() === '__PARENT_FEEDBACK__' ||
+    m?.parsedMessage?.type === 'parent_feedback';
+
+  const nonFeedbackMessages = parsedMessages.filter(m => !isFeedbackMessage(m));
+  const feedbackList = canManageFeedback ? parsedMessages.filter(isFeedbackMessage) : [];
+  const pendingFeedbackCount = feedbackList.filter(
+    f => (f.parsedMessage?.status || 'pending') === 'pending'
+  ).length;
+  const filteredFeedbackList = feedbackList.filter(f => {
+    if (feedbackFilter === 'all') return true;
+    return (f.parsedMessage?.status || 'pending') === feedbackFilter;
+  });
+
+  const studentMsgs = nonFeedbackMessages.filter(m => {
     if (m.class_name === 'APP_NOTICE' || m.class_name === 'APP_HOLIDAY' || m.class_name === 'APP_PTM' || m.class_name === 'all') return false;
     if (m.class_name?.startsWith('APP_SYLLABUS_') || m.class_name?.startsWith('APP_SUGGESTION_') || m.class_name?.startsWith('APP_ROUTINE_')) return false;
     return true;
   });
-  const noticeList = parsedMessages.filter(m => 
+  const noticeList = nonFeedbackMessages.filter(m => 
     m.class_name === 'APP_NOTICE' || 
     m.class_name === 'APP_HOLIDAY' || 
     m.class_name === 'APP_PTM' || 
     m.class_name === 'all'
   );
-  const syllabusList = parsedMessages.filter(m => m.class_name?.startsWith('APP_SYLLABUS_'));
-  const suggestionList = parsedMessages.filter(m => m.class_name?.startsWith('APP_SUGGESTION_'));
+  const syllabusList = nonFeedbackMessages.filter(m => m.class_name?.startsWith('APP_SYLLABUS_'));
+  const suggestionList = nonFeedbackMessages.filter(m => m.class_name?.startsWith('APP_SUGGESTION_'));
 
   const filteredNotices = noticeList.filter(msg => {
     if (noticeCategoryFilter !== 'all' && msg.class_name !== noticeCategoryFilter) return false;
@@ -1848,7 +1952,7 @@ export default function Messages({
                   <MessageSquare size={24} className="shrink-0" />
                   {lang === 'bn' ? 'বার্তা ও তথ্য' : 'Messages & Updates'}
                   <span className="text-xs bg-white/20 px-2.5 py-0.5 rounded-full font-bold ml-1 border border-white/20">
-                    {messages.length}
+                    {activeTab === 'feedback' ? feedbackList.length : nonFeedbackMessages.length}
                   </span>
                 </h1>
                 <p className="text-blue-100 font-bold mt-1 text-xs sm:text-sm opacity-90 font-noto">
@@ -1872,6 +1976,24 @@ export default function Messages({
             <button onClick={() => setActiveTab('suggestion')} className={`flex-1 min-w-[120px] px-4 py-3 rounded-xl font-bold flex items-center justify-center gap-2 transition-all cursor-pointer ${activeTab === 'suggestion' ? 'bg-emerald-50 text-emerald-600 border border-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-900 shadow-xs' : 'text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-700/50'}`}>
                <BookOpen size={18} /><span>{lang === 'bn' ? 'সাজেশন' : 'Suggestion'}</span>
             </button>
+            {canManageFeedback && (
+              <button
+                onClick={() => setActiveTab('feedback')}
+                className={`flex-1 min-w-[140px] px-4 py-3 rounded-xl font-bold flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                  activeTab === 'feedback'
+                    ? 'bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-900 shadow-xs'
+                    : 'text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-700/50'
+                }`}
+              >
+                <Lock size={17} />
+                <span>{lang === 'bn' ? 'অভিযোগ ও পরামর্শ' : 'Feedback'}</span>
+                {pendingFeedbackCount > 0 && (
+                  <span className="px-2 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-black leading-none">
+                    {pendingFeedbackCount}
+                  </span>
+                )}
+              </button>
+            )}
           </div>
         </>
       )}
@@ -3793,6 +3915,311 @@ export default function Messages({
                           )}
                         </div>
                       )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* === TAB 5: PARENT FEEDBACK & COMPLAINT INBOX (ADMIN ONLY) === */}
+              {activeTab === 'feedback' && canManageFeedback && (
+                <div className="space-y-5 pb-20 animate-in fade-in slide-in-from-bottom-4 duration-500 pt-2 font-noto">
+                  {feedbackToast && (
+                    <div
+                      className={`p-4 rounded-2xl border text-xs sm:text-sm font-bold flex items-center justify-between gap-3 shadow-sm ${
+                        feedbackToast.type === 'success'
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                          : 'bg-rose-50 border-rose-200 text-rose-800'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2">
+                        {feedbackToast.type === 'success' ? (
+                          <CheckCircle2 size={18} className="text-emerald-600 shrink-0" />
+                        ) : (
+                          <AlertTriangle size={18} className="text-rose-600 shrink-0" />
+                        )}
+                        <span>{feedbackToast.message}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setFeedbackToast(null)}
+                        className="p-1 rounded-lg hover:bg-black/5 cursor-pointer"
+                      >
+                        <X size={15} />
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Top Summary & Filter Pills */}
+                  <div className="bg-white dark:bg-slate-800 p-4 sm:p-5 rounded-3xl border border-slate-100 dark:border-slate-700 shadow-sm space-y-4">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="flex items-center gap-3">
+                        <div className="w-11 h-11 rounded-2xl bg-indigo-50 text-indigo-600 border border-indigo-100 flex items-center justify-center shrink-0">
+                          <Lock size={20} />
+                        </div>
+                        <div>
+                          <h2 className="text-lg font-black text-slate-800 dark:text-white">
+                            অভিভাবকদের অভিযোগ ও পরামর্শ ইনবক্স
+                          </h2>
+                          <p className="text-xs font-bold text-slate-400">
+                            শুধুমাত্র প্রতিষ্ঠান প্রধান / অ্যাডমিন দেখতে ও উত্তর দিতে পারবেন
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => fetchData()}
+                        className="self-start sm:self-auto inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-600 border border-slate-200 text-xs font-bold transition-all cursor-pointer"
+                      >
+                        <RefreshCw size={14} />
+                        <span>রিফ্রেশ</span>
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {[
+                        { id: 'all', label: 'সবাই', count: feedbackList.length },
+                        {
+                          id: 'pending',
+                          label: 'অপেক্ষমাণ (Pending)',
+                          count: feedbackList.filter(f => (f.parsedMessage?.status || 'pending') === 'pending').length
+                        },
+                        {
+                          id: 'in_review',
+                          label: 'পর্যালোচনাধীন (In Review)',
+                          count: feedbackList.filter(f => f.parsedMessage?.status === 'in_review').length
+                        },
+                        {
+                          id: 'resolved',
+                          label: 'সমাধান হয়েছে (Resolved)',
+                          count: feedbackList.filter(f => f.parsedMessage?.status === 'resolved').length
+                        }
+                      ].map(pill => {
+                        const active = feedbackFilter === pill.id;
+                        return (
+                          <button
+                            key={pill.id}
+                            type="button"
+                            onClick={() => setFeedbackFilter(pill.id as any)}
+                            className={`px-3.5 py-2 rounded-xl text-xs font-black border transition-all flex items-center gap-1.5 cursor-pointer ${
+                              active
+                                ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                                : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                            }`}
+                          >
+                            <span>{pill.label}</span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded-full text-[10px] font-black ${
+                                active ? 'bg-white/20 text-white' : 'bg-white text-slate-500 border border-slate-200'
+                              }`}
+                            >
+                              {pill.count}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Feedback Cards */}
+                  {filteredFeedbackList.length === 0 ? (
+                    <div className="text-center py-16 px-4 bg-white dark:bg-slate-800 rounded-3xl border border-dashed border-slate-200 dark:border-slate-700">
+                      <div className="w-14 h-14 bg-indigo-50 text-indigo-500 rounded-2xl flex items-center justify-center mx-auto mb-3">
+                        <MessageSquare size={24} />
+                      </div>
+                      <h4 className="font-black text-slate-700 dark:text-slate-200 text-base mb-1">
+                        কোনো অভিযোগ বা পরামর্শ পাওয়া যায়নি
+                      </h4>
+                      <p className="text-xs text-slate-400 max-w-sm mx-auto">
+                        অভিভাবক পোর্টাল থেকে কোনো অভিভাবক গোপনীয় বার্তা পাঠালে এখানে দেখা যাবে।
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                      {filteredFeedbackList.map(item => {
+                        const fb = item.parsedMessage || {};
+                        const currentStatus: 'pending' | 'in_review' | 'resolved' =
+                          fb.status === 'resolved' || fb.status === 'in_review' ? fb.status : 'pending';
+                        const isAnon = Boolean(fb.is_anonymous);
+                        const replyDraft =
+                          feedbackReplies[item.id] !== undefined
+                            ? feedbackReplies[item.id]
+                            : String(fb.admin_reply || '');
+                        const isSaving = feedbackSavingId === item.id;
+
+                        const catLabel =
+                          fb.category === 'complaint'
+                            ? 'অভিযোগ'
+                            : fb.category === 'suggestion'
+                            ? 'পরামর্শ'
+                            : fb.category === 'leave_note'
+                            ? 'অনুরোধ'
+                            : 'অন্যান্য';
+                        const catCls =
+                          fb.category === 'complaint'
+                            ? 'bg-rose-50 text-rose-700 border-rose-200'
+                            : fb.category === 'suggestion'
+                            ? 'bg-blue-50 text-blue-700 border-blue-200'
+                            : 'bg-slate-100 text-slate-700 border-slate-200';
+
+                        const statusMeta =
+                          currentStatus === 'resolved'
+                            ? { label: 'সমাধান হয়েছে', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' }
+                            : currentStatus === 'in_review'
+                            ? { label: 'পর্যালোচনাধীন', cls: 'bg-blue-50 text-blue-700 border-blue-200' }
+                            : { label: 'অপেক্ষমাণ', cls: 'bg-amber-50 text-amber-700 border-amber-200' };
+
+                        const dateStr = (fb.created_at || item.created_at)
+                          ? new Date(fb.created_at || item.created_at).toLocaleString('bn-BD', {
+                              day: 'numeric',
+                              month: 'short',
+                              year: 'numeric',
+                              hour: '2-digit',
+                              minute: '2-digit'
+                            })
+                          : '';
+
+                        return (
+                          <div
+                            key={item.id}
+                            className="bg-white dark:bg-slate-800 rounded-3xl border border-slate-100 dark:border-slate-700 p-5 shadow-sm flex flex-col justify-between gap-4"
+                          >
+                            <div className="space-y-3">
+                              {/* Top badges row */}
+                              <div className="flex items-start justify-between gap-2 flex-wrap">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className={`px-2.5 py-0.5 rounded-full border text-[11px] font-black ${catCls}`}>
+                                    {catLabel}
+                                  </span>
+                                  {isAnon && (
+                                    <span className="px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-black inline-flex items-center gap-1">
+                                      <Lock size={11} /> গোপনীয়
+                                    </span>
+                                  )}
+                                  {dateStr && (
+                                    <span className="text-[11px] font-bold text-slate-400">
+                                      {dateStr}
+                                    </span>
+                                  )}
+                                </div>
+                                <span className={`px-2.5 py-1 rounded-full border text-[11px] font-black shrink-0 ${statusMeta.cls}`}>
+                                  {statusMeta.label}
+                                </span>
+                              </div>
+
+                              {/* Student / Guardian Identity */}
+                              <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-900/50 border border-slate-100 dark:border-slate-700 flex items-center justify-between gap-2 flex-wrap">
+                                {isAnon ? (
+                                  <div className="flex items-center gap-2 text-xs font-black text-slate-700 dark:text-slate-200">
+                                    <Lock size={14} className="text-amber-600 shrink-0" />
+                                    <span>গোপন অভিভাবক (শ্রেণি: {fb.class_name || 'অনির্ধারিত'})</span>
+                                  </div>
+                                ) : (
+                                  <div className="space-y-0.5 text-xs">
+                                    <p className="font-black text-slate-800 dark:text-white flex items-center gap-1.5 flex-wrap">
+                                      <span>{fb.student_name || 'শিক্ষার্থী'}</span>
+                                      {fb.class_name && (
+                                        <span className="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[10px] font-bold text-slate-600">
+                                          শ্রেণি: {fb.class_name}
+                                        </span>
+                                      )}
+                                      {fb.roll !== undefined && fb.roll !== '' && (
+                                        <span className="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[10px] font-bold text-slate-600">
+                                          রোল: {fb.roll}
+                                        </span>
+                                      )}
+                                    </p>
+                                    {(fb.guardian_name || fb.guardian_phone) && (
+                                      <p className="text-[11px] font-bold text-slate-500">
+                                        অভিভাবক: {fb.guardian_name || 'অভিভাবক'}
+                                        {fb.guardian_phone ? ` • ${fb.guardian_phone}` : ''}
+                                      </p>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+
+                              {/* Subject & Details */}
+                              <div>
+                                <h3 className="font-black text-slate-900 dark:text-white text-base">
+                                  {fb.subject || item.title}
+                                </h3>
+                                <p className="text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300 mt-1.5 whitespace-pre-wrap leading-relaxed">
+                                  {fb.details || ''}
+                                </p>
+                              </div>
+                            </div>
+
+                            {/* Admin Actions: Status Switcher + Reply Box */}
+                            <div className="pt-3 border-t border-slate-100 dark:border-slate-700 space-y-3">
+                              <div>
+                                <span className="block text-[10px] font-black text-slate-400 uppercase tracking-wider mb-1.5">
+                                  অবস্থা পরিবর্তন করুন:
+                                </span>
+                                <div className="grid grid-cols-3 gap-1.5">
+                                  {[
+                                    { id: 'pending', label: 'অপেক্ষমাণ', activeCls: 'bg-amber-500 text-white border-amber-500' },
+                                    { id: 'in_review', label: 'পর্যালোচনাধীন', activeCls: 'bg-blue-600 text-white border-blue-600' },
+                                    { id: 'resolved', label: 'সমাধান হয়েছে', activeCls: 'bg-emerald-600 text-white border-emerald-600' }
+                                  ].map(st => {
+                                    const active = currentStatus === st.id;
+                                    return (
+                                      <button
+                                        key={st.id}
+                                        type="button"
+                                        disabled={isSaving}
+                                        onClick={() => handleUpdateFeedback(item, st.id as any)}
+                                        className={`py-2 px-2 rounded-xl border text-[11px] font-black transition-all cursor-pointer disabled:opacity-50 ${
+                                          active
+                                            ? st.activeCls
+                                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                                        }`}
+                                      >
+                                        {st.label}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+
+                              <div className="space-y-2">
+                                <label className="block text-[11px] font-black text-slate-600 dark:text-slate-300">
+                                  উত্তর লিখুন (Reply)
+                                </label>
+                                <textarea
+                                  rows={2}
+                                  maxLength={1500}
+                                  value={replyDraft}
+                                  onChange={(e) =>
+                                    setFeedbackReplies(prev => ({ ...prev, [item.id]: e.target.value }))
+                                  }
+                                  placeholder="অভিভাবকের উদ্দেশ্যে প্রিন্সিপালের অফিসিয়াল উত্তর লিখুন..."
+                                  className="w-full p-3 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 outline-none focus:bg-white focus:border-indigo-500 transition-all resize-y"
+                                />
+                                <div className="flex items-center justify-between gap-2 flex-wrap">
+                                  {fb.replied_at ? (
+                                    <span className="text-[10px] font-bold text-emerald-600">
+                                      সর্বশেষ উত্তর: {new Date(fb.replied_at).toLocaleDateString('bn-BD')}
+                                    </span>
+                                  ) : (
+                                    <span className="text-[10px] font-bold text-slate-400">
+                                      এখনো কোনো উত্তর দেওয়া হয়নি
+                                    </span>
+                                  )}
+                                  <button
+                                    type="button"
+                                    disabled={isSaving}
+                                    onClick={() => handleUpdateFeedback(item)}
+                                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black shadow-xs transition-all cursor-pointer disabled:opacity-50"
+                                  >
+                                    {isSaving ? <RefreshCw size={13} className="animate-spin" /> : <Save size={13} />}
+                                    <span>সংরক্ষণ করুন</span>
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </div>

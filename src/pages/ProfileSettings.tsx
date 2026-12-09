@@ -285,11 +285,20 @@ const ProfileSettings: React.FC<Props> = ({ madrasah, lang, onBack, onProfileUpd
         }
       }
 
-      const { data, error } = await supabase
+      let { data, error } = await supabase
         .from('voice_templates')
         .select('*')
         .or(`institution_id.eq.${madrasah.id},and(institution_id.is.null,admin_status.eq.approved),and(institution_id.is.null,status.eq.approved)`)
         .order('created_at', { ascending: false });
+
+      if (error && (error.code === '42703' || String(error.message || '').toLowerCase().includes('status'))) {
+        ({ data, error } = await supabase
+          .from('voice_templates')
+          .select('*')
+          .or(`institution_id.eq.${madrasah.id},and(institution_id.is.null,admin_status.eq.approved)`)
+          .order('created_at', { ascending: false }));
+      }
+
       if (!error && Array.isArray(data)) {
         setVoiceTemplatesList(
           data.map((row: any) => ({

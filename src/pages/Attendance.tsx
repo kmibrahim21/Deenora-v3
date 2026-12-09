@@ -791,7 +791,7 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
     } catch (e) {
       console.warn('Backend voice templates fallback error:', e);
     }
-    const { data } = await requestManager.cachedFetch(
+    let { data, error } = await requestManager.cachedFetch(
       'voice_templates',
       (q: any) =>
         q
@@ -800,6 +800,13 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
           .order('created_at', { ascending: false }),
       `voice_templates:${madrasah.id}:with_global`
     );
+    if (error && (error.code === '42703' || String(error.message || '').toLowerCase().includes('status'))) {
+      ({ data } = await supabase
+        .from('voice_templates')
+        .select('*')
+        .or(`institution_id.eq.${madrasah.id},and(institution_id.is.null,admin_status.eq.approved)`)
+        .order('created_at', { ascending: false }));
+    }
     if (data) {
       setVoiceTemplates(
         data.map((row: any) => ({

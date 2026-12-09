@@ -1,14 +1,20 @@
 
 import React, { useState, useEffect, useRef } from 'react';
-import { ArrowLeft, Edit3, User as UserIcon, Smartphone, PhoneCall, UserCheck, MessageCircle, BookOpen, Phone, Trash2, AlertTriangle, Loader2, X, Zap, Calendar, Banknote, FileText, Check, Save, Camera, MapPin, School, ShieldCheck, Mic } from 'lucide-react';
+import { ArrowLeft, Edit3, User as UserIcon, Smartphone, PhoneCall, UserCheck, MessageCircle, BookOpen, Phone, Trash2, AlertTriangle, Loader2, X, Zap, Calendar, Banknote, FileText, Check, Save, Camera, MapPin, School, ShieldCheck, Mic, TrendingUp, ChevronDown, ChevronUp } from 'lucide-react';
 import { Student, Language, Institution } from 'types';
 import { supabase } from 'supabase';
 import { SupabaseWrapper } from 'services/supabaseWrapper';
-import { requestManager } from 'services/RequestManager';
+import { requestManager, CACHE_TTLS } from 'services/RequestManager';
 import { CacheService } from 'services/cacheService';
 import { t } from 'translations';
 import { extractStudentExtraFields, packStudentNotesWithExtra, getDisplayNotes } from 'utils/studentExtraFields';
 import { useVoiceCall } from '../context/CallContext';
+import {
+  StudentProgressCharts,
+  buildLastSixMonthsAttendanceSeries,
+  ExamProgressPoint,
+  AttendanceProgressPoint,
+} from '../components/common/StudentProgressCharts';
 
 interface StudentDetailsProps {
   student: Student;
@@ -104,6 +110,12 @@ const StudentDetails: React.FC<StudentDetailsProps> = ({ student, madrasah, onEd
   const [showPhotoDeleteConfirm, setShowPhotoDeleteConfirm] = useState(false);
   const [photoAlert, setPhotoAlert] = useState<{ show: boolean; type: 'success' | 'error'; message: string } | null>(null);
   const [subClassName, setSubClassName] = useState<string>('');
+  const [isProgressExpanded, setIsProgressExpanded] = useState(true);
+  const [progressLoading, setProgressLoading] = useState(false);
+  const [examSeries, setExamSeries] = useState<ExamProgressPoint[]>([]);
+  const [attendanceSeries, setAttendanceSeries] = useState<AttendanceProgressPoint[]>(() =>
+    buildLastSixMonthsAttendanceSeries([], lang === 'en' ? 'en' : 'bn')
+  );
   
   const { startCall } = useVoiceCall();
 
@@ -187,6 +199,152 @@ const StudentDetails: React.FC<StudentDetailsProps> = ({ student, madrasah, onEd
     }
     return () => { active = false; };
   }, [student?.sub_class_id, student?.class_id]);
+
+  useEffect(() => {
+    if (!student?.id || !isProgressExpanded) return;
+    let active = true;
+    const chartLang: 'bn' | 'en' = lang === 'en' ? 'en' : 'bn';
+
+    const loadStudentProgress = async () => {
+      setProgressLoading(true);
+      try {
+        const now = new Date();
+        const sixMonthsStart = new Date(now.getFullYear(), now.getMonth() - 5, 1);
+        const sixMonthsAgoStr = `${sixMonthsStart.getFullYear()}-${String(sixMonthsStart.getMonth() + 1).padStart(2, '0')}-01`;
+
+        const [attRes, schoolRes, befaqRes] = await Promise.all([
+          requestManager.cachedFetch(
+            'attendance',
+            (q) =>
+              q
+                .select('date, status')
+                .eq('student_id', student.id)
+                .gte('date', sixMonthsAgoStr)
+                .order('date', { ascending: true }),
+            `student_progress:${student.id}:attendance:${sixMonthsAgoStr}`,
+            CACHE_TTLS.SHORT
+          ),
+          requestManager.cachedFetch(
+            'exam_marks',
+            (q) =>
+              q
+                .select('exam_id, marks_obtained, exams(id, exam_name, exam_date, created_at, is_published), exam_subjects(full_marks, pass_marks)')
+                .eq('student_id', student.id),
+            `student_progress:${student.id}:school_exams`,
+            CACHE_TTLS.SHORT
+          ),
+          requestManager
+            .cachedFetch(
+              'befaq_results',
+              (q) =>
+                q
+                  .select('exam_id, marks_obtained, befaq_exams(id, exam_name, exam_year, created_at, is_published), befaq_subjects(total_marks, passing_marks)')
+                  .eq('student_id', student.id),
+              `student_progress:${student.id}:befaq_results`,
+              CACHE_TTLS.SHORT
+            )
+            .catch(() => ({ data: null, error: null })),
+        ]);
+
+        if (!active) return;
+
+        const attRows = Array.isArray(attRes?.data) ? attRes.data : [];
+        setAttendanceSeries(buildLastSixMonthsAttendanceSeries(attRows, chartLang));
+
+        const examAggMap = new Map<
+          string,
+          { examName: string; date: string; obtained: number; fullMarks: number; hasFail: boolean }
+        >();
+
+        const schoolRows = Array.isArray(schoolRes?.data) ? schoolRes.data : [];
+        schoolRows.forEach((r: any) => {
+          const examRec = Array.isArray(r.exams) ? r.exams[0] : r.exams;
+          const subRec = Array.isArray(r.exam_subjects) ? r.exam_subjects[0] : r.exam_subjects;
+          if (!examRec || examRec.is_published === false) return;
+          const key = `school:${r.exam_id}`;
+          const obtained = Number(r.marks_obtained) || 0;
+          const full = Number(subRec?.full_marks) || 100;
+          const pass = Number(subRec?.pass_marks) || 33;
+          const existing = examAggMap.get(key) || {
+            examName: examRec.exam_name || (chartLang === 'bn' ? 'পরীক্ষা' : 'Exam'),
+            date: examRec.exam_date || examRec.created_at || '',
+            obtained: 0,
+            fullMarks: 0,
+            hasFail: false,
+          };
+          existing.obtained += obtained;
+          existing.fullMarks += full;
+          if (obtained < pass) existing.hasFail = true;
+          examAggMap.set(key, existing);
+        });
+
+        const befaqRows = Array.isArray(befaqRes?.data) ? befaqRes.data : [];
+        befaqRows.forEach((r: any) => {
+          const examRec = Array.isArray(r.befaq_exams) ? r.befaq_exams[0] : r.befaq_exams;
+          const subRec = Array.isArray(r.befaq_subjects) ? r.befaq_subjects[0] : r.befaq_subjects;
+          if (!examRec || examRec.is_published === false) return;
+          const key = `befaq:${r.exam_id}`;
+          const obtained = Number(r.marks_obtained) || 0;
+          const full = Number(subRec?.total_marks) || 100;
+          const pass = Number(subRec?.passing_marks) || 33;
+          const existing = examAggMap.get(key) || {
+            examName: examRec.exam_name || (chartLang === 'bn' ? 'পরীক্ষা' : 'Exam'),
+            date: examRec.created_at || '',
+            obtained: 0,
+            fullMarks: 0,
+            hasFail: false,
+          };
+          existing.obtained += obtained;
+          existing.fullMarks += full;
+          if (obtained < pass) existing.hasFail = true;
+          examAggMap.set(key, existing);
+        });
+
+        const computeGrade = (pct: number, hasFail: boolean) => {
+          if (hasFail) return 'F';
+          if (pct >= 80) return 'A+';
+          if (pct >= 70) return 'A';
+          if (pct >= 60) return 'A-';
+          if (pct >= 50) return 'B';
+          if (pct >= 40) return 'C';
+          if (pct >= 33) return 'D';
+          return 'F';
+        };
+
+        const sortedSeries: ExamProgressPoint[] = Array.from(examAggMap.values())
+          .sort((a, b) => {
+            const tA = new Date(a.date || 0).getTime() || 0;
+            const tB = new Date(b.date || 0).getTime() || 0;
+            return tA - tB;
+          })
+          .map((item) => {
+            const pct =
+              item.fullMarks > 0
+                ? Math.min(100, Math.max(0, Math.round((item.obtained / item.fullMarks) * 100)))
+                : 0;
+            return {
+              examName: item.examName,
+              percentage: pct,
+              obtained: Math.round(item.obtained * 10) / 10,
+              fullMarks: item.fullMarks,
+              grade: computeGrade(pct, item.hasFail),
+              date: item.date,
+            };
+          });
+
+        setExamSeries(sortedSeries);
+      } catch (err) {
+        console.warn('Student progress load error:', err);
+      } finally {
+        if (active) setProgressLoading(false);
+      }
+    };
+
+    loadStudentProgress();
+    return () => {
+      active = false;
+    };
+  }, [student?.id, lang, isProgressExpanded]);
 
   const toggleStatus = async () => {
     setIsUpdatingStatus(true);
@@ -1011,7 +1169,53 @@ const StudentDetails: React.FC<StudentDetailsProps> = ({ student, madrasah, onEd
           </div>
         </div>
       </div>
-    </div>
+      </div>
+
+      {/* Student 360° Academic & Attendance Progress Card */}
+      <div className={`rounded-[1.5rem] border overflow-hidden transition-all ${isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200/80 shadow-sm'}`}>
+        <button
+          type="button"
+          onClick={() => setIsProgressExpanded((prev) => !prev)}
+          className={`w-full px-5 py-4 flex items-center justify-between gap-3 text-left transition-colors ${
+            isDark ? 'hover:bg-slate-800/60' : 'hover:bg-slate-50/80'
+          }`}
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
+              isDark ? 'bg-blue-500/10 border-blue-500/20 text-blue-400' : 'bg-blue-50 border-blue-100 text-blue-600'
+            }`}>
+              <TrendingUp size={20} />
+            </div>
+            <div className="min-w-0">
+              <h3 className={`text-sm sm:text-base font-black font-noto truncate ${isDark ? 'text-slate-100' : 'text-slate-900'}`}>
+                {lang === 'en' ? 'Student 360° Academic & Attendance Progress' : 'শিক্ষার্থীর ৩৬০° প্রগ্রেস গ্রাফ'}
+              </h3>
+              <p className="text-[11px] font-medium text-slate-400 font-noto truncate">
+                {lang === 'en'
+                  ? 'Exam score trend and 6-month attendance consistency'
+                  : 'পরীক্ষার ফলাফলের ধারা ও সর্বশেষ ৬ মাসের উপস্থিতি বিশ্লেষণ'}
+              </p>
+            </div>
+          </div>
+          <span className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 border ${
+            isDark ? 'bg-slate-800 border-slate-700 text-slate-400' : 'bg-slate-50 border-slate-200 text-slate-500'
+          }`}>
+            {isProgressExpanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+          </span>
+        </button>
+
+        {isProgressExpanded && (
+          <div className={`px-5 pb-5 pt-2 border-t ${isDark ? 'border-slate-800' : 'border-slate-100'}`}>
+            <StudentProgressCharts
+              examSeries={examSeries}
+              attendanceSeries={attendanceSeries}
+              lang={lang === 'en' ? 'en' : 'bn'}
+              isDark={isDark}
+              isLoading={progressLoading}
+            />
+          </div>
+        )}
+      </div>
 
       {showDeleteConfirm && (
         <div className="modal-overlay bg-[#080A12]/60 backdrop-blur-3xl animate-in fade-in duration-500 fixed inset-0 z-[1000] flex items-center justify-center p-4">

@@ -213,20 +213,33 @@ const SmartFeeAnalytics: React.FC<SmartFeeAnalyticsProps> = ({ institutionId, la
       return;
     }
     let mounted = true;
-    supabase
-      .from('voice_templates')
-      .select('id, institution_id, title, admin_status, status, provider_status')
-      .eq('id', internetVoiceConfig.dueFeeTemplateId)
-      .or(`institution_id.eq.${institutionId},and(institution_id.is.null,admin_status.eq.approved),and(institution_id.is.null,status.eq.approved)`)
-      .maybeSingle()
-      .then(({ data }) => {
-        if (!mounted) return;
-        if (data && (data.admin_status || data.status || data.provider_status || 'approved') === 'approved') {
-          setApprovedDueVoiceTemplate(data);
-        } else {
-          setApprovedDueVoiceTemplate(null);
-        }
-      });
+    const loadDueVoiceTemplate = async () => {
+      const primaryRes = await supabase
+        .from('voice_templates')
+        .select('id, institution_id, title, admin_status, status, provider_status')
+        .eq('id', internetVoiceConfig.dueFeeTemplateId)
+        .or(`institution_id.eq.${institutionId},and(institution_id.is.null,admin_status.eq.approved),and(institution_id.is.null,status.eq.approved)`)
+        .maybeSingle();
+
+      let data: any = primaryRes.data;
+      if (primaryRes.error && (primaryRes.error.code === '42703' || String(primaryRes.error.message || '').toLowerCase().includes('status'))) {
+        const fallbackRes = await supabase
+          .from('voice_templates')
+          .select('id, institution_id, title, admin_status, provider_status')
+          .eq('id', internetVoiceConfig.dueFeeTemplateId)
+          .or(`institution_id.eq.${institutionId},and(institution_id.is.null,admin_status.eq.approved)`)
+          .maybeSingle();
+        data = fallbackRes.data;
+      }
+
+      if (!mounted) return;
+      if (data && (data.admin_status || (data as any).status || data.provider_status || 'approved') === 'approved') {
+        setApprovedDueVoiceTemplate(data);
+      } else {
+        setApprovedDueVoiceTemplate(null);
+      }
+    };
+    loadDueVoiceTemplate();
     return () => {
       mounted = false;
     };
@@ -679,11 +692,22 @@ const SmartFeeAnalytics: React.FC<SmartFeeAnalyticsProps> = ({ institutionId, la
       }
 
       if (resolvedVoices.length === 0) {
-        const { data: localVoices } = await supabase
+        const primaryRes = await supabase
           .from('voice_templates')
           .select('id, institution_id, provider_voice_name, title, admin_status, status, provider_status')
           .or(`institution_id.eq.${institutionId},and(institution_id.is.null,admin_status.eq.approved),and(institution_id.is.null,status.eq.approved)`)
           .order('created_at', { ascending: false });
+
+        let localVoices: any[] | null = primaryRes.data;
+        if (primaryRes.error && (primaryRes.error.code === '42703' || String(primaryRes.error.message || '').toLowerCase().includes('status'))) {
+          const fallbackRes = await supabase
+            .from('voice_templates')
+            .select('id, institution_id, provider_voice_name, title, admin_status, provider_status')
+            .or(`institution_id.eq.${institutionId},and(institution_id.is.null,admin_status.eq.approved)`)
+            .order('created_at', { ascending: false });
+          localVoices = fallbackRes.data;
+        }
+
         if (localVoices && localVoices.length > 0) {
           resolvedVoices = localVoices.map((row: any) => ({
             ...row,

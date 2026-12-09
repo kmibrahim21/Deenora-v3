@@ -1,8 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { supabase, ensureValidSupabaseSession } from 'supabase';
 import { Institution, Class, Student, BefaqExam, BefaqSubject, Language, UserRole, Profile } from 'types';
-import { GraduationCap, Plus, BookOpen, Trophy, Save, X, Loader2, ArrowLeft, Calendar, LayoutGrid, Layout, Download, CreditCard, Trash2, RefreshCw, Edit2, Edit3, TrendingUp, AlertCircle, ChevronRight, CheckCircle2, Hash, Palette, Clock, ZoomIn, ZoomOut, Maximize, Upload, Globe, Eye, EyeOff, Type, Printer, Settings, Info } from 'lucide-react';
+import { GraduationCap, Plus, BookOpen, Trophy, Save, X, Loader2, ArrowLeft, Calendar, LayoutGrid, Layout, Download, CreditCard, Trash2, RefreshCw, Edit2, Edit3, TrendingUp, AlertCircle, ChevronRight, ChevronLeft, ArrowUp, ArrowDown, CheckCircle2, Hash, Palette, Clock, ZoomIn, ZoomOut, Maximize, Upload, Globe, Eye, EyeOff, Type, Printer, Settings, Info } from 'lucide-react';
 import { t } from 'translations';
 import SmartResultAnalytics from '../../../../components/SmartResultAnalytics';
 import { generateAdmitCardPDF } from '../../../../utils/admitCardGenerator';
@@ -12,6 +12,7 @@ import { sortMadrasahClasses } from '../../../../pages/Classes';
 import FinalResults from './FinalResults';
 import ExamSettingsModal from '../../ExamSettingsModal';
 import { SmartDatePicker } from '../../../../components/common/SmartDatePicker';
+import { getComponentPassMark, resolvePassMark } from '../../../../utils/resultCalculations';
 
 interface BefaqResultEngineProps {
   lang: Language;
@@ -72,6 +73,8 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
   const [marksheetLayoutMode, setMarksheetLayoutMode] = useState<'a4_one' | 'a4_two'>('a4_one');
   const [selectedStudentForMarksheet, setSelectedStudentForMarksheet] = useState<any>(null);
   const [showSuccessModal, setShowSuccessModal] = useState(false);
+  const marksTableScrollRef = useRef<HTMLDivElement | null>(null);
+  const saveMarksBarRef = useRef<HTMLDivElement | null>(null);
   
   // Exam Routine Feature States
   const [selectedRoutineExamId, setSelectedRoutineExamId] = useState<string>('');
@@ -1574,11 +1577,7 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
   };
 
   const parsePassMarkValue = (rawVal: any, fullMarks: number): number => {
-    if (rawVal === null || rawVal === undefined || String(rawVal).trim() === '') {
-      return Math.ceil(fullMarks * 0.33);
-    }
-    const parsed = Number(rawVal);
-    return !isNaN(parsed) && parsed >= 0 && parsed <= fullMarks ? parsed : Math.ceil(fullMarks * 0.33);
+    return resolvePassMark(rawVal, fullMarks);
   };
 
   const computeBefaqRankings = (
@@ -3855,25 +3854,76 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
                 </div>
             </div>
 
-            <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100'} p-5 rounded-[2.5rem] shadow-bubble border`}>
-                <div className="overflow-auto max-h-[60vh] md:max-h-[70vh] no-scrollbar">
+            <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100'} p-4 sm:p-5 rounded-[2.5rem] shadow-bubble border space-y-3`}>
+                <div className={`flex flex-wrap items-center justify-between gap-2 px-2 py-2 rounded-2xl border ${madrasah?.theme === 'dark' ? 'bg-slate-800/70 border-slate-700/80' : 'bg-slate-50/90 border-slate-200/80'}`}>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => marksTableScrollRef.current?.scrollBy({ left: -320, behavior: 'smooth' })}
+                      className={`px-2.5 py-1.5 rounded-xl text-[11px] font-black font-noto flex items-center gap-1 border shadow-xs active:scale-95 transition-all ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-700' : 'bg-white border-slate-200 text-slate-700 hover:bg-emerald-50 hover:text-emerald-700'}`}
+                      title={lang === 'bn' ? 'বামে স্ক্রল করুন' : 'Scroll Left'}
+                    >
+                      <ChevronLeft size={14} /> {lang === 'bn' ? 'বামে' : 'Left'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => marksTableScrollRef.current?.scrollBy({ left: 320, behavior: 'smooth' })}
+                      className={`px-2.5 py-1.5 rounded-xl text-[11px] font-black font-noto flex items-center gap-1 border shadow-xs active:scale-95 transition-all ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-700' : 'bg-white border-slate-200 text-slate-700 hover:bg-emerald-50 hover:text-emerald-700'}`}
+                      title={lang === 'bn' ? 'ডানে স্ক্রল করুন' : 'Scroll Right'}
+                    >
+                      {lang === 'bn' ? 'ডানে' : 'Right'} <ChevronRight size={14} />
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => marksTableScrollRef.current?.scrollBy({ top: -320, behavior: 'smooth' })}
+                      className={`px-2.5 py-1.5 rounded-xl text-[11px] font-black font-noto flex items-center gap-1 border shadow-xs active:scale-95 transition-all ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-700' : 'bg-white border-slate-200 text-slate-700 hover:bg-emerald-50 hover:text-emerald-700'}`}
+                      title={lang === 'bn' ? 'উপরে স্ক্রল করুন' : 'Scroll Up'}
+                    >
+                      <ArrowUp size={13} /> {lang === 'bn' ? 'উপরে' : 'Up'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => marksTableScrollRef.current?.scrollBy({ top: 320, behavior: 'smooth' })}
+                      className={`px-2.5 py-1.5 rounded-xl text-[11px] font-black font-noto flex items-center gap-1 border shadow-xs active:scale-95 transition-all ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-700' : 'bg-white border-slate-200 text-slate-700 hover:bg-emerald-50 hover:text-emerald-700'}`}
+                      title={lang === 'bn' ? 'নিচে স্ক্রল করুন' : 'Scroll Down'}
+                    >
+                      <ArrowDown size={13} /> {lang === 'bn' ? 'নিচে' : 'Down'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (marksTableScrollRef.current) {
+                          marksTableScrollRef.current.scrollTo({ top: marksTableScrollRef.current.scrollHeight, behavior: 'smooth' });
+                        }
+                        saveMarksBarRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                      }}
+                      className="px-3 py-1.5 rounded-xl text-[11px] font-black font-noto flex items-center gap-1 bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs active:scale-95 transition-all"
+                      title={lang === 'bn' ? 'নিচে সংরক্ষণ বাটনে যান' : 'Jump to Bottom & Save'}
+                    >
+                      <Save size={13} /> {lang === 'bn' ? 'নিচে / সেভ' : 'Bottom / Save'}
+                    </button>
+                  </div>
+                </div>
+                <div ref={marksTableScrollRef} className="overflow-auto max-h-[60vh] md:max-h-[70vh] pb-4 marks-table-scrollbar rounded-xl">
                 <table className="w-full text-left">
                     <thead>
                         <tr className={`border-b ${madrasah?.theme === 'dark' ? 'border-slate-800' : 'border-slate-50'}`}>
-                            <th className={`py-4 px-2 text-[10px] font-black text-slate-400 uppercase border-r ${madrasah?.theme === 'dark' ? 'border-slate-800 bg-slate-900 border-b border-b-slate-850' : 'border-slate-100 bg-white border-b border-b-slate-100'} sticky top-0 left-0 z-30 shadow-[2px_2px_5px_-2px_rgba(0,0,0,0.1)] max-w-[100px] truncate`}>Roll/Name</th>
+                            <th className={`py-4 px-2 text-[10px] font-black text-slate-400 uppercase border-r ${madrasah?.theme === 'dark' ? 'border-slate-800 bg-slate-900 border-b border-b-slate-850' : 'border-slate-100 bg-white border-b border-b-slate-100'} sticky top-0 left-0 z-30 shadow-[2px_2px_5px_-2px_rgba(0,0,0,0.1)] min-w-[105px] max-w-[120px] truncate`}>Roll/Name</th>
                             {subjects.map(s => {
                                 const subFull = Number(s.total_marks) > 0 ? Number(s.total_marks) : 100;
                                 return (
-                                <th key={s.id} className={`py-4 text-[10px] font-black text-slate-400 uppercase text-center min-w-[80px] pl-4 sticky top-0 z-10 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-b border-b-slate-800' : 'bg-white border-b border-b-slate-100'}`}>
+                                <th key={s.id} className={`py-4 text-[10px] font-black text-slate-400 uppercase text-center min-w-[80px] pl-4 sticky top-0 z-20 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-b border-b-slate-800' : 'bg-white border-b border-b-slate-100'}`}>
                                     <div>{s.subject_name}</div>
                                     <div className="text-[8px] font-bold text-slate-400/80 normal-case">({lang === 'bn' ? `পূর্ণমান: ${subFull}` : `Full: ${subFull}`})</div>
                                 </th>
                                 );
                             })}
-                            <th className={`py-4 text-[10px] font-black text-amber-500 uppercase text-center min-w-[80px] sticky top-0 z-10 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-b border-b-slate-800' : 'bg-white border-b border-b-slate-100'}`}>{lang === 'bn' ? 'উপস্থিতি (ঐচ্ছিক)' : 'Attendance (Opt)'}</th>
-                            <th className={`py-4 text-[10px] font-black text-emerald-400 uppercase text-center min-w-[60px] sticky top-0 z-10 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-b border-b-slate-800' : 'bg-white border-b border-b-slate-100'}`}>মোট</th>
-                            <th className={`py-4 text-[10px] font-black text-blue-400 uppercase text-center min-w-[60px] sticky top-0 z-10 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-b border-b-slate-800' : 'bg-white border-b border-b-slate-100'}`}>{lang === 'bn' ? 'গড়' : 'Average'}</th>
-                            <th className={`py-4 text-[10px] font-black text-purple-400 uppercase text-center min-w-[60px] sticky top-0 z-10 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-b border-b-slate-800' : 'bg-white border-b border-b-slate-100'}`}>বিভাগ</th>
+                            <th className={`py-4 text-[10px] font-black text-amber-500 uppercase text-center min-w-[80px] sticky top-0 z-20 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-b border-b-slate-800' : 'bg-white border-b border-b-slate-100'}`}>{lang === 'bn' ? 'উপস্থিতি (ঐচ্ছিক)' : 'Attendance (Opt)'}</th>
+                            <th className={`py-4 text-[10px] font-black text-emerald-400 uppercase text-center min-w-[60px] sticky top-0 z-20 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-b border-b-slate-800' : 'bg-white border-b border-b-slate-100'}`}>মোট</th>
+                            <th className={`py-4 text-[10px] font-black text-blue-400 uppercase text-center min-w-[60px] sticky top-0 z-20 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-b border-b-slate-800' : 'bg-white border-b border-b-slate-100'}`}>{lang === 'bn' ? 'গড়' : 'Average'}</th>
+                            <th className={`py-4 text-[10px] font-black text-purple-400 uppercase text-center min-w-[60px] sticky top-0 z-20 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-b border-b-slate-800' : 'bg-white border-b border-b-slate-100'}`}>বিভাগ</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -3910,7 +3960,7 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
 
                             return (
                             <tr key={std.id} className={`border-b last:border-0 ${madrasah?.theme === 'dark' ? 'border-slate-800' : 'border-slate-50'}`}>
-                                <td className={`py-4 px-2 border-r ${madrasah?.theme === 'dark' ? 'border-slate-800 bg-slate-900' : 'border-slate-100 bg-white'} sticky left-0 z-20 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.05)]`}>
+                                <td className={`py-4 px-2 border-r ${madrasah?.theme === 'dark' ? 'border-slate-800 bg-slate-900' : 'border-slate-100 bg-white'} sticky left-0 z-10 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.05)] min-w-[105px] max-w-[120px]`}>
                                     <div className="flex flex-col">
                                         <span className="text-[9px] font-black text-emerald-600 leading-none mb-0.5">#{std.roll}</span>
                                         <span className={`font-black ${madrasah?.theme === 'dark' ? 'text-slate-200' : 'text-[#1E3A8A]'} text-[10px] font-noto truncate max-w-[100px]`}>{std.student_name}</span>
@@ -4008,9 +4058,11 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
                 </table>
                 </div>
             </div>
-            <button onClick={handleSaveMarks} disabled={isSaving} className="w-full h-16 bg-emerald-600 text-white font-black rounded-full shadow-premium flex items-center justify-center gap-3 text-lg active:scale-95 transition-all">
-                {isSaving ? <Loader2 className="animate-spin" /> : <><Save size={24}/> নম্বর সংরক্ষণ করুন</>}
-            </button>
+            <div ref={saveMarksBarRef} className="pt-1 pb-2 mb-6">
+              <button onClick={handleSaveMarks} disabled={isSaving} className="w-full h-16 bg-emerald-600 text-white font-black rounded-full shadow-premium flex items-center justify-center gap-3 text-lg active:scale-95 transition-all">
+                  {isSaving ? <Loader2 className="animate-spin" /> : <><Save size={24}/> নম্বর সংরক্ষণ করুন</>}
+              </button>
+            </div>
         </div>
       )}
 
@@ -4475,13 +4527,13 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
                                 onChange={(e) => {
                                     const nextVal = e.target.value;
                                     const prevTotal = parseInt(totalMarks, 10);
-                                    const prevAutoPass = !isNaN(prevTotal) && prevTotal > 0 ? String(Math.ceil(prevTotal * 0.33)) : '';
+                                    const prevAutoPass = !isNaN(prevTotal) && prevTotal > 0 ? String(getComponentPassMark(prevTotal)) : '';
                                     const newTotal = parseInt(nextVal, 10);
                                     setTotalMarks(nextVal);
                                     if (!isNaN(newTotal) && newTotal > 0) {
                                         const currPass = parseInt(passingMarks, 10);
                                         if (passingMarks === '' || passingMarks === prevAutoPass || (!isNaN(currPass) && currPass > newTotal)) {
-                                            setPassingMarks(String(Math.ceil(newTotal * 0.33)));
+                                            setPassingMarks(String(getComponentPassMark(newTotal)));
                                         }
                                     }
                                 }}

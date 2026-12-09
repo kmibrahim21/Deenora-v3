@@ -26,14 +26,7 @@ import { isValidUUID } from 'utils/validation';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, LineChart, Line } from 'recharts';
 import { requestManager } from 'services/RequestManager';
 import { sortMadrasahClasses } from 'pages/Classes';
-
-const resolveAnalyticsPassMark = (rawPass: unknown, fullMarks: number): number => {
-  if (rawPass === null || rawPass === undefined || String(rawPass).trim() === '') {
-    return Math.ceil(fullMarks * 0.33);
-  }
-  const parsed = Number(rawPass);
-  return !isNaN(parsed) && parsed >= 0 && parsed <= fullMarks ? parsed : Math.ceil(fullMarks * 0.33);
-};
+import { resolvePassMark, hasHighSchoolComponentFailure } from 'utils/resultCalculations';
 
 interface SmartResultAnalyticsProps {
   institutionId: string;
@@ -328,20 +321,31 @@ const SmartResultAnalytics: React.FC<SmartResultAnalyticsProps> = ({ institution
 
           const studentMarksMap: Record<string, { totalPct: number; count: number; failed: boolean }> = {};
           
+          const isExamHighSchool = !isBefaq && (
+            madrasah?.config_json?.class_result_engines?.[exam[classIdField]] === 'high_school' ||
+            madrasah?.config_json?.result_system === 'high_school' ||
+            madrasah?.config_json?.result_engine === 'high_school'
+          );
+
           examMarks.forEach(m => {
             const sub = subjectById.get(m.subject_id);
             if (!sub || sub.exam_id !== exam.id) return;
             const full = Number(isBefaq ? sub.total_marks : sub.full_marks) || 100;
-            const pass = resolveAnalyticsPassMark(isBefaq ? sub.passing_marks : sub.pass_marks, full);
+            const pass = resolvePassMark(isBefaq ? sub.passing_marks : sub.pass_marks, full);
             const obtained = Number(m.marks_obtained) || 0;
             const pct = (obtained / full) * 100;
+            const compFailed = isExamHighSchool && hasHighSchoolComponentFailure(sub, {
+              cq: m.cq_marks,
+              mcq: m.mcq_marks,
+              practical: m.practical_marks
+            });
 
             if (!studentMarksMap[m.student_id]) {
               studentMarksMap[m.student_id] = { totalPct: 0, count: 0, failed: false };
             }
             studentMarksMap[m.student_id].totalPct += pct;
             studentMarksMap[m.student_id].count++;
-            if (obtained < pass) {
+            if (obtained < pass || compFailed) {
               studentMarksMap[m.student_id].failed = true;
             }
           });
@@ -428,14 +432,25 @@ const SmartResultAnalytics: React.FC<SmartResultAnalyticsProps> = ({ institution
                   subjectStats[name] = { total: 0, count: 0, passCount: 0, failCount: 0 };
                 }
                 
+                const exam = examById.get(m.exam_id);
+                const isSubHighSchool = !isBefaq && (
+                  (exam && madrasah?.config_json?.class_result_engines?.[exam[classIdField]] === 'high_school') ||
+                  madrasah?.config_json?.result_system === 'high_school' ||
+                  madrasah?.config_json?.result_engine === 'high_school'
+                );
                 const fullMarks = Number(isBefaq ? subject.total_marks : subject.full_marks) || 100;
-                const passMarks = resolveAnalyticsPassMark(isBefaq ? subject.passing_marks : subject.pass_marks, fullMarks);
+                const passMarks = resolvePassMark(isBefaq ? subject.passing_marks : subject.pass_marks, fullMarks);
                 const obtained = Number(m.marks_obtained) || 0;
                 const pct = (obtained / fullMarks) * 100;
+                const compFailed = isSubHighSchool && hasHighSchoolComponentFailure(subject, {
+                  cq: m.cq_marks,
+                  mcq: m.mcq_marks,
+                  practical: m.practical_marks
+                });
 
                 subjectStats[name].total += pct;
                 subjectStats[name].count++;
-                if (obtained >= passMarks) {
+                if (obtained >= passMarks && !compFailed) {
                   subjectStats[name].passCount++;
                 } else {
                   subjectStats[name].failCount++;
@@ -538,14 +553,25 @@ const SmartResultAnalytics: React.FC<SmartResultAnalyticsProps> = ({ institution
                 stdMarks.forEach(m => {
                     const sub = subjectById.get(m.subject_id);
                     if (sub) {
+                        const exam = examById.get(m.exam_id);
+                        const isSubHighSchool = !isBefaq && (
+                          (exam && madrasah?.config_json?.class_result_engines?.[exam[classIdField]] === 'high_school') ||
+                          madrasah?.config_json?.result_system === 'high_school' ||
+                          madrasah?.config_json?.result_engine === 'high_school'
+                        );
                         const fullMarks = Number(isBefaq ? sub.total_marks : sub.full_marks) || 100;
-                        const passMarks = resolveAnalyticsPassMark(isBefaq ? sub.passing_marks : sub.pass_marks, fullMarks);
+                        const passMarks = resolvePassMark(isBefaq ? sub.passing_marks : sub.pass_marks, fullMarks);
                         const obtained = Number(m.marks_obtained) || 0;
                         const pct = (obtained / fullMarks) * 100;
+                        const compFailed = isSubHighSchool && hasHighSchoolComponentFailure(sub, {
+                          cq: m.cq_marks,
+                          mcq: m.mcq_marks,
+                          practical: m.practical_marks
+                        });
                         
                         totalPct += pct;
                         count++;
-                        if (obtained < passMarks) hasFailed = true;
+                        if (obtained < passMarks || compFailed) hasFailed = true;
                     }
                 });
 

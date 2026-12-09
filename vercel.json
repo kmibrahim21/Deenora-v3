@@ -184,7 +184,7 @@
   },
   "crons": [
     {
-      "path": "/api/system?action=run-fee-reminders",
+      "path": "/api/system?action=daily-cron",
       "schedule": "0 4 * * *"
     }
   ]

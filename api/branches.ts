@@ -127,6 +127,8 @@ const isTrustedBranchOrigin = (origin: string, hostHeader?: string): boolean => 
     if (
       hostname === 'deenora.com' ||
       hostname.endsWith('.deenora.com') ||
+      hostname === 'deenora.app' ||
+      hostname.endsWith('.deenora.app') ||
       hostname.endsWith('.vercel.app') ||
       hostname.endsWith('.run.app')
     ) {

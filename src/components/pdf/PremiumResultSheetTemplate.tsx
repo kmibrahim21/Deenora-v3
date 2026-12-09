@@ -1,4 +1,5 @@
 import React from 'react';
+import { resolvePassMark, hasHighSchoolComponentFailure } from '../../utils/resultCalculations';
 
 export interface PremiumResultSheetProps {
   exam: any;
@@ -95,12 +96,7 @@ export const PremiumResultSheetTemplate: React.FC<PremiumResultSheetProps> = ({
   }, []);
 
   const getSubjectPassMark = React.useCallback((s: any, fullMark: number): number => {
-    const rawVal = s?.pass_marks ?? s?.passing_marks;
-    if (rawVal === null || rawVal === undefined || String(rawVal).trim() === '') {
-      return Math.ceil(fullMark * 0.33);
-    }
-    const raw = Number(rawVal);
-    return !isNaN(raw) && raw >= 0 && raw <= fullMark ? raw : Math.ceil(fullMark * 0.33);
+    return resolvePassMark(s?.pass_marks ?? s?.passing_marks, fullMark);
   }, []);
 
   const toBnDigits = (n: number | string) =>
@@ -240,13 +236,22 @@ export const PremiumResultSheetTemplate: React.FC<PremiumResultSheetProps> = ({
           const fMarks = getSubjectFullMark(sub);
           fullTotal += fMarks;
           const pMarks = getSubjectPassMark(sub, fMarks);
-          if (!isBefaq && hasMark && numVal < pMarks && !sub.is_optional) {
+          const compFailed = isHighSchool && hasMark && hasHighSchoolComponentFailure(sub, {
+            cq: stdMarks[`${sub.id}_cq`],
+            mcq: stdMarks[`${sub.id}_mcq`],
+            practical: stdMarks[`${sub.id}_practical`]
+          });
+          if (!isBefaq && hasMark && (numVal < pMarks || compFailed) && !sub.is_optional) {
             failed = true;
           }
         });
 
         const pct = fullTotal > 0 ? (total / fullTotal) * 100 : 0;
         let grade = std._grade || std.grade || std.division;
+        if (!isBefaq && std._hasFailed !== undefined) {
+          failed = Boolean(std._hasFailed);
+          if (failed) grade = 'F';
+        }
         if (isBefaq) {
           if (std._hasFailed !== undefined) {
             failed = Boolean(std._hasFailed);

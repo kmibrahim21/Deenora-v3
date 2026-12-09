@@ -8,6 +8,7 @@ import { supabase, smsApi, getAuthHeaders } from 'supabase';
 import { Institution, Language, View, SubscriptionPackage, SmsProviderConfig, PaymentGatewayConfig } from 'types';
 import { t } from 'translations';
 import { globalAudioPlayer } from '../utils/audioPlayer';
+import SubscriptionReminderControlModal from '../components/SubscriptionReminderControlModal';
 
 interface SuperAccountProps {
   lang: Language;
@@ -164,6 +165,8 @@ const SuperAccount: React.FC<SuperAccountProps> = ({ lang, setLang, setView, onL
   const [deleteGlobalVoiceTarget, setDeleteGlobalVoiceTarget] = useState<any | null>(null);
   const [deletingGlobalVoice, setDeletingGlobalVoice] = useState(false);
   const globalVoiceFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [isManagingMonthlyReminders, setIsManagingMonthlyReminders] = useState(false);
+  const [unpaidMonthlyCount, setUnpaidMonthlyCount] = useState(0);
 
   const resolveAudioUrl = (v: any): string => {
     if (!v) return '';
@@ -436,12 +439,31 @@ const SuperAccount: React.FC<SuperAccountProps> = ({ lang, setLang, setView, onL
     }
   };
 
+  const fetchUnpaidMonthlyCount = async () => {
+    try {
+      const headers = await getAuthHeaders();
+      const monthlyRes = await fetch('/api/system?action=get-subscription-reminder-config', {
+        method: 'GET',
+        headers,
+      });
+      if (monthlyRes.ok) {
+        const mData = await monthlyRes.json();
+        if (typeof mData?.unpaid_count === 'number') {
+          setUnpaidMonthlyCount(mData.unpaid_count);
+        }
+      }
+    } catch {
+      // Ignore background badge count failures
+    }
+  };
+
   useEffect(() => {
     fetchGlobalSettings();
     fetchPackages();
     fetchPendingVoices();
     if (isSuperAdmin || isManager) {
       fetchGlobalVoices();
+      fetchUnpaidMonthlyCount();
     }
   }, []);
 
@@ -1721,7 +1743,7 @@ const SuperAccount: React.FC<SuperAccountProps> = ({ lang, setLang, setView, onL
             className={`p-6 rounded-[2.5rem] border shadow-sm hover:shadow-md transition-all flex flex-col items-center text-center gap-3 group active:scale-95 relative ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-100'}`}
           >
             {globalVoices.length > 0 && (
-              <span className="absolute top-4 right-4 bg-blue-600 text-white font-black text-[10px] px-2.5 py-0.5 rounded-full shadow-sm font-mono">
+              <span className="absolute top-4 right-4 bg-blue-600 text-white font-black text-[10px] px-2.5 py-0.5 rounded-full shadow-sm tabular-nums">
                 {globalVoices.length}
               </span>
             )}
@@ -1827,6 +1849,28 @@ const SuperAccount: React.FC<SuperAccountProps> = ({ lang, setLang, setView, onL
             <p className="text-[9px] font-bold text-slate-400 uppercase tracking-widest mt-1">Master Gateway</p>
           </div>
         </button>
+
+        {(isSuperAdmin || isManager) && (
+          <button 
+            onClick={() => setIsManagingMonthlyReminders(true)}
+            className={`p-6 rounded-[2.5rem] border shadow-sm hover:shadow-md transition-all flex flex-col items-center text-center gap-3 group active:scale-95 relative ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-100'}`}
+          >
+            {unpaidMonthlyCount > 0 && (
+              <span className="absolute top-4 right-4 bg-rose-600 text-white font-black text-[10px] px-2.5 py-0.5 rounded-full shadow-sm tabular-nums">
+                {unpaidMonthlyCount}
+              </span>
+            )}
+            <div className="w-14 h-14 bg-indigo-50 text-indigo-600 rounded-2xl flex items-center justify-center group-hover:scale-110 transition-transform">
+              <PhoneCall size={24} />
+            </div>
+            <div>
+              <h5 className={`text-sm font-black font-noto leading-tight ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E3A8A]'}`}>
+                {lang === 'bn' ? 'পেমেন্ট রিমাইন্ডার (১৫ তারিখ)' : '15th Billing Reminders'}
+              </h5>
+              <p className="text-[9px] font-bold text-slate-400 uppercase tracking-widest mt-1">SMS · Voice · Banner</p>
+            </div>
+          </button>
+        )}
         
         {isSuperAdmin && (
           <button 
@@ -4541,6 +4585,14 @@ const SuperAccount: React.FC<SuperAccountProps> = ({ lang, setLang, setView, onL
         </div>,
         document.body
       )}
+
+      <SubscriptionReminderControlModal
+        isOpen={isManagingMonthlyReminders}
+        onClose={() => setIsManagingMonthlyReminders(false)}
+        lang={lang}
+        isDark={madrasah?.theme === 'dark'}
+        onUnpaidCountChange={setUnpaidMonthlyCount}
+      />
 
       {showSuccessModal.show && createPortal(
         <div className="modal-overlay bg-slate-900/40 backdrop-blur-sm animate-in fade-in duration-300">

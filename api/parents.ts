@@ -8,6 +8,60 @@ function toEnDigits(str: string): string {
   return String(str || '').replace(/[০-৯]/g, d => String(bn.indexOf(d)));
 }
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const VALID_FEEDBACK_CATEGORIES = new Set(['complaint', 'suggestion', 'leave_note', 'other']);
+
+function sanitizeFeedbackText(value: any, maxLen: number, allowNewlines = false): string {
+  const raw = String(value ?? '');
+  const stripped = allowNewlines
+    ? raw.replace(/[\u0000-\u0009\u000B-\u001F\u007F]/g, '')
+    : raw.replace(/[\u0000-\u001F\u007F]/g, ' ').replace(/\s+/g, ' ');
+  return stripped.trim().slice(0, maxLen);
+}
+
+function phonesMatch(inputPhone: string, phone1?: string | null, phone2?: string | null): boolean {
+  const cleanInput = toEnDigits(inputPhone).replace(/\D/g, '');
+  if (!cleanInput || cleanInput.length < 6) return false;
+  const last10Input = cleanInput.length >= 10 ? cleanInput.slice(-10) : '';
+
+  for (const candidate of [phone1, phone2]) {
+    if (!candidate) continue;
+    const cleanCand = toEnDigits(candidate).replace(/\D/g, '');
+    if (!cleanCand) continue;
+    if (cleanCand === cleanInput) return true;
+    if (last10Input && cleanCand.length >= 10 && cleanCand.slice(-10) === last10Input) return true;
+  }
+  return false;
+}
+
+function parseMessagePayload(raw: any): Record<string, any> {
+  if (!raw) return {};
+  let current = raw;
+  for (let i = 0; i < 3; i++) {
+    if (typeof current === 'string') {
+      const trimmed = current.trim();
+      if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+        try {
+          current = JSON.parse(trimmed);
+        } catch {
+          return { desc: raw };
+        }
+      } else {
+        return { desc: raw };
+      }
+    } else {
+      break;
+    }
+  }
+  return current && typeof current === 'object' ? current : { desc: String(raw) };
+}
+
+function isFeedbackRecord(row: any, parsed?: Record<string, any>): boolean {
+  const cls = String(row?.class_name || '').trim();
+  const targetCls = String(row?.target_class || '').trim();
+  return cls === '__PARENT_FEEDBACK__' || targetCls === '__PARENT_FEEDBACK__' || parsed?.type === 'parent_feedback';
+}
+
 export default async function handler(req, res) {
   const url = new URL(req.url || '', `http://${req.headers.host || 'localhost'}`);
   let pathname = url.pathname;
@@ -51,6 +105,141 @@ export default async function handler(req, res) {
       } catch (markErr: any) {
         return res.status(500).json({ error: markErr.message });
       }
+    }
+
+    if (action === 'submit_feedback') {
+      if (req.method !== 'POST') {
+        return res.status(405).json({ error: 'Method Not Allowed' });
+      }
+
+      const reqStudentId = String(body.student_id || '').trim();
+      const reqInstitutionId = String(body.institution_id || '').trim();
+      const rawGuardianPhone = toEnDigits(String(body.guardian_phone || body.phone || '').trim());
+      const reqCategory = String(body.category || '').trim().toLowerCase();
+      const cleanSubject = sanitizeFeedbackText(body.subject, 140, false);
+      const cleanDetails = sanitizeFeedbackText(body.details, 1500, true);
+      const isAnonymous = Boolean(body.is_anonymous);
+
+      if (!UUID_REGEX.test(reqStudentId) || !UUID_REGEX.test(reqInstitutionId)) {
+        return res.status(400).json({ error: 'শিক্ষার্থী বা প্রতিষ্ঠানের আইডি সঠিক নয়।' });
+      }
+      if (!rawGuardianPhone) {
+        return res.status(400).json({ error: 'অভিভাবকের মোবাইল নম্বর প্রয়োজন।' });
+      }
+      if (!VALID_FEEDBACK_CATEGORIES.has(reqCategory)) {
+        return res.status(400).json({ error: 'সঠিক ধরন (অভিযোগ / পরামর্শ / অন্যান্য) নির্বাচন করুন।' });
+      }
+      if (cleanSubject.length < 2) {
+        return res.status(400).json({ error: 'অনুগ্রহ করে সংক্ষিপ্ত বিষয় লিখুন।' });
+      }
+      if (cleanDetails.length < 3) {
+        return res.status(400).json({ error: 'অনুগ্রহ করে বিস্তারিত বার্তা লিখুন।' });
+      }
+
+      const { data: verifiedStudent, error: verifyErr } = await supabase
+        .from('students')
+        .select('id, student_name, roll, class_id, guardian_phone, guardian_phone_2, guardian_name, is_active, institution_id, classes(id, class_name), institutions(id, is_active, config_json)')
+        .eq('id', reqStudentId)
+        .eq('institution_id', reqInstitutionId)
+        .maybeSingle();
+
+      if (verifyErr || !verifiedStudent) {
+        return res.status(404).json({ error: 'শিক্ষার্থীর তথ্য পাওয়া যায়নি।' });
+      }
+      if ((verifiedStudent as any).is_active === false) {
+        return res.status(403).json({ error: 'শিক্ষার্থীর একাউন্ট সক্রিয় নয়।' });
+      }
+      const instObj = Array.isArray((verifiedStudent as any).institutions)
+        ? (verifiedStudent as any).institutions[0]
+        : (verifiedStudent as any).institutions;
+      if (instObj?.is_active === false) {
+        return res.status(403).json({ error: 'প্রতিষ্ঠানের অ্যাক্সেস সক্রিয় নয়।' });
+      }
+      let instCfg: any = instObj?.config_json || {};
+      if (typeof instCfg === 'string') {
+        try { instCfg = JSON.parse(instCfg); } catch { instCfg = {}; }
+      }
+      if (instCfg?.modules?.parent_portal !== true) {
+        return res.status(403).json({ error: 'এই প্রতিষ্ঠানের জন্য প্যারেন্ট পোর্টাল বন্ধ রয়েছে।' });
+      }
+
+      if (!phonesMatch(rawGuardianPhone, (verifiedStudent as any).guardian_phone, (verifiedStudent as any).guardian_phone_2)) {
+        return res.status(403).json({ error: 'অভিভাবকের মোবাইল নম্বর শিক্ষার্থীর রেকর্ডের সাথে মেলেনি।' });
+      }
+
+      const classObj = Array.isArray((verifiedStudent as any).classes)
+        ? (verifiedStudent as any).classes[0]
+        : (verifiedStudent as any).classes;
+
+      const createdAt = new Date().toISOString();
+      const feedbackPayload = {
+        type: 'parent_feedback',
+        student_id: (verifiedStudent as any).id,
+        student_name: (verifiedStudent as any).student_name || '',
+        roll: (verifiedStudent as any).roll ?? '',
+        class_name: classObj?.class_name || '',
+        guardian_name: (verifiedStudent as any).guardian_name || '',
+        guardian_phone: (verifiedStudent as any).guardian_phone || rawGuardianPhone,
+        category: reqCategory,
+        subject: cleanSubject,
+        details: cleanDetails,
+        is_anonymous: isAnonymous,
+        status: 'pending',
+        admin_reply: '',
+        replied_at: null,
+        created_at: createdAt,
+      };
+
+      const baseRow = {
+        institution_id: reqInstitutionId,
+        class_name: '__PARENT_FEEDBACK__',
+        title: cleanSubject,
+        message: JSON.stringify(feedbackPayload),
+        sender_name: isAnonymous
+          ? 'গোপন অভিভাবক'
+          : ((verifiedStudent as any).guardian_name || (verifiedStudent as any).student_name || 'অভিভাবক'),
+        created_at: createdAt,
+      };
+
+      let insertedRow: any = null;
+      let insertErr: any = null;
+
+      const tryWithTarget = await supabase
+        .from('messages')
+        .insert({ ...baseRow, target_class: '__PARENT_FEEDBACK__' } as any)
+        .select('*')
+        .single();
+
+      if (tryWithTarget.error) {
+        const errText = `${tryWithTarget.error.code || ''} ${tryWithTarget.error.message || ''}`.toLowerCase();
+        if (errText.includes('target_class') || errText.includes('42703') || errText.includes('pgrst204')) {
+          const fallbackInsert = await supabase
+            .from('messages')
+            .insert(baseRow)
+            .select('*')
+            .single();
+          insertedRow = fallbackInsert.data;
+          insertErr = fallbackInsert.error;
+        } else {
+          insertErr = tryWithTarget.error;
+        }
+      } else {
+        insertedRow = tryWithTarget.data;
+      }
+
+      if (insertErr || !insertedRow) {
+        console.error('Error saving parent feedback:', insertErr);
+        return res.status(500).json({ error: 'বার্তাটি সংরক্ষণ করতে সমস্যা হয়েছে। অনুগ্রহ করে পরে আবার চেষ্টা করুন।' });
+      }
+
+      return res.status(200).json({
+        success: true,
+        feedback: {
+          id: insertedRow.id,
+          ...feedbackPayload,
+          created_at: feedbackPayload.created_at || insertedRow.created_at,
+        }
+      });
     }
 
     const { phone, reg_no, student_id } = body;
@@ -365,11 +554,12 @@ export default async function handler(req, res) {
         }
       }
 
-      // 4. Notices & Diaries (Filtered by student's class or all classes)
+      // 4. Notices & Diaries (Filtered by student's class or all classes, strictly excluding private parent feedback)
       const { data: rawNotices } = await supabase
         .from('messages')
         .select('*')
         .eq('institution_id', student.institution_id)
+        .or('class_name.is.null,class_name.neq.__PARENT_FEEDBACK__')
         .order('created_at', { ascending: false })
         .limit(100);
 
@@ -412,12 +602,10 @@ export default async function handler(req, res) {
 
       const notices = (rawNotices || []).filter(n => {
         try {
-          let payload: any = {};
-          if (typeof n.message === 'string') {
-            try { payload = JSON.parse(n.message); } catch (e) { payload = { desc: n.message }; }
-          } else {
-            payload = n.message || {};
-          }
+          if (isFeedbackRecord(n)) return false;
+
+          const payload = parseMessagePayload(n.message);
+          if (isFeedbackRecord(n, payload)) return false;
 
           if (payload && payload.status === 'draft') return false;
 
@@ -456,9 +644,59 @@ export default async function handler(req, res) {
           // 4. Diary / Specific class message (class_name is the target class)
           return isForStudentClass(msgClass);
         } catch (e) {
-          return true;
+          return false;
         }
       }).slice(0, 50);
+
+      // 4b. Private Parent Feedback & Complaint Box (Strictly isolated per verified student_id)
+      let parentFeedbacks: any[] = [];
+      try {
+        let fbRows: any[] = [];
+        const fbWithTarget = await supabase
+          .from('messages')
+          .select('*')
+          .eq('institution_id', student.institution_id)
+          .or('target_class.eq.__PARENT_FEEDBACK__,class_name.eq.__PARENT_FEEDBACK__')
+          .order('created_at', { ascending: false })
+          .limit(200);
+
+        if (fbWithTarget.error) {
+          const errText = `${fbWithTarget.error.code || ''} ${fbWithTarget.error.message || ''}`.toLowerCase();
+          if (errText.includes('target_class') || errText.includes('42703') || errText.includes('pgrst204')) {
+            const fbFallback = await supabase
+              .from('messages')
+              .select('*')
+              .eq('institution_id', student.institution_id)
+              .eq('class_name', '__PARENT_FEEDBACK__')
+              .order('created_at', { ascending: false })
+              .limit(200);
+            if (Array.isArray(fbFallback.data)) fbRows = fbFallback.data;
+          }
+        } else if (Array.isArray(fbWithTarget.data)) {
+          fbRows = fbWithTarget.data;
+        }
+
+        parentFeedbacks = fbRows
+          .map((row: any) => {
+            const parsed = parseMessagePayload(row.message);
+            if (parsed?.type !== 'parent_feedback') return null;
+            if (String(parsed.student_id || '') !== String(student.id)) return null;
+            return {
+              id: row.id,
+              ...parsed,
+              created_at: parsed.created_at || row.created_at,
+              updated_at: row.updated_at || null,
+            };
+          })
+          .filter(Boolean)
+          .sort((a: any, b: any) => {
+            const tB = new Date(b.created_at || 0).getTime() || 0;
+            const tA = new Date(a.created_at || 0).getTime() || 0;
+            return tB - tA;
+          });
+      } catch (fbErr) {
+        console.warn('Error fetching parent feedbacks in parents API:', fbErr);
+      }
 
       // 5. Class Total
       const { count: classTotal } = await supabase
@@ -835,6 +1073,7 @@ export default async function handler(req, res) {
         studentFeeSettings: studentFeeSettings || [],
         examResults: examResults,
         notices: notices || [],
+        parentFeedbacks: parentFeedbacks || [],
         events: upcomingEvents || [],
         classTotal: classTotal || 0,
         institution: sanitizedInstitution,

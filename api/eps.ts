@@ -411,7 +411,8 @@ async function approveDeenoraTransaction(
     const rootId = instCfg.parent_institution_id || instId;
     syncRootId = rootId;
 
-    let targetRootConfig = instCfg;
+    let targetRootConfig = { ...instCfg };
+    let existingRootSubEnd: string | null = institution.subscription_end || null;
     if (rootId !== instId) {
       const { data: rootData } = await supabase
         .from('institutions')
@@ -420,8 +421,12 @@ async function approveDeenoraTransaction(
         .maybeSingle();
       if (rootData) {
         targetRootConfig = parseConfigJson(rootData.config_json);
+        existingRootSubEnd = rootData.subscription_end || null;
       }
     }
+
+    delete targetRootConfig.auto_deactivated_month;
+    delete targetRootConfig.auto_deactivated_at;
 
     const months = Array.isArray(existingMeta.months) ? existingMeta.months : [];
     if (months.length > 0) {
@@ -439,12 +444,16 @@ async function approveDeenoraTransaction(
         subscription_type: existingMeta.subscription_type || targetRootConfig.subscription_type,
       };
       if (!isNaN(lastDay.getTime())) {
-        institutionUpdate.subscription_end = lastDay.toISOString();
+        const existingMs = existingRootSubEnd ? new Date(existingRootSubEnd).getTime() : NaN;
+        if (Number.isNaN(existingMs) || lastDay.getTime() > existingMs) {
+          institutionUpdate.subscription_end = lastDay.toISOString();
+        }
       }
       institutionUpdate.status = 'active';
       institutionUpdate.is_active = true;
       resultMessage = `Subscription approved until ${lastMonthStr}.`;
     } else {
+      institutionUpdate.config_json = targetRootConfig;
       institutionUpdate.status = 'active';
       institutionUpdate.is_active = true;
       resultMessage = 'Subscription activated.';
@@ -520,13 +529,15 @@ async function approveDeenoraTransaction(
       try {
         const { data: childBranches } = await supabase
           .from('institutions')
-          .select('id, is_active, status, config_json')
+          .select('id, is_active, status, subscription_end, config_json')
           .filter('config_json->>parent_institution_id', 'eq', syncRootId);
 
         if (childBranches && childBranches.length > 0) {
           const parentCfg = parseConfigJson(institutionUpdate.config_json);
           for (const branch of childBranches) {
             const bCfg = parseConfigJson(branch.config_json);
+            delete bCfg.auto_deactivated_month;
+            delete bCfg.auto_deactivated_at;
             const isManuallyRestricted = bCfg.branch_manually_disabled === true || branch.status === 'suspended';
             const nextBranchCfg = {
               ...bCfg,
@@ -535,9 +546,15 @@ async function approveDeenoraTransaction(
               ...(parentCfg.package_rate ? { package_rate: parentCfg.package_rate } : {}),
               ...(parentCfg.subscription_type ? { subscription_type: parentCfg.subscription_type } : {}),
             };
+            const branchEndMs = branch.subscription_end ? new Date(branch.subscription_end).getTime() : NaN;
+            const newEndMs = institutionUpdate.subscription_end ? new Date(institutionUpdate.subscription_end).getTime() : NaN;
+            const shouldUpdateBranchEnd =
+              Boolean(institutionUpdate.subscription_end) &&
+              (Number.isNaN(branchEndMs) || (!Number.isNaN(newEndMs) && newEndMs > branchEndMs));
+
             const branchUpdate: Record<string, any> = {
               config_json: nextBranchCfg,
-              ...(institutionUpdate.subscription_end ? { subscription_end: institutionUpdate.subscription_end } : {}),
+              ...(shouldUpdateBranchEnd ? { subscription_end: institutionUpdate.subscription_end } : {}),
             };
             if (!isManuallyRestricted) {
               branchUpdate.is_active = true;

@@ -1,26 +1,19 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { supabase, ensureValidSupabaseSession } from 'supabase';
 import { requestManager } from '../../../../services/RequestManager';
 import { Institution, Class, Student, Exam, ExamSubject, Language, UserRole, ExamRoom, SeatAssignment, Profile } from 'types';
-import { GraduationCap, Plus, ChevronRight, BookOpen, Trophy, Save, X, Edit3, Trash2, HelpCircle, Loader2, ArrowLeft, Calendar, LayoutGrid, Link, CheckCircle2, FileText, Send, User, Hash, Star, AlertCircle, TrendingUp, Download, CreditCard, Grid3X3, Printer, RefreshCw, Clock, Palette, ZoomIn, ZoomOut, Maximize, Upload, Layout, Globe, Eye, EyeOff, Type, Settings, XCircle, Sparkles, Check } from 'lucide-react';
+import { GraduationCap, Plus, ChevronRight, ChevronLeft, ArrowUp, ArrowDown, BookOpen, Trophy, Save, X, Edit3, Trash2, HelpCircle, Loader2, ArrowLeft, Calendar, LayoutGrid, Link, CheckCircle2, FileText, Send, User, Hash, Star, AlertCircle, TrendingUp, Download, CreditCard, Grid3X3, Printer, RefreshCw, Clock, Palette, ZoomIn, ZoomOut, Maximize, Upload, Layout, Globe, Eye, EyeOff, Type, Settings, XCircle, Sparkles, Check } from 'lucide-react';
 import { t } from 'translations';
 import { sortMadrasahClasses } from '../../../../pages/Classes';
 import SmartResultAnalytics from '../../../../components/SmartResultAnalytics';
 import FinalResults from './FinalResults';
 import { generateSeatPlanPDF, generateResultPDF, generateClassResultPDF, generateExamRoutinePDF, generateMassMarksheetPDF } from '../../../../utils/pdfGenerator';
 import { generateAdmitCardPDF } from '../../../../utils/admitCardGenerator';
+import { getComponentPassMark, resolvePassMark, hasHighSchoolComponentFailure, getSubjectGradeAndPoint } from '../../../../utils/resultCalculations';
 
 import ExamSettingsModal from '../../ExamSettingsModal';
 import { SmartDatePicker } from '../../../../components/common/SmartDatePicker';
-
-const resolvePassMark = (rawPass: unknown, fullMarks: number): number => {
-  if (rawPass === null || rawPass === undefined || String(rawPass).trim() === '') {
-    return Math.ceil(fullMarks * 0.33);
-  }
-  const parsed = Number(rawPass);
-  return !isNaN(parsed) && parsed >= 0 && parsed <= fullMarks ? parsed : Math.ceil(fullMarks * 0.33);
-};
 
 interface SchoolResultEngineProps {
   lang: Language;
@@ -113,6 +106,8 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
   const [classAttStatsMap, setClassAttStatsMap] = useState<Record<string, string>>({});
   const [showSmartRemarksModal, setShowSmartRemarksModal] = useState(false);
   const [examRemarksMap, setExamRemarksMap] = useState<Record<string, { full_remark_bn: string; full_remark_en: string }>>({});
+  const marksTableScrollRef = useRef<HTMLDivElement | null>(null);
+  const saveMarksBarRef = useRef<HTMLDivElement | null>(null);
 
   const handleSetMeritRankingMode = async (mode: 'gpa_first' | 'total_marks_first' | 'off') => {
     if (!madrasah?.id) return;
@@ -1436,31 +1431,33 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
           if (children.length > 0) {
             let combinedObtained = parseFloat(studentMarksObjLocal[sub.id] || '0');
             let combinedFull = sub.full_marks || 100;
-            let combinedFailed = combinedObtained < resolvePassMark(sub.pass_marks, combinedFull);
+            let combinedFailed = false;
 
             // Breakdown check for parent
-            const cqP = parseFloat(studentMarksObjLocal[`${sub.id}_cq`] || '0');
-            const mcqP = parseFloat(studentMarksObjLocal[`${sub.id}_mcq`] || '0');
-            const prP = parseFloat(studentMarksObjLocal[`${sub.id}_practical`] || '0');
-            if (sub.cq_full_marks && cqP < Math.ceil(sub.cq_full_marks * 0.33)) combinedFailed = true;
-            if (sub.mcq_full_marks && mcqP < Math.ceil(sub.mcq_full_marks * 0.33)) combinedFailed = true;
-            if (sub.practical_full_marks && prP < Math.ceil(sub.practical_full_marks * 0.33)) combinedFailed = true;
+            if (resultSystem === 'high_school' && hasHighSchoolComponentFailure(sub, {
+              cq: studentMarksObjLocal[`${sub.id}_cq`],
+              mcq: studentMarksObjLocal[`${sub.id}_mcq`],
+              practical: studentMarksObjLocal[`${sub.id}_practical`]
+            })) {
+              combinedFailed = true;
+            }
 
             children.forEach(child => {
               const childObtained = parseFloat(studentMarksObjLocal[child.id] || '0');
               combinedObtained += childObtained;
               combinedFull += (child.full_marks || 100);
 
-              const cqC = parseFloat(studentMarksObjLocal[`${child.id}_cq`] || '0');
-              const mcqC = parseFloat(studentMarksObjLocal[`${child.id}_mcq`] || '0');
-              const prC = parseFloat(studentMarksObjLocal[`${child.id}_practical`] || '0');
-              if (child.cq_full_marks && cqC < Math.ceil(child.cq_full_marks * 0.33)) combinedFailed = true;
-              if (child.mcq_full_marks && mcqC < Math.ceil(child.mcq_full_marks * 0.33)) combinedFailed = true;
-              if (child.practical_full_marks && prC < Math.ceil(child.practical_full_marks * 0.33)) combinedFailed = true;
+              if (resultSystem === 'high_school' && hasHighSchoolComponentFailure(child, {
+                cq: studentMarksObjLocal[`${child.id}_cq`],
+                mcq: studentMarksObjLocal[`${child.id}_mcq`],
+                practical: studentMarksObjLocal[`${child.id}_practical`]
+              })) {
+                combinedFailed = true;
+              }
               processedSubjectIds.add(child.id);
             });
 
-            if (combinedObtained < Math.ceil(combinedFull * 0.33)) combinedFailed = true;
+            if (combinedObtained < getComponentPassMark(combinedFull)) combinedFailed = true;
 
             const pct = (combinedObtained / combinedFull) * 100;
             const { gpa: gpStr } = getGradeInfo(pct, !combinedFailed);
@@ -1491,13 +1488,12 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
             const pass = resolvePassMark(sub.pass_marks, full);
             let failed = score < pass;
 
-            if (resultSystem === 'high_school') {
-              const cq = parseFloat(studentMarksObjLocal[`${sub.id}_cq`] || '0');
-              const mcq = parseFloat(studentMarksObjLocal[`${sub.id}_mcq`] || '0');
-              const pr = parseFloat(studentMarksObjLocal[`${sub.id}_practical`] || '0');
-              if (sub.cq_full_marks && cq < Math.ceil(sub.cq_full_marks * 0.33)) failed = true;
-              if (sub.mcq_full_marks && mcq < Math.ceil(sub.mcq_full_marks * 0.33)) failed = true;
-              if (sub.practical_full_marks && pr < Math.ceil(sub.practical_full_marks * 0.33)) failed = true;
+            if (resultSystem === 'high_school' && hasHighSchoolComponentFailure(sub, {
+              cq: studentMarksObjLocal[`${sub.id}_cq`],
+              mcq: studentMarksObjLocal[`${sub.id}_mcq`],
+              practical: studentMarksObjLocal[`${sub.id}_practical`]
+            })) {
+              failed = true;
             }
 
             const isOptionalEffectively = isSubOptionalForStudent && (resultSystem === 'grading_optional' || resultSystem === 'high_school');
@@ -1638,7 +1634,7 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
       let currentRank = 1;
       let rankedValidCount = 0;
       const ranked = sortedRanked.map((item) => {
-        if (!item.has_any_mark) {
+        if (!item.has_any_mark || !item.pass_status) {
           return { ...item, rank: null };
         }
         if (rankedValidCount > 0) {
@@ -1719,16 +1715,16 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
         // Create a virtual combined subject
         let combinedObtained = parseFloat(studentMarksObj[s.id] || '0');
         let combinedFull = s.full_marks || 100;
-        let combinedPass = resolvePassMark(s.pass_marks, combinedFull);
-        let combinedFailed = combinedObtained < resolvePassMark(s.pass_marks, s.full_marks || 100);
+        let combinedFailed = false;
 
         // Check breakdown for parent
-        const cqMarksP = parseFloat(studentMarksObj[`${s.id}_cq`] || '0');
-        const mcqMarksP = parseFloat(studentMarksObj[`${s.id}_mcq`] || '0');
-        const prMarksP = parseFloat(studentMarksObj[`${s.id}_practical`] || '0');
-        if (s.cq_full_marks && cqMarksP < Math.ceil(s.cq_full_marks * 0.33)) combinedFailed = true;
-        if (s.mcq_full_marks && mcqMarksP < Math.ceil(s.mcq_full_marks * 0.33)) combinedFailed = true;
-        if (s.practical_full_marks && prMarksP < Math.ceil(s.practical_full_marks * 0.33)) combinedFailed = true;
+        if (resultSystem === 'high_school' && hasHighSchoolComponentFailure(s, {
+          cq: studentMarksObj[`${s.id}_cq`],
+          mcq: studentMarksObj[`${s.id}_mcq`],
+          practical: studentMarksObj[`${s.id}_practical`]
+        })) {
+          combinedFailed = true;
+        }
 
         for (const child of children) {
           const childObtained = parseFloat(studentMarksObj[child.id] || '0');
@@ -1736,22 +1732,25 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
           combinedFull += (child.full_marks || 100);
           
           // Check breakdown for child
-          const cqMarksC = parseFloat(studentMarksObj[`${child.id}_cq`] || '0');
-          const mcqMarksC = parseFloat(studentMarksObj[`${child.id}_mcq`] || '0');
-          const prMarksC = parseFloat(studentMarksObj[`${child.id}_practical`] || '0');
-          if (child.cq_full_marks && cqMarksC < Math.ceil(child.cq_full_marks * 0.33)) combinedFailed = true;
-          if (child.mcq_full_marks && mcqMarksC < Math.ceil(child.mcq_full_marks * 0.33)) combinedFailed = true;
-          if (child.practical_full_marks && prMarksC < Math.ceil(child.practical_full_marks * 0.33)) combinedFailed = true;
+          if (resultSystem === 'high_school' && hasHighSchoolComponentFailure(child, {
+            cq: studentMarksObj[`${child.id}_cq`],
+            mcq: studentMarksObj[`${child.id}_mcq`],
+            practical: studentMarksObj[`${child.id}_practical`]
+          })) {
+            combinedFailed = true;
+          }
           
           processedSubjectIds.add(child.id);
         }
 
-        // Combined pass check (usually 33% of total)
-        if (combinedObtained < Math.ceil(combinedFull * 0.33)) combinedFailed = true;
+        // Combined pass check (33% of total)
+        if (combinedObtained < getComponentPassMark(combinedFull)) combinedFailed = true;
 
         const pct = (combinedObtained / combinedFull) * 100;
         const { gpa: gpStr } = getGradeInfo(pct, !combinedFailed);
         const gp = parseFloat(gpStr);
+
+        if (!isSubOptionalForStudent && combinedFailed) hasFailedSub = true;
 
         if (!isSubOptionalForStudent || optTotalMode === 'include') {
           totalMarks += combinedObtained;
@@ -1779,16 +1778,12 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
         const pct = (obtained / full) * 100;
         let failed = obtained < pass;
 
-        if (resultSystem === 'high_school') {
-          const cqMarks = parseFloat(studentMarksObj[`${s.id}_cq`] || '0');
-          const mcqMarks = parseFloat(studentMarksObj[`${s.id}_mcq`] || '0');
-          const prMarks = parseFloat(studentMarksObj[`${s.id}_practical`] || '0');
-          const cqFull = s.cq_full_marks || 0;
-          const mcqFull = s.mcq_full_marks || 0;
-          const prFull = s.practical_full_marks || 0;
-          if (cqFull > 0 && cqMarks < Math.ceil(cqFull * 0.33)) failed = true;
-          if (mcqFull > 0 && mcqMarks < Math.ceil(mcqFull * 0.33)) failed = true;
-          if (prFull > 0 && prMarks < Math.ceil(prFull * 0.33)) failed = true;
+        if (resultSystem === 'high_school' && hasHighSchoolComponentFailure(s, {
+          cq: studentMarksObj[`${s.id}_cq`],
+          mcq: studentMarksObj[`${s.id}_mcq`],
+          practical: studentMarksObj[`${s.id}_practical`]
+        })) {
+          failed = true;
         }
 
         const isOptionalEffectively = isSubOptionalForStudent && (resultSystem === 'grading_optional' || resultSystem === 'high_school');
@@ -2118,7 +2113,7 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
     const parsedFull = parseInt(fullMarks, 10);
     const effectiveFull = !isNaN(parsedFull) && parsedFull > 0 ? parsedFull : 100;
     const parsedPass = parseInt(passMarks, 10);
-    const effectivePass = !isNaN(parsedPass) && parsedPass >= 0 && parsedPass <= effectiveFull ? parsedPass : Math.ceil(effectiveFull * 0.33);
+    const effectivePass = !isNaN(parsedPass) && parsedPass >= 0 && parsedPass <= effectiveFull ? parsedPass : getComponentPassMark(effectiveFull);
 
     const subjectData = {
       exam_id: selectedExam.id,
@@ -2489,6 +2484,51 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
     }
   };
 
+  const buildPreparedMarksForStudent = (studentId: string, examId?: string, examClassId?: string) => {
+    const studentMarks = marksData[studentId] || {};
+    return subjects.map(s => {
+      const obtained = parseFloat(studentMarks[s.id] || '0');
+      const full = s.full_marks || 100;
+      const pass = resolvePassMark(s.pass_marks, full);
+      const pct = full > 0 ? (obtained / full) * 100 : 0;
+      let hasFailedSub = obtained < pass;
+
+      if (resultSystem === 'high_school' && hasHighSchoolComponentFailure(s, {
+        cq: studentMarks[`${s.id}_cq`],
+        mcq: studentMarks[`${s.id}_mcq`],
+        practical: studentMarks[`${s.id}_practical`]
+      })) {
+        hasFailedSub = true;
+      }
+
+      const classHighest = Object.keys(marksData || {}).reduce((max, stdId) => {
+        const markVal = parseFloat(marksData[stdId]?.[s.id] || '0');
+        return markVal > max ? markVal : max;
+      }, 0);
+
+      const subGrade = getSubjectGradeAndPoint(pct, !hasFailedSub);
+
+      return {
+        id: s.id,
+        subject_name: s.subject_name,
+        marks_obtained: obtained,
+        grade: subGrade.grade,
+        grade_point: subGrade.gpa,
+        full_marks: full,
+        pass_marks: pass,
+        class_highest: classHighest,
+        is_optional: getIsSubjectOptionalForStudent(studentId, s.id, examId, examClassId, s.is_optional),
+        cq_marks: studentMarks[`${s.id}_cq`] || null,
+        mcq_marks: studentMarks[`${s.id}_mcq`] || null,
+        practical_marks: studentMarks[`${s.id}_practical`] || null,
+        cq_full_marks: s.cq_full_marks,
+        mcq_full_marks: s.mcq_full_marks,
+        practical_full_marks: s.practical_full_marks,
+        pair_with_id: s.pair_with_id
+      };
+    });
+  };
+
   const handleDownloadMassMarksheets = async (downloadLang: 'en' | 'bn' = lang, _templateId: 'classic' | 'premium' = 'classic', layoutMode: 'a4_one' | 'a4_two' = marksheetLayoutMode) => {
     if (!selectedExam || !madrasah) return;
     
@@ -2519,53 +2559,12 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
           const studentObj = students.find(st => st.id === item.student_id);
           const resultInfo = calculateStudentResult(item.student_id, subjects);
           
-          const studentMarks = marksData[item.student_id] || {};
           const studentAtt = (marksData[item.student_id]?.['attendance'] !== undefined && String(marksData[item.student_id]?.['attendance']).trim() !== '')
             ? String(marksData[item.student_id]?.['attendance']).trim()
             : ((manualAttMap[item.student_id] !== undefined && String(manualAttMap[item.student_id]).trim() !== '')
                 ? String(manualAttMap[item.student_id]).trim()
                 : (attStats[item.student_id] || 'N/A'));
-          const preparedMarks = subjects.map(s => {
-              const obtained = parseFloat(studentMarks[s.id] || '0');
-              const full = s.full_marks || 100;
-              const pass = resolvePassMark(s.pass_marks, full);
-              const pct = (obtained / full) * 100;
-              const hasFailedSub = obtained < pass;
-              
-              const classHighest = Object.keys(marksData || {}).reduce((max, stdId) => {
-                  const markVal = parseFloat(marksData[stdId]?.[s.id] || '0');
-                  return markVal > max ? markVal : max;
-              }, 0);
-              
-              const subGradeInfo = (p: number, f: boolean) => {
-                  if (f) return { gpa: '0.00', grade: 'F' };
-                  if (p >= 80) return { gpa: '5.00', grade: 'A+' };
-                  if (p >= 70) return { gpa: '4.00', grade: 'A' };
-                  if (p >= 60) return { gpa: '3.50', grade: 'A-' };
-                  if (p >= 50) return { gpa: '3.00', grade: 'B' };
-                  if (p >= 40) return { gpa: '2.00', grade: 'C' };
-                  return { gpa: '1.00', grade: 'D' };
-              };
-
-              return {
-                  id: s.id,
-                  subject_name: s.subject_name,
-                  marks_obtained: obtained,
-                  grade: subGradeInfo(pct, hasFailedSub).grade,
-                  grade_point: subGradeInfo(pct, hasFailedSub).gpa,
-                  full_marks: full,
-                  pass_marks: pass,
-                  class_highest: classHighest,
-                  is_optional: getIsSubjectOptionalForStudent(item.student_id, s.id, selectedExam.id, selectedExam.class_id, s.is_optional),
-                  cq_marks: studentMarks[`${s.id}_cq`] || null,
-                  mcq_marks: studentMarks[`${s.id}_mcq`] || null,
-                  practical_marks: studentMarks[`${s.id}_practical`] || null,
-                  cq_full_marks: s.cq_full_marks,
-                  mcq_full_marks: s.mcq_full_marks,
-                  practical_full_marks: s.practical_full_marks,
-                  pair_with_id: s.pair_with_id
-              };
-          });
+          const preparedMarks = buildPreparedMarksForStudent(item.student_id, selectedExam.id, selectedExam.class_id);
           
           return {
              info: {
@@ -4417,14 +4416,65 @@ const previewLogoSize = isClassMode ? 'w-[68px] h-[68px]' : 'w-[88px] h-[88px]';
                 </button>
               </div>
             )}
-            <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100'} p-5 rounded-[2.5rem] shadow-bubble border`}>
-                <div className="overflow-auto max-h-[60vh] md:max-h-[70vh] no-scrollbar">
+            <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100'} p-4 sm:p-5 rounded-[2.5rem] shadow-bubble border space-y-3`}>
+                <div className={`flex flex-wrap items-center justify-between gap-2 px-2 py-2 rounded-2xl border ${madrasah?.theme === 'dark' ? 'bg-slate-800/70 border-slate-700/80' : 'bg-slate-50/90 border-slate-200/80'}`}>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => marksTableScrollRef.current?.scrollBy({ left: -320, behavior: 'smooth' })}
+                      className={`px-2.5 py-1.5 rounded-xl text-[11px] font-black font-noto flex items-center gap-1 border shadow-xs active:scale-95 transition-all ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-700' : 'bg-white border-slate-200 text-slate-700 hover:bg-blue-50 hover:text-blue-700'}`}
+                      title={lang === 'bn' ? 'বামে স্ক্রল করুন' : 'Scroll Left'}
+                    >
+                      <ChevronLeft size={14} /> {lang === 'bn' ? 'বামে' : 'Left'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => marksTableScrollRef.current?.scrollBy({ left: 320, behavior: 'smooth' })}
+                      className={`px-2.5 py-1.5 rounded-xl text-[11px] font-black font-noto flex items-center gap-1 border shadow-xs active:scale-95 transition-all ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-700' : 'bg-white border-slate-200 text-slate-700 hover:bg-blue-50 hover:text-blue-700'}`}
+                      title={lang === 'bn' ? 'ডানে স্ক্রল করুন' : 'Scroll Right'}
+                    >
+                      {lang === 'bn' ? 'ডানে' : 'Right'} <ChevronRight size={14} />
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => marksTableScrollRef.current?.scrollBy({ top: -320, behavior: 'smooth' })}
+                      className={`px-2.5 py-1.5 rounded-xl text-[11px] font-black font-noto flex items-center gap-1 border shadow-xs active:scale-95 transition-all ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-700' : 'bg-white border-slate-200 text-slate-700 hover:bg-blue-50 hover:text-blue-700'}`}
+                      title={lang === 'bn' ? 'উপরে স্ক্রল করুন' : 'Scroll Up'}
+                    >
+                      <ArrowUp size={13} /> {lang === 'bn' ? 'উপরে' : 'Up'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => marksTableScrollRef.current?.scrollBy({ top: 320, behavior: 'smooth' })}
+                      className={`px-2.5 py-1.5 rounded-xl text-[11px] font-black font-noto flex items-center gap-1 border shadow-xs active:scale-95 transition-all ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-700' : 'bg-white border-slate-200 text-slate-700 hover:bg-blue-50 hover:text-blue-700'}`}
+                      title={lang === 'bn' ? 'নিচে স্ক্রল করুন' : 'Scroll Down'}
+                    >
+                      <ArrowDown size={13} /> {lang === 'bn' ? 'নিচে' : 'Down'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (marksTableScrollRef.current) {
+                          marksTableScrollRef.current.scrollTo({ top: marksTableScrollRef.current.scrollHeight, behavior: 'smooth' });
+                        }
+                        saveMarksBarRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                      }}
+                      className="px-3 py-1.5 rounded-xl text-[11px] font-black font-noto flex items-center gap-1 bg-blue-600 hover:bg-blue-700 text-white shadow-xs active:scale-95 transition-all"
+                      title={lang === 'bn' ? 'নিচে সংরক্ষণ বাটনে যান' : 'Jump to Bottom & Save'}
+                    >
+                      <Save size={13} /> {lang === 'bn' ? 'নিচে / সেভ' : 'Bottom / Save'}
+                    </button>
+                  </div>
+                </div>
+                <div ref={marksTableScrollRef} className="overflow-auto max-h-[60vh] md:max-h-[70vh] pb-4 marks-table-scrollbar rounded-xl">
                     <table className="w-full text-left">
                     <thead>
                         <tr className={`border-b ${madrasah?.theme === 'dark' ? 'border-slate-800' : 'border-slate-50'}`}>
-                            <th className={`py-4 px-2 text-[10px] font-black text-slate-400 uppercase border-r ${madrasah?.theme === 'dark' ? 'border-slate-800 bg-slate-900 border-b border-b-slate-850' : 'border-slate-100 bg-white border-b border-b-slate-100'} sticky top-0 left-0 z-30 shadow-[2px_2px_5px_-2px_rgba(0,0,0,0.1)] max-w-[100px] truncate`}>Roll/Name</th>
+                            <th className={`py-4 px-2 text-[10px] font-black text-slate-400 uppercase border-r ${madrasah?.theme === 'dark' ? 'border-slate-800 bg-slate-900 border-b border-b-slate-850' : 'border-slate-100 bg-white border-b border-b-slate-100'} sticky top-0 left-0 z-30 shadow-[2px_2px_5px_-2px_rgba(0,0,0,0.1)] min-w-[105px] max-w-[120px] truncate`}>Roll/Name</th>
                             {subjects.map(s => (
-                                <th key={s.id} className={`py-4 text-[10px] font-black text-slate-400 uppercase text-center min-w-[80px] pl-4 sticky top-0 z-10 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-b border-b-slate-800' : 'bg-white border-b border-b-slate-100'}`}>
+                                <th key={s.id} className={`py-4 text-[10px] font-black text-slate-400 uppercase text-center min-w-[80px] pl-4 sticky top-0 z-20 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-b border-b-slate-800' : 'bg-white border-b border-b-slate-100'}`}>
                                     {resultSystem === 'high_school' ? (
                                         <div className="flex flex-col items-center gap-1">
                                             <span>{s.subject_name}</span>
@@ -4437,10 +4487,10 @@ const previewLogoSize = isClassMode ? 'w-[68px] h-[68px]' : 'w-[88px] h-[88px]';
                                     ) : s.subject_name}
                                 </th>
                             ))}
-                            <th className={`py-4 text-[10px] font-black text-amber-500 uppercase text-center min-w-[80px] sticky top-0 z-10 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-b border-b-slate-800' : 'bg-white border-b border-b-slate-100'}`}>{lang === 'bn' ? 'উপস্থিতি (ঐচ্ছিক)' : 'Attendance (Opt)'}</th>
-                            <th className={`py-4 text-[10px] font-black text-blue-400 uppercase text-center min-w-[60px] sticky top-0 z-10 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-b border-b-slate-800' : 'bg-white border-b border-b-slate-100'}`}>{t('total_marks', lang)}</th>
-                            <th className={`py-4 text-[10px] font-black text-purple-400 uppercase text-center min-w-[60px] sticky top-0 z-10 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-b border-b-slate-800' : 'bg-white border-b border-b-slate-100'}`}>{t('average', lang)}</th>
-                            <th className={`py-4 text-[10px] font-black text-emerald-400 uppercase text-center min-w-[60px] sticky top-0 z-10 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-b border-b-slate-800' : 'bg-white border-b border-b-slate-100'}`}>{t('gpa', lang)}</th>
+                            <th className={`py-4 text-[10px] font-black text-amber-500 uppercase text-center min-w-[80px] sticky top-0 z-20 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-b border-b-slate-800' : 'bg-white border-b border-b-slate-100'}`}>{lang === 'bn' ? 'উপস্থিতি (ঐচ্ছিক)' : 'Attendance (Opt)'}</th>
+                            <th className={`py-4 text-[10px] font-black text-blue-400 uppercase text-center min-w-[60px] sticky top-0 z-20 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-b border-b-slate-800' : 'bg-white border-b border-b-slate-100'}`}>{t('total_marks', lang)}</th>
+                            <th className={`py-4 text-[10px] font-black text-purple-400 uppercase text-center min-w-[60px] sticky top-0 z-20 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-b border-b-slate-800' : 'bg-white border-b border-b-slate-100'}`}>{t('average', lang)}</th>
+                            <th className={`py-4 text-[10px] font-black text-emerald-400 uppercase text-center min-w-[60px] sticky top-0 z-20 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-b border-b-slate-800' : 'bg-white border-b border-b-slate-100'}`}>{t('gpa', lang)}</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -4495,7 +4545,7 @@ const previewLogoSize = isClassMode ? 'w-[68px] h-[68px]' : 'w-[88px] h-[88px]';
 
                                 return (
                                 <tr key={std.id} className={`border-b last:border-0 ${madrasah?.theme === 'dark' ? 'border-slate-800' : 'border-slate-50'}`}>
-                                    <td className={`py-4 px-2 border-r ${madrasah?.theme === 'dark' ? 'border-slate-800 bg-slate-900' : 'border-slate-100 bg-white'} sticky left-0 z-20 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.05)]`}>
+                                    <td className={`py-4 px-2 border-r ${madrasah?.theme === 'dark' ? 'border-slate-800 bg-slate-900' : 'border-slate-100 bg-white'} sticky left-0 z-10 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.05)] min-w-[105px] max-w-[120px]`}>
                                         <div className="flex flex-col">
                                             <span className="text-[9px] font-black text-[#2563EB] leading-none mb-0.5">#{std.roll}</span>
                                             <span className={`font-black ${madrasah?.theme === 'dark' ? 'text-slate-200' : 'text-[#1E3A8A]'} text-[10px] font-noto truncate max-w-[100px]`}>{std.student_name}</span>
@@ -4737,9 +4787,11 @@ const previewLogoSize = isClassMode ? 'w-[68px] h-[68px]' : 'w-[88px] h-[88px]';
                 </table>
                 </div>
             </div>
-            <button onClick={handleSaveMarks} disabled={isSaving} className="w-full h-16 bg-[#2563EB] text-white font-black rounded-full shadow-premium flex items-center justify-center gap-3 text-lg active:scale-95 transition-all">
-                {isSaving ? <Loader2 className="animate-spin" /> : <><Save size={24}/> নম্বর সংরক্ষণ করুন</>}
-            </button>
+            <div ref={saveMarksBarRef} className="pt-1 pb-2 mb-6">
+              <button onClick={handleSaveMarks} disabled={isSaving} className="w-full h-16 bg-[#2563EB] text-white font-black rounded-full shadow-premium flex items-center justify-center gap-3 text-lg active:scale-95 transition-all">
+                  {isSaving ? <Loader2 className="animate-spin" /> : <><Save size={24}/> নম্বর সংরক্ষণ করুন</>}
+              </button>
+            </div>
         </div>
       )}
 
@@ -4752,7 +4804,7 @@ const previewLogoSize = isClassMode ? 'w-[68px] h-[68px]' : 'w-[88px] h-[88px]';
                   <div className="bg-gradient-to-br from-[#1E3A8A] to-[#2563EB] p-4 sm:p-6 rounded-[2rem] sm:rounded-[2.5rem] text-white flex items-center justify-between shadow-premium">
                       <div className="min-w-0">
                           <p className="text-[9px] font-black uppercase opacity-60">সেরা ফলাফল</p>
-                          <h3 className="text-lg sm:text-2xl font-black font-noto truncate pt-1">{(rankingData.find((r: any) => r.has_any_mark) || rankingData[0])?.student_name || 'N/A'}</h3>
+                          <h3 className="text-lg sm:text-2xl font-black font-noto truncate pt-1">{(rankingData.find((r: any) => r.has_any_mark && r.pass_status) || rankingData.find((r: any) => r.has_any_mark) || rankingData[0])?.student_name || 'N/A'}</h3>
                       </div>
                       <Trophy size={40} className="text-amber-300" />
                   </div>
@@ -4787,48 +4839,7 @@ const previewLogoSize = isClassMode ? 'w-[68px] h-[68px]' : 'w-[88px] h-[88px]';
                                   <div className="flex gap-1.5 mb-0.5">
                                       <button 
                                           onClick={() => {
-                                              const studentMarks = marksData[item.student_id] || {};
-                                              const preparedMarks = subjects.map(s => {
-                                                  const obtained = parseFloat(studentMarks[s.id] || '0');
-                                                  const full = s.full_marks || 100;
-                                                  const pass = resolvePassMark(s.pass_marks, full);
-                                                  const pct = (obtained / full) * 100;
-                                                  const hasFailedSub = obtained < pass;
-                                                  
-                                                  // Calculate highest mark obtained in class for this subject
-                                                  const classHighest = Object.keys(marksData || {}).reduce((max, stdId) => {
-                                                      const markVal = parseFloat(marksData[stdId]?.[s.id] || '0');
-                                                      return markVal > max ? markVal : max;
-                                                  }, 0);
-                                                  
-                                                  const subGradeInfo = (p: number, f: boolean) => {
-                                                      if (f) return { gpa: '0.00', grade: 'F' };
-                                                      if (p >= 80) return { gpa: '5.00', grade: 'A+' };
-                                                      if (p >= 70) return { gpa: '4.00', grade: 'A' };
-                                                      if (p >= 60) return { gpa: '3.50', grade: 'A-' };
-                                                      if (p >= 50) return { gpa: '3.00', grade: 'B' };
-                                                      if (p >= 40) return { gpa: '2.00', grade: 'C' };
-                                                      return { gpa: '1.00', grade: 'D' };
-                                                  };
-                                                  return {
-                                                      id: s.id,
-                                                      subject_name: s.subject_name,
-                                                      marks_obtained: obtained,
-                                                      grade: subGradeInfo(pct, hasFailedSub).grade,
-                                                      grade_point: subGradeInfo(pct, hasFailedSub).gpa,
-                                                      full_marks: full,
-                                                      pass_marks: pass,
-                                                      class_highest: classHighest,
-                                                      is_optional: getIsSubjectOptionalForStudent(item.student_id, s.id, selectedExam?.id, selectedExam?.class_id, s.is_optional),
-                                                      cq_marks: studentMarks[`${s.id}_cq`] || null,
-                                                      mcq_marks: studentMarks[`${s.id}_mcq`] || null,
-                                                      practical_marks: studentMarks[`${s.id}_practical`] || null,
-                                                      cq_full_marks: s.cq_full_marks,
-                                                      mcq_full_marks: s.mcq_full_marks,
-                                                      practical_full_marks: s.practical_full_marks,
-                                                      pair_with_id: s.pair_with_id
-                                                  };
-                                              });
+                                              const preparedMarks = buildPreparedMarksForStudent(item.student_id, selectedExam?.id, selectedExam?.class_id);
                                               if (selectedExam && madrasah) {
                                                 const studentObj = students.find(st => st.id === item.student_id);
                                                 const resultInfo = calculateStudentResult(item.student_id, subjects);
@@ -4892,14 +4903,24 @@ const previewLogoSize = isClassMode ? 'w-[68px] h-[68px]' : 'w-[88px] h-[88px]';
                                          ? 'bg-amber-500/10 text-amber-300 border-amber-500/20'
                                          : 'bg-amber-50 text-amber-700 border-amber-100'
                                      }`}>
-                                        {lang === 'bn' ? 'মেধাস্থান' : 'Merit'}: {item.rank || '-'}
+                                        {lang === 'bn' ? 'মেধাস্থান' : 'Merit'}: {item.pass_status && item.rank ? item.rank : '-'}
                                      </span>
-                                     {item.pass_status && (() => {
+                                     {(() => {
                                          const info = calculateStudentResult(item.student_id, subjects);
+                                         const displayGpa = item.pass_status ? info.gpa : '0.00';
+                                         const displayGrade = item.pass_status ? info.grade : 'F';
                                          return (
                                              <>
-                                                <span className="px-1.5 py-0.5 bg-blue-50 text-[#2563EB] rounded-md text-[7px] font-black border border-blue-50">{t('gpa', lang)}: {info.gpa}</span>
-                                                <span className="px-1.5 py-0.5 bg-purple-50 text-purple-600 rounded-md text-[7px] font-black border border-purple-50">{t('grade', lang)}: {info.grade}</span>
+                                                <span className={`px-1.5 py-0.5 rounded-md text-[7px] font-black border ${
+                                                  item.pass_status
+                                                    ? 'bg-blue-50 text-[#2563EB] border-blue-50'
+                                                    : (madrasah?.theme === 'dark' ? 'bg-red-500/10 text-red-300 border-red-500/20' : 'bg-red-50 text-red-600 border-red-100')
+                                                }`}>{t('gpa', lang)}: {displayGpa}</span>
+                                                <span className={`px-1.5 py-0.5 rounded-md text-[7px] font-black border ${
+                                                  item.pass_status
+                                                    ? 'bg-purple-50 text-purple-600 border-purple-50'
+                                                    : (madrasah?.theme === 'dark' ? 'bg-red-500/10 text-red-300 border-red-500/20' : 'bg-red-50 text-red-600 border-red-100')
+                                                }`}>{t('grade', lang)}: {displayGrade}</span>
                                              </>
                                          );
                                      })()}
@@ -5229,7 +5250,19 @@ const previewLogoSize = isClassMode ? 'w-[68px] h-[68px]' : 'w-[88px] h-[88px]';
                   </div>
                 )}
                 <div className="grid grid-cols-2 gap-4">
-                    <div className="relative"><input type="number" className={`w-full h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 text-white' : 'bg-slate-50 text-[#1E293B]'} rounded-2xl px-12 font-black text-sm outline-none border-2 border-transparent focus:border-[#2563EB]/20 transition-all`} placeholder="পূর্ণমান" value={fullMarks} onChange={(e) => setFullMarks(e.target.value)} /><Star className="absolute left-4 top-4 text-slate-300 dark:text-slate-600" size={20}/></div>
+                    <div className="relative"><input type="number" className={`w-full h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 text-white' : 'bg-slate-50 text-[#1E293B]'} rounded-2xl px-12 font-black text-sm outline-none border-2 border-transparent focus:border-[#2563EB]/20 transition-all`} placeholder="পূর্ণমান" value={fullMarks} onChange={(e) => {
+                      const nextVal = e.target.value;
+                      const prevTotal = parseInt(fullMarks, 10);
+                      const prevAutoPass = !isNaN(prevTotal) && prevTotal > 0 ? String(getComponentPassMark(prevTotal)) : '';
+                      const newTotal = parseInt(nextVal, 10);
+                      setFullMarks(nextVal);
+                      if (!isNaN(newTotal) && newTotal > 0) {
+                        const currPass = parseInt(passMarks, 10);
+                        if (passMarks === '' || passMarks === prevAutoPass || (!isNaN(currPass) && currPass > newTotal)) {
+                          setPassMarks(String(getComponentPassMark(newTotal)));
+                        }
+                      }
+                    }} /><Star className="absolute left-4 top-4 text-slate-300 dark:text-slate-600" size={20}/></div>
                     <div className="relative"><input type="number" className={`w-full h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 text-white' : 'bg-slate-50 text-[#1E293B]'} rounded-2xl px-12 font-black text-sm outline-none border-2 border-transparent focus:border-[#2563EB]/20 transition-all`} placeholder="পাস" value={passMarks} onChange={(e) => setPassMarks(e.target.value)} /><AlertCircle className="absolute left-4 top-4 text-slate-300 dark:text-slate-600" size={20}/></div>
                 </div>
                 {resultSystem === 'high_school' && (
