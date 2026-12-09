@@ -1,4 +1,5 @@
 import { getSupabaseAdmin } from '../lib/supabase-admin.js';
+import { dispatchBiometricAttendanceSms } from '../lib/biometric-sms.js';
 
 // Module-level Singleton Supabase Client
 const supabase = getSupabaseAdmin();
@@ -738,33 +739,39 @@ async function clearPendingAdmsSyncFlag(sn: string) {
 interface DirectoryCacheEntry {
   students: any[];
   teachers: any[];
+  classes: any[];
   timestamp: number;
 }
 const directoryCache = new Map<string, DirectoryCacheEntry>();
 const DIRECTORY_CACHE_TTL_MS = 30 * 1000; // 30 seconds
 
-async function getInstitutionDirectory(institutionId: string): Promise<{ students: any[]; teachers: any[] }> {
+async function getInstitutionDirectory(institutionId: string): Promise<{ students: any[]; teachers: any[]; classes: any[] }> {
   const now = Date.now();
   const cached = directoryCache.get(institutionId);
   if (cached && (now - cached.timestamp) < DIRECTORY_CACHE_TTL_MS) {
-    return { students: cached.students, teachers: cached.teachers };
+    return { students: cached.students, teachers: cached.teachers, classes: cached.classes };
   }
 
   try {
-    const [{ data: students }, { data: teachers }] = await Promise.all([
+    const [{ data: students }, { data: teachers }, { data: classes }] = await Promise.all([
       supabase
         .from('students')
-        .select('id, class_id, notes, registration_number, roll, biometric_id, guardian_phone, student_name')
+        .select('id, class_id, notes, registration_number, roll, biometric_id, guardian_phone, guardian_phone_2, student_name, academic_year_id')
         .eq('institution_id', institutionId),
       supabase
         .from('teachers')
         .select('id, teacher_name, mobile, permissions, is_active')
+        .eq('institution_id', institutionId),
+      supabase
+        .from('classes')
+        .select('id, class_name')
         .eq('institution_id', institutionId)
     ]);
 
     const entry = {
       students: students || [],
       teachers: teachers || [],
+      classes: classes || [],
       timestamp: now
     };
     directoryCache.set(institutionId, entry);
@@ -773,7 +780,8 @@ async function getInstitutionDirectory(institutionId: string): Promise<{ student
     console.warn('[ZKteco ADMS] Exception in getInstitutionDirectory:', err);
     return {
       students: cached?.students || [],
-      teachers: cached?.teachers || []
+      teachers: cached?.teachers || [],
+      classes: cached?.classes || []
     };
   }
 }
@@ -911,7 +919,130 @@ function matchStudentByRollFallback(students: any[], userId: string, numUserId: 
   });
 }
 
-async function processPunch(institutionId: string, pin: string, timestampStr: string): Promise<boolean> {
+interface NewlyAttendedNotificationItem {
+  studentId: string;
+  studentName: string;
+  roll?: string | number | null;
+  className?: string | null;
+  guardianPhone?: string | null;
+  guardianPhone2?: string | null;
+  status: 'present' | 'late';
+  time: string;
+  date: string;
+  existingRecordId?: string;
+}
+
+async function dispatchBiometricAttendanceNotifications(params: {
+  institutionId: string;
+  institutionName: string;
+  instConfig: any;
+  items: NewlyAttendedNotificationItem[];
+  req?: any;
+}): Promise<void> {
+  const { institutionId, institutionName, instConfig, items, req } = params;
+  if (!institutionId || !Array.isArray(items) || items.length === 0) return;
+  if (instConfig?.modules?.parent_portal === false) return;
+
+  try {
+    const { data: notifSettings } = await supabase
+      .from('notification_settings')
+      .select('*')
+      .eq('institution_id', institutionId)
+      .maybeSingle();
+
+    if (notifSettings && notifSettings.attendance_notify_enabled === false) {
+      return;
+    }
+
+    const notifTitle = notifSettings?.present_title || 'উপস্থিতি নোটিফিকেশন';
+    const template =
+      notifSettings?.present_body_template ||
+      'আস-সালামু আলাইকুম, {student_name} আজ {date} তারিখে যথাসময়ে ক্লাসে উপস্থিত হয়েছে।';
+
+    const nowIso = new Date().toISOString();
+    const preparedNotifs = items.map((item) => {
+      let msg = String(template)
+        .replace(/{student_name}/gi, item.studentName || 'শিক্ষার্থী')
+        .replace(/{roll}/gi, item.roll !== null && item.roll !== undefined && String(item.roll).trim() !== '' ? String(item.roll).trim() : '')
+        .replace(/{class_name}/gi, item.className || '')
+        .replace(/{class}/gi, item.className || '')
+        .replace(/{date}/gi, item.date || '')
+        .replace(/{institution_name}/gi, institutionName || 'প্রতিষ্ঠান');
+
+      if (item.time) {
+        msg += ` (প্রবেশ: ${item.time})`;
+      }
+
+      const phones = [item.guardianPhone, item.guardianPhone2]
+        .map((p) => (p ? String(p).trim() : ''))
+        .filter(Boolean);
+
+      return {
+        row: {
+          institution_id: institutionId,
+          student_id: item.studentId,
+          guardian_phone: phones[0] || null,
+          title: notifTitle,
+          message: msg,
+          type: 'attendance' as const,
+          is_read: false,
+          created_at: nowIso,
+        },
+        studentId: item.studentId,
+        phones,
+      };
+    });
+
+    const inAppRows = preparedNotifs.map((p) => p.row);
+    try {
+      const { error: insErr } = await supabase.from('app_notifications').insert(inAppRows);
+      if (insErr) {
+        try {
+          await supabase.from('notifications').insert(inAppRows);
+        } catch {}
+      }
+    } catch (inAppErr) {
+      console.warn('[Biometric Notifications] In-app insert notice:', inAppErr);
+    }
+
+    const proto = String(req?.headers?.['x-forwarded-proto'] || 'https').split(',')[0].trim() || 'https';
+    const host = String(
+      req?.headers?.['x-forwarded-host'] ||
+      req?.headers?.host ||
+      process.env.VERCEL_URL ||
+      ''
+    ).split(',')[0].trim();
+
+    if (!host) return;
+
+    const pushUrl = `${proto}://${host}/api/call?action=send_notification_push`;
+    await Promise.allSettled(
+      preparedNotifs.map((entry) => {
+        if (!entry.studentId && entry.phones.length === 0) return Promise.resolve();
+        return fetch(pushUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            institution_id: institutionId,
+            title: notifTitle,
+            body: entry.row.message,
+            type: 'attendance',
+            target: {
+              type: 'students',
+              student_ids: entry.studentId ? [entry.studentId] : [],
+              phones: entry.phones,
+            },
+          }),
+          signal: AbortSignal.timeout(5000),
+        });
+      })
+    );
+  } catch (err) {
+    console.warn('[Biometric Notifications] Non-blocking dispatch error:', err);
+  }
+}
+
+async function processPunch(institutionId: string, pin: string, timestampStr: string, req?: any): Promise<boolean> {
   if (!institutionId || !pin || !timestampStr) return false;
 
   const userId = normalizeBioId(pin);
@@ -932,7 +1063,7 @@ async function processPunch(institutionId: string, pin: string, timestampStr: st
     ? normTime.substring(11, 16)
     : (normTime.includes(':') && normTime.length <= 8 ? normTime.substring(0, 5) : '08:30');
 
-  const [{ students, teachers }, { data: existingAttendanceList }, { data: freshInstData }] = await Promise.all([
+  const [{ students, teachers, classes }, { data: existingAttendanceList }, { data: freshInstData }] = await Promise.all([
     getInstitutionDirectory(institutionId),
     supabase
       .from('attendance')
@@ -941,15 +1072,22 @@ async function processPunch(institutionId: string, pin: string, timestampStr: st
       .eq('date', date),
     supabase
       .from('institutions')
-      .select('config_json')
+      .select('id, name, config_json')
       .eq('id', institutionId)
       .maybeSingle()
   ]);
 
   const instConfig = (freshInstData?.config_json as any) || {};
+  const institutionName = freshInstData?.name || 'প্রতিষ্ঠান';
   const settings = instConfig.attendance_settings || {};
-  const shouldSendSms = instConfig.student_attendance_sms === true || instConfig.modules?.student_attendance_sms === true;
+  const shouldSendSms =
+    instConfig.features?.student_attendance_sms === true ||
+    instConfig.student_attendance_sms === true ||
+    instConfig.modules?.student_attendance_sms === true;
   const numUserId = Number(userId);
+  const classNameMap = new Map<string, string>(
+    (classes || []).map((c: any) => [String(c.id), String(c.class_name || '')])
+  );
 
   // 1. Check Teacher explicit biometric_id / teacher_id_number / mobile AND Student explicit biometric_id / registration_number
   // Only fall back to Student roll if neither Teacher nor Student explicit biometric_id matched!
@@ -985,9 +1123,11 @@ async function processPunch(institutionId: string, pin: string, timestampStr: st
     }
 
     const existingRec = (existingAttendanceList || []).find((a: any) => a.student_id === student.id);
+    const punchTime = time || '08:30';
+    let shouldNotifyThisPunch = false;
 
     if (!existingRec) {
-      await supabase.from('attendance').insert([{
+      const { error: insertErr } = await supabase.from('attendance').insert([{
         institution_id: institutionId,
         student_id: student.id,
         class_id: student.class_id,
@@ -995,20 +1135,14 @@ async function processPunch(institutionId: string, pin: string, timestampStr: st
         status: punchStatus,
         late_minutes: lateMinutes,
         session: activeSessionId,
-        arrival_time: time || '08:30',
+        arrival_time: punchTime,
         academic_year_id: academicYearId
       }]);
-
-      if (shouldSendSms && student.guardian_phone) {
-        await supabase.from('sms_logs').insert([{
-          institution_id: institutionId,
-          recipient: student.guardian_phone,
-          message: `শ্রদ্ধেয় অভিভাবক, আপনার সন্তান ${student.student_name || 'শিক্ষার্থী'} আজ ${date} তারিখ সময় ${time || '08:30'}-এ মাদরাসায় প্রবেশ করেছে। ধন্যবাদ।`,
-          status: 'queued',
-          sms_count: 1
-        }]);
+      if (insertErr) {
+        console.error('[Biometric processPunch] Attendance insert error:', insertErr.message);
+        return false;
       }
-      return true;
+      shouldNotifyThisPunch = true;
     } else if (
       (existingRec.status !== 'leave' && existingRec.status !== 'present' && existingRec.status !== 'late') ||
       (existingRec.status === 'late' && (
@@ -1016,13 +1150,76 @@ async function processPunch(institutionId: string, pin: string, timestampStr: st
         (punchStatus === 'late' && lateMinutes !== null && (existingRec.late_minutes === null || existingRec.late_minutes === undefined || lateMinutes < Number(existingRec.late_minutes)))
       ))
     ) {
-      await supabase.from('attendance').update({
+      const wasPreviouslyNotPresentOrLate =
+        existingRec.status !== 'present' &&
+        existingRec.status !== 'late' &&
+        existingRec.status !== 'leave';
+
+      const { error: updateErr } = await supabase.from('attendance').update({
         status: punchStatus,
         late_minutes: punchStatus === 'late' ? lateMinutes : null,
         arrival_time: time || existingRec.arrival_time || '08:30'
       }).eq('id', existingRec.id);
-      return true;
+
+      if (updateErr) {
+        console.error('[Biometric processPunch] Attendance update error:', updateErr.message);
+        return false;
+      }
+      shouldNotifyThisPunch = wasPreviouslyNotPresentOrLate;
     }
+
+    if (shouldNotifyThisPunch) {
+      try {
+        const className = student.class_id ? (classNameMap.get(String(student.class_id)) || '') : '';
+        const item: NewlyAttendedNotificationItem = {
+          studentId: student.id,
+          studentName: student.student_name || 'শিক্ষার্থী',
+          roll: student.roll,
+          className,
+          guardianPhone: student.guardian_phone || student.guardian_phone_2 || null,
+          guardianPhone2: student.guardian_phone_2 || null,
+          status: punchStatus,
+          time: punchTime,
+          date,
+        };
+        const tasks: Promise<any>[] = [];
+        if (shouldSendSms && item.guardianPhone) {
+          tasks.push(
+            dispatchBiometricAttendanceSms({
+              supabase,
+              institutionId,
+              items: [{
+                studentId: item.studentId,
+                studentName: item.studentName,
+                roll: item.roll,
+                className: item.className,
+                guardianPhone: item.guardianPhone,
+                status: item.status,
+                time: item.time,
+                date: item.date,
+              }],
+            })
+          );
+        }
+        if (instConfig?.modules?.parent_portal !== false) {
+          tasks.push(
+            dispatchBiometricAttendanceNotifications({
+              institutionId,
+              institutionName,
+              instConfig,
+              items: [item],
+              req,
+            })
+          );
+        }
+        if (tasks.length > 0) {
+          await Promise.allSettled(tasks);
+        }
+      } catch (notifyErr) {
+        console.warn('[Biometric processPunch] Non-blocking SMS/Push error:', notifyErr);
+      }
+    }
+
     return true;
   }
 
@@ -1190,7 +1387,7 @@ export default async function handler(req: any, res: any) {
       if (pin && timestampStr) {
         const institutionId = await resolveInstitutionBySn(vnotifySn, query.institution_id || query.institutionId);
         if (institutionId) {
-          await processPunch(institutionId, pin, timestampStr);
+          await processPunch(institutionId, pin, timestampStr, req);
         } else {
           console.warn(`[Vnotify.ai] Unregistered device SN "${vnotifySn}" sent punch for PIN=${pin}`);
         }
@@ -1281,7 +1478,7 @@ export default async function handler(req: any, res: any) {
       if (pin && timestampStr) {
         const institutionId = await resolveInstitutionBySn(hikSn, query.institution_id || query.institutionId);
         if (institutionId) {
-          await processPunch(institutionId, pin, timestampStr);
+          await processPunch(institutionId, pin, timestampStr, req);
         } else {
           console.warn(`[Hikvision ISAPI] Unregistered device SN "${hikSn}" sent punch for PIN=${pin}`);
         }
@@ -2027,7 +2224,7 @@ export default async function handler(req: any, res: any) {
       }
 
       // Fetch directory, existing attendance, and fresh institution config_json in parallel
-      const [{ students, teachers }, { data: existingAttendanceList }, { data: freshInstData }] = await Promise.all([
+      const [{ students, teachers, classes }, { data: existingAttendanceList }, { data: freshInstData }] = await Promise.all([
         getInstitutionDirectory(matchedInstitutionId),
         supabase
           .from('attendance')
@@ -2036,13 +2233,17 @@ export default async function handler(req: any, res: any) {
           .in('date', Array.from(targetDates)),
         supabase
           .from('institutions')
-          .select('config_json')
+          .select('id, name, config_json')
           .eq('id', matchedInstitutionId)
           .maybeSingle()
       ]);
 
       const instConfig = (freshInstData?.config_json as any) || (matchedDevice.config_json as any) || {};
+      const institutionName = freshInstData?.name || matchedDevice.institution_name || 'প্রতিষ্ঠান';
       matchedDevice.config_json = instConfig;
+      const classNameMap = new Map<string, string>(
+        (classes || []).map((c: any) => [String(c.id), String(c.class_name || '')])
+      );
 
       const existingAttMap = new Map<string, any>();
       (existingAttendanceList || []).forEach((att: any) => {
@@ -2058,7 +2259,7 @@ export default async function handler(req: any, res: any) {
       // Prepare batch operations
       const newStudentAttendanceBatch: any[] = [];
       const updateStudentAttendanceBatch: { id: string; updates: any }[] = [];
-      const smsQueueBatch: any[] = [];
+      const newlyAttendedItems: NewlyAttendedNotificationItem[] = [];
       const rawPunchDiagEntries: RawPunchDiagnostic[] = [];
 
       const processedKeys = new Set<string>();
@@ -2067,7 +2268,10 @@ export default async function handler(req: any, res: any) {
       const unmatchedUserIds = new Set<string>();
 
       const settings = instConfig.attendance_settings || {};
-      const shouldSendSms = instConfig.student_attendance_sms === true || instConfig.modules?.student_attendance_sms === true;
+      const shouldSendSms =
+        instConfig.features?.student_attendance_sms === true ||
+        instConfig.student_attendance_sms === true ||
+        instConfig.modules?.student_attendance_sms === true;
 
       for (const punch of parsedPunches) {
         const userId = normalizeBioId(punch.userId);
@@ -2126,6 +2330,8 @@ export default async function handler(req: any, res: any) {
           }
 
           const existingRec = existingAttMap.get(`${student.id}_${date}`);
+          const punchTime = time || '08:30';
+          const resolvedClassName = student.class_id ? (classNameMap.get(String(student.class_id)) || '') : '';
 
           if (!existingRec) {
             newStudentAttendanceBatch.push({
@@ -2136,20 +2342,22 @@ export default async function handler(req: any, res: any) {
               status: punchStatus,
               late_minutes: lateMinutes,
               session: activeSessionId,
-              arrival_time: time || '08:30',
+              arrival_time: punchTime,
               academic_year_id: academicYearId
             });
             processedCount++;
 
-            if (shouldSendSms && student.guardian_phone) {
-              smsQueueBatch.push({
-                institution_id: matchedInstitutionId,
-                recipient: student.guardian_phone,
-                message: `শ্রদ্ধেয় অভিভাবক, আপনার সন্তান ${student.student_name || 'শিক্ষার্থী'} আজ ${date} তারিখ সময় ${time || '08:30'}-এ মাদরাসায় প্রবেশ করেছে। ধন্যবাদ।`,
-                status: 'queued',
-                sms_count: 1
-              });
-            }
+            newlyAttendedItems.push({
+              studentId: student.id,
+              studentName: student.student_name || 'শিক্ষার্থী',
+              roll: student.roll,
+              className: resolvedClassName,
+              guardianPhone: student.guardian_phone || student.guardian_phone_2 || null,
+              guardianPhone2: student.guardian_phone_2 || null,
+              status: punchStatus,
+              time: punchTime,
+              date,
+            });
           } else if (
             (existingRec.status !== 'leave' && existingRec.status !== 'present' && existingRec.status !== 'late') ||
             (existingRec.status === 'late' && (
@@ -2157,6 +2365,11 @@ export default async function handler(req: any, res: any) {
               (punchStatus === 'late' && lateMinutes !== null && (existingRec.late_minutes === null || existingRec.late_minutes === undefined || lateMinutes < Number(existingRec.late_minutes)))
             ))
           ) {
+            const wasPreviouslyNotPresentOrLate =
+              existingRec.status !== 'present' &&
+              existingRec.status !== 'late' &&
+              existingRec.status !== 'leave';
+
             updateStudentAttendanceBatch.push({
               id: existingRec.id,
               updates: {
@@ -2166,6 +2379,21 @@ export default async function handler(req: any, res: any) {
               }
             });
             processedCount++;
+
+            if (wasPreviouslyNotPresentOrLate) {
+              newlyAttendedItems.push({
+                studentId: student.id,
+                studentName: student.student_name || 'শিক্ষার্থী',
+                roll: student.roll,
+                className: resolvedClassName,
+                guardianPhone: student.guardian_phone || student.guardian_phone_2 || null,
+                guardianPhone2: student.guardian_phone_2 || null,
+                status: punchStatus,
+                time: punchTime,
+                date,
+                existingRecordId: existingRec.id,
+              });
+            }
           } else {
             alreadyMarkedCount++;
           }
@@ -2216,38 +2444,51 @@ export default async function handler(req: any, res: any) {
         }
       }
 
-      // Execute Batches in Parallel
-      const mutationPromises: any[] = [];
+      // Execute Attendance DB Mutations FIRST so SMS/Push failures never break attendance saving
+      let insertSucceeded = newStudentAttendanceBatch.length === 0;
+      const failedUpdateIds = new Set<string>();
+      const mutationPromises: Promise<any>[] = [];
 
       if (newStudentAttendanceBatch.length > 0) {
         mutationPromises.push(
-          supabase.from('attendance').insert(newStudentAttendanceBatch)
+          Promise.resolve(supabase.from('attendance').insert(newStudentAttendanceBatch)).then((res: any) => {
+            if (res?.error) {
+              console.error('[ZKteco ADMS Attendance Insert Error]:', res.error);
+              insertSucceeded = false;
+            } else {
+              insertSucceeded = true;
+            }
+          })
         );
       }
 
       if (updateStudentAttendanceBatch.length > 0) {
         for (const item of updateStudentAttendanceBatch) {
           mutationPromises.push(
-            supabase.from('attendance').update(item.updates).eq('id', item.id)
+            Promise.resolve(supabase.from('attendance').update(item.updates).eq('id', item.id)).then((res: any) => {
+              if (res?.error) {
+                console.error('[ZKteco ADMS Attendance Update Error]:', res.error);
+                failedUpdateIds.add(item.id);
+              }
+            })
           );
         }
       }
 
       if (teacherAttendanceModified) {
         mutationPromises.push(
-          supabase.from('institutions').update({
-            config_json: {
-              ...instConfig,
-              teacher_attendance: existingTeacherAttConfig
+          Promise.resolve(
+            supabase.from('institutions').update({
+              config_json: {
+                ...instConfig,
+                teacher_attendance: existingTeacherAttConfig
+              }
+            }).eq('id', matchedInstitutionId)
+          ).then((res: any) => {
+            if (res?.error) {
+              console.error('[ZKteco ADMS Teacher Attendance Update Error]:', res.error);
             }
-          }).eq('id', matchedInstitutionId)
-        );
-      }
-
-      // Asynchronously queue SMS logs in batch without blocking response
-      if (smsQueueBatch.length > 0) {
-        mutationPromises.push(
-          supabase.from('sms_logs').insert(smsQueueBatch)
+          })
         );
       }
 
@@ -2257,6 +2498,57 @@ export default async function handler(req: any, res: any) {
           if (res.status === 'rejected') {
             console.error('[ZKteco ADMS DB Mutation Error]:', res.reason);
           }
+        }
+      }
+
+      // Dispatch real SMS & In-App/FCM Push Notifications for successfully saved newly-attended students
+      const eligibleAttendedItems = newlyAttendedItems.filter((item) => {
+        if (item.existingRecordId) return !failedUpdateIds.has(item.existingRecordId);
+        return insertSucceeded;
+      });
+
+      if (eligibleAttendedItems.length > 0) {
+        try {
+          const alertTasks: Promise<any>[] = [];
+          if (shouldSendSms) {
+            const smsItems = eligibleAttendedItems
+              .filter((item) => Boolean(item.guardianPhone))
+              .map((item) => ({
+                studentId: item.studentId,
+                studentName: item.studentName,
+                roll: item.roll,
+                className: item.className,
+                guardianPhone: item.guardianPhone,
+                status: item.status,
+                time: item.time,
+                date: item.date,
+              }));
+            if (smsItems.length > 0) {
+              alertTasks.push(
+                dispatchBiometricAttendanceSms({
+                  supabase,
+                  institutionId: matchedInstitutionId,
+                  items: smsItems,
+                })
+              );
+            }
+          }
+          if (instConfig?.modules?.parent_portal !== false) {
+            alertTasks.push(
+              dispatchBiometricAttendanceNotifications({
+                institutionId: matchedInstitutionId,
+                institutionName,
+                instConfig,
+                items: eligibleAttendedItems,
+                req,
+              })
+            );
+          }
+          if (alertTasks.length > 0) {
+            await Promise.allSettled(alertTasks);
+          }
+        } catch (alertErr) {
+          console.warn('[ZKteco ADMS] Non-blocking SMS/Push error:', alertErr);
         }
       }
 
