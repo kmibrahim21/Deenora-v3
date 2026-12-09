@@ -12,7 +12,27 @@ const serverAdminCache = {
     this.institutions.timestamp = 0;
   }
 };
-const SERVER_CACHE_TTL = 45 * 1000; // 45 seconds TTL to prevent statement timeout & connection pool exhaustion
+const SERVER_CACHE_TTL = 120 * 1000; // 2 minutes TTL to prevent statement timeout & connection pool exhaustion
+const serverAwajVoicesCache = { data: null as any[] | null, timestamp: 0 };
+const SERVER_AWAJ_VOICES_TTL = 5 * 60 * 1000;
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const slimInstitutionConfig = (rawCfg: any, fallbackCode?: string): Record<string, any> => {
+  const cfg = parseConfigJson(rawCfg);
+  const slim: Record<string, any> = {};
+  const code = cfg.institute_code ?? fallbackCode;
+  if (code !== undefined && code !== null && code !== '') slim.institute_code = code;
+  if (Array.isArray(cfg.paid_months)) slim.paid_months = cfg.paid_months;
+  if (cfg.manual_activation_month !== undefined) slim.manual_activation_month = cfg.manual_activation_month;
+  if (cfg.parent_institution_id !== undefined) slim.parent_institution_id = cfg.parent_institution_id;
+  if (cfg.is_branch !== undefined) slim.is_branch = cfg.is_branch;
+  if (cfg.package_name !== undefined) slim.package_name = cfg.package_name;
+  if (cfg.package_rate !== undefined) slim.package_rate = cfg.package_rate;
+  if (cfg.subscription_type !== undefined) slim.subscription_type = cfg.subscription_type;
+  if (cfg.student_limit !== undefined) slim.student_limit = cfg.student_limit;
+  if (cfg.branch_limit !== undefined) slim.branch_limit = cfg.branch_limit;
+  return slim;
+};
 
 const fetchAllRows = async <T = any>(
   buildQuery: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: any }>
@@ -62,6 +82,41 @@ const computeSubscriptionEndFromMonths = (paidMonths: string[]): string | null =
   return isNaN(lastDay.getTime()) ? null : lastDay.toISOString();
 };
 
+const pickLaterSubscriptionEnd = (
+  existingEnd?: string | null,
+  computedEnd?: string | null
+): string | null => {
+  const cleanExisting = existingEnd ? String(existingEnd).trim() : '';
+  const cleanComputed = computedEnd ? String(computedEnd).trim() : '';
+  if (!cleanComputed) return cleanExisting || null;
+  if (!cleanExisting) return cleanComputed;
+  const existingMs = Date.parse(cleanExisting);
+  const computedMs = Date.parse(cleanComputed);
+  if (Number.isNaN(existingMs)) return cleanComputed;
+  if (Number.isNaN(computedMs)) return cleanExisting;
+  return computedMs > existingMs ? cleanComputed : cleanExisting;
+};
+
+const normalizeModulesConfig = (rawModules: any): Record<string, boolean> | undefined => {
+  if (!rawModules || typeof rawModules !== 'object' || Array.isArray(rawModules)) {
+    return undefined;
+  }
+  const normalized: Record<string, boolean> = {};
+  for (const [key, val] of Object.entries(rawModules)) {
+    if (key === 'sensitive' || key === 'donations') continue;
+    normalized[key] = Boolean(val);
+  }
+  if (normalized.exam !== undefined) {
+    const examEnabled = Boolean(normalized.exam);
+    normalized.exam = examEnabled;
+    normalized.results = examEnabled;
+    normalized.admit_card = examEnabled;
+    normalized.seat_plan = examEnabled;
+    normalized.exam_routine = examEnabled;
+  }
+  return normalized;
+};
+
 const syncChildBranchesWithParentSubscription = async (
   supabase: any,
   rootInstId: string,
@@ -104,6 +159,11 @@ const syncChildBranchesWithParentSubscription = async (
             nextBranchCfg[key] = options.configUpdates[key];
           }
         }
+      }
+
+      if (options.is_active === true && !isManuallyRestricted) {
+        delete nextBranchCfg.auto_deactivated_month;
+        delete nextBranchCfg.auto_deactivated_at;
       }
 
       const branchPayload: Record<string, any> = {
@@ -521,14 +581,38 @@ export default async function handler(req, res) {
       serverAdminCache.invalidate();
     }
 
-    // Auto-fix any voice balance overflow issues transparently in background
-    await autoFixVoiceRefunds(supabase);
+    if (action === 'audit_voice_refunds') {
+      const allowed = await ensureManagerWriteAccess(['payment', 'subscription']);
+      if (!allowed) {
+        return res.status(403).json({ error: 'Forbidden: Only authorized admins can audit voice refunds' });
+      }
+      await autoFixVoiceRefunds(supabase);
+      return res.status(200).json({ success: true });
+    }
 
     if (action === 'get_global_stats') {
       const now = Date.now();
       const forceRefresh = !!body.force;
       if (!forceRefresh && serverAdminCache.globalStats.data && (now - serverAdminCache.globalStats.timestamp < SERVER_CACHE_TTL)) {
         return res.status(200).json(serverAdminCache.globalStats.data);
+      }
+
+      try {
+        const { data: fastStats, error: fastErr } = await supabase.rpc('get_admin_dashboard_stats_fast');
+        const statsCandidate = Array.isArray(fastStats) ? fastStats[0] : fastStats;
+        if (
+          !fastErr &&
+          statsCandidate &&
+          typeof statsCandidate === 'object' &&
+          !Array.isArray(statsCandidate) &&
+          ('totalInstitutions' in statsCandidate || 'totalStudents' in statsCandidate)
+        ) {
+          serverAdminCache.globalStats.data = statsCandidate;
+          serverAdminCache.globalStats.timestamp = now;
+          return res.status(200).json(statsCandidate);
+        }
+      } catch (rpcErr) {
+        console.warn('get_admin_dashboard_stats_fast RPC failed, falling back:', rpcErr);
       }
 
       const [studentsRes, classesRes, teachersRes, approvedTransactions, instsData, stockRes, pendingRes] = await Promise.all([
@@ -785,27 +869,40 @@ export default async function handler(req, res) {
         return res.status(200).json({ institutions: serverAdminCache.institutions.data });
       }
 
-      const { data, error } = await supabase.from('institutions')
-        .select('*, student_count:students(count), class_count:classes(count), teacher_count:teachers(count)')
-        .eq('is_super_admin', false)
-        .neq('name', 'SYSTEM_GLOBAL_INTERNAL')
-        .order('created_at', { ascending: false });
-      
-      if (error) throw error;
-      
+      let rawRows: any[] | null = null;
+      try {
+        const { data: fastData, error: fastErr } = await supabase.rpc('get_admin_institutions_fast');
+        if (!fastErr && Array.isArray(fastData)) {
+          rawRows = fastData;
+        }
+      } catch (rpcErr) {
+        console.warn('get_admin_institutions_fast RPC failed, falling back:', rpcErr);
+      }
+
+      if (!rawRows) {
+        const { data, error } = await supabase.from('institutions')
+          .select('*, student_count:students(count), class_count:classes(count), teacher_count:teachers(count)')
+          .eq('is_super_admin', false)
+          .neq('name', 'SYSTEM_GLOBAL_INTERNAL')
+          .order('created_at', { ascending: false });
+
+        if (error) throw error;
+        rawRows = data || [];
+      }
+
       const directCounts: Record<string, { students: number; classes: number; teachers: number; sms_balance: number; balance: number }> = {};
       const parentMap: Record<string, string> = {};
 
-      (data || []).forEach(inst => {
-        const sCount = inst.student_count?.[0]?.count || 0;
-        const cCount = inst.class_count?.[0]?.count || 0;
-        const tCount = inst.teacher_count?.[0]?.count || 0;
+      rawRows.forEach(inst => {
+        const sCount = typeof inst.student_count === 'number' ? inst.student_count : (inst.student_count?.[0]?.count || 0);
+        const cCount = typeof inst.class_count === 'number' ? inst.class_count : (inst.class_count?.[0]?.count || 0);
+        const tCount = typeof inst.teacher_count === 'number' ? inst.teacher_count : (inst.teacher_count?.[0]?.count || 0);
         const smsBal = Number(inst.sms_balance || 0);
         const voiceBal = Number(inst.balance || 0);
 
         directCounts[inst.id] = { students: sCount, classes: cCount, teachers: tCount, sms_balance: smsBal, balance: voiceBal };
 
-        const config = typeof inst.config_json === 'string' ? (() => { try { return JSON.parse(inst.config_json); } catch(e) { return {}; } })() : (inst.config_json || {});
+        const config = parseConfigJson(inst.config_json);
         if (config?.parent_institution_id) {
           parentMap[inst.id] = config.parent_institution_id;
         }
@@ -827,13 +924,14 @@ export default async function handler(req, res) {
         }
       });
 
-      // Flatten counts and balances for Super Admin panel frontend
-      const flattened = (data || []).map(inst => {
+      // Flatten counts, balances, and slim config_json for Super Admin panel frontend
+      const flattened = rawRows.map(inst => {
         const isBranch = !!parentMap[inst.id];
         const counts = isBranch ? (directCounts[inst.id] || { students: 0, classes: 0, teachers: 0, sms_balance: 0, balance: 0 }) : (aggregateCounts[inst.id] || { students: 0, classes: 0, teachers: 0, sms_balance: 0, balance: 0 });
 
         return {
           ...inst,
+          config_json: slimInstitutionConfig(inst.config_json, inst.institute_code),
           sms_balance: counts.sms_balance,
           balance: counts.balance,
           student_count: counts.students,
@@ -850,6 +948,94 @@ export default async function handler(req, res) {
       serverAdminCache.institutions.timestamp = now;
 
       return res.status(200).json({ institutions: flattened });
+    }
+
+    if (action === 'get_institution_details') {
+      const { id } = body;
+      if (!id || typeof id !== 'string' || !UUID_REGEX.test(id)) {
+        return res.status(400).json({ error: 'Valid institution ID is required' });
+      }
+
+      const { data: inst, error: instErr } = await supabase
+        .from('institutions')
+        .select('*')
+        .eq('id', id)
+        .maybeSingle();
+
+      if (instErr) throw instErr;
+      if (!inst) {
+        return res.status(404).json({ error: 'Institution not found' });
+      }
+
+      const instCfg = parseConfigJson(inst.config_json);
+      const isChildBranch = Boolean(instCfg?.parent_institution_id);
+
+      let branchRows: any[] = [];
+      if (!isChildBranch) {
+        const { data: children } = await supabase
+          .from('institutions')
+          .select('id, sms_balance, balance')
+          .filter('config_json->>parent_institution_id', 'eq', id);
+        branchRows = children || [];
+      }
+
+      const allTargetIds = [id, ...branchRows.map((b: any) => b.id)];
+
+      const [
+        aggStudentsRes,
+        aggClassesRes,
+        aggTeachersRes,
+        directStudentsRes,
+        directTeachersRes
+      ] = await Promise.all([
+        supabase
+          .from('students')
+          .select('*', { count: 'exact', head: true })
+          .in('institution_id', allTargetIds)
+          .not('class_id', 'is', null),
+        supabase
+          .from('classes')
+          .select('*', { count: 'exact', head: true })
+          .in('institution_id', allTargetIds),
+        supabase
+          .from('teachers')
+          .select('*', { count: 'exact', head: true })
+          .in('institution_id', allTargetIds),
+        supabase
+          .from('students')
+          .select('*', { count: 'exact', head: true })
+          .eq('institution_id', id)
+          .not('class_id', 'is', null),
+        supabase
+          .from('teachers')
+          .select('*', { count: 'exact', head: true })
+          .eq('institution_id', id)
+      ]);
+
+      const directSmsBal = Number(inst.sms_balance || 0);
+      const directVoiceBal = Number(inst.balance || 0);
+      const branchSmsBal = branchRows.reduce((sum, b) => sum + Number(b.sms_balance || 0), 0);
+      const branchVoiceBal = branchRows.reduce((sum, b) => sum + Number(b.balance || 0), 0);
+
+      const enrichedInstitution = {
+        ...inst,
+        sms_balance: isChildBranch ? directSmsBal : directSmsBal + branchSmsBal,
+        balance: isChildBranch
+          ? directVoiceBal
+          : Number((directVoiceBal + branchVoiceBal).toFixed(2)),
+        student_count: aggStudentsRes.count || 0,
+        class_count: aggClassesRes.count || 0,
+        teacher_count: aggTeachersRes.count || 0,
+        direct_student_count: directStudentsRes.count || 0,
+        direct_teacher_count: directTeachersRes.count || 0,
+        direct_sms_balance: directSmsBal,
+        direct_voice_balance: directVoiceBal
+      };
+
+      return res.status(200).json({
+        success: true,
+        institution: enrichedInstitution
+      });
     }
 
     if (action === 'get_recent_institutions') {
@@ -909,28 +1095,84 @@ export default async function handler(req, res) {
       return res.status(200).json({ institutions: flattened });
     }
 
+    const txSelectProjection =
+      'id, institution_id, amount, sms_count, type, module, status, description, transaction_id, payment_method, sender_phone, metadata, created_at, institutions(id, name, phone, sms_rate, balance, sms_balance, reve_client_id, custom_subscription_fee, reve_api_key, institute_code)';
+
+    const attachInstituteCodes = async (rows: any[]) => {
+      if (!rows || rows.length === 0) return [];
+      const codeMap = new Map<string, string>();
+      if (Array.isArray(serverAdminCache.institutions.data)) {
+        for (const cachedInst of serverAdminCache.institutions.data) {
+          const code = cachedInst?.config_json?.institute_code || cachedInst?.institute_code;
+          if (cachedInst?.id && code) codeMap.set(cachedInst.id, String(code));
+        }
+      }
+      const missingIds = Array.from(
+        new Set(
+          rows
+            .map((r: any) => r?.institution_id)
+            .filter((id: any) => id && !codeMap.has(id) && !rows.find((row: any) => row.institution_id === id)?.institutions?.institute_code)
+        )
+      );
+      if (missingIds.length > 0) {
+        try {
+          const { data: codeRows, error: codeErr } = await supabase
+            .from('institutions')
+            .select('id, institute_code, cfg_code:config_json->>institute_code')
+            .in('id', missingIds);
+          if (!codeErr && Array.isArray(codeRows)) {
+            for (const cr of codeRows) {
+              const code = cr.cfg_code || cr.institute_code;
+              if (cr.id && code) codeMap.set(cr.id, String(code));
+            }
+          }
+        } catch {
+          // Non-fatal fallback; frontend also resolves from madrasahs list if needed
+        }
+      }
+      return rows.map((tr: any) => {
+        if (!tr?.institutions) return tr;
+        const resolvedCode =
+          tr.institutions.config_json?.institute_code ||
+          tr.institutions.institute_code ||
+          codeMap.get(tr.institution_id) ||
+          '';
+        return {
+          ...tr,
+          institutions: {
+            ...tr.institutions,
+            ...(resolvedCode ? { config_json: { institute_code: resolvedCode } } : {})
+          }
+        };
+      });
+    };
+
     if (action === 'get_pending_transactions') {
       const { data, error } = await supabase.from('transactions')
-        .select('*, institutions(*)')
+        .select(txSelectProjection)
         .eq('status', 'pending')
         .order('created_at', { ascending: false });
-      
+
       if (error) throw error;
-      return res.status(200).json({ transactions: data || [] });
+      const enriched = await attachInstituteCodes(data || []);
+      return res.status(200).json({ transactions: enriched });
     }
 
     if (action === 'get_transaction_history') {
       const { modules, days = 30 } = body;
+      const limit = Math.min(Math.max(Number(body.limit) || 300, 1), 1000);
+      const offset = Math.max(Number(body.offset) || 0, 0);
+
       const startDate = new Date();
       startDate.setDate(startDate.getDate() - Number(days));
       startDate.setHours(0, 0, 0, 0);
 
       let query = supabase.from('transactions')
-        .select('*, institutions(*)')
+        .select(txSelectProjection)
         .neq('status', 'pending')
         .gte('created_at', startDate.toISOString())
         .order('created_at', { ascending: false })
-        .limit(10000);
+        .range(offset, offset + limit - 1);
 
       if (modules && Array.isArray(modules) && modules.length > 0) {
         query = query.in('module', modules);
@@ -938,7 +1180,12 @@ export default async function handler(req, res) {
 
       const { data, error } = await query;
       if (error) throw error;
-      return res.status(200).json({ transactions: data || [] });
+      const rows = data || [];
+      const enriched = await attachInstituteCodes(rows);
+      return res.status(200).json({
+        transactions: enriched,
+        hasMore: rows.length === limit
+      });
     }
 
     if (action === 'sync_all_to_sheet') {
@@ -1059,30 +1306,76 @@ export default async function handler(req, res) {
     }
 
     if (action === 'update_institution') {
-      const { id, action: _action, ...updateFields } = body;
+      const allowed = await ensureManagerWriteAccess([
+        'institution_info',
+        'api_security',
+        'permissions',
+        'subscription',
+        'institutions'
+      ]);
+      if (!allowed) {
+        return res.status(403).json({
+          error: 'Forbidden: আপনার প্রতিষ্ঠানের তথ্য পরিবর্তন করার অনুমতি নেই'
+        });
+      }
+
+      const { id, action: _action, clear_user_pin, ...updateFields } = body;
       if (!id) return res.status(400).json({ error: 'Institution ID is required' });
+      const explicitClearPin = Boolean(clear_user_pin);
 
       if (updateFields.reve_non_masking_id !== undefined && !updateFields.reve_caller_id) {
         updateFields.reve_caller_id = updateFields.reve_non_masking_id;
       }
 
-      // Fetch existing record to detect branch vs main institution accurately
-      const { data: existingInst } = await supabase
+      // Fetch existing record to merge config_json cleanly and detect branch vs main institution accurately
+      const { data: existingInst, error: existingInstErr } = await supabase
         .from('institutions')
         .select('id, is_active, status, config_json, subscription_end')
         .eq('id', id)
         .maybeSingle();
 
-      const existingCfg = parseConfigJson(existingInst?.config_json);
-
-      // If updating config_json, ensure it's handled as an object
-      if (updateFields.config_json !== undefined) {
-        updateFields.config_json = parseConfigJson(updateFields.config_json);
+      if (existingInstErr) throw existingInstErr;
+      if (!existingInst) {
+        return res.status(404).json({ error: 'Institution not found' });
       }
 
-      const effectiveCfg = updateFields.config_json
-        ? { ...existingCfg, ...updateFields.config_json }
-        : { ...existingCfg };
+      const existingCfg = parseConfigJson(existingInst.config_json);
+
+      // If updating config_json, merge safely on top of existingCfg on the server
+      let effectiveCfg: Record<string, any> = { ...existingCfg };
+      if (updateFields.config_json !== undefined) {
+        const incomingCfg = parseConfigJson(updateFields.config_json);
+        effectiveCfg = { ...existingCfg, ...incomingCfg };
+
+        if (
+          existingCfg.public_site &&
+          typeof existingCfg.public_site === 'object' &&
+          incomingCfg.public_site &&
+          typeof incomingCfg.public_site === 'object'
+        ) {
+          effectiveCfg.public_site = {
+            ...existingCfg.public_site,
+            ...incomingCfg.public_site,
+          };
+        }
+
+        if (incomingCfg.modules && typeof incomingCfg.modules === 'object') {
+          const normalizedMods = normalizeModulesConfig(incomingCfg.modules);
+          if (normalizedMods) {
+            effectiveCfg.modules = normalizedMods;
+          }
+        }
+
+        const incomingPin =
+          typeof incomingCfg.user_pin === 'string' ? incomingCfg.user_pin.trim() : '';
+        if (!incomingPin && existingCfg.user_pin && !explicitClearPin) {
+          effectiveCfg.user_pin = existingCfg.user_pin;
+        } else if (explicitClearPin) {
+          delete effectiveCfg.user_pin;
+        }
+
+        updateFields.config_json = effectiveCfg;
+      }
 
       // Sanitize and validate Super Admin custom public_site.slug uniqueness
       if (effectiveCfg?.public_site && typeof effectiveCfg.public_site === 'object') {
@@ -1149,6 +1442,24 @@ export default async function handler(req, res) {
         } else if (rawSlug === '' || rawSlug === null) {
           const { slug: _removed, ...restPublicSite } = effectiveCfg.public_site;
           effectiveCfg.public_site = restPublicSite;
+          updateFields.config_json = effectiveCfg;
+        }
+      }
+
+      // Clear auto_deactivated flags whenever institution is active and not suspended
+      const targetIsActive =
+        updateFields.is_active !== undefined
+          ? Boolean(updateFields.is_active)
+          : Boolean(existingInst.is_active);
+      const targetStatus =
+        updateFields.status !== undefined ? updateFields.status : existingInst.status;
+      if (targetIsActive === true && targetStatus !== 'suspended') {
+        if (
+          effectiveCfg.auto_deactivated_month !== undefined ||
+          effectiveCfg.auto_deactivated_at !== undefined
+        ) {
+          delete effectiveCfg.auto_deactivated_month;
+          delete effectiveCfg.auto_deactivated_at;
           updateFields.config_json = effectiveCfg;
         }
       }
@@ -1522,22 +1833,24 @@ export default async function handler(req, res) {
             const newMonths = Array.isArray(metadata?.months) ? metadata.months : [];
             const updatedPaidMonths = Array.from(new Set([...currentPaidMonths, ...newMonths])).sort();
             
-            const updatedConfig = {
+            const updatedConfig: Record<string, any> = {
               ...rootConfig,
               paid_months: updatedPaidMonths,
               package_name: metadata?.package_name || rootConfig.package_name,
               package_rate: metadata?.package_rate || rootConfig.package_rate,
               subscription_type: metadata?.subscription_type || rootConfig.subscription_type
             };
+            delete updatedConfig.auto_deactivated_month;
+            delete updatedConfig.auto_deactivated_at;
 
             const computedEnd = computeSubscriptionEndFromMonths(updatedPaidMonths);
-            const newSubEnd = computedEnd || rootSubEnd;
+            const newSubEnd = pickLaterSubscriptionEnd(rootSubEnd, computedEnd);
 
             const { error: instUpdateError } = await supabase
               .from('institutions')
               .update({ 
                 config_json: updatedConfig,
-                subscription_end: newSubEnd,
+                ...(newSubEnd ? { subscription_end: newSubEnd } : {}),
                 status: 'active',
                 is_active: true
               })
@@ -1761,15 +2074,35 @@ export default async function handler(req, res) {
       const missingVoices = rawVoices.filter((v: any) => v.provider_status !== 'internet_only' && (!v.file_url || !v.file_url.startsWith('http')));
       if (missingVoices.length > 0 && process.env.AWAJ_API_TOKEN) {
         try {
-          const awajRes = await fetch('https://api.awajdigital.com/api/voices', {
-            headers: {
-              'Authorization': `Bearer ${process.env.AWAJ_API_TOKEN.trim()}`,
-              'Accept': 'application/json'
+          const nowVoices = Date.now();
+          let voiceList: any[] | null =
+            serverAwajVoicesCache.data && (nowVoices - serverAwajVoicesCache.timestamp < SERVER_AWAJ_VOICES_TTL)
+              ? serverAwajVoicesCache.data
+              : null;
+
+          if (!voiceList) {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 3000);
+            try {
+              const awajRes = await fetch('https://api.awajdigital.com/api/voices', {
+                headers: {
+                  'Authorization': `Bearer ${process.env.AWAJ_API_TOKEN.trim()}`,
+                  'Accept': 'application/json'
+                },
+                signal: controller.signal
+              });
+              if (awajRes.ok) {
+                const awajData = await awajRes.json();
+                voiceList = Array.isArray(awajData) ? awajData : (awajData.voices || awajData.data || []);
+                serverAwajVoicesCache.data = voiceList;
+                serverAwajVoicesCache.timestamp = Date.now();
+              }
+            } finally {
+              clearTimeout(timer);
             }
-          });
-          if (awajRes.ok) {
-            const awajData = await awajRes.json();
-            const voiceList = Array.isArray(awajData) ? awajData : (awajData.voices || awajData.data || []);
+          }
+
+          if (voiceList && voiceList.length > 0) {
             for (const v of rawVoices) {
               if (v.provider_status !== 'internet_only' && (!v.file_url || !v.file_url.startsWith('http'))) {
                 const match = voiceList.find((av: any) => 
@@ -1808,48 +2141,134 @@ export default async function handler(req, res) {
     }
 
     if (action === 'payment_update') {
-      const { id, amount, description, payment_method, metadata, updated_config } = body;
-      const parsedUpdatedConfig = parseConfigJson(updated_config);
-      const paidMonths = Array.isArray(parsedUpdatedConfig.paid_months)
-        ? [...parsedUpdatedConfig.paid_months].sort()
-        : [];
-      parsedUpdatedConfig.paid_months = paidMonths;
-      const computedSubEnd = computeSubscriptionEndFromMonths(paidMonths);
+      const allowed = await ensureManagerWriteAccess(['payment', 'subscription']);
+      if (!allowed) {
+        return res.status(403).json({
+          error: 'Forbidden: আপনার পেমেন্ট বা সাবস্ক্রিপশন আপডেট করার অনুমতি নেই'
+        });
+      }
 
-      // 1. Insert Transaction
+      const { id, amount, description, payment_method, metadata, updated_config } = body;
+      if (!id || typeof id !== 'string') {
+        return res.status(400).json({ error: 'Institution ID is required' });
+      }
+      const numericAmount = Number(amount);
+      if (!Number.isFinite(numericAmount) || numericAmount < 0) {
+        return res.status(400).json({ error: 'Invalid payment amount' });
+      }
+
+      // Always fetch fresh institution row on server FIRST so stale client config never overwrites DB state
+      const { data: existingInst, error: existingInstErr } = await supabase
+        .from('institutions')
+        .select('id, config_json, subscription_end, is_active, status')
+        .eq('id', id)
+        .maybeSingle();
+
+      if (existingInstErr) throw existingInstErr;
+      if (!existingInst) {
+        return res.status(404).json({ error: 'Institution not found' });
+      }
+
+      const existingCfg = parseConfigJson(existingInst.config_json);
+      const parsedUpdatedConfig = parseConfigJson(updated_config);
+      const incomingMeta = metadata && typeof metadata === 'object' ? metadata : {};
+
+      const existingPaidMonths = Array.isArray(existingCfg.paid_months) ? existingCfg.paid_months : [];
+      const incomingMetaMonths = Array.isArray(incomingMeta.months) ? incomingMeta.months : [];
+      const incomingConfigMonths = Array.isArray(parsedUpdatedConfig.paid_months)
+        ? parsedUpdatedConfig.paid_months
+        : [];
+
+      const mergedPaidMonths = Array.from(
+        new Set(
+          [...existingPaidMonths, ...incomingMetaMonths, ...incomingConfigMonths]
+            .filter((m) => typeof m === 'string' && m.trim().length > 0)
+            .map((m) => m.trim())
+        )
+      ).sort();
+
+      const mergedConfig: Record<string, any> = {
+        ...existingCfg,
+        paid_months: mergedPaidMonths
+      };
+
+      if (parsedUpdatedConfig.package_name !== undefined) {
+        mergedConfig.package_name = parsedUpdatedConfig.package_name;
+      } else if (incomingMeta.package_name !== undefined) {
+        mergedConfig.package_name = incomingMeta.package_name;
+      }
+
+      if (parsedUpdatedConfig.package_rate !== undefined) {
+        mergedConfig.package_rate = parsedUpdatedConfig.package_rate;
+      } else if (incomingMeta.package_rate !== undefined) {
+        mergedConfig.package_rate = incomingMeta.package_rate;
+      }
+
+      if (parsedUpdatedConfig.subscription_type !== undefined) {
+        mergedConfig.subscription_type = parsedUpdatedConfig.subscription_type;
+      } else if (incomingMeta.subscription_type !== undefined) {
+        mergedConfig.subscription_type = incomingMeta.subscription_type;
+      }
+
+      if (parsedUpdatedConfig.subscription_note !== undefined) {
+        mergedConfig.subscription_note = parsedUpdatedConfig.subscription_note;
+      }
+
+      if (parsedUpdatedConfig.due_amount !== undefined) {
+        mergedConfig.due_amount = parsedUpdatedConfig.due_amount;
+      } else if (incomingMeta.due_amount !== undefined) {
+        mergedConfig.due_amount = incomingMeta.due_amount;
+      }
+
+      if (parsedUpdatedConfig.modules && typeof parsedUpdatedConfig.modules === 'object') {
+        const normalizedMods = normalizeModulesConfig(parsedUpdatedConfig.modules);
+        if (normalizedMods) {
+          mergedConfig.modules = normalizedMods;
+        }
+      }
+
+      delete mergedConfig.auto_deactivated_month;
+      delete mergedConfig.auto_deactivated_at;
+
+      const computedSubEnd = computeSubscriptionEndFromMonths(mergedPaidMonths);
+      const finalSubEnd = pickLaterSubscriptionEnd(existingInst.subscription_end, computedSubEnd);
+
+      // 1. Update Institution atomically with fresh merged config & non-shortened subscription_end
+      const instUpdatePayload: Record<string, any> = {
+        config_json: mergedConfig,
+        is_active: true,
+        status: 'active'
+      };
+      if (finalSubEnd) {
+        instUpdatePayload.subscription_end = finalSubEnd;
+      }
+
+      const { data: updatedRow, error: updateError } = await supabase
+        .from('institutions')
+        .update(instUpdatePayload)
+        .eq('id', id)
+        .select()
+        .single();
+
+      if (updateError) throw updateError;
+
+      // 2. Insert Transaction receipt
       const { error: trError } = await supabase.from('transactions').insert({
         transaction_id: `ADMIN_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
         institution_id: id,
-        amount: Number(amount),
+        amount: numericAmount,
         sender_phone: 'Admin',
         description: description || 'Payment received',
         status: 'approved',
         module: 'subscription',
         metadata: {
-          ...(typeof metadata === 'object' ? metadata : {}),
+          ...incomingMeta,
           payment_method: payment_method || 'Admin Direct'
         }
       });
       if (trError) throw trError;
 
-      // 2. Update Institution (and ensure active status + subscription_end)
-      const instUpdatePayload: Record<string, any> = {
-        config_json: parsedUpdatedConfig,
-        is_active: true,
-        status: 'active'
-      };
-      if (computedSubEnd) {
-        instUpdatePayload.subscription_end = computedSubEnd;
-      }
-
-      const { error: updateError } = await supabase
-        .from('institutions')
-        .update(instUpdatePayload)
-        .eq('id', id);
-      
-      if (updateError) throw updateError;
-
-      const rootId = parsedUpdatedConfig.parent_institution_id || id;
+      const rootId = mergedConfig.parent_institution_id || existingCfg.parent_institution_id || id;
       if (rootId !== id) {
         const { data: rootInst } = await supabase
           .from('institutions')
@@ -1859,36 +2278,50 @@ export default async function handler(req, res) {
         if (rootInst) {
           const rootCfg = parseConfigJson(rootInst.config_json);
           const mergedRootMonths = Array.from(
-            new Set([...(Array.isArray(rootCfg.paid_months) ? rootCfg.paid_months : []), ...paidMonths])
+            new Set([
+              ...(Array.isArray(rootCfg.paid_months) ? rootCfg.paid_months : []),
+              ...mergedPaidMonths
+            ])
           ).sort();
-          const rootSubEnd = computeSubscriptionEndFromMonths(mergedRootMonths) || computedSubEnd || rootInst.subscription_end;
+          const rootComputedEnd = computeSubscriptionEndFromMonths(mergedRootMonths) || finalSubEnd;
+          const rootSubEnd = pickLaterSubscriptionEnd(rootInst.subscription_end, rootComputedEnd);
+          const nextRootCfg: Record<string, any> = {
+            ...rootCfg,
+            paid_months: mergedRootMonths,
+            package_name: mergedConfig.package_name ?? rootCfg.package_name,
+            package_rate: mergedConfig.package_rate ?? rootCfg.package_rate,
+            subscription_type: mergedConfig.subscription_type ?? rootCfg.subscription_type,
+            subscription_note: mergedConfig.subscription_note ?? rootCfg.subscription_note,
+            due_amount: mergedConfig.due_amount ?? rootCfg.due_amount
+          };
+          delete nextRootCfg.auto_deactivated_month;
+          delete nextRootCfg.auto_deactivated_at;
+
           await supabase
             .from('institutions')
             .update({
               is_active: true,
               status: 'active',
               ...(rootSubEnd ? { subscription_end: rootSubEnd } : {}),
-              config_json: {
-                ...rootCfg,
-                paid_months: mergedRootMonths,
-                package_name: parsedUpdatedConfig.package_name || rootCfg.package_name,
-                package_rate: parsedUpdatedConfig.package_rate || rootCfg.package_rate,
-                subscription_type: parsedUpdatedConfig.subscription_type || rootCfg.subscription_type
-              }
+              config_json: nextRootCfg
             })
             .eq('id', rootId);
         }
       }
 
       await syncChildBranchesWithParentSubscription(supabase, rootId, {
-        configUpdates: parsedUpdatedConfig,
-        ...(computedSubEnd ? { subscription_end: computedSubEnd } : {}),
+        configUpdates: mergedConfig,
+        ...(finalSubEnd ? { subscription_end: finalSubEnd } : {}),
         is_active: true,
         status: 'active'
       });
 
       serverAdminCache.invalidate();
-      return res.status(200).json({ success: true, subscription_end: computedSubEnd });
+      return res.status(200).json({
+        success: true,
+        subscription_end: finalSubEnd,
+        institution: updatedRow
+      });
     }
 
     if (action === 'get_user_stats') {
@@ -1896,9 +2329,27 @@ export default async function handler(req, res) {
       if (!id) return res.status(400).json({ error: 'User ID is required' });
 
       try {
+        const { data: inst } = await supabase
+          .from('institutions')
+          .select('id, config_json')
+          .eq('id', id)
+          .maybeSingle();
+
+        const instCfg = parseConfigJson(inst?.config_json);
+        let targetIds = [id];
+        if (!instCfg?.parent_institution_id) {
+          const { data: children } = await supabase
+            .from('institutions')
+            .select('id')
+            .filter('config_json->>parent_institution_id', 'eq', id);
+          if (children && children.length > 0) {
+            targetIds = [id, ...children.map((c: any) => c.id)];
+          }
+        }
+
         const [stdRes, clsRes] = await Promise.all([
-          supabase.from('students').select('*', { count: 'exact', head: true }).eq('institution_id', id).not('class_id', 'is', null),
-          supabase.from('classes').select('*', { count: 'exact', head: true }).eq('institution_id', id)
+          supabase.from('students').select('*', { count: 'exact', head: true }).in('institution_id', targetIds).not('class_id', 'is', null),
+          supabase.from('classes').select('*', { count: 'exact', head: true }).in('institution_id', targetIds)
         ]);
 
         return res.status(200).json({

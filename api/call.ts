@@ -2216,7 +2216,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           }
         }
 
-        let queryUrl = `app_notifications?select=id,institution_id,student_id,guardian_phone,title,message,is_read,created_at&type=eq.auto_voice_alert&order=created_at.desc&limit=2000`;
+        const rawLimit = Number(req.query.limit);
+        const hasCustomLimit = Number.isFinite(rawLimit) && rawLimit > 0;
+        const rowFetchLimit = hasCustomLimit ? Math.min(Math.floor(rawLimit), 1000) : 400;
+        const historyBroadcastLimit = hasCustomLimit ? Math.min(Math.floor(rawLimit), 1000) : 50;
+
+        let queryUrl = `app_notifications?select=id,institution_id,student_id,guardian_phone,title,message,is_read,created_at&type=eq.auto_voice_alert&order=created_at.desc&limit=${rowFetchLimit}`;
         if (effectiveInstId) {
           queryUrl += `&institution_id=eq.${encodeURIComponent(effectiveInstId)}`;
         }
@@ -2316,7 +2321,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
               recipients,
             };
           })
-          .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+          .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+          .slice(0, historyBroadcastLimit);
 
         return res.status(200).json({ success: true, history });
       } catch (err: any) {

@@ -46,12 +46,32 @@ interface AdminPanelProps {
 }
 
 // Global caching structure for Super Admin panel to prevent redundant loading when switching tabs or exiting institution details.
+const ADMIN_CLIENT_CACHE_TTL = 2 * 60 * 1000;
+const isAdminCacheFresh = (ts: number) => ts > 0 && Date.now() - ts < ADMIN_CLIENT_CACHE_TTL;
+
 const adminPanelCache = {
   madrasahs: null as any[] | null,
+  madrasahsAt: 0,
   globalStats: null as any | null,
+  globalStatsAt: 0,
   recentInstitutions: null as any[] | null,
+  recentInstitutionsAt: 0,
   transactionHistory: null as any[] | null,
+  transactionHistoryAt: 0,
+  transactionHistoryModulesKey: '' as string,
+  hasMoreHistory: false,
   pendingTrans: null as any[] | null,
+  pendingTransAt: 0,
+  pendingVoiceTemplates: null as any[] | null,
+  pendingVoiceTemplatesAt: 0,
+  adminInternetHistory: null as any[] | null,
+  adminInternetHistoryAt: 0,
+  awajVoices: null as any[] | null,
+  awajVoicesAt: 0,
+  globalSettings: null as SystemSettings | null,
+  globalSettingsAt: 0,
+  autoDeactivationMode: null as boolean | null,
+  autoDeactivationModeAt: 0,
   detailedReport: {} as Record<string, any>,
   lastFetched: 0,
 };
@@ -59,10 +79,27 @@ const adminPanelCache = {
 // Helper function to clear cache when a mutation occurs.
 const clearAdminPanelCache = () => {
   adminPanelCache.madrasahs = null;
+  adminPanelCache.madrasahsAt = 0;
   adminPanelCache.globalStats = null;
+  adminPanelCache.globalStatsAt = 0;
   adminPanelCache.recentInstitutions = null;
+  adminPanelCache.recentInstitutionsAt = 0;
   adminPanelCache.transactionHistory = null;
+  adminPanelCache.transactionHistoryAt = 0;
+  adminPanelCache.transactionHistoryModulesKey = '';
+  adminPanelCache.hasMoreHistory = false;
   adminPanelCache.pendingTrans = null;
+  adminPanelCache.pendingTransAt = 0;
+  adminPanelCache.pendingVoiceTemplates = null;
+  adminPanelCache.pendingVoiceTemplatesAt = 0;
+  adminPanelCache.adminInternetHistory = null;
+  adminPanelCache.adminInternetHistoryAt = 0;
+  adminPanelCache.awajVoices = null;
+  adminPanelCache.awajVoicesAt = 0;
+  adminPanelCache.globalSettings = null;
+  adminPanelCache.globalSettingsAt = 0;
+  adminPanelCache.autoDeactivationMode = null;
+  adminPanelCache.autoDeactivationModeAt = 0;
   adminPanelCache.detailedReport = {};
   adminPanelCache.lastFetched = 0;
 };
@@ -109,6 +146,9 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
     currentView === 'approvals' ? 'approvals' : currentView === 'dashboard' ? 'dashboard' : currentView === 'institutions' ? 'institutions' : 'list'
   );
   const [paymentTab, setPaymentTab] = useState<'sms' | 'voice' | 'subscription'>('sms');
+  const [hasMoreHistory, setHasMoreHistory] = useState(false);
+  const [loadingMoreHistory, setLoadingMoreHistory] = useState(false);
+  const [isLoadingUserDetails, setIsLoadingUserDetails] = useState(false);
   const [isUpdatingUser, setIsUpdatingUser] = useState(false);
   const isSuperAdmin = profile?.role === 'super_admin';
   const isManager = profile?.role === 'manager';
@@ -140,6 +180,22 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
     return false;
   };
 
+  const initialUserPinRef = useRef<string>('');
+  const activeDetailsRequestIdRef = useRef<string | null>(null);
+
+  const buildSyncedModules = useCallback((mods: { [key: string]: boolean }) => {
+    const synced: { [key: string]: boolean } = { ...mods };
+    delete synced.sensitive;
+    delete synced.donations;
+    if (synced.exam !== undefined) {
+      synced.results = synced.exam;
+      synced.admit_card = synced.exam;
+      synced.seat_plan = synced.exam;
+      synced.exam_routine = synced.exam;
+    }
+    return synced;
+  }, []);
+
 
 
 
@@ -148,7 +204,11 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
   const [isFetchingAwajVoices, setIsFetchingAwajVoices] = useState(false);
   const [awajVoices, setAwajVoices] = useState<any[]>([]);
 
-  const handleFetchAwajVoices = useCallback(async () => {
+  const handleFetchAwajVoices = useCallback(async (forceRefresh = false) => {
+    if (!forceRefresh && adminPanelCache.awajVoices && isAdminCacheFresh(adminPanelCache.awajVoicesAt)) {
+      setAwajVoices(adminPanelCache.awajVoices);
+      return;
+    }
     setIsFetchingAwajVoices(true);
     try {
       // 1. Get the system institution ID - ensure we find it correctly
@@ -171,7 +231,10 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
       const { data, error } = await query.order('created_at', { ascending: false });
 
       if (error) throw error;
-      setAwajVoices(data || []);
+      const list = data || [];
+      adminPanelCache.awajVoices = list;
+      adminPanelCache.awajVoicesAt = Date.now();
+      setAwajVoices(list);
       
       if (!data || data.length === 0) {
          console.warn("No system voices found even after fallback check");
@@ -215,7 +278,11 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
   >(null);
   const voiceAudioPlayerRef = useRef<HTMLAudioElement | null>(null);
 
-  const fetchPendingVoiceTemplates = useCallback(async () => {
+  const fetchPendingVoiceTemplates = useCallback(async (forceRefresh = false) => {
+    if (!forceRefresh && adminPanelCache.pendingVoiceTemplates && isAdminCacheFresh(adminPanelCache.pendingVoiceTemplatesAt)) {
+      setPendingVoiceTemplates(adminPanelCache.pendingVoiceTemplates);
+      return;
+    }
     setIsFetchingPendingVoices(true);
     try {
       const { data: { session } } = await supabase.auth.getSession();
@@ -231,6 +298,8 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
         if (res.ok) {
           const resData = await res.json();
           if (Array.isArray(resData.voices)) {
+            adminPanelCache.pendingVoiceTemplates = resData.voices;
+            adminPanelCache.pendingVoiceTemplatesAt = Date.now();
             setPendingVoiceTemplates(resData.voices);
             setIsFetchingPendingVoices(false);
             return;
@@ -240,12 +309,15 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
 
       const { data, error } = await supabase
         .from('voice_templates')
-        .select('*, institutions(id, name, phone, config_json)')
+        .select('*, institutions(id, name, phone)')
         .or('admin_status.eq.pending,provider_status.eq.pending')
         .order('created_at', { ascending: false });
 
       if (error) throw error;
-      setPendingVoiceTemplates(data || []);
+      const list = data || [];
+      adminPanelCache.pendingVoiceTemplates = list;
+      adminPanelCache.pendingVoiceTemplatesAt = Date.now();
+      setPendingVoiceTemplates(list);
     } catch (err: any) {
       console.error('Error fetching pending voice templates:', err);
     } finally {
@@ -308,7 +380,8 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
         title: 'সফল',
         message: 'ভয়েস বার্তাটি সফলভাবে অনুমোদন করা হয়েছে।'
       });
-      fetchPendingVoiceTemplates();
+      adminPanelCache.pendingVoiceTemplatesAt = 0;
+      fetchPendingVoiceTemplates(true);
     } catch (err: any) {
       setStatusModal({
         show: true,
@@ -346,7 +419,8 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
         title: 'সফল',
         message: 'ভয়েস বার্তাটি বাতিল করা হয়েছে।'
       });
-      fetchPendingVoiceTemplates();
+      adminPanelCache.pendingVoiceTemplatesAt = 0;
+      fetchPendingVoiceTemplates(true);
     } catch (err: any) {
       setStatusModal({
         show: true,
@@ -357,7 +431,11 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
     }
   };
 
-  const fetchAdminInternetHistory = useCallback(async () => {
+  const fetchAdminInternetHistory = useCallback(async (forceRefresh = false) => {
+    if (!forceRefresh && adminPanelCache.adminInternetHistory && isAdminCacheFresh(adminPanelCache.adminInternetHistoryAt)) {
+      setAdminInternetHistory(adminPanelCache.adminInternetHistory);
+      return;
+    }
     setIsFetchingAdminInternetHistory(true);
     try {
       const { data: { session } } = await supabase.auth.getSession();
@@ -368,6 +446,8 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
       if (res.ok) {
         const json = await res.json();
         if (Array.isArray(json?.history)) {
+          adminPanelCache.adminInternetHistory = json.history;
+          adminPanelCache.adminInternetHistoryAt = Date.now();
           setAdminInternetHistory(json.history);
         }
       }
@@ -417,7 +497,8 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
         title: 'সফল',
         message: 'ভয়েস টেমপ্লেট ও অডিও ফাইল সম্পূর্ণভাবে ডিলিট করা হয়েছে।',
       });
-      fetchPendingVoiceTemplates();
+      adminPanelCache.pendingVoiceTemplatesAt = 0;
+      fetchPendingVoiceTemplates(true);
     } catch (err: any) {
       setStatusModal({
         show: true,
@@ -464,7 +545,8 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
         title: 'ক্লিনআপ সম্পন্ন',
         message: `মোট ${resJson.deleted_count || 0} টি ইন্টারনেট কল রেকর্ড স্থায়ীভাবে মুছে ফেলা হয়েছে।`,
       });
-      fetchAdminInternetHistory();
+      adminPanelCache.adminInternetHistoryAt = 0;
+      fetchAdminInternetHistory(true);
     } catch (err: any) {
       setStatusModal({
         show: true,
@@ -1683,6 +1765,28 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
     }));
   };
 
+  const enrichTransactionsWithCode = (rows: any[]) => {
+    const instSource = adminPanelCache.madrasahs || madrasahs || [];
+    const codeMap = new Map<string, string>();
+    for (const m of instSource) {
+      const code = (m?.config_json as any)?.institute_code || (m as any)?.institute_code;
+      if (m?.id && code) codeMap.set(m.id, String(code));
+    }
+    return (rows || []).map((tr: any) => {
+      if (!tr?.institutions) return tr;
+      const existingCode = tr.institutions.config_json?.institute_code || tr.institutions.institute_code;
+      const resolvedCode = existingCode || codeMap.get(tr.institution_id) || '';
+      if (!resolvedCode || tr.institutions.config_json?.institute_code === resolvedCode) return tr;
+      return {
+        ...tr,
+        institutions: {
+          ...tr.institutions,
+          config_json: { ...(tr.institutions.config_json || {}), institute_code: resolvedCode }
+        }
+      };
+    });
+  };
+
   const fetchPendingTransactions = async () => {
     try {
       const { data: { session } } = await supabase.auth.getSession();
@@ -1696,16 +1800,25 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
       });
       if (response.ok) {
         const data = await response.json();
-        if (data.transactions) return data.transactions;
+        if (data.transactions) return enrichTransactionsWithCode(data.transactions);
       }
     } catch (e) {
       console.warn('API get_pending_transactions error:', e);
     }
-    const { data } = await supabase.from('transactions').select('*, institutions(*)').eq('status', 'pending').order('created_at', { ascending: false });
-    return data || [];
+    const { data } = await supabase
+      .from('transactions')
+      .select('id, institution_id, amount, sms_count, type, module, status, description, transaction_id, payment_method, sender_phone, metadata, created_at, institutions(id, name, phone, sms_rate, balance, sms_balance, reve_client_id, custom_subscription_fee, reve_api_key, institute_code)')
+      .eq('status', 'pending')
+      .order('created_at', { ascending: false });
+    return enrichTransactionsWithCode(data || []);
   };
 
-  const fetchTransactionHistory = async (modules?: string[]) => {
+  const fetchTransactionHistory = async (
+    modules?: string[],
+    options?: { limit?: number; offset?: number }
+  ): Promise<{ transactions: any[]; hasMore: boolean }> => {
+    const limit = options?.limit ?? 300;
+    const offset = options?.offset ?? 0;
     try {
       const { data: { session } } = await supabase.auth.getSession();
       const response = await fetch('/api/admin', {
@@ -1714,11 +1827,16 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${session?.access_token}`
         },
-        body: JSON.stringify({ action: 'get_transaction_history', modules, days: 30 })
+        body: JSON.stringify({ action: 'get_transaction_history', modules, days: 30, limit, offset })
       });
       if (response.ok) {
         const data = await response.json();
-        if (data.transactions) return data.transactions;
+        if (data.transactions) {
+          return {
+            transactions: enrichTransactionsWithCode(data.transactions),
+            hasMore: Boolean(data.hasMore)
+          };
+        }
       }
     } catch (e) {
       console.warn('API get_transaction_history error:', e);
@@ -1728,18 +1846,47 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
     thirtyDaysAgo.setHours(0, 0, 0, 0);
 
     let query = supabase.from('transactions')
-      .select('*, institutions(*)')
+      .select('id, institution_id, amount, sms_count, type, module, status, description, transaction_id, payment_method, sender_phone, metadata, created_at, institutions(id, name, phone, sms_rate, balance, sms_balance, reve_client_id, custom_subscription_fee, reve_api_key, institute_code)')
       .neq('status', 'pending')
       .gte('created_at', thirtyDaysAgo.toISOString())
       .order('created_at', { ascending: false })
-      .limit(10000);
-      
+      .range(offset, offset + limit - 1);
+
     if (modules && modules.length > 0) {
       query = query.in('module', modules);
     }
-    
+
     const { data } = await query;
-    return data || [];
+    const rows = data || [];
+    return {
+      transactions: enrichTransactionsWithCode(rows),
+      hasMore: rows.length === limit
+    };
+  };
+
+  const handleLoadMoreHistory = async () => {
+    if (loadingMoreHistory || !hasMoreHistory) return;
+    setLoadingMoreHistory(true);
+    try {
+      const { transactions: nextBatch, hasMore } = await fetchTransactionHistory(undefined, {
+        limit: 300,
+        offset: transactionHistory.length
+      });
+      setTransactionHistory((prev) => {
+        const seen = new Set(prev.map((t) => t.id));
+        const merged = [...prev, ...nextBatch.filter((t: any) => !seen.has(t.id))];
+        adminPanelCache.transactionHistory = merged;
+        adminPanelCache.transactionHistoryAt = Date.now();
+        adminPanelCache.transactionHistoryModulesKey = 'all';
+        return merged;
+      });
+      adminPanelCache.hasMoreHistory = hasMore;
+      setHasMoreHistory(hasMore);
+    } catch (err) {
+      console.error('Error loading more transaction history:', err);
+    } finally {
+      setLoadingMoreHistory(false);
+    }
   };
 
   const enforceAutoDeactivation = async (force: boolean = false) => {
@@ -1872,105 +2019,160 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
 
     let isMounted = true;
 
-    // Check if we can serve from cache
-    if (!forceRefresh && (view === 'list' || view === 'dashboard' || view === 'institutions')) {
-      if (adminPanelCache.madrasahs && adminPanelCache.globalStats && adminPanelCache.recentInstitutions && adminPanelCache.transactionHistory) {
-        setMadrasahs(adminPanelCache.madrasahs);
-        setGlobalStats(adminPanelCache.globalStats);
-        setRecentInstitutions(adminPanelCache.recentInstitutions);
-        setTransactionHistory(adminPanelCache.transactionHistory);
+    const hasFreshMadrasahs = !forceRefresh && Boolean(adminPanelCache.madrasahs && isAdminCacheFresh(adminPanelCache.madrasahsAt));
+    const hasFreshStats = !forceRefresh && Boolean(adminPanelCache.globalStats && isAdminCacheFresh(adminPanelCache.globalStatsAt));
+    const hasFreshSubOrAllHistory = !forceRefresh && Boolean(
+      adminPanelCache.transactionHistory &&
+      isAdminCacheFresh(adminPanelCache.transactionHistoryAt) &&
+      (adminPanelCache.transactionHistoryModulesKey === 'subscription' || adminPanelCache.transactionHistoryModulesKey === 'all')
+    );
+    const hasFreshAllHistory = !forceRefresh && Boolean(
+      adminPanelCache.transactionHistory &&
+      isAdminCacheFresh(adminPanelCache.transactionHistoryAt) &&
+      adminPanelCache.transactionHistoryModulesKey === 'all'
+    );
+    const hasFreshPendingTrans = !forceRefresh && Boolean(adminPanelCache.pendingTrans && isAdminCacheFresh(adminPanelCache.pendingTransAt));
+    const hasFreshGlobalSettings = !forceRefresh && Boolean(adminPanelCache.globalSettings && isAdminCacheFresh(adminPanelCache.globalSettingsAt));
+    const hasFreshAutoDeact = !forceRefresh && adminPanelCache.autoDeactivationMode !== null && isAdminCacheFresh(adminPanelCache.autoDeactivationModeAt);
+
+    if (hasFreshAutoDeact && adminPanelCache.autoDeactivationMode !== null) {
+      setGlobalDeactivationMode(adminPanelCache.autoDeactivationMode);
+    }
+
+    // Serve immediately and skip network calls when section cache is fresh (< 2 min)
+    if (view === 'list' || view === 'institutions') {
+      if (hasFreshMadrasahs) {
+        setMadrasahs(adminPanelCache.madrasahs!);
         setLoading(false);
-        silent = true; // Still update silently in background
+        return () => { isMounted = false; };
       }
-    } else if (!forceRefresh && view === 'approvals') {
-      if (adminPanelCache.pendingTrans && adminPanelCache.transactionHistory) {
-        setPendingTrans(adminPanelCache.pendingTrans);
-        setTransactionHistory(adminPanelCache.transactionHistory);
+    } else if (view === 'dashboard') {
+      if (hasFreshMadrasahs && hasFreshStats && hasFreshSubOrAllHistory) {
+        setMadrasahs(adminPanelCache.madrasahs!);
+        setGlobalStats(adminPanelCache.globalStats);
+        setRecentInstitutions(adminPanelCache.recentInstitutions || adminPanelCache.madrasahs!.slice(0, 5));
+        setTransactionHistory(adminPanelCache.transactionHistory!);
+        setHasMoreHistory(adminPanelCache.hasMoreHistory);
         setLoading(false);
-        silent = true; // Still update silently in background
+        return () => { isMounted = false; };
+      }
+    } else if (view === 'approvals') {
+      if (hasFreshPendingTrans && hasFreshAllHistory && hasFreshGlobalSettings) {
+        setPendingTrans(adminPanelCache.pendingTrans!);
+        setTransactionHistory(adminPanelCache.transactionHistory!);
+        setHasMoreHistory(adminPanelCache.hasMoreHistory);
+        setSystemGlobalSettings(adminPanelCache.globalSettings!);
+        setLoading(false);
+        return () => { isMounted = false; };
       }
     }
 
     if (!silent) setLoading(true);
     try {
-      // Always fetch packages to ensure latest rates
+      // Load packages and manager permissions when needed
       fetchPackages();
 
       if (isManager && isMounted) {
         try {
-          const settings = await smsApi.getGlobalSettings();
-          if (settings && settings.manager_permissions) {
-            setManagerPermissions(settings.manager_permissions);
+          if (hasFreshGlobalSettings && adminPanelCache.globalSettings?.manager_permissions) {
+            setManagerPermissions(adminPanelCache.globalSettings.manager_permissions);
+          } else {
+            const settings = await smsApi.getGlobalSettings();
+            if (settings && settings.manager_permissions) {
+              setManagerPermissions(settings.manager_permissions);
+            }
           }
         } catch (err) {
           console.error("Error loading manager permissions in initData:", err);
         }
       }
 
-      const { data: sysInst } = await supabase.from('institutions').select('config_json').eq('name', 'SYSTEM_GLOBAL_INTERNAL').limit(1);
-      let isAutoDeact = false;
-      if (sysInst && sysInst[0]) {
-         const conf = typeof sysInst[0].config_json === 'string' ? JSON.parse(sysInst[0].config_json) : (sysInst[0].config_json || {});
-         isAutoDeact = !!conf.auto_deactivation_enabled;
-         if (isMounted) setGlobalDeactivationMode(isAutoDeact);
-      }
-      
-      if (isAutoDeact) {
-         await enforceAutoDeactivation();
+      if (!hasFreshAutoDeact) {
+        const { data: sysInst } = await supabase.from('institutions').select('config_json').eq('name', 'SYSTEM_GLOBAL_INTERNAL').limit(1);
+        let isAutoDeact = false;
+        if (sysInst && sysInst[0]) {
+          const conf = typeof sysInst[0].config_json === 'string' ? JSON.parse(sysInst[0].config_json) : (sysInst[0].config_json || {});
+          isAutoDeact = !!conf.auto_deactivation_enabled;
+          adminPanelCache.autoDeactivationMode = isAutoDeact;
+          adminPanelCache.autoDeactivationModeAt = Date.now();
+          if (isMounted) setGlobalDeactivationMode(isAutoDeact);
+        }
       }
 
-      if (view === 'list' || view === 'dashboard' || view === 'institutions') {
-        const [mList, gStats, recent, history] = await Promise.all([
-          fetchAllMadrasahs(forceRefresh),
-          fetchGlobalCounts(forceRefresh),
-          fetchRecentInstitutions(),
-          fetchTransactionHistory(['subscription']), // Dashboard only shows subscriptions
-          view === 'dashboard' && forceRefresh ? fetchDetailedReport(true) : Promise.resolve()
+      if (view === 'list' || view === 'institutions') {
+        const mList = await fetchAllMadrasahs(forceRefresh);
+        if (isMounted) {
+          const nowTs = Date.now();
+          adminPanelCache.madrasahs = mList;
+          adminPanelCache.madrasahsAt = nowTs;
+          adminPanelCache.lastFetched = nowTs;
+          setMadrasahs(mList);
+        }
+      } else if (view === 'dashboard') {
+        const [mList, gStats, histResult] = await Promise.all([
+          hasFreshMadrasahs ? Promise.resolve(adminPanelCache.madrasahs!) : fetchAllMadrasahs(forceRefresh),
+          hasFreshStats ? Promise.resolve(adminPanelCache.globalStats) : fetchGlobalCounts(forceRefresh),
+          hasFreshSubOrAllHistory
+            ? Promise.resolve({ transactions: adminPanelCache.transactionHistory!, hasMore: adminPanelCache.hasMoreHistory })
+            : fetchTransactionHistory(['subscription'], { limit: 300, offset: 0 }),
+          forceRefresh ? fetchDetailedReport(true) : Promise.resolve()
         ]);
         if (isMounted) {
-          const mappedRecent = (recent || []).map(m => ({
-            ...m,
-            student_count: typeof (m as any).student_count === 'number' ? (m as any).student_count : ((m as any).student_count?.[0]?.count || 0)
-          }));
+          const nowTs = Date.now();
+          const mappedRecent = (mList || []).slice(0, 5);
 
-          // Update Cache
           adminPanelCache.madrasahs = mList;
+          adminPanelCache.madrasahsAt = nowTs;
           adminPanelCache.globalStats = gStats;
+          adminPanelCache.globalStatsAt = nowTs;
           adminPanelCache.recentInstitutions = mappedRecent;
-          adminPanelCache.transactionHistory = history;
-          adminPanelCache.lastFetched = Date.now();
+          adminPanelCache.recentInstitutionsAt = nowTs;
+          if (!hasFreshSubOrAllHistory) {
+            adminPanelCache.transactionHistory = histResult.transactions;
+            adminPanelCache.transactionHistoryAt = nowTs;
+            adminPanelCache.transactionHistoryModulesKey = 'subscription';
+            adminPanelCache.hasMoreHistory = histResult.hasMore;
+          }
+          adminPanelCache.lastFetched = nowTs;
 
           setMadrasahs(mList);
           setGlobalStats(gStats);
           setRecentInstitutions(mappedRecent);
-          setTransactionHistory(history);
+          setTransactionHistory(histResult.transactions);
+          setHasMoreHistory(histResult.hasMore);
         }
-      }
-      if (view === 'approvals') {
-        fetchPendingVoiceTemplates();
-        fetchAdminInternetHistory();
-        const [pTrans, tHist, gSettings] = await Promise.all([
-          fetchPendingTransactions(),
-          fetchTransactionHistory(), // Fetch all requests from last 30 days
-          SMSService.getGlobalSettings()
+      } else if (view === 'approvals') {
+        const [pTrans, histResult, gSettings] = await Promise.all([
+          hasFreshPendingTrans ? Promise.resolve(adminPanelCache.pendingTrans!) : fetchPendingTransactions(),
+          hasFreshAllHistory
+            ? Promise.resolve({ transactions: adminPanelCache.transactionHistory!, hasMore: adminPanelCache.hasMoreHistory })
+            : fetchTransactionHistory(undefined, { limit: 300, offset: 0 }),
+          hasFreshGlobalSettings ? Promise.resolve(adminPanelCache.globalSettings!) : SMSService.getGlobalSettings()
         ]);
         if (isMounted) {
-          // Update Cache
+          const nowTs = Date.now();
           adminPanelCache.pendingTrans = pTrans;
-          adminPanelCache.transactionHistory = tHist;
-          adminPanelCache.lastFetched = Date.now();
+          adminPanelCache.pendingTransAt = nowTs;
+          adminPanelCache.transactionHistory = histResult.transactions;
+          adminPanelCache.transactionHistoryAt = nowTs;
+          adminPanelCache.transactionHistoryModulesKey = 'all';
+          adminPanelCache.hasMoreHistory = histResult.hasMore;
+          adminPanelCache.globalSettings = gSettings;
+          adminPanelCache.globalSettingsAt = nowTs;
+          adminPanelCache.lastFetched = nowTs;
 
           setPendingTrans(pTrans);
-          setTransactionHistory(tHist);
+          setTransactionHistory(histResult.transactions);
+          setHasMoreHistory(histResult.hasMore);
           setSystemGlobalSettings(gSettings);
 
           const newSmsMap = { ...smsEnabledMap };
           const newSmsTypeMap = { ...smsRatesTypeMap };
           const newSmsToCredit = { ...smsToCredit };
-          
+
           pTrans.forEach(tr => {
             if (newSmsMap[tr.id] === undefined) newSmsMap[tr.id] = true;
-            
+
             // Detect masking based on reve_client_id presence, metadata, or institution setting
             const isMasking = !!tr.institutions?.reve_client_id || (tr.institutions as any)?.sms_type === 'masking' || tr.metadata?.sms_type === 'masking';
             if (newSmsTypeMap[tr.id] === undefined) newSmsTypeMap[tr.id] = isMasking ? 'masking' : 'non_masking';
@@ -1978,7 +2180,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
             if (!newSmsToCredit[tr.id] && tr.module === 'sms') {
               const currentType = newSmsTypeMap[tr.id];
               let rate = Number(tr.institutions?.sms_rate);
-              
+
               if (!rate || rate <= 0) {
                 if (currentType === 'masking' && gSettings.sms_provider_config?.masking_rate) {
                   rate = Number(gSettings.sms_provider_config.masking_rate);
@@ -1996,8 +2198,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
           setSmsRatesTypeMap(newSmsTypeMap);
           setSmsToCredit(newSmsToCredit);
         }
-      }
-      if (view === 'details' && selectedUser) {
+      } else if (view === 'details' && selectedUser) {
         try {
           const { data: { session } } = await supabase.auth.getSession();
           const res = await fetch('/api/admin', {
@@ -2019,39 +2220,52 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
           console.error("Error fetching user stats in initData:", e);
         }
       }
-    } catch (err) { 
-      console.error("AdminPanel Init Error:", err); 
-    } finally { 
-      if (isMounted && !silent) setLoading(false); 
+    } catch (err) {
+      console.error("AdminPanel Init Error:", err);
+    } finally {
+      if (isMounted && !silent) setLoading(false);
     }
     return () => { isMounted = false; };
-  }, [view, madrasahs.length]);
+  }, [view]);
 
   const handleRefresh = async () => {
     if (isRefreshing) return;
     setIsRefreshing(true);
     try {
       await initData(true, true); // silent refresh, bypass/clear cache
+      if (view === 'approvals' && paymentTab === 'voice') {
+        await Promise.all([
+          fetchPendingVoiceTemplates(true),
+          fetchAdminInternetHistory(true)
+        ]);
+      }
       setShowRefreshPopup(true);
       setTimeout(() => setShowRefreshPopup(false), 3000);
     } catch (err) {
-      setStatusModal({ 
-        show: true, 
-        type: 'error', 
-        title: lang === 'bn' ? 'ব্যর্থ' : 'Failed', 
-        message: lang === 'bn' ? 'ডাটা রিফ্রেশ করতে সমস্যা হয়েছে।' : 'Failed to refresh system data.' 
+      setStatusModal({
+        show: true,
+        type: 'error',
+        title: lang === 'bn' ? 'ব্যর্থ' : 'Failed',
+        message: lang === 'bn' ? 'ডাটা রিফ্রেশ করতে সমস্যা হয়েছে।' : 'Failed to refresh system data.'
       });
     } finally {
       setIsRefreshing(false);
     }
   };
 
-  useEffect(() => { 
+  useEffect(() => {
     const isDataVersionBump = lastDataVersionRef.current !== dataVersion;
     lastDataVersionRef.current = dataVersion;
-    const cleanup = initData(isDataVersionBump, isDataVersionBump); 
+    const cleanup = initData(isDataVersionBump, isDataVersionBump);
     return () => { cleanup.then(cb => cb && cb()); };
   }, [dataVersion, view]);
+
+  useEffect(() => {
+    if (view === 'approvals' && paymentTab === 'voice') {
+      fetchPendingVoiceTemplates();
+      fetchAdminInternetHistory();
+    }
+  }, [view, paymentTab, fetchPendingVoiceTemplates, fetchAdminInternetHistory]);
 
   useEffect(() => {
     if (currentView === 'approvals') setView('approvals');
@@ -2302,166 +2516,216 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
     return madrasahs.filter(m => (m.config_json as any)?.parent_institution_id === selectedUser.id);
   }, [madrasahs, selectedUser]);
 
-  // Fix: Add missing handleUserClick function to manage details view and stats
+  const applyInstitutionToDetails = useCallback(
+    (
+      inst: InstitutionWithStats,
+      options: { resetTransientPayment?: boolean } = {}
+    ) => {
+      setSelectedUser(inst);
+      setEditName(inst.name || '');
+      setEditPhone(inst.phone || '');
+      setEditEmail(inst.email || '');
+      setEditAddress(inst.address || '');
+      setEditSmsBalance(inst.sms_balance || 0);
+      setEditBalance(inst.balance || 0);
+      setEditActive(inst.is_active);
+      setEditVoiceSenderId(inst.voice_sender_id || '');
+
+      let userConfig: any = inst.config_json;
+      if (typeof userConfig === 'string') {
+        try {
+          userConfig = JSON.parse(userConfig);
+        } catch {
+          userConfig = {};
+        }
+      }
+      userConfig = typeof userConfig === 'object' && userConfig !== null ? userConfig : {};
+
+      setEditStudentLimit(userConfig?.student_limit !== undefined ? Number(userConfig.student_limit) : 200);
+      setEditBranchLimit(userConfig?.branch_limit !== undefined ? Number(userConfig.branch_limit) : 0);
+      setEditSharedBranchStudentLimit(userConfig?.shared_branch_student_limit !== false);
+      const pinValue = typeof userConfig?.user_pin === 'string' ? userConfig.user_pin : '';
+      initialUserPinRef.current = pinValue.trim();
+      setEditPassword(pinValue);
+
+      const userModules = { ...(userConfig?.modules || {}) };
+      delete userModules.fees;
+      delete userModules.results;
+      delete userModules.admit_card;
+      delete userModules.seat_plan;
+      delete userModules.exam_routine;
+      delete userModules.sensitive;
+
+      const isExamActive =
+        userConfig?.modules?.exam ??
+        userConfig?.modules?.results ??
+        userConfig?.modules?.admit_card ??
+        userConfig?.modules?.seat_plan ??
+        userConfig?.modules?.exam_routine ??
+        true;
+
+      const hasExistingModules =
+        userConfig?.modules &&
+        typeof userConfig.modules === 'object' &&
+        Object.keys(userConfig.modules).length > 0;
+
+      if (hasExistingModules) {
+        const { donations: _ignoredDonations, ...cleanUserModules } = userModules;
+        setEditModules({
+          attendance: cleanUserModules.attendance ?? false,
+          exam: cleanUserModules.exam ?? isExamActive,
+          accounting: cleanUserModules.accounting ?? false,
+          library: cleanUserModules.library ?? false,
+          academic_year_promotion: cleanUserModules.academic_year_promotion ?? false,
+          voice_broadcast: cleanUserModules.voice_broadcast ?? false,
+          sms: cleanUserModules.sms ?? false,
+          messages: cleanUserModules.messages ?? false,
+          class_routine: cleanUserModules.class_routine ?? false,
+          certificates: cleanUserModules.certificates ?? false,
+          id_cards: cleanUserModules.id_cards ?? false,
+          student_photo: cleanUserModules.student_photo ?? false,
+          parent_portal: cleanUserModules.parent_portal ?? false,
+          backup_restore: cleanUserModules.backup_restore ?? false,
+          biometric_device_sync: cleanUserModules.biometric_device_sync ?? false,
+          live_chat: cleanUserModules.live_chat ?? false,
+          internet_voice_call: cleanUserModules.internet_voice_call ?? false,
+          question_bank: cleanUserModules.question_bank ?? false,
+          hifz_tracker: cleanUserModules.hifz_tracker ?? false,
+          hostel_management: cleanUserModules.hostel_management ?? false,
+          public_website: cleanUserModules.public_website ?? false,
+          ...cleanUserModules
+        });
+      } else {
+        setEditModules({
+          attendance: true,
+          exam: isExamActive,
+          accounting: true,
+          library: false,
+          academic_year_promotion: false,
+          voice_broadcast: true,
+          sms: true,
+          messages: false,
+          class_routine: false,
+          certificates: true,
+          id_cards: false,
+          student_photo: false,
+          parent_portal: false,
+          backup_restore: false,
+          biometric_device_sync: false,
+          live_chat: false,
+          internet_voice_call: false,
+          question_bank: false,
+          hifz_tracker: false,
+          hostel_management: false,
+          public_website: false,
+        });
+      }
+
+      const createdAtDate = new Date(inst.created_at);
+      const oneYearLater = new Date(createdAtDate);
+      oneYearLater.setFullYear(oneYearLater.getFullYear() + 1);
+      const defaultEndDate = !isNaN(oneYearLater.getTime())
+        ? oneYearLater.toISOString().split('T')[0]
+        : new Date().toISOString().split('T')[0];
+
+      const rawSubEnd = inst.subscription_end ? String(inst.subscription_end).split('T')[0] : '';
+      setEditSubscriptionEnd(rawSubEnd || defaultEndDate);
+      setEditSubscriptionType(userConfig?.subscription_type || 'monthly');
+      setEditStatus(inst.status || 'active');
+      setEditResultEngine(userConfig?.result_engine || 'school');
+      setEditResultSystem(userConfig?.result_system || 'grading');
+      setEditFeeStructure(userConfig?.fee_structure || 'monthly');
+      setEditInstitutionType(inst.institution_type || 'madrasah');
+      setEditFeeEngine(userConfig?.fee_engine || 'school');
+      setEditAccountingMode(userConfig?.accounting_mode || 'school_system');
+      setEditReveApiKey(inst.reve_api_key || '');
+      setEditReveSecretKey(inst.reve_secret_key || '');
+      setEditReveClientId(inst.reve_client_id || '');
+      setEditInstituteCode(userConfig?.institute_code || '');
+      setEditPublicSlug(userConfig?.public_site?.slug || '');
+      setEditSmsRate(inst.sms_rate || 0.50);
+      setEditVoiceRate(inst.voice_rate !== undefined && inst.voice_rate !== null ? inst.voice_rate : 0.45);
+      setEditPaidMonths(Array.isArray(userConfig?.paid_months) ? userConfig.paid_months : []);
+      setEditPackageRate(userConfig?.package_rate || 0);
+      setEditPackageName(userConfig?.package_name || '');
+      setEditSubscriptionNote(userConfig?.subscription_note || '');
+      setEditCustomSubscriptionFee(inst.custom_subscription_fee || '');
+      setEditDueAmount(userConfig?.due_amount || 0);
+      setEditMarketerId(userConfig?.marketer_id || '');
+      setEditMarketerCommissionRate(
+        userConfig?.marketer_commission_rate !== undefined && userConfig?.marketer_commission_rate !== null
+          ? Number(userConfig.marketer_commission_rate)
+          : ''
+      );
+
+      setUserStats({
+        students: (inst as any).student_count || 0,
+        classes: (inst as any).class_count || 0
+      });
+
+      if (options.resetTransientPayment) {
+        setCopiedPublicSlug(false);
+        setEditDiscount(0);
+        setOverrideTotal('');
+        setSelectedMonthsForPayment([]);
+      }
+    },
+    []
+  );
+
+  // Manage details view with instant optimistic fill + fresh server fetch
   const handleUserClick = async (
     user: InstitutionWithStats,
     initialTab: 'institution' | 'api' | 'permissions' | 'subscription' | 'history' | 'support' = 'institution'
   ) => {
+    const requestTargetId = user.id;
+    activeDetailsRequestIdRef.current = requestTargetId;
+    setIsLoadingUserDetails(true);
+
     setDetailsTab(initialTab);
-    setSelectedUser(user);
-    setEditName(user.name || '');
-    setEditPhone(user.phone || '');
-    setEditEmail(user.email || '');
-    setEditAddress(user.address || '');
-    setEditSmsBalance(user.sms_balance || 0);
-    setEditBalance(user.balance || 0);
-    setEditActive(user.is_active);
-    setEditVoiceSenderId(user.voice_sender_id || '');
-    let userConfig: any = user.config_json;
-    if (typeof userConfig === 'string') {
-      try {
-        userConfig = JSON.parse(userConfig);
-      } catch (e) {
-        userConfig = {};
-      }
-    }
+    applyInstitutionToDetails(user, { resetTransientPayment: true });
 
-    setEditStudentLimit(userConfig?.student_limit !== undefined ? Number(userConfig.student_limit) : 200);
-    setEditBranchLimit(userConfig?.branch_limit !== undefined ? Number(userConfig.branch_limit) : 0);
-    setEditSharedBranchStudentLimit(userConfig?.shared_branch_student_limit !== false);
-    setEditPassword(userConfig?.user_pin || '');
-
-    const userModules = { ...(userConfig?.modules || {}) };
-    delete userModules.fees;
-    delete userModules.results;
-    delete userModules.admit_card;
-    delete userModules.seat_plan;
-    delete userModules.exam_routine;
-    delete userModules.sensitive;
-
-    const isExamActive = 
-      userConfig?.modules?.exam ?? 
-      userConfig?.modules?.results ?? 
-      userConfig?.modules?.admit_card ?? 
-      userConfig?.modules?.seat_plan ?? 
-      userConfig?.modules?.exam_routine ?? 
-      true;
-
-    const hasExistingModules = userConfig?.modules && typeof userConfig.modules === 'object' && Object.keys(userConfig.modules).length > 0;
-
-    if (hasExistingModules) {
-      const { donations: _ignoredDonations, ...cleanUserModules } = userModules;
-      setEditModules({
-        attendance: cleanUserModules.attendance ?? false,
-        exam: cleanUserModules.exam ?? isExamActive,
-        accounting: cleanUserModules.accounting ?? false,
-        library: cleanUserModules.library ?? false,
-        academic_year_promotion: cleanUserModules.academic_year_promotion ?? false,
-        voice_broadcast: cleanUserModules.voice_broadcast ?? false,
-        sms: cleanUserModules.sms ?? false,
-        messages: cleanUserModules.messages ?? false,
-        class_routine: cleanUserModules.class_routine ?? false,
-        certificates: cleanUserModules.certificates ?? false,
-        id_cards: cleanUserModules.id_cards ?? false,
-        student_photo: cleanUserModules.student_photo ?? false,
-        parent_portal: cleanUserModules.parent_portal ?? false,
-        backup_restore: cleanUserModules.backup_restore ?? false,
-        biometric_device_sync: cleanUserModules.biometric_device_sync ?? false,
-        live_chat: cleanUserModules.live_chat ?? false,
-        internet_voice_call: cleanUserModules.internet_voice_call ?? false,
-        question_bank: cleanUserModules.question_bank ?? false,
-        hifz_tracker: cleanUserModules.hifz_tracker ?? false,
-        hostel_management: cleanUserModules.hostel_management ?? false,
-        public_website: cleanUserModules.public_website ?? false,
-        ...cleanUserModules
-      });
-    } else {
-      setEditModules({
-        attendance: true,
-        exam: isExamActive,
-        accounting: true,
-        library: false,
-        academic_year_promotion: false,
-        voice_broadcast: true,
-        sms: true,
-        messages: false,
-        class_routine: false,
-        certificates: true,
-        id_cards: false,
-        student_photo: false,
-        parent_portal: false,
-        backup_restore: false,
-        biometric_device_sync: false,
-        live_chat: false,
-        internet_voice_call: false,
-        question_bank: false,
-        hifz_tracker: false,
-        hostel_management: false,
-        public_website: false,
-      });
-    }
-
-    const createdAtDate = new Date(user.created_at);
-    const oneYearLater = new Date(createdAtDate);
-    oneYearLater.setFullYear(oneYearLater.getFullYear() + 1);
-    const defaultEndDate = oneYearLater.toISOString().split('T')[0];
-
-    setEditSubscriptionEnd(user.subscription_end || defaultEndDate);
-    setEditSubscriptionType(userConfig?.subscription_type || 'monthly');
-    setEditStatus(user.status || 'active');
-    setEditResultEngine(userConfig?.result_engine || 'school');
-    setEditResultSystem(userConfig?.result_system || 'grading');
-    setEditFeeStructure(userConfig?.fee_structure || 'monthly');
-    setEditInstitutionType(user.institution_type || 'madrasah');
-    setEditFeeEngine(userConfig?.fee_engine || 'school');
-    setEditAccountingMode(userConfig?.accounting_mode || 'school_system');
-    setEditReveApiKey(user.reve_api_key || '');
-    setEditReveSecretKey(user.reve_secret_key || '');
-    setEditReveClientId(user.reve_client_id || '');
-    setEditInstituteCode(userConfig?.institute_code || '');
-    setEditPublicSlug(userConfig?.public_site?.slug || '');
-    setCopiedPublicSlug(false);
-    setEditSmsRate(user.sms_rate || 0.50);
-    setEditVoiceRate(user.voice_rate !== undefined && user.voice_rate !== null ? user.voice_rate : 0.45);
-    setEditPaidMonths(userConfig?.paid_months || []);
-    setEditPackageRate(userConfig?.package_rate || 0);
-    setEditPackageName(userConfig?.package_name || '');
-    setEditSubscriptionNote(userConfig?.subscription_note || '');
-    setEditCustomSubscriptionFee(user.custom_subscription_fee || '');
-    setEditDueAmount(userConfig?.due_amount || 0);
-    setEditMarketerId(userConfig?.marketer_id || '');
-    setEditMarketerCommissionRate(
-      userConfig?.marketer_commission_rate !== undefined && userConfig?.marketer_commission_rate !== null
-        ? Number(userConfig.marketer_commission_rate)
-        : ''
-    );
-    setEditDiscount(0);
-    setOverrideTotal('');
-    
     // Refresh packages and marketers to ensure they match Super Admin settings
     fetchPackages();
     fetchMarketersList();
-    
+
     setView('details');
     fetchPaymentHistory(user.id);
-    
-    // Fetch user stats
-    setUserStats({ 
-      students: (user as any).student_count || 0, 
-      classes: (user as any).class_count || 0 
-    });
+
     try {
       const { data: { session } } = await supabase.auth.getSession();
-      
-        const res = await fetch('/api/admin', {
+      if (!session?.access_token) return;
+
+      const detailsRes = await fetch('/api/admin', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${session?.access_token}`
+          'Authorization': `Bearer ${session.access_token}`
+        },
+        body: JSON.stringify({ action: 'get_institution_details', id: user.id })
+      });
+
+      if (detailsRes.ok) {
+        const detailsJson = await detailsRes.json();
+        if (detailsJson?.institution && activeDetailsRequestIdRef.current === requestTargetId) {
+          const freshInst = detailsJson.institution as InstitutionWithStats;
+          applyInstitutionToDetails(freshInst, { resetTransientPayment: false });
+          setMadrasahs((prev) =>
+            prev.map((m) => (m.id === freshInst.id ? { ...m, ...freshInst } : m))
+          );
+          return;
+        }
+      }
+
+      const res = await fetch('/api/admin', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${session.access_token}`
         },
         body: JSON.stringify({ action: 'get_user_stats', id: user.id })
       });
-      if (res.ok) {
+      if (res.ok && activeDetailsRequestIdRef.current === requestTargetId) {
         const result = await res.json();
         if (result.students !== undefined) {
           setUserStats({
@@ -2471,43 +2735,62 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
         }
       }
     } catch (e) {
-      console.error("Error fetching user stats:", e);
+      console.error("Error fetching institution details:", e);
+    } finally {
+      if (activeDetailsRequestIdRef.current === requestTargetId) {
+        setIsLoadingUserDetails(false);
+      }
     }
   };
 
-  // Fix: Add missing handleUserUpdate function to save changes to madrasah profile
+  // Save changes to institution profile cleanly via /api/admin
   const handleUserUpdate = async () => {
-    if (!selectedUser) return;
+    if (!selectedUser || isLoadingUserDetails || !canSaveCurrentTab()) return;
     setIsUpdatingUser(true);
     try {
-      // Fetch latest config_json to avoid overwriting academic year setup
-      const { data: latestInst, error: fetchError } = await supabase
-        .from('institutions')
-        .select('config_json')
-        .eq('id', selectedUser.id)
-        .single();
-        
-      if (fetchError) throw fetchError;
-      
-      let latestConfig: any = latestInst?.config_json;
-      if (typeof latestConfig === 'string') {
-        try { latestConfig = JSON.parse(latestConfig); } catch (e) { latestConfig = {}; }
+      const { data: { session } } = await supabase.auth.getSession();
+      const authHeaders = {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${session?.access_token}`
+      };
+
+      // Fetch latest config_json via verified /api/admin endpoint (never direct browser table select)
+      let latestConfig: any = {};
+      try {
+        latestConfig = typeof selectedUser.config_json === 'string'
+          ? JSON.parse(selectedUser.config_json)
+          : (selectedUser.config_json || {});
+      } catch {
+        latestConfig = {};
       }
-      latestConfig = typeof latestConfig === 'object' && latestConfig !== null ? latestConfig : {};
+      latestConfig = typeof latestConfig === 'object' && latestConfig !== null ? { ...latestConfig } : {};
+
+      try {
+        const freshRes = await fetch('/api/admin', {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({ action: 'get_institution_details', id: selectedUser.id })
+        });
+        if (freshRes.ok) {
+          const freshJson = await freshRes.json();
+          if (freshJson?.institution?.config_json) {
+            const parsedFresh = typeof freshJson.institution.config_json === 'string'
+              ? JSON.parse(freshJson.institution.config_json)
+              : freshJson.institution.config_json;
+            if (parsedFresh && typeof parsedFresh === 'object') {
+              latestConfig = { ...parsedFresh };
+            }
+          }
+        }
+      } catch {
+        // Fallback to selectedUser config_json; server update_institution also merges safely
+      }
 
       if (!selectedUser.is_active && editActive) {
-         latestConfig.manual_activation_month = new Date().toISOString().slice(0, 7);
+        latestConfig.manual_activation_month = new Date().toISOString().slice(0, 7);
       }
 
-      const syncedModules = { ...editModules };
-      delete syncedModules.sensitive;
-      delete syncedModules.donations;
-      if (syncedModules.exam !== undefined) {
-        syncedModules.results = syncedModules.exam;
-        syncedModules.admit_card = syncedModules.exam;
-        syncedModules.seat_plan = syncedModules.exam;
-        syncedModules.exam_routine = syncedModules.exam;
-      }
+      const syncedModules = buildSyncedModules(editModules);
 
       // Sanitize & validate Custom Public URL Slug uniqueness before saving
       const cleanPublicSlug = editPublicSlug
@@ -2516,21 +2799,6 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
         .replace(/[^a-z0-9-]/g, '');
 
       if (cleanPublicSlug) {
-        const [{ data: dupBySlug }, { data: dupByCode }] = await Promise.all([
-          supabase
-            .from('institutions')
-            .select('id, config_json')
-            .filter('config_json->public_site->>slug', 'ilike', cleanPublicSlug)
-            .neq('id', selectedUser.id)
-            .limit(5),
-          supabase
-            .from('institutions')
-            .select('id, config_json')
-            .ilike('config_json->>institute_code', cleanPublicSlug)
-            .neq('id', selectedUser.id)
-            .limit(5),
-        ]);
-
         const parseSafeCfg = (raw: any) => {
           if (!raw) return {};
           if (typeof raw === 'string') {
@@ -2539,26 +2807,13 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
           return typeof raw === 'object' ? raw : {};
         };
 
-        const hasSlugConflict =
-          (dupBySlug || []).some(
-            (row: any) =>
-              String(parseSafeCfg(row.config_json)?.public_site?.slug || '')
-                .trim()
-                .toLowerCase() === cleanPublicSlug
-          ) ||
-          (dupByCode || []).some(
-            (row: any) =>
-              String(parseSafeCfg(row.config_json)?.institute_code || '')
-                .trim()
-                .toLowerCase() === cleanPublicSlug
-          ) ||
-          madrasahs.some((inst: any) => {
-            if (inst.id === selectedUser.id) return false;
-            const cfg = parseSafeCfg(inst.config_json);
-            const otherSlug = String(cfg?.public_site?.slug || '').trim().toLowerCase();
-            const otherCode = String(inst.institute_code || cfg?.institute_code || '').trim().toLowerCase();
-            return otherSlug === cleanPublicSlug || otherCode === cleanPublicSlug;
-          });
+        const hasSlugConflict = madrasahs.some((inst: any) => {
+          if (inst.id === selectedUser.id) return false;
+          const cfg = parseSafeCfg(inst.config_json);
+          const otherSlug = String(cfg?.public_site?.slug || '').trim().toLowerCase();
+          const otherCode = String(inst.institute_code || cfg?.institute_code || '').trim().toLowerCase();
+          return otherSlug === cleanPublicSlug || otherCode === cleanPublicSlug;
+        });
 
         if (hasSlugConflict) {
           setStatusModal({
@@ -2576,30 +2831,49 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
         ...(latestConfig?.public_site && typeof latestConfig.public_site === 'object'
           ? latestConfig.public_site
           : {}),
+        slug: cleanPublicSlug || '',
       };
-      if (cleanPublicSlug) {
-        nextPublicSite.slug = cleanPublicSlug;
-      } else {
-        delete nextPublicSite.slug;
-      }
 
-      console.log('Saving config_json:', {
+      const selectedMarketerObj = marketersList.find(m => m.id === editMarketerId);
+      const trimmedPassword = editPassword.trim();
+      const passwordWasModified =
+        Boolean(trimmedPassword) && trimmedPassword !== initialUserPinRef.current;
+
+      const nextConfigPayload: Record<string, any> = {
+        ...latestConfig,
         modules: syncedModules,
+        public_site: nextPublicSite,
         result_engine: editResultEngine,
         result_system: editResultSystem,
         fee_structure: editFeeStructure,
+        subscription_type: editSubscriptionType,
         fee_engine: editFeeEngine,
-        accounting_mode: editAccountingMode
-      });
-      const { data: { session } } = await supabase.auth.getSession();
-      const selectedMarketerObj = marketersList.find(m => m.id === editMarketerId);
-      
-        const res = await fetch('/api/admin', {
+        accounting_mode: editAccountingMode,
+        paid_months: editPaidMonths,
+        package_rate: editPackageRate,
+        package_name: editPackageName,
+        subscription_note: editSubscriptionNote,
+        due_amount: editDueAmount,
+        student_limit: editStudentLimit,
+        branch_limit: editBranchLimit,
+        shared_branch_student_limit: editSharedBranchStudentLimit,
+        institute_code: editInstituteCode.trim(),
+        marketer_id: editMarketerId || null,
+        marketer_name: editMarketerId ? (selectedMarketerObj?.full_name || latestConfig?.marketer_name || '') : null,
+        marketer_commission_rate: editMarketerId && editMarketerCommissionRate !== '' ? Number(editMarketerCommissionRate) : null
+      };
+
+      if (trimmedPassword) {
+        nextConfigPayload.user_pin = trimmedPassword;
+      } else if (latestConfig?.user_pin) {
+        nextConfigPayload.user_pin = latestConfig.user_pin;
+      } else {
+        delete nextConfigPayload.user_pin;
+      }
+
+      const res = await fetch('/api/admin', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${session?.access_token}`
-        },
+        headers: authHeaders,
         body: JSON.stringify({
           action: 'update_institution',
           id: selectedUser.id,
@@ -2621,67 +2895,74 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
           voice_rate: Number(editVoiceRate) !== undefined && !isNaN(Number(editVoiceRate)) ? Number(editVoiceRate) : 0.45,
           custom_subscription_fee: editCustomSubscriptionFee === '' ? null : Number(editCustomSubscriptionFee),
           institute_code: editInstituteCode.trim(),
-          config_json: {
-            ...latestConfig,
-            modules: syncedModules,
-            public_site: nextPublicSite,
-            result_engine: editResultEngine,
-            result_system: editResultSystem,
-            fee_structure: editFeeStructure,
-            subscription_type: editSubscriptionType,
-            fee_engine: editFeeEngine,
-            accounting_mode: editAccountingMode,
-            paid_months: editPaidMonths,
-            package_rate: editPackageRate,
-            package_name: editPackageName,
-            subscription_note: editSubscriptionNote,
-            due_amount: editDueAmount,
-            student_limit: editStudentLimit,
-            branch_limit: editBranchLimit,
-            shared_branch_student_limit: editSharedBranchStudentLimit,
-            institute_code: editInstituteCode.trim(),
-            user_pin: editPassword.trim(),
-            marketer_id: editMarketerId || null,
-            marketer_name: editMarketerId ? (selectedMarketerObj?.full_name || latestConfig?.marketer_name || '') : null,
-            marketer_commission_rate: editMarketerId && editMarketerCommissionRate !== '' ? Number(editMarketerCommissionRate) : null
-          }
+          config_json: nextConfigPayload
         })
       });
 
       const result = await res.json();
-      if (result.error) throw new Error(result.error);
-      
+      if (!res.ok || result.error) throw new Error(result.error || 'Update failed');
+
       const data = result.data ? [result.data] : [];
-      
-      console.log('Update result data:', data);
-      
       if (!data || data.length === 0) throw new Error('Update failed: No rows updated. Check permissions or if the institution exists.');
-      
-      // Update password if provided
-      if (editPassword.trim()) {
-        const { error: pwError } = await supabase.rpc(
-          "update_user_by_admin",
-          {
-            p_user_id: selectedUser.id,
-            p_password: editPassword.trim(),
-          },
-        );
-        if (pwError) {
-          console.error("Password update error:", pwError);
-          // We don't throw here so the profile update still succeeds even if the RPC fails
-          // because the user just wants to save the PIN for viewing.
+
+      // Update auth password via verified /api/admin endpoint only if newly entered/changed
+      if (passwordWasModified) {
+        const pwRes = await fetch('/api/admin', {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({
+            action: 'reset_institution_password',
+            institution_id: selectedUser.id,
+            new_password: trimmedPassword
+          })
+        });
+        const pwJson = await pwRes.json().catch(() => ({}));
+        if (!pwRes.ok || pwJson?.error) {
+          throw new Error(pwJson?.error || 'প্রোফাইল সংরক্ষিত হয়েছে, তবে পাসওয়ার্ড রিসেট করা যায়নি।');
         }
+        initialUserPinRef.current = trimmedPassword;
+      }
+
+      clearAdminPanelCache();
+      if (result.data) {
+        const updatedInst = result.data as InstitutionWithStats;
+        setSelectedUser((prev) =>
+          prev
+            ? {
+                ...prev,
+                ...updatedInst,
+                student_count: prev.student_count,
+                class_count: prev.class_count,
+                teacher_count: prev.teacher_count,
+                sms_balance: prev.sms_balance,
+                balance: prev.balance,
+              }
+            : prev
+        );
+        setMadrasahs((prev) =>
+          prev.map((m) =>
+            m.id === updatedInst.id
+              ? {
+                  ...m,
+                  ...updatedInst,
+                  student_count: m.student_count,
+                  class_count: m.class_count,
+                  teacher_count: m.teacher_count,
+                }
+              : m
+          )
+        );
       }
 
       setStatusModal({ show: true, type: 'success', title: 'সফল', message: 'মাদরাসা প্রোফাইল আপডেট হয়েছে।' });
-      
+
       // Invalidate cache for this institution
       if (selectedUser?.id) {
-          requestManager.invalidate(`institution:${selectedUser.id}`);
+        requestManager.invalidate(`institution:${selectedUser.id}`);
       }
 
       setEditPassword('');
-      initData(true, true);
+      await initData(true, true);
       if (onProfileUpdate) onProfileUpdate();
       setView('list');
     } catch (err: any) {
@@ -2723,6 +3004,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
             title: "সফল",
             message: "প্রতিষ্ঠানটি সফলভাবে ডিলিট হয়েছে",
           });
+          clearAdminPanelCache();
           setView('list');
           setSelectedUser(null);
           initData(false, true);
@@ -2782,6 +3064,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
       // SMS Notification
       // ৩. লোকাল স্টেট আপডেট করা (সফল হলে সাথে সাথে লিস্ট থেকে সরিয়ে দেয়া)
       setPendingTrans(prev => prev.filter(p => p.id !== tr.id));
+      clearAdminPanelCache();
       setStatusModal({ show: true, type: 'success', title: 'সফল', message: 'পেমেন্ট রিকোয়েস্ট অনুমোদন করা হয়েছে' });
       initData(true, true);
     } catch (err: any) {
@@ -2826,6 +3109,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
 
       setPendingTrans(prev => prev.filter(p => p.id !== rejectConfirm.id));
       setRejectConfirm(null);
+      clearAdminPanelCache();
       setStatusModal({ show: true, type: 'success', title: 'বাতিল', message: 'পেমেন্ট রিকোয়েস্ট বাতিল করা হয়েছে' });
       initData(true, true);
     } catch (err: any) {
@@ -2853,6 +3137,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
       if (instErr) throw instErr;
 
       setEditVoiceRate(0.45);
+      clearAdminPanelCache();
       setStatusModal({
         show: true,
         type: 'success',
@@ -2884,6 +3169,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
       
       setPendingTrans(prev => prev.filter(p => !idsToDelete.includes(p.id)));
       setBulkDeleteTab(null);
+      clearAdminPanelCache();
       setStatusModal({ show: true, type: 'success', title: 'সফল', message: 'সকল পেন্ডিং পেমেন্ট মুছে ফেলা হয়েছে (কোনো SMS পাঠানো হয়নি)।' });
       initData(true, true);
     } catch (err: any) {
@@ -4210,8 +4496,6 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                 <button 
                   onClick={() => {
                     setPaymentTab('voice');
-                    fetchPendingVoiceTemplates();
-                    fetchAdminInternetHistory();
                   }}
                   className={`flex-1 py-3.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${paymentTab === 'voice' ? (madrasah?.theme === 'dark' ? 'bg-slate-700 text-blue-400 shadow-sm' : 'bg-white text-blue-600 shadow-sm') : 'text-slate-400'}`}
                 >
@@ -4242,7 +4526,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                       </div>
                     </div>
                     <button
-                      onClick={() => fetchPendingVoiceTemplates()}
+                      onClick={() => fetchPendingVoiceTemplates(true)}
                       disabled={isFetchingPendingVoices}
                       className="w-full sm:w-auto px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white font-black text-xs rounded-xl shadow-sm transition-all shrink-0 active:scale-95 cursor-pointer flex items-center justify-center gap-2 font-noto"
                     >
@@ -4403,7 +4687,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                         </button>
                         <button
                           type="button"
-                          onClick={fetchAdminInternetHistory}
+                          onClick={() => fetchAdminInternetHistory(true)}
                           disabled={isFetchingAdminInternetHistory}
                           className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-200 text-[11px] font-black font-noto flex items-center gap-1 cursor-pointer"
                         >
@@ -4725,6 +5009,23 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                     </div>
                   )}
                 </div>
+                {hasMoreHistory && (
+                  <div className="flex justify-center pt-2">
+                    <button
+                      type="button"
+                      onClick={handleLoadMoreHistory}
+                      disabled={loadingMoreHistory}
+                      className={`px-6 py-3 rounded-2xl text-xs font-black font-noto flex items-center gap-2 border transition-all active:scale-95 cursor-pointer disabled:opacity-60 ${
+                        madrasah?.theme === 'dark'
+                          ? 'bg-slate-800 border-slate-700 text-blue-400 hover:bg-slate-700'
+                          : 'bg-white border-slate-200 text-blue-600 hover:bg-slate-50 shadow-sm'
+                      }`}
+                    >
+                      {loadingMoreHistory ? <Loader2 size={14} className="animate-spin" /> : <History size={14} />}
+                      <span>{loadingMoreHistory ? 'লোড হচ্ছে...' : 'আরও দেখুন (Load More)'}</span>
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -4733,7 +5034,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
              <div className="animate-in slide-in-from-right-10 duration-500 pb-24 space-y-8 pt-2">
                 {/* Header */}
                 <div className="flex items-center gap-4">
-                   <button onClick={() => setView('list')} className={`w-12 h-12 shrink-0 ${madrasah?.theme === 'dark' ? 'bg-slate-800 text-blue-400 border-slate-700 hover:bg-slate-700' : 'bg-white text-blue-600 border-slate-200 hover:bg-slate-50'} rounded-2xl flex items-center justify-center active:scale-95 transition-all border shadow-sm`}>
+                   <button onClick={() => { activeDetailsRequestIdRef.current = null; setIsLoadingUserDetails(false); setView('list'); }} className={`w-12 h-12 shrink-0 ${madrasah?.theme === 'dark' ? 'bg-slate-800 text-blue-400 border-slate-700 hover:bg-slate-700' : 'bg-white text-blue-600 border-slate-200 hover:bg-slate-50'} rounded-2xl flex items-center justify-center active:scale-95 transition-all border shadow-sm`}>
                       <ArrowLeft size={24} strokeWidth={2.5} />
                    </button>
                    <div className="min-w-0 flex-1">
@@ -5586,7 +5887,6 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                                       onClick={() => {
                                         if (canWrite('payment')) {
                                           setSelectedMonthsForPayment([]);
-                                          setEditPaidMonths([]);
                                         } else {
                                           setStatusModal({ show: true, type: 'error', title: 'অনুমতি নেই', message: 'আপনার পেমেন্ট করার অনুমতি নেই।' });
                                         }
@@ -5623,15 +5923,25 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                                             if (isSelectedNow) {
                                               setSelectedMonthsForPayment(selectedMonthsForPayment.filter(m => m !== yearMonth));
                                             } else if (isPaidHistory) {
-                                              // If it's already paid, allow removing it from history for corrections
                                               if (canWrite('payment')) {
-                                                setEditPaidMonths(editPaidMonths.filter(m => m !== yearMonth));
+                                                setShowConfirm({
+                                                  show: true,
+                                                  title: 'পরিশোধিত মাস অপসারণ',
+                                                  message: `আপনি কি নিশ্চিত যে "${month.label} ${selectedYear}" (${yearMonth}) মাসটি পরিশোধিত তালিকা থেকে সরাতে চান? স্থায়ীভাবে মুছতে চাইলে এরপর Save Profile Changes বাটনে ক্লিক করুন।`,
+                                                  onConfirm: () => {
+                                                    setEditPaidMonths((prev) => prev.filter((m) => m !== yearMonth));
+                                                  }
+                                                });
+                                              } else {
+                                                setStatusModal({ show: true, type: 'error', title: 'অনুমতি নেই', message: 'আপনার পেমেন্ট করার অনুমতি নেই।' });
                                               }
-                                            } else {
+                                            } else if (canWrite('payment')) {
                                               setSelectedMonthsForPayment([...selectedMonthsForPayment, yearMonth]);
+                                            } else {
+                                              setStatusModal({ show: true, type: 'error', title: 'অনুমতি নেই', message: 'আপনার পেমেন্ট করার অনুমতি নেই।' });
                                             }
                                           }}
-                                          className={`p-4 rounded-2xl border text-[12px] font-black font-noto transition-all relative active:scale-95 ${isSelectedNow ? (madrasah?.theme === 'dark' ? 'bg-blue-500/20 border-blue-500/40 text-blue-400 shadow-lg shadow-blue-500/10' : 'bg-blue-50 border-blue-200 text-blue-700 shadow-lg shadow-blue-500/10') : (madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800 text-slate-400 hover:bg-slate-800' : 'bg-white border-slate-200 text-slate-500 hover:bg-slate-50')}`}
+                                          className={`p-4 rounded-2xl border text-[12px] font-black font-noto transition-all relative active:scale-95 ${isSelectedNow ? (madrasah?.theme === 'dark' ? 'bg-blue-500/20 border-blue-500/40 text-blue-400 shadow-lg shadow-blue-500/10' : 'bg-blue-50 border-blue-200 text-blue-700 shadow-lg shadow-blue-500/10') : (madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800 text-slate-400 hover:bg-slate-800' : 'bg-white border-slate-200 text-slate-500 hover:bg-slate-50')} ${!canWrite('payment') ? 'opacity-75 cursor-not-allowed' : ''}`}
                                         >
                                           {month.label}
                                           {isPaidHistory && (
@@ -5645,185 +5955,252 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                                  </div>
                               </div>
 
-                              {/* Price Calculation */}
-                              <div className={`${madrasah?.theme === 'dark' ? 'bg-blue-500/10 border-blue-500/20' : 'bg-blue-50 border-blue-200'} p-6 md:p-8 rounded-[2rem] border space-y-6`}>
-                                 <div className="flex items-center justify-between">
-                                    <div className="space-y-1">
-                                       <p className="text-[10px] font-black text-blue-500 uppercase tracking-[0.2em]">Total Students</p>
-                                       <p className={`text-3xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>{userStats.students}</p>
-                                    </div>
-                                    <div className="text-right space-y-1">
-                                       <p className="text-[10px] font-black text-blue-500 uppercase tracking-[0.2em]">Months Selected</p>
-                                       <p className={`text-3xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>{selectedMonthsForPayment.length}</p>
-                                    </div>
-                                 </div>
-                                 
-                                 <div className={`pt-6 border-t ${madrasah?.theme === 'dark' ? 'border-blue-500/20' : 'border-blue-200'} flex items-center justify-between`}>
-                                    <div className="space-y-1">
-                                       <p className="text-[10px] font-black text-blue-500 uppercase tracking-[0.2em]">Package Rate</p>
-                                       <p className={`text-2xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>{editPackageRate} ৳</p>
-                                    </div>
-                                    <div className="text-right space-y-1">
-                                       <p className="text-[10px] font-black text-blue-500 uppercase tracking-[0.2em]">Total Price</p>
-                                       <p className={`text-4xl font-black ${madrasah?.theme === 'dark' ? 'text-blue-400' : 'text-blue-600'}`}>
-                                          {overrideTotal !== '' ? overrideTotal.toLocaleString('bn-BD') : Math.max(0, ((userStats.students > 0 && userStats.students <= 200 ? editPackageRate : userStats.students * 1) * selectedMonthsForPayment.length) - editDiscount).toLocaleString('bn-BD')} ৳
-                                       </p>
-                                       {editDiscount > 0 && (
-                                         <p className="text-[10px] font-bold text-emerald-500">
-                                           Discount: -{editDiscount.toLocaleString('bn-BD')} ৳
-                                         </p>
-                                       )}
-                                    </div>
-                                 </div>
+                              {/* Price Calculation & Receive Payment */}
+                              {(() => {
+                                const effectiveMonthlyRate =
+                                  userStats.students > 200 ? userStats.students * 1 : Number(editPackageRate || 0);
+                                const baseAmount = effectiveMonthlyRate * selectedMonthsForPayment.length;
+                                const calculatedAmount = Math.floor(Math.max(0, baseAmount - Number(editDiscount || 0)));
+                                const finalAmount =
+                                  overrideTotal !== '' && !Number.isNaN(Number(overrideTotal))
+                                    ? Number(overrideTotal)
+                                    : calculatedAmount;
+                                const isReceivePaymentDisabled =
+                                  isUpdatingUser ||
+                                  isLoadingUserDetails ||
+                                  !canWrite('payment') ||
+                                  (selectedMonthsForPayment.length === 0 && overrideTotal === '') ||
+                                  Number.isNaN(finalAmount) ||
+                                  finalAmount < 0;
 
-                                 <div className="mt-4 grid grid-cols-1 sm:grid-cols-3 gap-4">
-                                    <div>
-                                       <p className={`text-[10px] font-black uppercase tracking-widest mb-2 ${madrasah?.theme === 'dark' ? 'text-slate-400' : 'text-slate-500'}`}>Discount (৳)</p>
-                                       <input 
-                                         type="number" 
-                                         readOnly={!canWrite('payment')}
-                                         value={editDiscount || ''} 
-                                         onChange={(e) => {
-                                           setEditDiscount(Number(e.target.value) || 0);
-                                           setOverrideTotal('');
-                                         }}
-                                         placeholder="0"
-                                         className={`w-full h-12 rounded-xl px-4 font-black outline-none border-2 transition-all ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white focus:border-blue-500' : 'bg-slate-50 border-slate-100 text-slate-900 focus:border-blue-500'} ${!canWrite('payment') ? 'cursor-not-allowed opacity-85' : ''}`}
-                                       />
+                                return (
+                                  <>
+                                    <div className={`${madrasah?.theme === 'dark' ? 'bg-blue-500/10 border-blue-500/20' : 'bg-blue-50 border-blue-200'} p-6 md:p-8 rounded-[2rem] border space-y-6`}>
+                                       <div className="flex items-center justify-between">
+                                          <div className="space-y-1">
+                                             <p className="text-[10px] font-black text-blue-500 uppercase tracking-[0.2em]">Total Students</p>
+                                             <p className={`text-3xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>{userStats.students}</p>
+                                          </div>
+                                          <div className="text-right space-y-1">
+                                             <p className="text-[10px] font-black text-blue-500 uppercase tracking-[0.2em]">Months Selected</p>
+                                             <p className={`text-3xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>{selectedMonthsForPayment.length}</p>
+                                          </div>
+                                       </div>
+                                       
+                                       <div className={`pt-6 border-t ${madrasah?.theme === 'dark' ? 'border-blue-500/20' : 'border-blue-200'} flex items-center justify-between`}>
+                                          <div className="space-y-1">
+                                             <p className="text-[10px] font-black text-blue-500 uppercase tracking-[0.2em]">Package Rate</p>
+                                             <p className={`text-2xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>{effectiveMonthlyRate} ৳</p>
+                                          </div>
+                                          <div className="text-right space-y-1">
+                                             <p className="text-[10px] font-black text-blue-500 uppercase tracking-[0.2em]">Total Price</p>
+                                             <p className={`text-4xl font-black ${madrasah?.theme === 'dark' ? 'text-blue-400' : 'text-blue-600'}`}>
+                                                {finalAmount.toLocaleString('bn-BD')} ৳
+                                             </p>
+                                             {editDiscount > 0 && (
+                                               <p className="text-[10px] font-bold text-emerald-500">
+                                                 Discount: -{editDiscount.toLocaleString('bn-BD')} ৳
+                                               </p>
+                                             )}
+                                          </div>
+                                       </div>
+
+                                       <div className="mt-4 grid grid-cols-1 sm:grid-cols-3 gap-4">
+                                          <div>
+                                             <p className={`text-[10px] font-black uppercase tracking-widest mb-2 ${madrasah?.theme === 'dark' ? 'text-slate-400' : 'text-slate-500'}`}>Discount (৳)</p>
+                                             <input 
+                                               type="number" 
+                                               readOnly={!canWrite('payment')}
+                                               value={editDiscount || ''} 
+                                               onChange={(e) => {
+                                                 setEditDiscount(Number(e.target.value) || 0);
+                                                 setOverrideTotal('');
+                                               }}
+                                               placeholder="0"
+                                               className={`w-full h-12 rounded-xl px-4 font-black outline-none border-2 transition-all ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white focus:border-blue-500' : 'bg-slate-50 border-slate-100 text-slate-900 focus:border-blue-500'} ${!canWrite('payment') ? 'cursor-not-allowed opacity-85' : ''}`}
+                                             />
+                                          </div>
+                                          <div>
+                                             <p className={`text-[10px] font-black uppercase tracking-widest mb-2 ${madrasah?.theme === 'dark' ? 'text-slate-400' : 'text-slate-500'}`}>বকেয়া (Due ৳)</p>
+                                             <input 
+                                               type="number" 
+                                               readOnly={!canWrite('payment')}
+                                               value={editDueAmount || ''} 
+                                               onChange={(e) => setEditDueAmount(Number(e.target.value))}
+                                               placeholder="0"
+                                               className={`w-full h-12 rounded-xl px-4 font-black outline-none border-2 transition-all ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white focus:border-blue-500' : 'bg-slate-50 border-slate-100 text-slate-900 focus:border-blue-500'} ${!canWrite('payment') ? 'cursor-not-allowed opacity-85' : ''}`}
+                                             />
+                                          </div>
+                                          <div>
+                                             <p className={`text-[10px] font-black uppercase tracking-widest mb-2 ${madrasah?.theme === 'dark' ? 'text-slate-400' : 'text-slate-500'}`}>Custom Total (৳)</p>
+                                             <input 
+                                               type="number" 
+                                               readOnly={!canWrite('payment')}
+                                               value={overrideTotal} 
+                                               onChange={(e) => setOverrideTotal(e.target.value === '' ? '' : Number(e.target.value))}
+                                               placeholder="Auto"
+                                               className={`w-full h-12 rounded-xl px-4 font-black outline-none border-2 transition-all ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white focus:border-blue-500' : 'bg-slate-50 border-slate-100 text-slate-900 focus:border-blue-500'} ${!canWrite('payment') ? 'cursor-not-allowed opacity-85' : ''}`}
+                                             />
+                                          </div>
+                                       </div>
                                     </div>
-                                    <div>
-                                       <p className={`text-[10px] font-black uppercase tracking-widest mb-2 ${madrasah?.theme === 'dark' ? 'text-slate-400' : 'text-slate-500'}`}>বকেয়া (Due ৳)</p>
-                                       <input 
-                                         type="number" 
-                                         readOnly={!canWrite('payment')}
-                                         value={editDueAmount || ''} 
-                                         onChange={(e) => setEditDueAmount(Number(e.target.value))}
-                                         placeholder="0"
-                                         className={`w-full h-12 rounded-xl px-4 font-black outline-none border-2 transition-all ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white focus:border-blue-500' : 'bg-slate-50 border-slate-100 text-slate-900 focus:border-blue-500'} ${!canWrite('payment') ? 'cursor-not-allowed opacity-85' : ''}`}
-                                       />
-                                    </div>
-                                    <div>
-                                       <p className={`text-[10px] font-black uppercase tracking-widest mb-2 ${madrasah?.theme === 'dark' ? 'text-slate-400' : 'text-slate-500'}`}>Custom Total (৳)</p>
-                                       <input 
-                                         type="number" 
-                                         readOnly={!canWrite('payment')}
-                                         value={overrideTotal} 
-                                         onChange={(e) => setOverrideTotal(e.target.value === '' ? '' : Number(e.target.value))}
-                                         placeholder="Auto"
-                                         className={`w-full h-12 rounded-xl px-4 font-black outline-none border-2 transition-all ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white focus:border-blue-500' : 'bg-slate-50 border-slate-100 text-slate-900 focus:border-blue-500'} ${!canWrite('payment') ? 'cursor-not-allowed opacity-85' : ''}`}
-                                       />
-                                    </div>
-                                 </div>
-                              </div>
 
-                              {/* Payment Button */}
-                              <button 
-                                onClick={async () => {
-                                  const effectiveAmount = userStats.students > 0 && userStats.students <= 200 ? editPackageRate : userStats.students * 1;
-                                  const baseAmount = effectiveAmount * selectedMonthsForPayment.length;
-                                  const calculatedAmount = Math.floor(Math.max(0, baseAmount - editDiscount));
-                                  const amount = overrideTotal !== '' ? Number(overrideTotal) : calculatedAmount;
-                                  if (amount < 0) {
-                                    setStatusModal({ show: true, type: 'error', title: 'ত্রুটি', message: 'পেমেন্ট অ্যামাউন্ট ০ এর কম হতে পারে না।' });
-                                    return;
-                                  }
-                                  
-                                  setIsUpdatingUser(true);
-                                  try {
-                                     const { data: { session } } = await supabase.auth.getSession();
-                                     
-                                      // Get latest config from selectedUser
-                                      let currentConfig: any = {};
-                                      try {
-                                        currentConfig = typeof selectedUser.config_json === 'string' 
-                                          ? JSON.parse(selectedUser.config_json) 
-                                          : (selectedUser.config_json || {});
-                                      } catch (e) {
-                                        currentConfig = {};
-                                      }
-                                      const latestConfig = typeof currentConfig === 'object' && currentConfig !== null ? currentConfig : {};
-                                      
-                                      const res = await fetch('/api/admin', {
-                                       method: 'POST',
-                                       headers: {
-                                         'Content-Type': 'application/json',
-                                         'Authorization': `Bearer ${session?.access_token}`
-                                       },
-                                       body: JSON.stringify({
-                                         action: 'payment_update',
-                                         id: selectedUser.id,
-                                         amount: Number(amount),
-                                         description: `Subscription Payment (${editPackageName})`,
-                                         metadata: {
-                                           months: selectedMonthsForPayment,
-                                           package_name: editPackageName,
-                                           subscription_type: editSubscriptionType,
-                                           discount: editDiscount,
-                                           base_amount: baseAmount,
-                                           due_amount: editDueAmount,
-                                           payment_method: 'Admin Direct'
-                                         },
-                                         updated_config: {
-                                           ...latestConfig,
-                                           paid_months: Array.from(new Set([...editPaidMonths, ...selectedMonthsForPayment])),
-                                           package_rate: editPackageRate,
-                                           package_name: editPackageName,
-                                           subscription_note: editSubscriptionNote,
-                                           due_amount: editDueAmount,
-                                           subscription_type: editSubscriptionType
-                                         }
-                                       })
-                                     });
+                                    {/* Payment Button */}
+                                    <button 
+                                      onClick={async () => {
+                                        if (finalAmount < 0 || Number.isNaN(finalAmount)) {
+                                          setStatusModal({ show: true, type: 'error', title: 'ত্রুটি', message: 'পেমেন্ট অ্যামাউন্ট ০ এর কম হতে পারে না।' });
+                                          return;
+                                        }
+                                        const monthsForReceipt = [...selectedMonthsForPayment];
+                                        const syncedModules = buildSyncedModules(editModules);
 
-                                     const result = await res.json();
-                                     if (result.error) throw new Error(result.error);
+                                        setIsUpdatingUser(true);
+                                        try {
+                                          const { data: { session } } = await supabase.auth.getSession();
 
-                                     const mergedPaidMonths = Array.from(new Set([...editPaidMonths, ...selectedMonthsForPayment])).sort();
-                                     setEditPaidMonths(mergedPaidMonths);
-                                     setEditActive(true);
-                                     setEditStatus('active');
-                                     if (result.subscription_end) {
-                                       setEditSubscriptionEnd(String(result.subscription_end).split('T')[0]);
-                                     }
-                                     setSelectedUser(prev => prev ? {
-                                       ...prev,
-                                       is_active: true,
-                                       status: 'active',
-                                       ...(result.subscription_end ? { subscription_end: result.subscription_end } : {}),
-                                       config_json: {
-                                         ...latestConfig,
-                                         paid_months: mergedPaidMonths,
-                                         package_rate: editPackageRate,
-                                         package_name: editPackageName,
-                                         subscription_note: editSubscriptionNote,
-                                         due_amount: editDueAmount,
-                                         subscription_type: editSubscriptionType
-                                       }
-                                     } : prev);
-                                     // Send Notification SMS
-                                     if (selectedUser.phone) {
-                                       const pkgName = getEnglishPkgName(editPackageName);
-                                       const monthRange = formatMonthsRange(selectedMonthsForPayment);
-                                       const msg = `Assalamu Alaikum, Your payment for '${pkgName}' subscription ${monthRange ? '(' + monthRange + ') ' : ''}(${amount}tk) has been received and approved. ${editDueAmount > 0 ? `Due Amount: ${editDueAmount}tk. ` : ''}Thank you.`;
-                                       smsApi.sendDirect(selectedUser.phone, msg, madrasah?.id).catch(err => console.error("SMS Send Error:", err));
-                                     }
+                                          let currentConfig: any = {};
+                                          try {
+                                            currentConfig = typeof selectedUser.config_json === 'string'
+                                              ? JSON.parse(selectedUser.config_json)
+                                              : (selectedUser.config_json || {});
+                                          } catch {
+                                            currentConfig = {};
+                                          }
+                                          const latestConfig = typeof currentConfig === 'object' && currentConfig !== null ? currentConfig : {};
 
-                                    setSelectedMonthsForPayment([]);
-                                    setEditDiscount(0);
-                                    setOverrideTotal('');
-                                    setStatusModal({ show: true, type: 'success', title: 'সফল', message: 'পেমেন্ট রিসিভ করা হয়েছে এবং প্রোফাইল আপডেট হয়েছে।' });
-                                    initData(true, true);
-                                  } catch (err: any) {
-                                    setStatusModal({ show: true, type: 'error', title: 'ব্যর্থ', message: err.message });
-                                  } finally {
-                                    setIsUpdatingUser(false);
-                                  }
-                                }}
-                                disabled={isUpdatingUser || !canWrite('payment') || (overrideTotal !== '' ? overrideTotal : ((userStats.students > 0 && userStats.students <= 200 ? 1 : userStats.students) * editPackageRate * selectedMonthsForPayment.length)) <= 0}
-                                className={`w-full h-16 rounded-2xl font-black text-sm uppercase tracking-widest transition-all flex items-center justify-center gap-3 ${isUpdatingUser || !canWrite('payment') || (overrideTotal !== '' ? overrideTotal : ((userStats.students > 0 && userStats.students <= 200 ? 1 : userStats.students) * editPackageRate * selectedMonthsForPayment.length)) <= 0 ? (madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-500 cursor-not-allowed' : 'bg-slate-100 text-slate-400 cursor-not-allowed') : 'bg-emerald-500 text-white shadow-xl shadow-emerald-500/20 active:scale-95'}`}
-                              >
-                                <Banknote size={24} /> Receive Payment
-                              </button>
+                                          const res = await fetch('/api/admin', {
+                                            method: 'POST',
+                                            headers: {
+                                              'Content-Type': 'application/json',
+                                              'Authorization': `Bearer ${session?.access_token}`
+                                            },
+                                            body: JSON.stringify({
+                                              action: 'payment_update',
+                                              id: selectedUser.id,
+                                              amount: Number(finalAmount),
+                                              description: `Subscription Payment (${editPackageName})`,
+                                              metadata: {
+                                                months: monthsForReceipt,
+                                                package_name: editPackageName,
+                                                package_rate: editPackageRate,
+                                                subscription_type: editSubscriptionType,
+                                                discount: editDiscount,
+                                                base_amount: baseAmount,
+                                                due_amount: editDueAmount,
+                                                payment_method: 'Admin Direct'
+                                              },
+                                              updated_config: {
+                                                ...latestConfig,
+                                                modules: syncedModules,
+                                                paid_months: Array.from(new Set([...editPaidMonths, ...monthsForReceipt])),
+                                                package_rate: editPackageRate,
+                                                package_name: editPackageName,
+                                                subscription_note: editSubscriptionNote,
+                                                due_amount: editDueAmount,
+                                                subscription_type: editSubscriptionType
+                                              }
+                                            })
+                                          });
+
+                                          const result = await res.json();
+                                          if (!res.ok || result.error) throw new Error(result.error || 'Payment update failed');
+
+                                          const serverInst = result.institution;
+                                          let serverCfg: any = null;
+                                          if (serverInst?.config_json) {
+                                            serverCfg = typeof serverInst.config_json === 'string'
+                                              ? (() => { try { return JSON.parse(serverInst.config_json); } catch { return null; } })()
+                                              : serverInst.config_json;
+                                          }
+
+                                          const mergedPaidMonths = Array.isArray(serverCfg?.paid_months)
+                                            ? serverCfg.paid_months
+                                            : Array.from(new Set([...editPaidMonths, ...monthsForReceipt])).sort();
+
+                                          const effectiveConfig = serverCfg || {
+                                            ...latestConfig,
+                                            modules: syncedModules,
+                                            paid_months: mergedPaidMonths,
+                                            package_rate: editPackageRate,
+                                            package_name: editPackageName,
+                                            subscription_note: editSubscriptionNote,
+                                            due_amount: editDueAmount,
+                                            subscription_type: editSubscriptionType
+                                          };
+
+                                          setEditPaidMonths(mergedPaidMonths);
+                                          setEditActive(true);
+                                          setEditStatus('active');
+                                          const finalEnd = result.subscription_end || serverInst?.subscription_end;
+                                          if (finalEnd) {
+                                            setEditSubscriptionEnd(String(finalEnd).split('T')[0]);
+                                          }
+
+                                          setSelectedUser(prev => prev ? {
+                                            ...prev,
+                                            ...(serverInst || {}),
+                                            is_active: true,
+                                            status: 'active',
+                                            student_count: prev.student_count,
+                                            class_count: prev.class_count,
+                                            teacher_count: prev.teacher_count,
+                                            sms_balance: prev.sms_balance,
+                                            balance: prev.balance,
+                                            ...(finalEnd ? { subscription_end: finalEnd } : {}),
+                                            config_json: effectiveConfig
+                                          } : prev);
+
+                                          setMadrasahs(prev => prev.map(m =>
+                                            m.id === selectedUser.id
+                                              ? {
+                                                  ...m,
+                                                  ...(serverInst || {}),
+                                                  is_active: true,
+                                                  status: 'active',
+                                                  student_count: m.student_count,
+                                                  class_count: m.class_count,
+                                                  teacher_count: m.teacher_count,
+                                                  sms_balance: m.sms_balance,
+                                                  balance: m.balance,
+                                                  ...(finalEnd ? { subscription_end: finalEnd } : {}),
+                                                  config_json: effectiveConfig
+                                                }
+                                              : m
+                                          ));
+
+                                          // Send Notification SMS
+                                          if (selectedUser.phone) {
+                                            const pkgName = getEnglishPkgName(editPackageName);
+                                            const monthRange = formatMonthsRange(monthsForReceipt);
+                                            const msg = `Assalamu Alaikum, Your payment for '${pkgName}' subscription ${monthRange ? '(' + monthRange + ') ' : ''}(${finalAmount}tk) has been received and approved. ${editDueAmount > 0 ? `Due Amount: ${editDueAmount}tk. ` : ''}Thank you.`;
+                                            smsApi.sendDirect(selectedUser.phone, msg, madrasah?.id).catch(err => console.error("SMS Send Error:", err));
+                                          }
+
+                                          setSelectedMonthsForPayment([]);
+                                          setEditDiscount(0);
+                                          setOverrideTotal('');
+                                          clearAdminPanelCache();
+                                          requestManager.invalidate(`institution:${selectedUser.id}`);
+                                          setStatusModal({ show: true, type: 'success', title: 'সফল', message: 'পেমেন্ট রিসিভ করা হয়েছে এবং প্রোফাইল আপডেট হয়েছে।' });
+
+                                          // Unconditionally refresh list, cache, and payment history
+                                          fetchPaymentHistory(selectedUser.id, historyFilterModule);
+                                          await initData(true, true);
+                                        } catch (err: any) {
+                                          setStatusModal({ show: true, type: 'error', title: 'ব্যর্থ', message: err.message });
+                                        } finally {
+                                          setIsUpdatingUser(false);
+                                        }
+                                      }}
+                                      disabled={isReceivePaymentDisabled}
+                                      className={`w-full h-16 rounded-2xl font-black text-sm uppercase tracking-widest transition-all flex items-center justify-center gap-3 ${isReceivePaymentDisabled ? (madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-500 cursor-not-allowed' : 'bg-slate-100 text-slate-400 cursor-not-allowed') : 'bg-emerald-500 text-white shadow-xl shadow-emerald-500/20 active:scale-95'}`}
+                                    >
+                                      <Banknote size={24} /> Receive Payment
+                                    </button>
+                                  </>
+                                );
+                              })()}
 
                                 <div className="mt-8">
                                   <label className={`block text-[10px] font-black uppercase tracking-[0.2em] mb-3 ${madrasah?.theme === 'dark' ? 'text-slate-400' : 'text-slate-500'}`}>সাবস্ক্রিপশন নোট (Subscription Note)</label>
@@ -6049,8 +6426,23 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                       )}
 
                       {detailsTab !== 'support' && (
-                        <button onClick={handleUserUpdate} disabled={isUpdatingUser} className={`w-full h-16 ${madrasah?.theme === 'dark' ? 'bg-blue-500 hover:bg-blue-600' : 'bg-blue-600 hover:bg-blue-700'} text-white font-black rounded-[2rem] shadow-xl shadow-blue-500/20 active:scale-95 transition-all flex items-center justify-center gap-3 text-lg mt-8`}>
-                          {isUpdatingUser ? <Loader2 className="animate-spin" size={24} /> : <><Save size={24} /> Save Profile Changes</>}
+                        <button
+                          onClick={handleUserUpdate}
+                          disabled={isUpdatingUser || isLoadingUserDetails || !canSaveCurrentTab()}
+                          className={`w-full h-16 ${
+                            isUpdatingUser || isLoadingUserDetails || !canSaveCurrentTab()
+                              ? (madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-500 cursor-not-allowed' : 'bg-slate-200 text-slate-400 cursor-not-allowed')
+                              : (madrasah?.theme === 'dark' ? 'bg-blue-500 hover:bg-blue-600 text-white shadow-xl shadow-blue-500/20 active:scale-95' : 'bg-blue-600 hover:bg-blue-700 text-white shadow-xl shadow-blue-500/20 active:scale-95')
+                          } font-black rounded-[2rem] transition-all flex items-center justify-center gap-3 text-lg mt-8`}
+                        >
+                          {isUpdatingUser || isLoadingUserDetails ? (
+                            <>
+                              <Loader2 className="animate-spin" size={24} />
+                              <span>{isLoadingUserDetails ? 'তথ্য লোড হচ্ছে...' : 'সংরক্ষণ হচ্ছে...'}</span>
+                            </>
+                          ) : (
+                            <><Save size={24} /> Save Profile Changes</>
+                          )}
                         </button>
                       )}
                    </div>
@@ -6415,7 +6807,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                                 <div className="text-center p-6 bg-slate-50 rounded-2xl">
                                    <Mic className="w-8 h-8 sm:w-10 sm:h-10 text-slate-200 mx-auto mb-3" />
                                    <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest leading-relaxed">কোনো টেমপ্লেট পাওয়া যায়নি।<br/>অনুগ্রহ করে সিঙ্ক করুন।</p>
-                                   <button onClick={handleFetchAwajVoices} className="mt-4 text-blue-500 text-[10px] font-black uppercase tracking-widest flex items-center gap-1 mx-auto hover:underline">
+                                   <button onClick={() => handleFetchAwajVoices(true)} className="mt-4 text-blue-500 text-[10px] font-black uppercase tracking-widest flex items-center gap-1 mx-auto hover:underline">
                                      <RefreshCw size={12} className={isFetchingAwajVoices ? 'animate-spin' : ''} /> Sync Now
                                    </button>
                                 </div>

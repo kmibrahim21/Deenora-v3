@@ -18,6 +18,8 @@ const AWAJ_SUPER_ADMIN_EMAILS = new Set([
   'admin@deenora.com'
 ]);
 const supabase = getSupabaseAdmin();
+const serverAwajTemplatesVoicesCache = { data: null as any[] | null, timestamp: 0 };
+const SERVER_AWAJ_TEMPLATES_VOICES_TTL = 5 * 60 * 1000;
 
 function isPrivateOrReservedIp(ip: string): boolean {
   const clean = ip.replace(/^::ffff:/i, '').toLowerCase();
@@ -1324,10 +1326,23 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
       if (missingFileUrl) {
         try {
-          const awajListRes = await fetchWithTimeout(`${AWAJ_BASE_URL}/voices`, { headers: headers as any });
-          if (awajListRes.ok) {
-            const listData = await awajListRes.json();
-            const voiceList = Array.isArray(listData) ? listData : (listData.voices || listData.data || []);
+          const nowVoices = Date.now();
+          let voiceList: any[] | null =
+            serverAwajTemplatesVoicesCache.data && (nowVoices - serverAwajTemplatesVoicesCache.timestamp < SERVER_AWAJ_TEMPLATES_VOICES_TTL)
+              ? serverAwajTemplatesVoicesCache.data
+              : null;
+
+          if (!voiceList) {
+            const awajListRes = await fetchWithTimeout(`${AWAJ_BASE_URL}/voices`, { headers: headers as any }, 3000);
+            if (awajListRes.ok) {
+              const listData = await awajListRes.json();
+              voiceList = Array.isArray(listData) ? listData : (listData.voices || listData.data || []);
+              serverAwajTemplatesVoicesCache.data = voiceList;
+              serverAwajTemplatesVoicesCache.timestamp = Date.now();
+            }
+          }
+
+          if (voiceList && voiceList.length > 0) {
             for (const v of rawTemplates) {
               if (v.provider_status !== 'internet_only' && (!v.file_url || !v.file_url.startsWith('http'))) {
                 const match = voiceList.find((av: any) => 

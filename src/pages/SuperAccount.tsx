@@ -23,6 +23,12 @@ interface SuperAccountProps {
   profile: any;
 }
 
+const superAccountVoiceCache = {
+  globalVoices: null as any[] | null,
+  lastFetched: 0,
+};
+const SUPER_VOICE_CACHE_TTL = 2 * 60 * 1000;
+
 const SuperAccount: React.FC<SuperAccountProps> = ({ lang, setLang, setView, onLogout, onProfileUpdate, initialMadrasah, setStatusModal, dataVersion, triggerRefresh, profile }) => {
   const isSuperAdmin = profile?.role === 'super_admin';
   const isManager = profile?.role === 'manager';
@@ -231,8 +237,16 @@ const SuperAccount: React.FC<SuperAccountProps> = ({ lang, setLang, setView, onL
     };
   }, [globalVoiceFile]);
 
-  const fetchGlobalVoices = async () => {
+  const fetchGlobalVoices = async (forceRefresh = false) => {
     if (!isSuperAdmin && !isManager) return;
+    if (
+      !forceRefresh &&
+      superAccountVoiceCache.globalVoices &&
+      Date.now() - superAccountVoiceCache.lastFetched < SUPER_VOICE_CACHE_TTL
+    ) {
+      setGlobalVoices(superAccountVoiceCache.globalVoices);
+      return;
+    }
     setLoadingGlobalVoices(true);
     try {
       const headers = await getAuthHeaders();
@@ -240,6 +254,8 @@ const SuperAccount: React.FC<SuperAccountProps> = ({ lang, setLang, setView, onL
       if (res.ok) {
         const json = await res.json().catch(() => ({}));
         if (Array.isArray(json.templates)) {
+          superAccountVoiceCache.globalVoices = json.templates;
+          superAccountVoiceCache.lastFetched = Date.now();
           setGlobalVoices(json.templates);
           return;
         }
@@ -250,7 +266,10 @@ const SuperAccount: React.FC<SuperAccountProps> = ({ lang, setLang, setView, onL
         .is('institution_id', null)
         .order('created_at', { ascending: false });
       if (Array.isArray(data)) {
-        setGlobalVoices(data.map((row: any) => ({ ...row, is_global: true })));
+        const mapped = data.map((row: any) => ({ ...row, is_global: true }));
+        superAccountVoiceCache.globalVoices = mapped;
+        superAccountVoiceCache.lastFetched = Date.now();
+        setGlobalVoices(mapped);
       }
     } catch (err) {
       console.error('Error fetching global voice templates:', err);
@@ -319,9 +338,15 @@ const SuperAccount: React.FC<SuperAccountProps> = ({ lang, setLang, setView, onL
       }
 
       if (resJson.voice_template) {
-        setGlobalVoices(prev => [resJson.voice_template, ...prev.filter(v => v.id !== resJson.voice_template.id)]);
+        setGlobalVoices(prev => {
+          const next = [resJson.voice_template, ...prev.filter(v => v.id !== resJson.voice_template.id)];
+          superAccountVoiceCache.globalVoices = next;
+          superAccountVoiceCache.lastFetched = Date.now();
+          return next;
+        });
       } else {
-        await fetchGlobalVoices();
+        superAccountVoiceCache.lastFetched = 0;
+        await fetchGlobalVoices(true);
       }
 
       setGlobalVoiceTitle('');
@@ -372,7 +397,12 @@ const SuperAccount: React.FC<SuperAccountProps> = ({ lang, setLang, setView, onL
       if (!res.ok) {
         throw new Error(resJson.error || (lang === 'bn' ? 'শিরোনাম আপডেট ব্যর্থ হয়েছে' : 'Failed to update title'));
       }
-      setGlobalVoices(prev => prev.map(v => v.id === editingGlobalVoice.id ? { ...v, title: cleanTitle } : v));
+      setGlobalVoices(prev => {
+        const next = prev.map(v => v.id === editingGlobalVoice.id ? { ...v, title: cleanTitle } : v);
+        superAccountVoiceCache.globalVoices = next;
+        superAccountVoiceCache.lastFetched = Date.now();
+        return next;
+      });
       setEditingGlobalVoice(null);
     } catch (err: any) {
       setStatusModal({
@@ -418,7 +448,12 @@ const SuperAccount: React.FC<SuperAccountProps> = ({ lang, setLang, setView, onL
         globalAudioPlayer.stop();
         setPlayingVoiceId(null);
       }
-      setGlobalVoices(prev => prev.filter(v => v.id !== target.id));
+      setGlobalVoices(prev => {
+        const next = prev.filter(v => v.id !== target.id);
+        superAccountVoiceCache.globalVoices = next;
+        superAccountVoiceCache.lastFetched = Date.now();
+        return next;
+      });
       setDeleteGlobalVoiceTarget(null);
       setStatusModal({
         show: true,
@@ -4228,7 +4263,7 @@ const SuperAccount: React.FC<SuperAccountProps> = ({ lang, setLang, setView, onL
                 <div className="flex items-center gap-2 shrink-0">
                   <button
                     type="button"
-                    onClick={fetchGlobalVoices}
+                    onClick={() => fetchGlobalVoices(true)}
                     disabled={loadingGlobalVoices}
                     className={`p-2.5 rounded-xl border flex items-center justify-center cursor-pointer ${madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-300 border-slate-700' : 'bg-slate-50 text-slate-600 border-slate-200'}`}
                     title={lang === 'bn' ? 'রিফ্রেশ' : 'Refresh'}
