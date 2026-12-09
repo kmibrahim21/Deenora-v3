@@ -275,22 +275,28 @@ const ProfileSettings: React.FC<Props> = ({ madrasah, lang, onBack, onProfileUpd
     if (!madrasah?.id) return;
     setLoadingVoiceTemplates(true);
     try {
+      const headers = await getAuthHeaders();
+      const res = await fetch(`/api/awaj?action=templates&institution_id=${encodeURIComponent(madrasah.id)}`, { headers });
+      if (res.ok) {
+        const json = await res.json().catch(() => ({}));
+        if (Array.isArray(json?.templates)) {
+          setVoiceTemplatesList(json.templates);
+          return;
+        }
+      }
+
       const { data, error } = await supabase
         .from('voice_templates')
         .select('*')
-        .eq('institution_id', madrasah.id)
+        .or(`institution_id.eq.${madrasah.id},and(institution_id.is.null,admin_status.eq.approved),and(institution_id.is.null,status.eq.approved)`)
         .order('created_at', { ascending: false });
-      if (!error && Array.isArray(data) && data.length > 0) {
-        setVoiceTemplatesList(data);
-      } else {
-        const headers = await getAuthHeaders();
-        const res = await fetch(`/api/awaj?action=templates&institution_id=${encodeURIComponent(madrasah.id)}`, { headers });
-        if (res.ok) {
-          const json = await res.json().catch(() => ({}));
-          if (Array.isArray(json?.templates)) {
-            setVoiceTemplatesList(json.templates);
-          }
-        }
+      if (!error && Array.isArray(data)) {
+        setVoiceTemplatesList(
+          data.map((row: any) => ({
+            ...row,
+            is_global: row.institution_id === null || String(row.provider_voice_name || '').startsWith('[GLOBAL] ')
+          }))
+        );
       }
     } catch (err) {
       console.warn('Error fetching voice templates in ProfileSettings:', err);
@@ -1785,7 +1791,10 @@ const ProfileSettings: React.FC<Props> = ({ madrasah, lang, onBack, onProfileUpd
                         </option>
                         {approvedVoiceTemplates.map((v) => (
                           <option key={v.id} value={v.id}>
-                            {v.title} {v.provider_status === 'internet_only' ? '(ফ্রি ইন্টারনেট)' : ''}
+                            {(v.is_global || v.institution_id === null) ? '★ ' : ''}
+                            {v.title}
+                            {(v.is_global || v.institution_id === null) ? ' [সিস্টেম টেমপ্লেট]' : ''}
+                            {v.provider_status === 'internet_only' ? ' (ফ্রি ইন্টারনেট)' : ''}
                           </option>
                         ))}
                       </select>
@@ -1854,7 +1863,10 @@ const ProfileSettings: React.FC<Props> = ({ madrasah, lang, onBack, onProfileUpd
                         </option>
                         {approvedVoiceTemplates.map((v) => (
                           <option key={v.id} value={v.id}>
-                            {v.title} {v.provider_status === 'internet_only' ? '(ফ্রি ইন্টারনেট)' : ''}
+                            {(v.is_global || v.institution_id === null) ? '★ ' : ''}
+                            {v.title}
+                            {(v.is_global || v.institution_id === null) ? ' [সিস্টেম টেমপ্লেট]' : ''}
+                            {v.provider_status === 'internet_only' ? ' (ফ্রি ইন্টারনেট)' : ''}
                           </option>
                         ))}
                       </select>

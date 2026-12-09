@@ -61,10 +61,17 @@ let bengaliFontBase64: string | null = null;
 const CACHE_KEY_AREF_RUQAA = 'aref_ruqaa_font_base64_v2';
 const CACHE_KEY_AMIRI = 'amiri_font_base64_v2';
 const CACHE_KEY_UTHMAN_TAHA = 'uthman_taha_font_base64_v2';
+const CACHE_KEY_HIND_REGULAR = 'hind_siliguri_regular_b64_v1';
+const CACHE_KEY_HIND_SEMIBOLD = 'hind_siliguri_semibold_b64_v1';
+const CACHE_KEY_HIND_BOLD = 'hind_siliguri_bold_b64_v1';
 
 let arefRuqaaFontBase64: string | null = null;
 let amiriFontBase64: string | null = null;
 let uthmanTahaFontBase64: string | null = null;
+let hindRegularBase64: string | null = null;
+let hindSemiBoldBase64: string | null = null;
+let hindBoldBase64: string | null = null;
+let cachedMarksheetFontCSS: string | null = null;
 
 const fetchFontAsBase64 = async (url: string, cacheKey: string): Promise<string | null> => {
     try {
@@ -278,18 +285,109 @@ const waitForElementReady = async (rootEl: HTMLElement, extraDelayMs: number = 3
     await new Promise(resolve => setTimeout(resolve, extraDelayMs));
 };
 
+const getMarksheetFontEmbedCSS = async (): Promise<string> => {
+    if (cachedMarksheetFontCSS) return cachedMarksheetFontCSS;
+
+    const [reg, semi, bold] = await Promise.all([
+        hindRegularBase64
+            ? Promise.resolve(hindRegularBase64)
+            : fetchFontAsBase64(
+                  'https://cdn.jsdelivr.net/gh/google/fonts@main/ofl/hindsiliguri/HindSiliguri-Regular.ttf',
+                  CACHE_KEY_HIND_REGULAR
+              ),
+        hindSemiBoldBase64
+            ? Promise.resolve(hindSemiBoldBase64)
+            : fetchFontAsBase64(
+                  'https://cdn.jsdelivr.net/gh/google/fonts@main/ofl/hindsiliguri/HindSiliguri-SemiBold.ttf',
+                  CACHE_KEY_HIND_SEMIBOLD
+              ),
+        hindBoldBase64
+            ? Promise.resolve(hindBoldBase64)
+            : fetchFontAsBase64(
+                  'https://cdn.jsdelivr.net/gh/google/fonts@main/ofl/hindsiliguri/HindSiliguri-Bold.ttf',
+                  CACHE_KEY_HIND_BOLD
+              ),
+    ]);
+
+    if (reg) hindRegularBase64 = reg;
+    if (semi) hindSemiBoldBase64 = semi;
+    if (bold) hindBoldBase64 = bold;
+
+    const hindFaces: string[] = [];
+    if (hindRegularBase64) {
+        hindFaces.push(`
+          @font-face {
+            font-family: 'Hind Siliguri';
+            src: url('data:font/ttf;base64,${hindRegularBase64}') format('truetype');
+            font-weight: 400;
+            font-style: normal;
+          }
+        `);
+    }
+    if (hindSemiBoldBase64) {
+        hindFaces.push(`
+          @font-face {
+            font-family: 'Hind Siliguri';
+            src: url('data:font/ttf;base64,${hindSemiBoldBase64}') format('truetype');
+            font-weight: 500 600;
+            font-style: normal;
+          }
+        `);
+    }
+    if (hindBoldBase64) {
+        hindFaces.push(`
+          @font-face {
+            font-family: 'Hind Siliguri';
+            src: url('data:font/ttf;base64,${hindBoldBase64}') format('truetype');
+            font-weight: 700 900;
+            font-style: normal;
+          }
+        `);
+    }
+
+    const css = `
+      ${hindFaces.join('\n')}
+      @font-face {
+        font-family: 'SolaimanLipi';
+        src: url('data:font/ttf;base64,${solaimanLipiBase64}') format('truetype');
+        font-weight: 400;
+        font-style: normal;
+      }
+      .font-marksheet-unified, .font-marksheet-unified *,
+      .font-solaiman, .font-solaiman *,
+      .font-inter, .font-inter * {
+        font-family: 'Hind Siliguri', 'SolaimanLipi', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif !important;
+        font-synthesis: weight style;
+      }
+      .font-marksheet-unified .font-bold,
+      .font-marksheet-unified .font-extrabold,
+      .font-marksheet-unified .font-black,
+      .font-marksheet-unified th,
+      .font-marksheet-unified strong {
+        font-weight: 700 !important;
+      }
+    `;
+
+    // Only cache permanently when Hind Siliguri Bold loaded so a transient offline error can retry later
+    if (hindBoldBase64) {
+        cachedMarksheetFontCSS = css;
+    }
+    return css;
+};
+
 const captureMarksheetPage = async (
     el: HTMLElement,
     preferFormat: 'png' | 'jpeg' = 'png',
     pixelRatio: number = 2.5
 ): Promise<string> => {
+    const marksheetFontCSS = await getMarksheetFontEmbedCSS();
     const captureOpts = {
         pixelRatio,
         backgroundColor: '#ffffff',
         width: 794,
         height: 1123,
         skipFonts: true,
-        fontEmbedCSS: solaimanLipiFontEmbedCSS,
+        fontEmbedCSS: marksheetFontCSS,
         imagePlaceholder: TRANSPARENT_PNG_PLACEHOLDER,
         style: {
             boxShadow: 'none',
@@ -2273,7 +2371,9 @@ export const generateExamRoutinePDF = async (
             const fullHtml = wrapHtmlForPdf(wrapper.innerHTML, examRoutineFileName, 'landscape');
             const modeKey = options?.routineSelectionMode === 'class'
                 ? `class_${options?.selectedRoutineClassId || 'default'}`
-                : 'all';
+                : (options?.classesList && options.classesList.length > 0
+                    ? `all_${options.classesList.map((c: any) => c.id).join('_').slice(0, 60)}`
+                    : 'all');
             const serverSuccess = await downloadServerPdf({
                 html: fullHtml,
                 format: 'a4',

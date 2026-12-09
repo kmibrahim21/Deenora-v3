@@ -76,6 +76,7 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
   // Exam Routine Feature States
   const [selectedRoutineExamId, setSelectedRoutineExamId] = useState<string>('');
   const [selectedRoutineAllExamIds, setSelectedRoutineAllExamIds] = useState<string[]>([]);
+  const [selectedMasterClassIds, setSelectedMasterClassIds] = useState<string[]>([]);
   const [customRoutineTitle, setCustomRoutineTitle] = useState<string>('');
   const [routineSelectionMode, setRoutineSelectionMode] = useState<'all' | 'class' | 'saved'>('all');
   const [selectedRoutineClassId, setSelectedRoutineClassId] = useState<string>('');
@@ -174,15 +175,23 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
             }
           }
         } else {
+          const allowedClassIds = selectedMasterClassIds.length > 0 ? new Set(selectedMasterClassIds) : null;
           if (selectedRoutineAllExamIds.length > 0) {
-            relevantExams = exams.filter(e => selectedRoutineAllExamIds.includes(e.id));
+            relevantExams = exams.filter(e =>
+              selectedRoutineAllExamIds.includes(e.id) &&
+              (!allowedClassIds || allowedClassIds.has(e.marhala_id))
+            );
           } else {
-            relevantExams = exams; // Fallback to all exams
+            relevantExams = allowedClassIds
+              ? exams.filter(e => allowedClassIds.has(e.marhala_id))
+              : exams;
           }
         }
 
         if (relevantExams.length === 0) {
-          setDefaultSampleRoutine();
+          if (routineSelectionMode !== 'all' || routineData.length === 0) {
+            setDefaultSampleRoutine();
+          }
           return;
         }
 
@@ -193,7 +202,9 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
           .order('sort_order', { ascending: true });
 
         if (error || !allSubs || allSubs.length === 0) {
-          setDefaultSampleRoutine();
+          if (routineSelectionMode !== 'all' || routineData.length === 0) {
+            setDefaultSampleRoutine();
+          }
           return;
         }
 
@@ -356,7 +367,7 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
     };
 
     loadRoutineData();
-  }, [exams, classes, routineMorningTime, routineAfternoonTime, lang, routineSelectionMode, selectedRoutineClassId, selectedRoutineExamId, selectedRoutineAllExamIds, routineStartDate, activeTab]);
+  }, [exams, classes, routineMorningTime, routineAfternoonTime, lang, routineSelectionMode, selectedRoutineClassId, selectedRoutineExamId, selectedRoutineAllExamIds, selectedMasterClassIds, routineStartDate, activeTab]);
 
   // Set default Selected Class for Routine
   useEffect(() => {
@@ -412,11 +423,20 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
   // Compute display classes for routine mode
   const routineDisplayClasses = React.useMemo(() => {
     if (classes.length === 0) return [];
-    if (routineSelectionMode === 'all' && selectedRoutineAllExamIds.length > 0) {
-      return classes.filter(c => selectedRoutineAllExamIds.some(examId => exams.find(e => e.id === examId)?.marhala_id === c.id));
+    if (routineSelectionMode === 'all') {
+      if (selectedMasterClassIds.length > 0) {
+        const filtered = classes.filter(c => selectedMasterClassIds.includes(c.id));
+        if (filtered.length > 0) return filtered;
+      }
+      if (selectedRoutineAllExamIds.length > 0) {
+        const filtered = classes.filter(c =>
+          selectedRoutineAllExamIds.some(examId => exams.find(e => e.id === examId)?.marhala_id === c.id)
+        );
+        if (filtered.length > 0) return filtered;
+      }
     }
     return classes;
-  }, [classes, routineSelectionMode, selectedRoutineAllExamIds, exams]);
+  }, [classes, routineSelectionMode, selectedMasterClassIds, selectedRoutineAllExamIds, exams]);
 
   const handleAddRoutineDay = () => {
     const lastDay = routineData[routineData.length - 1];
@@ -462,6 +482,8 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
     setEditingRoutineId(null);
     setEditingRoutineName('');
     setCustomRoutineTitle('');
+    setSelectedMasterClassIds([]);
+    setSelectedRoutineAllExamIds([]);
   };
 
   const saveRoutineToDB = async () => {
@@ -499,7 +521,8 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
         routinePrincipalName,
         routinePrincipalMobile,
         selectedRoutineExamId,
-        selectedRoutineAllExamIds
+        selectedRoutineAllExamIds,
+        selectedMasterClassIds
       };
 
       let updatedRoutines: any[];
@@ -636,7 +659,8 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
     if (routine.routinePrincipalName) setRoutinePrincipalName(routine.routinePrincipalName);
     if (routine.routinePrincipalMobile) setRoutinePrincipalMobile(routine.routinePrincipalMobile);
     if (routine.selectedRoutineExamId) setSelectedRoutineExamId(routine.selectedRoutineExamId);
-    if (routine.selectedRoutineAllExamIds) setSelectedRoutineAllExamIds(routine.selectedRoutineAllExamIds);
+    setSelectedRoutineAllExamIds(Array.isArray(routine.selectedRoutineAllExamIds) ? routine.selectedRoutineAllExamIds : []);
+    setSelectedMasterClassIds(Array.isArray(routine.selectedMasterClassIds) ? routine.selectedMasterClassIds : []);
     if (routine.is_published !== undefined) setRoutineIsPublished(Boolean(routine.is_published));
 
     setRoutineSuccessTitle(lang === 'bn' ? 'রুটিন লোড হয়েছে' : 'Routine Loaded');
@@ -2325,33 +2349,140 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
                       )}
 
                       {routineSelectionMode === 'all' && (
-                        <div className="space-y-1 animate-fadeIn">
-                          <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest">{lang === 'bn' ? 'রুটিনে অন্তর্ভুক্ত ক্লাস সমূহ' : 'Include Classes in Routine'}</label>
-                          <div className="flex flex-wrap gap-1.5 p-2 border border-slate-200 rounded-xl max-h-[140px] overflow-y-auto bg-slate-50">
-                            {exams.length > 0 ? (
-                              exams.map(e => {
-                                const cls = classes.find(c => c.id === e.marhala_id);
-                                if (!cls) return null;
-                                const isChecked = selectedRoutineAllExamIds.includes(e.id);
-                                return (
+                        <div className="space-y-3.5 animate-fadeIn">
+                          {/* Multi-select Classes / Marhala for Master Routine */}
+                          <div className="space-y-2">
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest">
+                                {lang === 'bn' ? 'নির্দিষ্ট ক্লাস / মারহালা বাছাই করুন' : 'Select Classes'}
+                              </label>
+                              <div className="flex items-center gap-1.5">
+                                <span className={`text-[10px] font-black px-2 py-0.5 rounded-md ${
+                                  selectedMasterClassIds.length > 0
+                                    ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                    : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+                                }`}>
+                                  {selectedMasterClassIds.length > 0
+                                    ? (lang === 'bn' ? `${selectedMasterClassIds.length}/${classes.length} টি ক্লাস` : `${selectedMasterClassIds.length}/${classes.length} Selected`)
+                                    : (lang === 'bn' ? `সব ক্লাস (${classes.length})` : `All (${classes.length})`)}
+                                </span>
+                                {classes.length > 0 && selectedMasterClassIds.length !== classes.length && (
                                   <button
-                                    key={e.id}
-                                    onClick={() => {
-                                      if (isChecked) {
-                                        setSelectedRoutineAllExamIds(prev => prev.filter(id => id !== e.id));
-                                      } else {
-                                        setSelectedRoutineAllExamIds(prev => [...prev, e.id]);
-                                      }
-                                    }}
-                                    className={`px-2.5 py-1.5 text-[10px] font-black rounded-lg border transition-all ${isChecked ? 'bg-emerald-600 border-emerald-700 text-white' : 'bg-white border-slate-200 text-slate-600'}`}
+                                    type="button"
+                                    onClick={() => setSelectedMasterClassIds(classes.map(c => c.id))}
+                                    className="text-[10px] font-black text-emerald-700 hover:text-emerald-800 dark:text-emerald-400 px-1.5 py-0.5 rounded-md hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition-colors"
                                   >
-                                    {cls.class_name} ({e.exam_name})
+                                    {lang === 'bn' ? 'সব বাছাই' : 'Select All'}
                                   </button>
+                                )}
+                                {selectedMasterClassIds.length > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelectedMasterClassIds([])}
+                                    className="text-[10px] font-black text-slate-500 hover:text-red-600 px-1.5 py-0.5 rounded-md hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors"
+                                  >
+                                    {lang === 'bn' ? 'রিসেট' : 'Reset'}
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className={`max-h-44 overflow-y-auto w-full p-2.5 rounded-xl border ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700' : 'bg-slate-50 border-slate-200'}`}>
+                              {classes.length > 0 ? (
+                                <div className="flex flex-wrap gap-1.5">
+                                  {classes.map((cls) => {
+                                    const isSelected = selectedMasterClassIds.includes(cls.id);
+                                    return (
+                                      <button
+                                        key={cls.id}
+                                        type="button"
+                                        onClick={() => {
+                                          const nextIds = isSelected
+                                            ? selectedMasterClassIds.filter(id => id !== cls.id)
+                                            : [...selectedMasterClassIds, cls.id];
+                                          setSelectedMasterClassIds(nextIds);
+                                          if (nextIds.length > 0 && selectedRoutineAllExamIds.length > 0) {
+                                            setSelectedRoutineAllExamIds(prev =>
+                                              prev.filter(examId => {
+                                                const ex = exams.find(x => x.id === examId);
+                                                return ex ? nextIds.includes(ex.marhala_id) : false;
+                                              })
+                                            );
+                                          }
+                                        }}
+                                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-black border transition-all flex items-center gap-1.5 active:scale-95 ${
+                                          isSelected
+                                            ? 'bg-emerald-600 border-emerald-700 text-white shadow-xs'
+                                            : (madrasah?.theme === 'dark'
+                                                ? 'bg-slate-900 border-slate-700 text-slate-300 hover:border-emerald-500'
+                                                : 'bg-white border-slate-200 text-slate-600 hover:border-emerald-400 hover:text-emerald-700')
+                                        }`}
+                                      >
+                                        <span className={`w-3.5 h-3.5 rounded flex items-center justify-center text-[9px] leading-none border ${
+                                          isSelected
+                                            ? 'bg-white/20 border-white/40 text-white'
+                                            : (madrasah?.theme === 'dark' ? 'border-slate-600' : 'border-slate-300')
+                                        }`}>
+                                          {isSelected ? '✓' : ''}
+                                        </span>
+                                        <span>{cls.class_name}</span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              ) : (
+                                <p className="text-[10px] font-bold text-slate-400 p-2 text-center">
+                                  {lang === 'bn' ? 'কোনো ক্লাস পাওয়া যায়নি' : 'No classes found'}
+                                </p>
+                              )}
+                            </div>
+                            <p className="text-[10px] font-bold text-slate-400 leading-snug">
+                              {selectedMasterClassIds.length === 0
+                                ? (lang === 'bn' ? 'কোনো ক্লাস বাছাই না করলে সব ক্লাস মাস্টার রুটিনে থাকবে।' : 'All classes are included when none are specifically picked.')
+                                : (lang === 'bn' ? 'শুধুমাত্র নির্বাচিত ক্লাসগুলো মাস্টার রুটিন ও পিডিএফ-এ দেখা যাবে।' : 'Only the selected classes will appear in the master routine & PDF.')}
+                            </p>
+                          </div>
+
+                          {/* Optional Exam Filter for Selected Classes */}
+                          <div className="space-y-1">
+                            <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest">
+                              {lang === 'bn' ? 'পরীক্ষা নির্বাচন করুন (ঐচ্ছিক)' : 'Select Exams (Optional)'}
+                            </label>
+                            <div className={`flex flex-wrap gap-1.5 p-2 border rounded-xl max-h-[140px] overflow-y-auto ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700' : 'bg-slate-50 border-slate-200'}`}>
+                              {(() => {
+                                const visibleExams = exams.filter(e =>
+                                  selectedMasterClassIds.length === 0 || selectedMasterClassIds.includes(e.marhala_id)
                                 );
-                              })
-                            ) : (
-                              <p className="text-[10px] font-bold text-slate-400 p-2">{lang === 'bn' ? 'কোনো পরীক্ষা পাওয়া যায়নি' : 'No exams found'}</p>
-                            )}
+                                if (visibleExams.length === 0) {
+                                  return (
+                                    <p className="text-[10px] font-bold text-slate-400 p-2">
+                                      {lang === 'bn' ? 'নির্বাচিত ক্লাসের কোনো পরীক্ষা পাওয়া যায়নি (ম্যানুয়ালি বিষয় লিখতে পারবেন)' : 'No exams found for selected classes'}
+                                    </p>
+                                  );
+                                }
+                                return visibleExams.map(e => {
+                                  const cls = classes.find(c => c.id === e.marhala_id);
+                                  if (!cls) return null;
+                                  const isChecked = selectedRoutineAllExamIds.includes(e.id);
+                                  return (
+                                    <button
+                                      key={e.id}
+                                      type="button"
+                                      onClick={() => {
+                                        if (isChecked) {
+                                          setSelectedRoutineAllExamIds(prev => prev.filter(id => id !== e.id));
+                                        } else {
+                                          setSelectedRoutineAllExamIds(prev => [...prev, e.id]);
+                                        }
+                                      }}
+                                      className={`px-2.5 py-1.5 text-[10px] font-black rounded-lg border transition-all ${isChecked ? 'bg-emerald-600 border-emerald-700 text-white' : (madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-slate-300' : 'bg-white border-slate-200 text-slate-600')}`}
+                                    >
+                                      {cls.class_name} ({e.exam_name})
+                                    </button>
+                                  );
+                                });
+                              })()}
+                            </div>
                           </div>
                         </div>
                       )}
@@ -2625,7 +2756,11 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
                                 </span>
                                 <span>•</span>
                                 <span className="bg-slate-100 dark:bg-slate-700/60 text-slate-600 dark:text-slate-300 px-1.5 sm:px-2 py-0.5 rounded-md text-[9px] sm:text-[10px] font-bold">
-                                  {r.routineSelectionMode === 'all' ? (lang === 'bn' ? 'মাস্টার রুটিন' : 'Master Routine') : (lang === 'bn' ? 'সিঙ্গেল ক্লাস' : 'Single Class')}
+                                  {r.routineSelectionMode === 'all'
+                                    ? (Array.isArray(r.selectedMasterClassIds) && r.selectedMasterClassIds.length > 0
+                                        ? (lang === 'bn' ? `মাস্টার রুটিন (${r.selectedMasterClassIds.length} ক্লাস)` : `Master (${r.selectedMasterClassIds.length} Classes)`)
+                                        : (lang === 'bn' ? 'মাস্টার রুটিন' : 'Master Routine'))
+                                    : (lang === 'bn' ? 'সিঙ্গেল ক্লাস' : 'Single Class')}
                                 </span>
                                 {r.updatedAt && r.updatedAt !== r.createdAt && (
                                   <>
@@ -2658,6 +2793,13 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
                                         try {
                                           const tempName = formatExamRoutineTitle(r.customRoutineTitle, r.activeExamName);
                                           setDownloadProgress(0);
+                                          const savedClassesList = r.routineSelectionMode === 'all'
+                                            ? (Array.isArray(r.selectedMasterClassIds) && r.selectedMasterClassIds.length > 0
+                                                ? classes.filter(c => r.selectedMasterClassIds.includes(c.id))
+                                                : (Array.isArray(r.selectedRoutineAllExamIds) && r.selectedRoutineAllExamIds.length > 0
+                                                    ? classes.filter(c => r.selectedRoutineAllExamIds.some((examId: string) => exams.find(e => e.id === examId)?.marhala_id === c.id))
+                                                    : classes))
+                                            : classes;
                                           await generateExamRoutinePDF(
                                             { ...madrasah, name: madrasah?.name || 'Madrasah' } as any,
                                             tempName,
@@ -2666,7 +2808,7 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
                                             {
                                               routineSelectionMode: r.routineSelectionMode,
                                               selectedRoutineClassId: r.selectedRoutineClassId,
-                                              classesList: classes,
+                                              classesList: savedClassesList.length > 0 ? savedClassesList : classes,
                                               routineMorningTime: r.routineMorningTime,
                                               routineAfternoonTime: r.routineAfternoonTime,
                                               routineInstructions: r.routineInstructions,
@@ -2969,9 +3111,7 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
                                         { id: '3', class_name: lang === 'bn' ? 'তৃতীয় মারহালা' : 'Class 3' }
                                       ];
                                       const displayClassesList = classes.length > 0 
-                                        ? (routineSelectionMode === 'all' && selectedRoutineAllExamIds.length > 0 
-                                            ? classes.filter(c => selectedRoutineAllExamIds.some(examId => exams.find(e => e.id === examId)?.marhala_id === c.id)) 
-                                            : classes) 
+                                        ? (routineDisplayClasses.length > 0 ? routineDisplayClasses : classes)
                                         : defaultClassesList;
                                       
                                       const getSubjectForClassAndDayAndShift = (cls: any, dayIdx: number, shift: 'morning' | 'afternoon') => {

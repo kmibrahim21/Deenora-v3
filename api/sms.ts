@@ -314,44 +314,173 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(200).json({ success: true, sms_balance: newBalance });
     }
 
-    // 0.1 Check for get_templates request
+    const resolveSystemGlobalInstId = async (supabaseClient: any): Promise<string | null> => {
+      try {
+        const { data } = await supabaseClient
+          .from('institutions')
+          .select('id')
+          .eq('name', 'SYSTEM_GLOBAL_INTERNAL')
+          .limit(1);
+        return data?.[0]?.id || null;
+      } catch {
+        return null;
+      }
+    };
+
+    const fetchGlobalSmsTemplatesSafe = async (supabaseClient: any, sysId: string | null): Promise<any[]> => {
+      try {
+        let query = supabaseClient.from('sms_templates').select('*');
+        if (sysId) {
+          query = query.or(`institution_id.is.null,institution_id.eq.${sysId}`);
+        } else {
+          query = query.is('institution_id', null);
+        }
+        const { data, error } = await query.order('created_at', { ascending: false });
+        if (error) {
+          console.warn('Optional global sms_templates fetch warning:', error.message);
+          return [];
+        }
+        return (data || []).map((row: any) => ({ ...row, is_global: true }));
+      } catch (err: any) {
+        console.warn('Global sms_templates fetch skipped:', err?.message);
+        return [];
+      }
+    };
+
+    // 0.1 Check for get_templates request (Returns custom institution templates + global DB templates)
     if (action === 'get_templates') {
+      const globalOnly = Boolean(req.body.globalOnly);
       const targetInstId = String(institutionId || req.body.institutionId || req.query.institutionId || '').trim();
+
+      const supabase = getSupabaseAdmin();
+      if (!supabase) return res.status(500).json({ error: 'Supabase admin not available' });
+
+      if (globalOnly) {
+        const authCheck = await verifySmsBearerAccess(req, supabase, null, true);
+        if (!authCheck.ok) return res.status(authCheck.status).json({ error: authCheck.error });
+
+        const sysId = await resolveSystemGlobalInstId(supabase);
+        const globalTemplates = await fetchGlobalSmsTemplatesSafe(supabase, sysId);
+        return res.status(200).json({ success: true, templates: [], globalTemplates });
+      }
+
       if (!targetInstId || !UUID_RE.test(targetInstId)) {
         return res.status(400).json({ error: 'Valid institutionId is required' });
       }
 
-      const supabase = getSupabaseAdmin();
-      if (!supabase) return res.status(500).json({ error: 'Supabase admin not available' });
-
       const authCheck = await verifySmsBearerAccess(req, supabase, targetInstId);
       if (!authCheck.ok) return res.status(authCheck.status).json({ error: authCheck.error });
 
-      const { data, error } = await supabase
-        .from('sms_templates')
-        .select('*')
-        .eq('institution_id', targetInstId)
-        .order('created_at', { ascending: false });
+      const sysId = await resolveSystemGlobalInstId(supabase);
+      const [customRes, globalTemplates] = await Promise.all([
+        supabase
+          .from('sms_templates')
+          .select('*')
+          .eq('institution_id', targetInstId)
+          .order('created_at', { ascending: false }),
+        fetchGlobalSmsTemplatesSafe(supabase, sysId)
+      ]);
 
-      if (error) return res.status(500).json({ error: error.message });
-      return res.status(200).json({ success: true, templates: data || [] });
+      if (customRes.error) return res.status(500).json({ error: customRes.error.message });
+      return res.status(200).json({
+        success: true,
+        templates: customRes.data || [],
+        globalTemplates
+      });
     }
 
-    // 0.2 Check for save_template request
+    // 0.2 Check for save_template request (Supports institution custom templates + Super Admin/Manager global templates)
     if (action === 'save_template') {
-      const { targetInstitutionId, id, title, body, systemEvent } = req.body;
-      const cleanInstId = String(targetInstitutionId || '').trim();
-      if (!cleanInstId || !UUID_RE.test(cleanInstId) || !title || !body) {
-        return res.status(400).json({ error: 'targetInstitutionId, title, and body are required' });
+      const { targetInstitutionId, id, title, body, systemEvent, is_global } = req.body;
+      const isGlobalReq = Boolean(is_global) || targetInstitutionId === null || targetInstitutionId === 'global';
+      const cleanTitle = String(title || '').trim().slice(0, 160);
+      const cleanBody = String(body || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').slice(0, 8000);
+
+      if (!cleanTitle || !cleanBody.trim()) {
+        return res.status(400).json({ error: 'title and body are required' });
       }
 
       const supabase = getSupabaseAdmin();
       if (!supabase) return res.status(500).json({ error: 'Supabase admin not available' });
 
+      const sysId = await resolveSystemGlobalInstId(supabase);
+
+      if (isGlobalReq) {
+        const authCheck = await verifySmsBearerAccess(req, supabase, null, true);
+        if (!authCheck.ok) return res.status(authCheck.status).json({ error: authCheck.error });
+
+        let resultData: any = null;
+        if (id && UUID_RE.test(String(id))) {
+          const { data: existingTpl } = await supabase
+            .from('sms_templates')
+            .select('id, institution_id')
+            .eq('id', id)
+            .maybeSingle();
+
+          if (!existingTpl) return res.status(404).json({ error: 'Global template not found' });
+          const isExistingGlobal = existingTpl.institution_id === null || (Boolean(sysId) && existingTpl.institution_id === sysId);
+          if (!isExistingGlobal) {
+            return res.status(403).json({ error: 'Forbidden: Target template is not a global template' });
+          }
+
+          const { data, error } = await supabase
+            .from('sms_templates')
+            .update({ title: cleanTitle, body: cleanBody })
+            .eq('id', id)
+            .select()
+            .single();
+          if (error) return res.status(500).json({ error: error.message });
+          resultData = data;
+        } else {
+          // Try inserting with institution_id = null first; fallback to SYSTEM_GLOBAL_INTERNAL if schema enforces NOT NULL
+          const { data, error } = await supabase
+            .from('sms_templates')
+            .insert({
+              institution_id: null,
+              title: cleanTitle,
+              body: cleanBody
+            })
+            .select()
+            .single();
+
+          if (error) {
+            const isNotNullErr =
+              error.code === '23502' ||
+              String(error.message || '').toLowerCase().includes('null value in column "institution_id"');
+            if (isNotNullErr && sysId) {
+              const fallbackRes = await supabase
+                .from('sms_templates')
+                .insert({
+                  institution_id: sysId,
+                  title: cleanTitle,
+                  body: cleanBody
+                })
+                .select()
+                .single();
+              if (fallbackRes.error) return res.status(500).json({ error: fallbackRes.error.message });
+              resultData = fallbackRes.data;
+            } else {
+              return res.status(500).json({ error: error.message });
+            }
+          } else {
+            resultData = data;
+          }
+        }
+
+        return res.status(200).json({
+          success: true,
+          message: 'গ্লোবাল টেমপ্লেট সফলভাবে সেভ হয়েছে!',
+          template: { ...resultData, is_global: true }
+        });
+      }
+
+      const cleanInstId = String(targetInstitutionId || '').trim();
+      if (!cleanInstId || !UUID_RE.test(cleanInstId)) {
+        return res.status(400).json({ error: 'Valid targetInstitutionId is required' });
+      }
+
       const authCheck = await verifySmsBearerAccess(req, supabase, cleanInstId);
       if (!authCheck.ok) return res.status(authCheck.status).json({ error: authCheck.error });
-
-      const cleanBody = String(body).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
 
       let resultData = null;
       if (id) {
@@ -361,13 +490,18 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           .eq('id', id)
           .maybeSingle();
         if (!existingTpl) return res.status(404).json({ error: 'Template not found' });
+
+        const isExistingGlobal = existingTpl.institution_id === null || (Boolean(sysId) && existingTpl.institution_id === sysId);
+        if (isExistingGlobal && !authCheck.isSuperOrManager) {
+          return res.status(403).json({ error: 'Forbidden: Only Super Admin or Manager can modify global templates' });
+        }
         if (existingTpl.institution_id !== cleanInstId && !authCheck.isSuperOrManager) {
           return res.status(403).json({ error: 'Forbidden: Template belongs to another institution' });
         }
 
         const { data, error } = await supabase
           .from('sms_templates')
-          .update({ title, body: cleanBody })
+          .update({ title: cleanTitle, body: cleanBody })
           .eq('id', id)
           .eq('institution_id', existingTpl.institution_id)
           .select()
@@ -379,7 +513,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           .from('sms_templates')
           .insert({
             institution_id: cleanInstId,
-            title,
+            title: cleanTitle,
             body: cleanBody
           })
           .select()
@@ -413,7 +547,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(200).json({ success: true, message: 'টেমপ্লেট সফলভাবে সেভ হয়েছে!', template: resultData });
     }
 
-    // 0.3 Check for delete_template request
+    // 0.3 Check for delete_template request (Strictly blocks non-super-admins from deleting global templates)
     if (action === 'delete_template') {
       const { id } = req.body;
       if (!id) return res.status(400).json({ error: 'id is required' });
@@ -428,7 +562,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         .maybeSingle();
       if (!existingTpl) return res.status(404).json({ error: 'Template not found' });
 
-      const authCheck = await verifySmsBearerAccess(req, supabase, existingTpl.institution_id);
+      const sysId = await resolveSystemGlobalInstId(supabase);
+      const isGlobalRow = existingTpl.institution_id === null || (Boolean(sysId) && existingTpl.institution_id === sysId);
+
+      const authCheck = isGlobalRow
+        ? await verifySmsBearerAccess(req, supabase, null, true)
+        : await verifySmsBearerAccess(req, supabase, existingTpl.institution_id);
       if (!authCheck.ok) return res.status(authCheck.status).json({ error: authCheck.error });
 
       const { error } = await supabase.from('sms_templates').delete().eq('id', id);

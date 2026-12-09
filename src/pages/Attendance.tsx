@@ -24,6 +24,10 @@ import {
   getInternetVoiceFeatureConfig,
   sendInternetVoiceBroadcast,
 } from '../utils/internetVoiceCall';
+import SmsReadyTemplatesPicker, { SelectedSmsTemplatePayload } from '../components/sms/SmsReadyTemplatesPicker';
+import { DEFAULT_GLOBAL_SMS_TEMPLATES } from '../constants/defaultSmsTemplates';
+import { ShortcodeService } from 'services/ShortcodeService';
+import { getSmsLengthInfo } from 'utils/smsUtils';
 
 interface AttendanceProps {
   lang: Language;
@@ -597,7 +601,28 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
 
   // New states for SMS and Voice Templates
   const [smsTemplates, setSmsTemplates] = useState<any[]>([]);
-  const [selectedSmsTemplateId, setSelectedSmsTemplateId] = useState<string>('');
+  const [globalSmsTemplates, setGlobalSmsTemplates] = useState<any[]>([]);
+  const [selectedSmsTemplateId, setSelectedSmsTemplateId] = useState<string>(
+    `default-global-attendance-absent:${lang === 'en' ? 'en_short' : 'bn_short'}`
+  );
+  const [selectedSmsTemplateTitle, setSelectedSmsTemplateTitle] = useState<string>(
+    lang === 'en' ? 'Attendance Absent' : 'অনুপস্থিতি বার্তা'
+  );
+  const [attendanceSmsMessage, setAttendanceSmsMessage] = useState<string>(() => {
+    const def = DEFAULT_GLOBAL_SMS_TEMPLATES.find((d) => d.key === 'attendance_absent');
+    if (!def) return '';
+    return lang === 'en' ? def.variants.en_short : def.variants.bn_short;
+  });
+  const [loadedAttendanceGlobalMeta, setLoadedAttendanceGlobalMeta] = useState<{ title: string; originalBody: string } | null>(() => {
+    const def = DEFAULT_GLOBAL_SMS_TEMPLATES.find((d) => d.key === 'attendance_absent');
+    if (!def) return null;
+    return {
+      title: lang === 'en' ? def.title_en : def.title_bn,
+      originalBody: lang === 'en' ? def.variants.en_short : def.variants.bn_short,
+    };
+  });
+  const [savingAttendanceCustomTpl, setSavingAttendanceCustomTpl] = useState(false);
+  const [savedAttendanceCustomTplMsg, setSavedAttendanceCustomTplMsg] = useState(false);
   const [voiceTemplates, setVoiceTemplates] = useState<any[]>([]);
   const [voiceDurations, setVoiceDurations] = useState<{ [id: string]: number }>({});
 
@@ -681,6 +706,22 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
 
   const fetchSmsTemplates = async () => {
     if (!madrasah) return;
+    try {
+      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch('/api/sms', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ action: 'get_templates', institutionId: madrasah.id }),
+      });
+      const json = await res.json();
+      if (res.ok && json.success) {
+        setSmsTemplates(Array.isArray(json.templates) ? json.templates : []);
+        setGlobalSmsTemplates(Array.isArray(json.globalTemplates) ? json.globalTemplates : []);
+        return;
+      }
+    } catch (err) {
+      console.warn('Attendance API get_templates fallback:', err);
+    }
     const { data } = await requestManager.cachedFetch(
       'sms_templates',
       (q: any) => q.select('*').eq('institution_id', madrasah.id).order('created_at', { ascending: false }),
@@ -689,17 +730,54 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
     if (data) setSmsTemplates(data);
   };
 
+  const handleSelectAttendanceSmsTemplate = (payload: SelectedSmsTemplatePayload) => {
+    setSelectedSmsTemplateId(payload.id);
+    setSelectedSmsTemplateTitle(payload.title);
+    setAttendanceSmsMessage(payload.body);
+    setLoadedAttendanceGlobalMeta(
+      payload.isGlobal ? { title: payload.title, originalBody: payload.body } : null
+    );
+    setSavedAttendanceCustomTplMsg(false);
+    setShowSmsTemplateDropdown(false);
+  };
+
+  const handleSaveAttendanceSmsAsMyTemplate = async () => {
+    if (!madrasah || !attendanceSmsMessage.trim() || savingAttendanceCustomTpl) return;
+    setSavingAttendanceCustomTpl(true);
+    try {
+      const titleToSave = (
+        loadedAttendanceGlobalMeta?.title ||
+        selectedSmsTemplateTitle ||
+        (lang === 'bn' ? 'হাজিরা কাস্টম SMS' : 'Attendance Custom SMS')
+      ).trim();
+      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch('/api/sms', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          action: 'save_template',
+          targetInstitutionId: madrasah.id,
+          title: titleToSave,
+          body: attendanceSmsMessage.trim(),
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Failed to save template');
+      setLoadedAttendanceGlobalMeta(null);
+      setSavedAttendanceCustomTplMsg(true);
+      await fetchSmsTemplates();
+      setTimeout(() => setSavedAttendanceCustomTplMsg(false), 3000);
+    } catch (err: any) {
+      setErrorTitle(lang === 'bn' ? 'টেমপ্লেট সেভ ব্যর্থ' : 'Save Failed');
+      setErrorDetails(err.message || 'Could not save template');
+      setShowErrorModal(true);
+    } finally {
+      setSavingAttendanceCustomTpl(false);
+    }
+  };
+
   const fetchVoiceTemplates = async () => {
     if (!madrasah) return;
-    const { data } = await requestManager.cachedFetch(
-      'voice_templates',
-      (q: any) => q.select('*').eq('institution_id', madrasah.id).order('created_at', { ascending: false }),
-      `voice_templates:${madrasah.id}:all`
-    );
-    if (data && data.length > 0) {
-      setVoiceTemplates(data);
-      return;
-    }
     try {
       const headers = await getAuthHeaders();
       const res = await fetch(`/api/awaj?action=templates&institution_id=${encodeURIComponent(madrasah.id)}`, { headers });
@@ -713,7 +791,23 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
     } catch (e) {
       console.warn('Backend voice templates fallback error:', e);
     }
-    if (data) setVoiceTemplates(data);
+    const { data } = await requestManager.cachedFetch(
+      'voice_templates',
+      (q: any) =>
+        q
+          .select('*')
+          .or(`institution_id.eq.${madrasah.id},and(institution_id.is.null,admin_status.eq.approved),and(institution_id.is.null,status.eq.approved)`)
+          .order('created_at', { ascending: false }),
+      `voice_templates:${madrasah.id}:with_global`
+    );
+    if (data) {
+      setVoiceTemplates(
+        data.map((row: any) => ({
+          ...row,
+          is_global: row.institution_id === null || String(row.provider_voice_name || '').startsWith('[GLOBAL] ')
+        }))
+      );
+    }
   };
 
   useEffect(() => {
@@ -1870,12 +1964,14 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
         setSendingAlerts(true);
         setShowConfirmModal(false);
         try {
-          let message = '';
-          const template = smsTemplates.find(t => t.id === selectedSmsTemplateId);
-          message = template?.body || '';
+          let message = attendanceSmsMessage.trim();
+          if (!message) {
+            const template = smsTemplates.find(t => t.id === selectedSmsTemplateId);
+            message = template?.body || '';
+          }
 
           if (!message.trim()) {
-            throw new Error(lang === 'bn' ? 'এসএমএস টেমপ্লেট নির্বাচন করুন' : 'Please select an SMS template');
+            throw new Error(lang === 'bn' ? 'এসএমএস টেমপ্লেট নির্বাচন করুন বা বার্তা লিখুন' : 'Please select an SMS template or enter a message');
           }
 
           await smsApi.sendBulk(madrasah.id, absents, message);
@@ -2738,41 +2834,82 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
                                     </button>
 
                                     <div className="flex-1 relative">
-                                        <button 
+                                        <button
+                                            type="button"
                                             onClick={() => setShowSmsTemplateDropdown(!showSmsTemplateDropdown)}
-                                            className={`w-full h-14 px-3 rounded-2xl border flex items-center justify-between active:scale-95 transition-all ${isDark ? 'bg-slate-800 border-slate-700 text-slate-300' : 'bg-slate-50 border-slate-100 text-[#2563EB]'}`}
+                                            className={`w-full h-14 px-3 rounded-2xl border flex items-center justify-between active:scale-95 transition-all cursor-pointer ${isDark ? 'bg-slate-800 border-slate-700 text-slate-300' : 'bg-slate-50 border-slate-100 text-[#2563EB]'}`}
                                         >
-                                            <span className="text-[10px] font-black uppercase tracking-widest truncate">
-                                                {smsTemplates.find(t => t.id === selectedSmsTemplateId)?.title || (lang === 'bn' ? 'নির্বাচন করুন' : 'Select Template')}
+                                            <span className="text-[10px] font-black uppercase tracking-widest truncate font-noto">
+                                                {selectedSmsTemplateTitle || smsTemplates.find(t => t.id === selectedSmsTemplateId)?.title || (lang === 'bn' ? 'রেডি টেমপ্লেট' : 'Select Template')}
                                             </span>
                                             <ChevronDown size={14} className={`shrink-0 transition-transform duration-300 ${showSmsTemplateDropdown ? 'rotate-180' : ''}`} />
                                         </button>
-
-                                        {showSmsTemplateDropdown && (
-                                            <div className={`absolute bottom-full right-0 mb-3 w-64 p-2 rounded-[1.5rem] shadow-xl border z-[110] max-h-48 overflow-y-auto animate-in slide-in-from-bottom-2 duration-300 ${isDark ? 'bg-slate-900 border-slate-700' : 'bg-white border-slate-200'}`}>
-                                                {smsTemplates.length === 0 ? (
-                                                    <p className="p-4 text-xs text-slate-500 font-bold text-center italic">{lang === 'bn' ? 'কোনো টেমপ্লেট নেই' : 'No templates found.'}</p>
-                                                ) : (
-                                                    smsTemplates.map(t => (
-                                                        <button 
-                                                            key={t.id}
-                                                            onClick={() => { setSelectedSmsTemplateId(t.id); setShowSmsTemplateDropdown(false); }}
-                                                            className={`w-full text-left px-4 py-3 rounded-xl text-[11px] font-bold mb-1 transition-all ${selectedSmsTemplateId === t.id ? (isDark ? 'bg-blue-900/40 text-blue-400' : 'bg-blue-600 text-white') : (isDark ? 'text-slate-400 hover:bg-slate-800' : 'text-slate-600 hover:bg-slate-100')}`}
-                                                        >
-                                                            {t.title}
-                                                        </button>
-                                                    ))
-                                                )}
-                                            </div>
-                                        )}
                                     </div>
 
                                     <button 
+                                        type="button"
                                         onClick={() => setShowShortcodes(!showShortcodes)}
-                                        className={`w-14 h-14 rounded-2xl flex items-center justify-center border active:scale-95 transition-all shrink-0 ${isDark ? 'bg-slate-800 text-slate-400 border-slate-700 hover:bg-slate-700' : 'bg-slate-50 text-slate-400 border-slate-100 hover:bg-slate-100'}`}
+                                        className={`w-14 h-14 rounded-2xl flex items-center justify-center border active:scale-95 transition-all shrink-0 cursor-pointer ${isDark ? 'bg-slate-800 text-slate-400 border-slate-700 hover:bg-slate-700' : 'bg-slate-50 text-slate-400 border-slate-100 hover:bg-slate-100'}`}
                                     >
                                         <Info size={24} />
                                     </button>
+                                </div>
+
+                                {showSmsTemplateDropdown && (
+                                    <div className={`p-3 rounded-2xl border shadow-sm animate-in slide-in-from-top-2 ${isDark ? 'bg-slate-900 border-slate-700' : 'bg-slate-50/80 border-slate-200'}`}>
+                                        <SmsReadyTemplatesPicker
+                                            lang={lang}
+                                            institutionName={madrasah?.name}
+                                            customTemplates={smsTemplates}
+                                            globalDbTemplates={globalSmsTemplates}
+                                            selectedId={selectedSmsTemplateId}
+                                            onSelect={handleSelectAttendanceSmsTemplate}
+                                            defaultCategory="attendance"
+                                            compact
+                                            isDark={isDark}
+                                        />
+                                    </div>
+                                )}
+
+                                {/* Editable SMS Box before sending */}
+                                <div className={`p-3 rounded-2xl border space-y-2 ${isDark ? 'bg-slate-900/70 border-slate-700' : 'bg-slate-50/70 border-slate-200/80'}`}>
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <span className={`text-[10px] font-black uppercase tracking-wider font-noto ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                                            {lang === 'bn' ? 'এসএমএস বার্তা (পাঠানোর আগে এডিট করুন)' : 'SMS Text (Edit before sending)'}
+                                        </span>
+                                        <div className="flex items-center gap-2">
+                                            {attendanceSmsMessage.trim() && loadedAttendanceGlobalMeta && attendanceSmsMessage.trim() !== loadedAttendanceGlobalMeta.originalBody.trim() && (
+                                                <button
+                                                    type="button"
+                                                    onClick={handleSaveAttendanceSmsAsMyTemplate}
+                                                    disabled={savingAttendanceCustomTpl}
+                                                    className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-black inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 font-noto"
+                                                >
+                                                    {savingAttendanceCustomTpl ? <Loader2 size={10} className="animate-spin" /> : <Save size={10} />}
+                                                    <span>{lang === 'bn' ? 'নিজের টেমপ্লেট সেভ' : 'Save as Mine'}</span>
+                                                </button>
+                                            )}
+                                            <span className="text-[10px] font-black text-[#2563EB] tabular-nums">
+                                                {(() => {
+                                                    const previewMsg = madrasah ? ShortcodeService.getPreviewMessage(attendanceSmsMessage, madrasah.name) : attendanceSmsMessage;
+                                                    const info = getSmsLengthInfo(previewMsg);
+                                                    return `${info.length}/${info.maxAllowed} (${info.parts} SMS)`;
+                                                })()}
+                                            </span>
+                                        </div>
+                                    </div>
+                                    <textarea
+                                        rows={2}
+                                        value={attendanceSmsMessage}
+                                        onChange={(e) => setAttendanceSmsMessage(e.target.value)}
+                                        placeholder={lang === 'bn' ? 'এসএমএস বার্তা লিখুন...' : 'Enter SMS text...'}
+                                        className={`w-full px-3 py-2 rounded-xl border text-xs font-bold font-noto outline-none resize-none leading-relaxed ${isDark ? 'bg-slate-800 border-slate-700 text-slate-100' : 'bg-white border-slate-200 text-slate-800'}`}
+                                    />
+                                    {savedAttendanceCustomTplMsg && (
+                                        <p className="text-[10px] font-black text-emerald-600 font-noto">
+                                            {lang === 'bn' ? '✓ আপনার প্রতিষ্ঠানের কাস্টম টেমপ্লেট হিসেবে সেভ হয়েছে!' : '✓ Saved as your custom institution template!'}
+                                        </p>
+                                    )}
                                 </div>
                             </div>
 
@@ -3151,22 +3288,67 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
                                   {sendingAlerts ? <Loader2 className="animate-spin" size={20} /> : <><Send size={20} /> {t('absent_alert', lang)}</>}
                               </button>
                               <div className="flex-1 relative">
-                                  <button onClick={() => setShowSmsTemplateDropdown(!showSmsTemplateDropdown)} className={`w-full h-14 px-3 rounded-2xl border flex items-center justify-between active:scale-95 transition-all ${isDark ? 'bg-slate-800 border-slate-700 text-slate-300' : 'bg-slate-50 border-slate-100 text-[#2563EB]'}`}>
-                                      <span className="text-[10px] font-black uppercase tracking-widest truncate">{smsTemplates.find(t => t.id === selectedSmsTemplateId)?.title || (lang === 'bn' ? 'নির্বাচন করুন' : 'Select Template')}</span>
+                                  <button type="button" onClick={() => setShowSmsTemplateDropdown(!showSmsTemplateDropdown)} className={`w-full h-14 px-3 rounded-2xl border flex items-center justify-between active:scale-95 transition-all cursor-pointer ${isDark ? 'bg-slate-800 border-slate-700 text-slate-300' : 'bg-slate-50 border-slate-100 text-[#2563EB]'}`}>
+                                      <span className="text-[10px] font-black uppercase tracking-widest truncate font-noto">{selectedSmsTemplateTitle || smsTemplates.find(t => t.id === selectedSmsTemplateId)?.title || (lang === 'bn' ? 'রেডি টেমপ্লেট' : 'Select Template')}</span>
                                       <ChevronDown size={14} className={`shrink-0 transition-transform duration-300 ${showSmsTemplateDropdown ? 'rotate-180' : ''}`} />
                                   </button>
-                                  {showSmsTemplateDropdown && (
-                                      <div className={`absolute bottom-full right-0 mb-3 w-64 p-2 rounded-[1.5rem] shadow-xl border z-[110] max-h-48 overflow-y-auto animate-in slide-in-from-bottom-2 duration-300 ${isDark ? 'bg-slate-900 border-slate-700' : 'bg-white border-slate-200'}`}>
-                                          {smsTemplates.length === 0 ? (
-                                              <p className="p-4 text-xs text-slate-500 font-bold text-center italic">{lang === 'bn' ? 'কোনো টেমপ্লেট নেই' : 'No templates found.'}</p>
-                                          ) : (
-                                              smsTemplates.map(t => (
-                                                  <button key={t.id} onClick={() => { setSelectedSmsTemplateId(t.id); setShowSmsTemplateDropdown(false); }} className={`w-full text-left px-4 py-3 rounded-xl text-[11px] font-bold mb-1 transition-all ${selectedSmsTemplateId === t.id ? (isDark ? 'bg-blue-900/40 text-blue-400' : 'bg-blue-600 text-white') : (isDark ? 'text-slate-400 hover:bg-slate-800' : 'text-slate-600 hover:bg-slate-100')}`}>{t.title}</button>
-                                              ))
-                                          )}
-                                      </div>
-                                  )}
                               </div>
+                          </div>
+
+                          {showSmsTemplateDropdown && (
+                              <div className={`p-3 rounded-2xl border shadow-sm animate-in slide-in-from-top-2 ${isDark ? 'bg-slate-900 border-slate-700' : 'bg-slate-50/80 border-slate-200'}`}>
+                                  <SmsReadyTemplatesPicker
+                                      lang={lang}
+                                      institutionName={madrasah?.name}
+                                      customTemplates={smsTemplates}
+                                      globalDbTemplates={globalSmsTemplates}
+                                      selectedId={selectedSmsTemplateId}
+                                      onSelect={handleSelectAttendanceSmsTemplate}
+                                      defaultCategory="attendance"
+                                      compact
+                                      isDark={isDark}
+                                  />
+                              </div>
+                          )}
+
+                          <div className={`p-3 rounded-2xl border space-y-2 ${isDark ? 'bg-slate-900/70 border-slate-700' : 'bg-slate-50/70 border-slate-200/80'}`}>
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className={`text-[10px] font-black uppercase tracking-wider font-noto ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                                      {lang === 'bn' ? 'এসএমএস বার্তা (এডিট করুন)' : 'SMS Text (Editable)'}
+                                  </span>
+                                  <div className="flex items-center gap-2">
+                                      {attendanceSmsMessage.trim() && loadedAttendanceGlobalMeta && attendanceSmsMessage.trim() !== loadedAttendanceGlobalMeta.originalBody.trim() && (
+                                          <button
+                                              type="button"
+                                              onClick={handleSaveAttendanceSmsAsMyTemplate}
+                                              disabled={savingAttendanceCustomTpl}
+                                              className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-black inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 font-noto"
+                                          >
+                                              {savingAttendanceCustomTpl ? <Loader2 size={10} className="animate-spin" /> : <Save size={10} />}
+                                              <span>{lang === 'bn' ? 'নিজের টেমপ্লেট সেভ' : 'Save as Mine'}</span>
+                                          </button>
+                                      )}
+                                      <span className="text-[10px] font-black text-[#2563EB] tabular-nums">
+                                          {(() => {
+                                              const previewMsg = madrasah ? ShortcodeService.getPreviewMessage(attendanceSmsMessage, madrasah.name) : attendanceSmsMessage;
+                                              const info = getSmsLengthInfo(previewMsg);
+                                              return `${info.length}/${info.maxAllowed} (${info.parts} SMS)`;
+                                          })()}
+                                      </span>
+                                  </div>
+                              </div>
+                              <textarea
+                                  rows={2}
+                                  value={attendanceSmsMessage}
+                                  onChange={(e) => setAttendanceSmsMessage(e.target.value)}
+                                  placeholder={lang === 'bn' ? 'এসএমএস বার্তা লিখুন...' : 'Enter SMS text...'}
+                                  className={`w-full px-3 py-2 rounded-xl border text-xs font-bold font-noto outline-none resize-none leading-relaxed ${isDark ? 'bg-slate-800 border-slate-700 text-slate-100' : 'bg-white border-slate-200 text-slate-800'}`}
+                              />
+                              {savedAttendanceCustomTplMsg && (
+                                  <p className="text-[10px] font-black text-emerald-600 font-noto">
+                                      {lang === 'bn' ? '✓ আপনার প্রতিষ্ঠানের কাস্টম টেমপ্লেট হিসেবে সেভ হয়েছে!' : '✓ Saved as your custom institution template!'}
+                                  </p>
+                              )}
                           </div>
                       </div>
 
@@ -3203,14 +3385,53 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
                                       <ChevronDown size={14} className={`shrink-0 transition-transform duration-300 ${showVoiceTemplateDropdown ? 'rotate-180' : ''}`} />
                                   </button>
                                   {showVoiceTemplateDropdown && (
-                                      <div className={`absolute bottom-full right-0 mb-3 w-64 p-2 rounded-[1.5rem] shadow-xl border z-[110] max-h-48 overflow-y-auto animate-in slide-in-from-bottom-2 duration-300 ${isDark ? 'bg-slate-900 border-slate-700' : 'bg-white border-slate-200'}`}>
+                                      <div className={`absolute bottom-full right-0 mb-3 w-72 p-2 rounded-[1.5rem] shadow-xl border z-[110] max-h-60 overflow-y-auto animate-in slide-in-from-bottom-2 duration-300 ${isDark ? 'bg-slate-900 border-slate-700' : 'bg-white border-slate-200'}`}>
                                           {voiceTemplates.length === 0 ? (
                                               <p className="p-4 text-xs text-slate-500 font-bold text-center italic">{lang === 'bn' ? 'কোনো অনুমোদিত ভয়েস নেই' : 'No approved voices found.'}</p>
-                                          ) : (
-                                              voiceTemplates.map(v => (
-                                                  <button key={v.id} onClick={() => { setSelectedVoiceTemplateId(v.id); setShowVoiceTemplateDropdown(false); }} className={`w-full text-left px-4 py-3 rounded-xl text-[11px] font-bold mb-1 transition-all ${selectedVoiceTemplateId === v.id ? (isDark ? 'bg-emerald-900/40 text-emerald-400' : 'bg-emerald-600 text-white') : (isDark ? 'text-slate-400 hover:bg-slate-800' : 'text-slate-600 hover:bg-slate-100')}`}>{v.title}</button>
-                                              ))
-                                          )}
+                                          ) : (() => {
+                                              const approvedForDropdown = voiceTemplates.filter(v => (v.admin_status || v.status || 'approved') === 'approved');
+                                              const globalList = approvedForDropdown.filter(v => Boolean(v.is_global || v.institution_id === null));
+                                              const customList = approvedForDropdown.filter(v => !v.is_global && v.institution_id !== null);
+                                              const renderOpt = (v: any) => (
+                                                  <button
+                                                      key={v.id}
+                                                      onClick={() => { setSelectedVoiceTemplateId(v.id); setShowVoiceTemplateDropdown(false); }}
+                                                      className={`w-full text-left px-3.5 py-2.5 rounded-xl text-[11px] font-bold mb-1 transition-all flex items-center justify-between gap-2 ${
+                                                          selectedVoiceTemplateId === v.id
+                                                              ? (isDark ? 'bg-emerald-900/40 text-emerald-400' : 'bg-emerald-600 text-white')
+                                                              : (isDark ? 'text-slate-300 hover:bg-slate-800' : 'text-slate-700 hover:bg-slate-100')
+                                                      }`}
+                                                  >
+                                                      <span className="truncate font-noto">{v.title}</span>
+                                                      {(v.is_global || v.institution_id === null) && (
+                                                          <span className={`text-[9px] font-black px-1.5 py-0.5 rounded shrink-0 font-noto ${
+                                                              selectedVoiceTemplateId === v.id ? 'bg-white/20 text-white' : 'bg-indigo-100 text-indigo-700'
+                                                          }`}>সিস্টেম</span>
+                                                      )}
+                                                  </button>
+                                              );
+                                              if (approvedForDropdown.length === 0) {
+                                                  return <p className="p-4 text-xs text-slate-500 font-bold text-center italic">{lang === 'bn' ? 'কোনো অনুমোদিত ভয়েস নেই' : 'No approved voices found.'}</p>;
+                                              }
+                                              return (
+                                                  <>
+                                                      {globalList.length > 0 && (
+                                                          <div className="mb-1.5">
+                                                              <p className="px-3 py-1 text-[9px] font-black text-indigo-500 uppercase tracking-wider font-noto">রেডি ভয়েস টেমপ্লেট (সবার জন্য)</p>
+                                                              {globalList.map(renderOpt)}
+                                                          </div>
+                                                      )}
+                                                      {customList.length > 0 && (
+                                                          <div>
+                                                              {globalList.length > 0 && (
+                                                                  <p className="px-3 py-1 text-[9px] font-black text-slate-400 uppercase tracking-wider font-noto border-t border-slate-100 dark:border-slate-800 mt-1 pt-1.5">আপনার প্রতিষ্ঠানের ভয়েস</p>
+                                                              )}
+                                                              {customList.map(renderOpt)}
+                                                          </div>
+                                                      )}
+                                                  </>
+                                              );
+                                          })()}
                                       </div>
                                   )}
                               </div>

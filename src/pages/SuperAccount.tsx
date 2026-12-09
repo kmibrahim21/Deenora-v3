@@ -1,10 +1,10 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { LogOut, Loader2, User as UserIcon, ShieldCheck, ChevronRight, ChevronDown, Smartphone, Save, Sliders, CreditCard, LayoutDashboard, X, Play, Mic, Moon, Sun, Languages, Globe, CheckCircle2, Package, Plus, Trash2, Edit2, ArrowLeft, ArrowRight, Calendar, Award, Type, Shield, Users2, UserPlus, Trash, Building2, BarChart3, Link2, Youtube, ExternalLink, Eye, EyeOff, Clock, Pause, XCircle, RefreshCw, Volume2, VolumeX, AlertCircle, FileAudio, RotateCcw, Zap } from 'lucide-react';
+import { LogOut, Loader2, User as UserIcon, ShieldCheck, ChevronRight, ChevronDown, Smartphone, Save, Sliders, CreditCard, LayoutDashboard, X, Play, Mic, Moon, Sun, Languages, Globe, CheckCircle2, Package, Plus, Trash2, Edit2, ArrowLeft, ArrowRight, Calendar, Award, Type, Shield, Users2, UserPlus, Trash, Building2, BarChart3, Link2, Youtube, ExternalLink, Eye, EyeOff, Clock, Pause, XCircle, RefreshCw, Volume2, VolumeX, AlertCircle, FileAudio, RotateCcw, Zap, Upload, Wifi, PhoneCall } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import { linkifyMarkdown, getMarkdownComponents } from 'utils/markdownUtils';
-import { supabase, smsApi } from 'supabase';
+import { supabase, smsApi, getAuthHeaders } from 'supabase';
 import { Institution, Language, View, SubscriptionPackage, SmsProviderConfig, PaymentGatewayConfig } from 'types';
 import { t } from 'translations';
 import { globalAudioPlayer } from '../utils/audioPlayer';
@@ -141,6 +141,30 @@ const SuperAccount: React.FC<SuperAccountProps> = ({ lang, setLang, setView, onL
   const [showNativeAudio, setShowNativeAudio] = useState<{ [id: string]: boolean }>({});
   const activeAudioRef = useRef<HTMLAudioElement | null>(null);
 
+  // Global Voice Templates state (Super Admin / Manager)
+  const GLOBAL_VOICE_PRESET_CHIPS = [
+    'উপস্থিতি ভয়েস',
+    'অনুপস্থিতি ভয়েস',
+    'মাসের শুরুতে বেতন তাগাদা',
+    'বকেয়া বেতন রিমাইন্ডার',
+    'বেতন আদায় কনফার্মেশন',
+    'জরুরি অভিভাবক সভা',
+    'পরীক্ষা ও ফলাফল ভয়েস',
+  ];
+  const [isManagingGlobalVoices, setIsManagingGlobalVoices] = useState(false);
+  const [globalVoices, setGlobalVoices] = useState<any[]>([]);
+  const [loadingGlobalVoices, setLoadingGlobalVoices] = useState(false);
+  const [globalVoiceTitle, setGlobalVoiceTitle] = useState('');
+  const [globalVoiceMode, setGlobalVoiceMode] = useState<'gsm' | 'internet_only'>('gsm');
+  const [globalVoiceFile, setGlobalVoiceFile] = useState<File | null>(null);
+  const [globalVoiceDuration, setGlobalVoiceDuration] = useState<number>(0);
+  const [uploadingGlobalVoice, setUploadingGlobalVoice] = useState(false);
+  const [editingGlobalVoice, setEditingGlobalVoice] = useState<{ id: string; title: string } | null>(null);
+  const [savingGlobalVoiceTitle, setSavingGlobalVoiceTitle] = useState(false);
+  const [deleteGlobalVoiceTarget, setDeleteGlobalVoiceTarget] = useState<any | null>(null);
+  const [deletingGlobalVoice, setDeletingGlobalVoice] = useState(false);
+  const globalVoiceFileInputRef = useRef<HTMLInputElement | null>(null);
+
   const resolveAudioUrl = (v: any): string => {
     if (!v) return '';
     const raw = v.file_url || v.preview_url || v.previewUrl || v.url || v.audio_url || v.voice_url || v.media_url || v.path || '';
@@ -188,9 +212,237 @@ const SuperAccount: React.FC<SuperAccountProps> = ({ lang, setLang, setView, onL
   }, []);
 
   useEffect(() => {
+    if (!globalVoiceFile) {
+      setGlobalVoiceDuration(0);
+      return;
+    }
+    const objUrl = URL.createObjectURL(globalVoiceFile);
+    const audio = new Audio(objUrl);
+    audio.onloadedmetadata = () => {
+      if (audio.duration && !isNaN(audio.duration) && isFinite(audio.duration)) {
+        setGlobalVoiceDuration(Math.ceil(audio.duration));
+      }
+    };
+    return () => {
+      URL.revokeObjectURL(objUrl);
+    };
+  }, [globalVoiceFile]);
+
+  const fetchGlobalVoices = async () => {
+    if (!isSuperAdmin && !isManager) return;
+    setLoadingGlobalVoices(true);
+    try {
+      const headers = await getAuthHeaders();
+      const res = await fetch('/api/awaj?action=templates&only_global=true', { headers });
+      if (res.ok) {
+        const json = await res.json().catch(() => ({}));
+        if (Array.isArray(json.templates)) {
+          setGlobalVoices(json.templates);
+          return;
+        }
+      }
+      const { data } = await supabase
+        .from('voice_templates')
+        .select('*')
+        .is('institution_id', null)
+        .order('created_at', { ascending: false });
+      if (Array.isArray(data)) {
+        setGlobalVoices(data.map((row: any) => ({ ...row, is_global: true })));
+      }
+    } catch (err) {
+      console.error('Error fetching global voice templates:', err);
+    } finally {
+      setLoadingGlobalVoices(false);
+    }
+  };
+
+  const handleUploadGlobalVoice = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const cleanTitle = globalVoiceTitle.trim();
+    if (!cleanTitle || !globalVoiceFile) {
+      setStatusModal({
+        show: true,
+        type: 'error',
+        title: lang === 'bn' ? 'তথ্য অসম্পূর্ণ' : 'Incomplete Form',
+        message: lang === 'bn' ? 'অনুগ্রহ করে ভয়েসের শিরোনাম দিন এবং একটি অডিও ফাইল নির্বাচন করুন।' : 'Please enter a voice title and select an audio file.'
+      });
+      return;
+    }
+
+    const validExts = ['mp3', 'wav', 'ogg', 'm4a', 'aac', 'webm', 'flac', 'mpeg', 'mp4'];
+    const fileExt = (globalVoiceFile.name.split('.').pop() || '').toLowerCase();
+    const isAudioMime = globalVoiceFile.type ? globalVoiceFile.type.startsWith('audio/') : false;
+    if (!isAudioMime && !validExts.includes(fileExt)) {
+      setStatusModal({
+        show: true,
+        type: 'error',
+        title: lang === 'bn' ? 'অবৈধ ফাইল' : 'Invalid Audio File',
+        message: lang === 'bn' ? 'দয়া করে সঠিক অডিও ফাইল (.mp3, .wav, .ogg, .m4a, .aac) নির্বাচন করুন।' : 'Please choose a valid audio file (.mp3, .wav, .ogg, .m4a, .aac).'
+      });
+      return;
+    }
+
+    setUploadingGlobalVoice(true);
+    try {
+      const base64Audio = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error(lang === 'bn' ? 'অডিও ফাইল পড়তে সমস্যা হয়েছে' : 'Failed to read audio file'));
+        reader.readAsDataURL(globalVoiceFile);
+      });
+
+      const encodedName = encodeURIComponent(cleanTitle);
+      const headers = await getAuthHeaders({
+        'Content-Type': 'application/json',
+        'X-Voice-Name': encodedName
+      });
+      const res = await fetch(`/api/voices/upload?name=${encodedName}`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          is_global: true,
+          upload_mode: globalVoiceMode,
+          name: cleanTitle,
+          voice_name: cleanTitle,
+          title: cleanTitle,
+          audio_base64: base64Audio,
+          filename: globalVoiceFile.name,
+          duration: globalVoiceDuration > 0 ? globalVoiceDuration : undefined
+        })
+      });
+      const resJson = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(resJson.error || resJson.message || (lang === 'bn' ? 'গ্লোবাল ভয়েস আপলোড ব্যর্থ হয়েছে' : 'Failed to upload global voice'));
+      }
+
+      if (resJson.voice_template) {
+        setGlobalVoices(prev => [resJson.voice_template, ...prev.filter(v => v.id !== resJson.voice_template.id)]);
+      } else {
+        await fetchGlobalVoices();
+      }
+
+      setGlobalVoiceTitle('');
+      setGlobalVoiceFile(null);
+      setGlobalVoiceDuration(0);
+      if (globalVoiceFileInputRef.current) {
+        globalVoiceFileInputRef.current.value = '';
+      }
+
+      setStatusModal({
+        show: true,
+        type: 'success',
+        title: lang === 'bn' ? 'সফলভাবে প্রকাশিত' : 'Published Globally',
+        message: lang === 'bn'
+          ? 'রেডি ভয়েস টেমপ্লেটটি সফলভাবে আপলোড হয়েছে এবং সকল প্রতিষ্ঠানের একাউন্টে যুক্ত হয়েছে।'
+          : 'Global voice template uploaded and is now active for all institutions.'
+      });
+      if (triggerRefresh) triggerRefresh();
+    } catch (err: any) {
+      console.error('Global voice upload error:', err);
+      setStatusModal({
+        show: true,
+        type: 'error',
+        title: lang === 'bn' ? 'আপলোড ব্যর্থ' : 'Upload Failed',
+        message: err.message || (lang === 'bn' ? 'গ্লোবাল ভয়েস আপলোড করা যায়নি।' : 'Could not upload global voice.')
+      });
+    } finally {
+      setUploadingGlobalVoice(false);
+    }
+  };
+
+  const handleSaveGlobalVoiceTitle = async () => {
+    if (!editingGlobalVoice || !editingGlobalVoice.title.trim()) return;
+    const cleanTitle = editingGlobalVoice.title.trim();
+    setSavingGlobalVoiceTitle(true);
+    try {
+      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch('/api/awaj', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          action: 'update_template',
+          id: editingGlobalVoice.id,
+          title: cleanTitle
+        })
+      });
+      const resJson = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(resJson.error || (lang === 'bn' ? 'শিরোনাম আপডেট ব্যর্থ হয়েছে' : 'Failed to update title'));
+      }
+      setGlobalVoices(prev => prev.map(v => v.id === editingGlobalVoice.id ? { ...v, title: cleanTitle } : v));
+      setEditingGlobalVoice(null);
+    } catch (err: any) {
+      setStatusModal({
+        show: true,
+        type: 'error',
+        title: lang === 'bn' ? 'ব্যর্থ' : 'Failed',
+        message: err.message || (lang === 'bn' ? 'শিরোনাম আপডেট করা যায়নি।' : 'Could not update title.')
+      });
+    } finally {
+      setSavingGlobalVoiceTitle(false);
+    }
+  };
+
+  const handleConfirmDeleteGlobalVoice = async () => {
+    if (!deleteGlobalVoiceTarget) return;
+    setDeletingGlobalVoice(true);
+    try {
+      const target = deleteGlobalVoiceTarget;
+      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+      if (target.provider_voice_id) {
+        await fetch(`/api/awaj/voices/${encodeURIComponent(String(target.provider_voice_id))}`, {
+          method: 'DELETE',
+          headers
+        }).catch(() => {});
+      }
+      const res = await fetch('/api/awaj', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          action: 'delete_template',
+          id: target.id
+        })
+      });
+      const resJson = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(resJson.error || (lang === 'bn' ? 'ভয়েস ডিলিট করা যায়নি' : 'Failed to delete global voice'));
+      }
+      if (playingVoiceId === target.id) {
+        if (activeAudioRef.current) {
+          activeAudioRef.current.pause();
+          activeAudioRef.current = null;
+        }
+        globalAudioPlayer.stop();
+        setPlayingVoiceId(null);
+      }
+      setGlobalVoices(prev => prev.filter(v => v.id !== target.id));
+      setDeleteGlobalVoiceTarget(null);
+      setStatusModal({
+        show: true,
+        type: 'success',
+        title: lang === 'bn' ? 'ডিলিট সম্পন্ন' : 'Deleted',
+        message: lang === 'bn' ? 'গ্লোবাল ভয়েস টেমপ্লেটটি সফলভাবে মুছে ফেলা হয়েছে।' : 'Global voice template deleted.'
+      });
+      if (triggerRefresh) triggerRefresh();
+    } catch (err: any) {
+      setStatusModal({
+        show: true,
+        type: 'error',
+        title: lang === 'bn' ? 'ব্যর্থ' : 'Failed',
+        message: err.message || (lang === 'bn' ? 'ডিলিট করতে সমস্যা হয়েছে।' : 'Could not delete template.')
+      });
+    } finally {
+      setDeletingGlobalVoice(false);
+    }
+  };
+
+  useEffect(() => {
     fetchGlobalSettings();
     fetchPackages();
     fetchPendingVoices();
+    if (isSuperAdmin || isManager) {
+      fetchGlobalVoices();
+    }
   }, []);
 
   const fetchPendingVoices = async () => {
@@ -1459,6 +1711,31 @@ const SuperAccount: React.FC<SuperAccountProps> = ({ lang, setLang, setView, onL
             <p className="text-[9px] font-bold text-slate-400 uppercase tracking-widest mt-1">Pending Approvals</p>
           </div>
         </button>
+
+        {(isSuperAdmin || isManager) && (
+          <button 
+            onClick={() => {
+              fetchGlobalVoices();
+              setIsManagingGlobalVoices(true);
+            }}
+            className={`p-6 rounded-[2.5rem] border shadow-sm hover:shadow-md transition-all flex flex-col items-center text-center gap-3 group active:scale-95 relative ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-100'}`}
+          >
+            {globalVoices.length > 0 && (
+              <span className="absolute top-4 right-4 bg-blue-600 text-white font-black text-[10px] px-2.5 py-0.5 rounded-full shadow-sm font-mono">
+                {globalVoices.length}
+              </span>
+            )}
+            <div className="w-14 h-14 bg-indigo-50 text-indigo-600 rounded-2xl flex items-center justify-center group-hover:scale-110 transition-transform">
+              <Volume2 size={24} />
+            </div>
+            <div>
+              <h5 className={`text-sm font-black font-noto leading-tight ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E3A8A]'}`}>
+                {lang === 'bn' ? 'সবার জন্য ভয়েস টেমপ্লেট' : 'Global Voice Templates'}
+              </h5>
+              <p className="text-[9px] font-bold text-slate-400 uppercase tracking-widest mt-1">Global Ready Voices</p>
+            </div>
+          </button>
+        )}
 
         <button 
           onClick={() => setView('admin-panel')} 
@@ -3879,6 +4156,388 @@ const SuperAccount: React.FC<SuperAccountProps> = ({ lang, setLang, setView, onL
                 )}
               </div>
            </div>
+        </div>,
+        document.body
+      )}
+
+      {isManagingGlobalVoices && (isSuperAdmin || isManager) && createPortal(
+        <div className="modal-overlay bg-slate-900/50 backdrop-blur-xl animate-in fade-in duration-300">
+          <div className={`w-full max-w-3xl rounded-[3rem] shadow-2xl animate-in zoom-in-95 duration-300 border overflow-hidden flex flex-col max-h-[90vh] relative ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700' : 'bg-white border-slate-100'}`}>
+            {/* Modal Header */}
+            <div className="p-5 sm:p-6 shrink-0 border-b border-slate-100 dark:border-slate-800">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className={`w-11 h-11 rounded-2xl flex items-center justify-center border shrink-0 ${madrasah?.theme === 'dark' ? 'bg-indigo-900/30 text-indigo-400 border-indigo-900/50' : 'bg-indigo-50 text-indigo-600 border-indigo-100'}`}>
+                    <Volume2 size={22} />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className={`text-base sm:text-lg font-black font-noto tracking-tight truncate ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E3A8A]'}`}>
+                      {lang === 'bn' ? 'সবার জন্য ভয়েস টেমপ্লেট আপলোড' : 'Global Voice Templates'}
+                    </h3>
+                    <p className="text-[11px] font-bold text-slate-400 font-noto">
+                      {lang === 'bn'
+                        ? 'এখান থেকে আপলোড করা ভয়েস স্বয়ংক্রিয়ভাবে অনুমোদিত হয়ে সকল প্রতিষ্ঠানের একাউন্টে যুক্ত হবে'
+                        : 'Voices uploaded here are auto-approved and immediately available to every institution'}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={fetchGlobalVoices}
+                    disabled={loadingGlobalVoices}
+                    className={`p-2.5 rounded-xl border flex items-center justify-center cursor-pointer ${madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-300 border-slate-700' : 'bg-slate-50 text-slate-600 border-slate-200'}`}
+                    title={lang === 'bn' ? 'রিফ্রেশ' : 'Refresh'}
+                  >
+                    <RefreshCw size={16} className={loadingGlobalVoices ? 'animate-spin' : ''} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (activeAudioRef.current) {
+                        activeAudioRef.current.pause();
+                        activeAudioRef.current = null;
+                      }
+                      globalAudioPlayer.stop();
+                      setPlayingVoiceId(null);
+                      setIsManagingGlobalVoices(false);
+                    }}
+                    className={`w-9 h-9 rounded-xl flex items-center justify-center active:scale-90 transition-all border cursor-pointer ${madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-400 border-slate-700' : 'bg-slate-50 text-slate-400 border-slate-200'}`}
+                  >
+                    <X size={18} />
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="p-5 sm:p-6 space-y-6 overflow-y-auto custom-scrollbar flex-1">
+              {/* Upload New Global Voice Card */}
+              <form
+                onSubmit={handleUploadGlobalVoice}
+                className={`p-5 rounded-[2rem] border space-y-4 ${madrasah?.theme === 'dark' ? 'bg-slate-800/70 border-slate-700' : 'bg-slate-50/80 border-slate-200/80'}`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className={`text-sm font-black font-noto flex items-center gap-2 ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E3A8A]'}`}>
+                    <Upload size={16} className="text-indigo-600" />
+                    <span>{lang === 'bn' ? 'নতুন রেডি ভয়েস আপলোড করুন' : 'Upload New Ready Voice'}</span>
+                  </h4>
+                  <span className="text-[10px] font-black px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300 font-noto">
+                    {lang === 'bn' ? 'অটো-অনুমোদিত' : 'Auto-Approved'}
+                  </span>
+                </div>
+
+                {/* Upload Mode Selector */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setGlobalVoiceMode('gsm')}
+                    className={`p-3 rounded-2xl border text-left transition-all cursor-pointer flex items-center gap-3 ${
+                      globalVoiceMode === 'gsm'
+                        ? 'bg-blue-600 text-white border-blue-600 shadow-md shadow-blue-500/20'
+                        : madrasah?.theme === 'dark'
+                          ? 'bg-slate-900 border-slate-700 text-slate-300 hover:border-blue-500/50'
+                          : 'bg-white border-slate-200 text-slate-700 hover:border-blue-300'
+                    }`}
+                  >
+                    <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${globalVoiceMode === 'gsm' ? 'bg-white/20 text-white' : 'bg-blue-50 text-blue-600'}`}>
+                      <PhoneCall size={18} />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-black font-noto truncate">GSM / Awaj Voice</p>
+                      <p className={`text-[10px] font-bold font-noto ${globalVoiceMode === 'gsm' ? 'text-blue-100' : 'text-slate-400'}`}>সাধারণ মোবাইল ফোন কল</p>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setGlobalVoiceMode('internet_only')}
+                    className={`p-3 rounded-2xl border text-left transition-all cursor-pointer flex items-center gap-3 ${
+                      globalVoiceMode === 'internet_only'
+                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-md shadow-emerald-500/20'
+                        : madrasah?.theme === 'dark'
+                          ? 'bg-slate-900 border-slate-700 text-slate-300 hover:border-emerald-500/50'
+                          : 'bg-white border-slate-200 text-slate-700 hover:border-emerald-300'
+                    }`}
+                  >
+                    <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${globalVoiceMode === 'internet_only' ? 'bg-white/20 text-white' : 'bg-emerald-50 text-emerald-600'}`}>
+                      <Wifi size={18} />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-black font-noto truncate">Internet Voice</p>
+                      <p className={`text-[10px] font-bold font-noto ${globalVoiceMode === 'internet_only' ? 'text-emerald-100' : 'text-slate-400'}`}>অ্যাপ/ইন্টারনেট কল (০ টাকা)</p>
+                    </div>
+                  </button>
+                </div>
+
+                {/* Preset Title Chips */}
+                <div className="space-y-1.5">
+                  <label className="text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-wider px-1 font-noto">
+                    {lang === 'bn' ? 'প্রস্তুত শিরোনাম (১-ক্লিকে পূরণ করুন)' : 'Quick Preset Titles'}
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {GLOBAL_VOICE_PRESET_CHIPS.map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setGlobalVoiceTitle(preset)}
+                        className={`px-3 py-1.5 rounded-xl text-[11px] font-black font-noto border transition-all cursor-pointer active:scale-95 ${
+                          globalVoiceTitle === preset
+                            ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                            : madrasah?.theme === 'dark'
+                              ? 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-700'
+                              : 'bg-white border-slate-200 text-slate-600 hover:border-indigo-300 hover:text-indigo-700'
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Custom Title Input & File Picker */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-wider px-1 font-noto">
+                      {lang === 'bn' ? 'ভয়েসের শিরোনাম' : 'Voice Title'}
+                    </label>
+                    <input
+                      type="text"
+                      value={globalVoiceTitle}
+                      onChange={(e) => setGlobalVoiceTitle(e.target.value)}
+                      placeholder={lang === 'bn' ? 'যেমন: অনুপস্থিতি ভয়েস' : 'e.g. Absent Alert Voice'}
+                      className={`w-full h-11 px-4 rounded-xl border text-xs font-bold font-noto outline-none focus:border-indigo-500 ${
+                        madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-200 text-slate-800'
+                      }`}
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-wider px-1 font-noto">
+                      {lang === 'bn' ? 'অডিও ফাইল (.mp3, .wav, .ogg, .m4a, .aac)' : 'Audio File'}
+                    </label>
+                    <input
+                      ref={globalVoiceFileInputRef}
+                      type="file"
+                      accept=".mp3,.wav,.ogg,.m4a,.aac,audio/*"
+                      onChange={(e) => setGlobalVoiceFile(e.target.files?.[0] || null)}
+                      className={`w-full h-11 px-3 py-2 rounded-xl border text-xs font-bold font-noto file:mr-2 file:py-1 file:px-2.5 file:rounded-lg file:border-0 file:text-[10px] file:font-black file:bg-indigo-50 file:text-indigo-700 cursor-pointer ${
+                        madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-slate-200' : 'bg-white border-slate-200 text-slate-700'
+                      }`}
+                    />
+                  </div>
+                </div>
+
+                {/* Duration Feedback Badge + Submit */}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {globalVoiceFile && (
+                      <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 font-noto truncate max-w-[200px]">
+                        {globalVoiceFile.name}
+                      </span>
+                    )}
+                    {globalVoiceDuration > 0 && (
+                      globalVoiceDuration <= 30 ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-black font-noto bg-emerald-100 text-emerald-700 border border-emerald-200 dark:bg-emerald-900/40 dark:text-emerald-300 dark:border-emerald-800">
+                          <CheckCircle2 size={12} />
+                          {lang === 'bn' ? `${globalVoiceDuration} সেকেন্ড (৩০ সেকেন্ডের ভেতর)` : `${globalVoiceDuration}s (Within 30s)`}
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-black font-noto bg-amber-100 text-amber-800 border border-amber-200 dark:bg-amber-900/40 dark:text-amber-300 dark:border-amber-800">
+                          <AlertCircle size={12} />
+                          {lang === 'bn' ? `${globalVoiceDuration} সেকেন্ড (৩০ সেকেন্ডের বেশি — ২ পালস)` : `${globalVoiceDuration}s (Over 30s — 2 pulses)`}
+                        </span>
+                      )
+                    )}
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={uploadingGlobalVoice || !globalVoiceTitle.trim() || !globalVoiceFile}
+                    className={`h-11 px-6 rounded-xl font-black text-xs font-noto flex items-center justify-center gap-2 transition-all active:scale-95 shrink-0 ${
+                      uploadingGlobalVoice || !globalVoiceTitle.trim() || !globalVoiceFile
+                        ? 'bg-slate-200 text-slate-400 dark:bg-slate-700 dark:text-slate-500 cursor-not-allowed'
+                        : 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-md shadow-indigo-500/20 cursor-pointer'
+                    }`}
+                  >
+                    {uploadingGlobalVoice ? <Loader2 size={16} className="animate-spin" /> : <Upload size={16} />}
+                    <span>{uploadingGlobalVoice ? (lang === 'bn' ? 'আপলোড হচ্ছে...' : 'Uploading...') : (lang === 'bn' ? 'সবার জন্য প্রকাশ করুন' : 'Publish Globally')}</span>
+                  </button>
+                </div>
+              </form>
+
+              {/* Published Global Voice Templates List */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between px-1">
+                  <h4 className={`text-xs font-black uppercase tracking-wider font-noto ${madrasah?.theme === 'dark' ? 'text-slate-300' : 'text-[#1E3A8A]'}`}>
+                    {lang === 'bn' ? `প্রকাশিত রেডি ভয়েস তালিকা (${globalVoices.length})` : `Published Global Voices (${globalVoices.length})`}
+                  </h4>
+                </div>
+
+                {loadingGlobalVoices ? (
+                  <div className="p-10 text-center flex flex-col items-center gap-2 text-slate-400">
+                    <Loader2 size={28} className="animate-spin text-indigo-600" />
+                    <p className="text-xs font-bold font-noto">{lang === 'bn' ? 'তালিকা লোড হচ্ছে...' : 'Loading templates...'}</p>
+                  </div>
+                ) : globalVoices.length === 0 ? (
+                  <div className={`p-10 rounded-[2rem] border-2 border-dashed text-center space-y-2 ${madrasah?.theme === 'dark' ? 'bg-slate-800/40 border-slate-700 text-slate-400' : 'bg-slate-50 border-slate-200 text-slate-400'}`}>
+                    <Volume2 size={34} className="mx-auto opacity-40" />
+                    <p className="text-xs font-black font-noto">
+                      {lang === 'bn' ? 'এখনো কোনো গ্লোবাল রেডি ভয়েস আপলোড করা হয়নি' : 'No global voice templates published yet'}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {globalVoices.map((gv) => {
+                      const audioUrl = resolveAudioUrl(gv);
+                      const isPlaying = playingVoiceId === gv.id;
+                      const isInternet = gv.provider_status === 'internet_only';
+                      const dur = Number(gv.duration) || voiceDurations[gv.id] || 0;
+                      return (
+                        <div
+                          key={gv.id}
+                          className={`p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-all ${
+                            madrasah?.theme === 'dark' ? 'bg-slate-800/80 border-slate-700' : 'bg-white border-slate-200/80 shadow-2xs'
+                          }`}
+                        >
+                          <div className="flex items-start gap-3 min-w-0 flex-1">
+                            {audioUrl ? (
+                              <button
+                                type="button"
+                                onClick={() => togglePlayVoice(gv.id, audioUrl)}
+                                className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition-all ${
+                                  isPlaying ? 'bg-amber-100 text-amber-600' : 'bg-indigo-50 text-indigo-600 hover:bg-indigo-100 dark:bg-indigo-900/40 dark:text-indigo-400'
+                                }`}
+                                title={lang === 'bn' ? 'প্লে / পজ' : 'Play / Pause'}
+                              >
+                                {isPlaying ? <Pause size={17} /> : <Play size={17} fill="currentColor" />}
+                              </button>
+                            ) : (
+                              <div className="w-10 h-10 rounded-full bg-slate-100 dark:bg-slate-700 text-slate-400 flex items-center justify-center shrink-0">
+                                <Mic size={17} />
+                              </div>
+                            )}
+
+                            <div className="min-w-0 flex-1 space-y-1">
+                              {editingGlobalVoice?.id === gv.id ? (
+                                <div className="flex items-center gap-2">
+                                  <input
+                                    type="text"
+                                    value={editingGlobalVoice.title}
+                                    onChange={(e) => setEditingGlobalVoice({ ...editingGlobalVoice, title: e.target.value })}
+                                    className={`flex-1 px-3 py-1.5 rounded-xl border text-xs font-bold font-noto outline-none focus:border-indigo-500 ${
+                                      madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-600 text-white' : 'bg-slate-50 border-blue-300 text-slate-800'
+                                    }`}
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={handleSaveGlobalVoiceTitle}
+                                    disabled={savingGlobalVoiceTitle}
+                                    className="px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-black font-noto cursor-pointer"
+                                  >
+                                    {savingGlobalVoiceTitle ? '...' : (lang === 'bn' ? 'সেভ' : 'Save')}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingGlobalVoice(null)}
+                                    className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-500 text-xs font-bold cursor-pointer"
+                                  >
+                                    {lang === 'bn' ? 'বাতিল' : 'Cancel'}
+                                  </button>
+                                </div>
+                              ) : (
+                                <div className="flex items-center gap-1.5">
+                                  <h5 className={`text-sm font-black font-noto truncate ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E3A8A]'}`}>
+                                    {gv.title || 'শিরোনামহীন'}
+                                  </h5>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingGlobalVoice({ id: gv.id, title: gv.title || '' })}
+                                    className="p-1 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-slate-700 cursor-pointer shrink-0"
+                                    title={lang === 'bn' ? 'শিরোনাম এডিট করুন' : 'Rename'}
+                                  >
+                                    <Edit2 size={13} />
+                                  </button>
+                                </div>
+                              )}
+
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className={`text-[9px] font-black px-2 py-0.5 rounded-full font-noto border ${
+                                  isInternet
+                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-900/30 dark:text-emerald-300 dark:border-emerald-800'
+                                    : 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-900/30 dark:text-blue-300 dark:border-blue-800'
+                                }`}>
+                                  {isInternet ? 'ইন্টারনেট কল (ফ্রি)' : 'জিএসএম / আওয়াজ'}
+                                </span>
+                                <span className="text-[9px] font-black px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-900/30 dark:text-indigo-300 dark:border-indigo-800 font-noto">
+                                  সবার জন্য সক্রিয়
+                                </span>
+                                {dur > 0 && (
+                                  <span className="text-[9px] font-black px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 dark:bg-slate-700 dark:text-slate-300 font-noto flex items-center gap-1">
+                                    <Clock size={10} /> {dur} সেকেন্ড
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center justify-end gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setDeleteGlobalVoiceTarget(gv)}
+                              className="px-3 py-2 rounded-xl bg-red-50 hover:bg-red-100 dark:bg-red-900/30 dark:hover:bg-red-900/50 text-red-600 dark:text-red-400 text-xs font-black font-noto flex items-center gap-1.5 cursor-pointer transition-colors"
+                            >
+                              <Trash2 size={14} />
+                              <span>{lang === 'bn' ? 'মুছে ফেলুন' : 'Delete'}</span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
+
+      {deleteGlobalVoiceTarget && createPortal(
+        <div className="modal-overlay bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200 z-[9999]">
+          <div className={`w-full max-w-sm rounded-[2.5rem] p-7 shadow-2xl space-y-5 border animate-in zoom-in-95 duration-200 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700' : 'bg-white border-slate-100'}`}>
+            <div className="w-14 h-14 bg-red-50 dark:bg-red-900/30 text-red-500 rounded-full flex items-center justify-center mx-auto">
+              <Trash2 size={28} />
+            </div>
+            <div className="text-center space-y-1.5">
+              <h4 className={`text-lg font-black font-noto ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>
+                {lang === 'bn' ? 'গ্লোবাল ভয়েস মুছে ফেলবেন?' : 'Delete Global Voice?'}
+              </h4>
+              <p className="text-xs font-bold text-slate-400 font-noto">
+                {lang === 'bn'
+                  ? `"${deleteGlobalVoiceTarget.title}" মুছে ফেললে এটি সকল প্রতিষ্ঠানের একাউন্ট থেকে সরে যাবে।`
+                  : `Deleting "${deleteGlobalVoiceTarget.title}" will remove it from all institution accounts.`}
+              </p>
+            </div>
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                disabled={deletingGlobalVoice}
+                onClick={() => setDeleteGlobalVoiceTarget(null)}
+                className={`flex-1 py-3 rounded-2xl text-xs font-black font-noto cursor-pointer ${madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-300' : 'bg-slate-100 text-slate-600'}`}
+              >
+                {lang === 'bn' ? 'বাতিল' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                disabled={deletingGlobalVoice}
+                onClick={handleConfirmDeleteGlobalVoice}
+                className="flex-1 py-3 rounded-2xl bg-red-600 hover:bg-red-700 text-white text-xs font-black font-noto flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                {deletingGlobalVoice ? <Loader2 size={15} className="animate-spin" /> : <Trash2 size={15} />}
+                <span>{lang === 'bn' ? 'হ্যাঁ, মুছুন' : 'Delete'}</span>
+              </button>
+            </div>
+          </div>
         </div>,
         document.body
       )}

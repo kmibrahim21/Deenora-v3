@@ -10,6 +10,8 @@ import {
   CheckCircle2,
   ChevronRight,
   Clock,
+  Download,
+  Eye,
   FileText,
   GraduationCap,
   Home,
@@ -33,8 +35,13 @@ import {
   UserPlus,
   Users,
   X,
+  XCircle,
 } from 'lucide-react';
 import { toBnDigit } from 'utils/calendarUtils';
+import PublicMarksheetModal, {
+  PublicMarksheetHandle,
+  PublicResultData,
+} from '../components/public/PublicMarksheetModal';
 
 type ThemePreset = 'madrasah_classic' | 'madrasah_noor' | 'academic_modern' | 'academic_vibrant';
 
@@ -134,20 +141,7 @@ interface PublicSitePayload {
   };
 }
 
-interface ResultResponse {
-  student_name: string;
-  roll: number;
-  class_name: string;
-  exam_name?: string;
-  marks: Array<{
-    subject_name: string;
-    marks_obtained: number;
-    full_marks: number;
-    pass_marks?: number;
-  }>;
-  total_marks: number;
-  max_total: number;
-}
+// Result response shape is exported by PublicMarksheetModal (PublicResultData)
 
 interface PublicInstitutionSiteProps {
   code: string;
@@ -780,7 +774,10 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
   const [rollInput, setRollInput] = useState<string>('');
   const [checkingResult, setCheckingResult] = useState<boolean>(false);
   const [resultError, setResultError] = useState<string | null>(null);
-  const [resultData, setResultData] = useState<ResultResponse | null>(null);
+  const [resultData, setResultData] = useState<PublicResultData | null>(null);
+  const [showMarksheetModal, setShowMarksheetModal] = useState<boolean>(false);
+  const [downloadingMarksheetLang, setDownloadingMarksheetLang] = useState<'bn' | 'en' | null>(null);
+  const marksheetRef = useRef<PublicMarksheetHandle | null>(null);
 
   // Online Admission Form state
   const [selectedAdmissionBranchId, setSelectedAdmissionBranchId] = useState('');
@@ -825,7 +822,10 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
     setLoadError(null);
     setLoadErrorCode(null);
     try {
-      const res = await fetch(`/api/public-site?code=${encodeURIComponent(code)}`);
+      const res = await fetch(
+        `/api/public-site?code=${encodeURIComponent(code)}&_t=${Date.now()}`,
+        { cache: 'no-store' }
+      );
       const json = await res.json();
       if (!res.ok) {
         if (json?.code) setLoadErrorCode(String(json.code));
@@ -935,6 +935,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
     e.preventDefault();
     setResultError(null);
     setResultData(null);
+    setShowMarksheetModal(false);
 
     if (!selectedExamId || !selectedResultClassId || !rollInput.trim()) {
       setResultError('পরীক্ষা, শ্রেণি এবং রোল নম্বর প্রদান করুন।');
@@ -950,12 +951,13 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
         classId: selectedResultClassId,
         roll: rollInput.trim(),
       });
-      const res = await fetch(`/api/public-site?${qs.toString()}`);
+      const res = await fetch(`/api/public-site?${qs.toString()}`, { cache: 'no-store' });
       const json = await res.json();
       if (!res.ok) {
         throw new Error(json?.error || 'ফলাফল পাওয়া যায়নি।');
       }
       setResultData(json);
+      setShowMarksheetModal(true);
     } catch (err: any) {
       setResultError(err?.message || 'ফলাফল অনুসন্ধানে সমস্যা হয়েছে।');
     } finally {
@@ -1342,43 +1344,123 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
           </div>
         )}
 
-        {resultData && (
-          <div className="pt-3 border-t border-slate-100 space-y-3 animate-in fade-in duration-200">
-            <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <h4 className={`text-sm font-black truncate ${tokens.headingColor}`}>
-                  {resultData.student_name}
-                </h4>
-                <p className="text-[11px] text-slate-600 font-bold tabular-nums mt-0.5">
-                  {resultData.class_name} · রোল: {toBnDigit(resultData.roll)}
-                  {resultData.exam_name ? ` · ${resultData.exam_name}` : ''}
-                </p>
-              </div>
-              <div className="text-right shrink-0">
-                <div className={`text-sm sm:text-base font-black tabular-nums leading-tight ${tokens.secondaryAccentText}`}>
-                  {toBnDigit(resultData.total_marks)} / {toBnDigit(resultData.max_total)}
-                </div>
-                <div className="text-[11px] font-bold text-slate-500 tabular-nums">
-                  {toBnDigit(resultPercentage)}% নম্বর
-                </div>
-              </div>
-            </div>
+        {resultData && (() => {
+          const isDiv =
+            resultData.result_system === 'division' || resultData.result_engine === 'befaq';
+          const pctDisplay = Number.isFinite(resultData.percentage)
+            ? resultData.percentage
+            : resultPercentage;
 
-            <div className="max-h-52 overflow-y-auto rounded-2xl border border-slate-200/80 divide-y divide-slate-100">
-              {resultData.marks.map((m, idx) => (
-                <div
-                  key={`${m.subject_name}-${idx}`}
-                  className="px-3.5 py-2 flex items-center justify-between text-xs bg-white odd:bg-slate-50/60"
-                >
-                  <span className="font-bold text-slate-700 truncate pr-3">{m.subject_name}</span>
-                  <span className="font-black text-slate-900 tabular-nums shrink-0">
-                    {toBnDigit(m.marks_obtained)} / {toBnDigit(m.full_marks)}
-                  </span>
+          return (
+            <div className="pt-3 border-t border-slate-100 space-y-3 animate-in fade-in duration-200">
+              <div
+                className={`p-3.5 sm:p-4 rounded-2xl border space-y-3 ${
+                  resultData.is_passed
+                    ? 'bg-emerald-50/60 border-emerald-200/80'
+                    : 'bg-rose-50/60 border-rose-200/80'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2.5">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h4 className={`text-sm sm:text-base font-black truncate ${tokens.headingColor}`}>
+                        {resultData.student_name}
+                      </h4>
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black shrink-0 ${
+                          resultData.is_passed
+                            ? 'bg-emerald-600 text-white'
+                            : 'bg-rose-600 text-white'
+                        }`}
+                      >
+                        {resultData.is_passed ? (
+                          <CheckCircle2 size={11} />
+                        ) : (
+                          <XCircle size={11} />
+                        )}
+                        {resultData.is_passed ? 'কৃতকার্য (PASSED)' : 'অকৃতকার্য (FAILED)'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 font-bold tabular-nums mt-0.5">
+                      {resultData.class_name} · রোল: {toBnDigit(resultData.roll)}
+                      {resultData.exam_name ? ` · ${resultData.exam_name}` : ''}
+                    </p>
+                  </div>
                 </div>
-              ))}
+
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="px-2.5 py-2 rounded-xl bg-white border border-slate-200/80 text-center">
+                    <div className="text-[10px] font-bold text-slate-500">মোট নম্বর</div>
+                    <div className="text-xs sm:text-sm font-black text-slate-900 tabular-nums mt-0.5">
+                      {toBnDigit(resultData.total_marks)} / {toBnDigit(resultData.max_total)}
+                    </div>
+                  </div>
+                  <div className="px-2.5 py-2 rounded-xl bg-white border border-slate-200/80 text-center">
+                    <div className="text-[10px] font-bold text-slate-500">
+                      {isDiv ? 'বিভাগ / মান' : 'জিপিএ / গ্রেড'}
+                    </div>
+                    <div
+                      className={`text-xs sm:text-sm font-black tabular-nums mt-0.5 ${
+                        resultData.is_passed ? 'text-emerald-700' : 'text-rose-700'
+                      }`}
+                    >
+                      {isDiv
+                        ? resultData.division
+                        : `${toBnDigit(resultData.gpa)} (${resultData.overall_grade})`}
+                    </div>
+                  </div>
+                  <div className="px-2.5 py-2 rounded-xl bg-white border border-slate-200/80 text-center">
+                    <div className="text-[10px] font-bold text-slate-500">
+                      {resultData.is_passed && resultData.merit_position ? 'মেধাক্রম' : 'শতকরা'}
+                    </div>
+                    <div className="text-xs sm:text-sm font-black text-slate-900 tabular-nums mt-0.5">
+                      {resultData.is_passed && resultData.merit_position
+                        ? `${toBnDigit(resultData.merit_position)} তম`
+                        : `${toBnDigit(pctDisplay)}%`}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowMarksheetModal(true)}
+                    className={`w-full sm:flex-1 sm:min-w-[130px] h-9 px-3 rounded-xl text-xs font-black inline-flex items-center justify-center gap-1.5 shadow-sm active:scale-[0.98] transition-all cursor-pointer ${btnClass}`}
+                  >
+                    <Eye size={14} />
+                    <span>মার্কশিট দেখুন</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => marksheetRef.current?.downloadPdf('bn')}
+                    disabled={Boolean(downloadingMarksheetLang)}
+                    className="flex-1 min-w-[115px] h-9 px-3 rounded-xl bg-white hover:bg-emerald-50 text-emerald-800 border border-emerald-300 text-xs font-black inline-flex items-center justify-center gap-1.5 shadow-sm active:scale-[0.98] transition-all disabled:opacity-60 cursor-pointer"
+                  >
+                    {downloadingMarksheetLang === 'bn' ? (
+                      <Loader2 size={14} className="animate-spin" />
+                    ) : (
+                      <Download size={14} />
+                    )}
+                    <span>{downloadingMarksheetLang === 'bn' ? 'তৈরি হচ্ছে...' : 'বাংলা PDF'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => marksheetRef.current?.downloadPdf('en')}
+                    disabled={Boolean(downloadingMarksheetLang)}
+                    className="flex-1 min-w-[115px] h-9 px-3 rounded-xl bg-white hover:bg-blue-50 text-blue-800 border border-blue-300 text-xs font-black inline-flex items-center justify-center gap-1.5 shadow-sm active:scale-[0.98] transition-all disabled:opacity-60 cursor-pointer"
+                  >
+                    {downloadingMarksheetLang === 'en' ? (
+                      <Loader2 size={14} className="animate-spin" />
+                    ) : (
+                      <Download size={14} />
+                    )}
+                    <span>{downloadingMarksheetLang === 'en' ? 'Generating...' : 'English PDF'}</span>
+                  </button>
+                </div>
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
       </div>
     );
   };
@@ -3403,6 +3485,24 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
           </div>
         </div>
       )}
+
+      {/* Official Academic Transcript (Marksheet) Modal & Hidden A4 PDF Export */}
+      <PublicMarksheetModal
+        ref={marksheetRef}
+        isOpen={showMarksheetModal}
+        onClose={() => setShowMarksheetModal(false)}
+        result={resultData}
+        fallbackInstitution={{
+          name: institution.name,
+          address: institution.address,
+          logo_url: institution.logo_url,
+          institute_code: institution.institute_code,
+          institution_type: institution.institution_type,
+          principal_name: principalName,
+          principal_title: principalTitle,
+        }}
+        onDownloadStateChange={setDownloadingMarksheetLang}
+      />
     </div>
   );
 };

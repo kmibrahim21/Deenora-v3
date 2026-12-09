@@ -11,6 +11,7 @@ import { ShortcodeService } from 'services/ShortcodeService';
 import { useOfflineStatus } from 'hooks/useOffline';
 import VoiceBroadcast from './VoiceBroadcast';
 import PaymentCheckout from '../components/PaymentCheckout';
+import SmsReadyTemplatesPicker, { SelectedSmsTemplatePayload } from '../components/sms/SmsReadyTemplatesPicker';
 
 import { requestManager } from 'services/RequestManager';
 
@@ -55,12 +56,15 @@ const WalletSMS: React.FC<WalletSMSProps> = ({ lang, madrasah, triggerRefresh, d
 
   const [activeTab, setActiveTab] = useState<'templates' | 'bulk-sms' | 'history' | 'recharge'>(initialTab || 'bulk-sms');
   const [templates, setTemplates] = useState<SMSTemplate[]>([]);
+  const [globalDbTemplates, setGlobalDbTemplates] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [classes, setClasses] = useState<Class[]>([]);
   const [teachers, setTeachers] = useState<any[]>([]);
   const [selectedClassId, setSelectedClassId] = useState<string>('');
   const [bulkMessage, setBulkMessage] = useState('');
   const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null);
+  const [selectedTemplateLabel, setSelectedTemplateLabel] = useState<string>('');
+  const [loadedGlobalTemplate, setLoadedGlobalTemplate] = useState<{ title: string; originalBody: string } | null>(null);
   const [sendingBulk, setSendingBulk] = useState(false);
   const isSendingBulkRef = useRef(false);
   const [bulkSuccess, setBulkSuccess] = useState(false);
@@ -449,7 +453,8 @@ const WalletSMS: React.FC<WalletSMSProps> = ({ lang, madrasah, triggerRefresh, d
       });
       const data = await res.json();
       if (res.ok && data.success) {
-        setTemplates(data.templates || []);
+        setTemplates(Array.isArray(data.templates) ? data.templates : []);
+        setGlobalDbTemplates(Array.isArray(data.globalTemplates) ? data.globalTemplates : []);
       } else {
         const { data: clientData } = await supabase.from('sms_templates').select('*').eq('institution_id', madrasah.id).order('created_at', { ascending: false });
         if (clientData) setTemplates(clientData);
@@ -893,50 +898,53 @@ const WalletSMS: React.FC<WalletSMSProps> = ({ lang, madrasah, triggerRefresh, d
         </div>
 
         {activeTab === 'templates' && (
-          <div className="space-y-5 animate-in slide-in-from-bottom-5">
-            <div className="flex items-center justify-between px-2">
-              <h2 className="text-[10px] font-black text-slate-400 uppercase tracking-[0.2em]">{t('saved_templates', lang)}</h2>
-              <button onClick={() => { setEditingId(null); setTempTitle(''); setTempBody(''); setTempSystemEvent(''); setShowAddModal(true); }} className="bg-[#2563EB] text-white px-4 py-2 rounded-2xl text-[10px] font-black flex items-center gap-2 active:scale-95 transition-all border border-blue-100 shadow-premium">
-                 <Plus size={14} strokeWidth={4} /> {t('new_template', lang)}
+          <div className="space-y-4 animate-in slide-in-from-bottom-5">
+            <div className="flex items-center justify-between gap-2 px-1">
+              <h2 className="text-xs sm:text-sm font-black text-[#1E3A8A] font-noto">
+                {lang === 'bn' ? 'SMS টেমপ্লেটসমূহ' : 'SMS Templates'}
+              </h2>
+              <button onClick={() => { setEditingId(null); setTempTitle(''); setTempBody(''); setTempSystemEvent(''); setShowAddModal(true); }} className="bg-[#2563EB] text-white px-3.5 py-2 rounded-xl text-[11px] font-black flex items-center gap-1.5 active:scale-95 transition-all shadow-sm cursor-pointer shrink-0">
+                 <Plus size={14} strokeWidth={3} /> {t('new_template', lang)}
               </button>
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-3">
-               {loading ? (
-                  <div className="col-span-full flex justify-center py-10"><Loader2 className="animate-spin text-[#2563EB]" size={30} /></div>
-               ) : templates.length > 0 ? (
-                  templates.map(tmp => (
-                    <div key={tmp.id} className="bg-white p-5 rounded-[2.2rem] border border-slate-100 shadow-bubble relative group flex flex-col">
-                       <div className="flex items-center justify-between mb-3">
-                          <div className="flex items-center gap-3">
-                             <div className="w-10 h-10 bg-blue-50 rounded-xl flex items-center justify-center text-[#2563EB] border border-blue-100 shrink-0">
-                                <BookOpen size={18} />
-                             </div>
-                             <h4 className="font-black text-[#1E3A8A] text-[15px] font-noto line-clamp-1">{tmp.title}</h4>
-                          </div>
-                          <div className="flex gap-1.5 shrink-0">
-                             <button onClick={() => { 
-                               setEditingId(tmp.id); 
-                               setTempTitle(tmp.title || ''); 
-                               setTempBody(tmp.body || ''); 
-                               // Find if this is a system template
-                               const sysTemplates = (madrasah?.config_json as any)?.features?.sms_templates || {};
-                               const eventKey = Object.keys(sysTemplates).find(k => sysTemplates[k] === tmp.id || sysTemplates[k] === tmp.body);
-                               setTempSystemEvent(eventKey || '');
-                               setShowAddModal(true); 
-                             }} className="w-8 h-8 bg-slate-50 text-slate-400 rounded-lg flex items-center justify-center active:scale-90 transition-all"><Edit3 size={14}/></button>
-                             <button onClick={() => setShowDeleteConfirm(tmp)} className="w-8 h-8 bg-red-50 text-red-500 rounded-lg flex items-center justify-center active:scale-90 transition-all"><Trash2 size={14}/></button>
-                          </div>
-                       </div>
-                       <p className="text-sm font-bold text-slate-500 font-noto leading-relaxed flex-1">{tmp.body}</p>
-                    </div>
-                  ))
-               ) : (
-                  <div className="col-span-full text-center py-20 bg-slate-50 rounded-[3rem] border-2 border-dashed border-slate-200">
-                     <p className="text-slate-400 font-black text-[10px] uppercase tracking-widest">{t('no_templates', lang)}</p>
-                  </div>
-               )}
-            </div>
+            {loading ? (
+              <div className="flex justify-center py-10"><Loader2 className="animate-spin text-[#2563EB]" size={30} /></div>
+            ) : (
+              <div className="bg-white p-3.5 sm:p-5 rounded-3xl border border-slate-100 shadow-bubble">
+                <SmsReadyTemplatesPicker
+                  lang={lang}
+                  institutionName={madrasah?.name}
+                  customTemplates={templates}
+                  globalDbTemplates={globalDbTemplates}
+                  onSelect={(payload: SelectedSmsTemplatePayload) => {
+                    if (payload.isGlobal) {
+                      setEditingId(null);
+                      setTempTitle(payload.title);
+                      setTempBody(payload.body);
+                      setTempSystemEvent('');
+                      setShowAddModal(true);
+                    } else {
+                      setBulkMessage(payload.body);
+                      setSelectedTemplateId(payload.id);
+                      setSelectedTemplateLabel(payload.title);
+                      setLoadedGlobalTemplate(null);
+                      setActiveTab('bulk-sms');
+                    }
+                  }}
+                  onEditCustom={(tmp) => {
+                    setEditingId(tmp.id);
+                    setTempTitle(tmp.title || '');
+                    setTempBody(tmp.body || '');
+                    const sysTemplates = (madrasah?.config_json as any)?.features?.sms_templates || {};
+                    const eventKey = Object.keys(sysTemplates).find(k => sysTemplates[k] === tmp.id || sysTemplates[k] === tmp.body);
+                    setTempSystemEvent(eventKey || '');
+                    setShowAddModal(true);
+                  }}
+                  onDeleteCustom={(tmp) => setShowDeleteConfirm(tmp)}
+                />
+              </div>
+            )}
           </div>
         )}
 
@@ -1036,62 +1044,74 @@ const WalletSMS: React.FC<WalletSMSProps> = ({ lang, madrasah, triggerRefresh, d
                     )}
                   </div>
 
-                  <div className="space-y-4">
+                  <div className="space-y-3">
                     <h4 className="text-[11px] font-black text-[#1E3A8A] uppercase tracking-widest px-1">{t('step_2_template', lang)}</h4>
                     <div className="relative">
-                      <button onClick={() => setShowTemplateDropdownBulk(!showTemplateDropdownBulk)} className="w-full h-[60px] px-6 rounded-[1.5rem] border-2 bg-slate-50 border-slate-100 flex items-center justify-between">
-                        <div className="flex items-center gap-3">
-                          <BookOpen size={18} className="text-[#2563EB]" />
-                          <span className={`text-base font-black font-noto ${selectedTemplateId ? 'text-[#1E3A8A]' : 'text-slate-400'}`}>
-                            {selectedTemplateId ? (templates.find(t => t.id === selectedTemplateId)?.title || t('template_title', lang)) : t('template_title', lang)}
+                      <button
+                        type="button"
+                        onClick={() => setShowTemplateDropdownBulk(!showTemplateDropdownBulk)}
+                        className="w-full h-[56px] px-4 sm:px-5 rounded-2xl border-2 bg-slate-50 border-slate-100 flex items-center justify-between cursor-pointer"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <BookOpen size={17} className="text-[#2563EB] shrink-0" />
+                          <span className={`text-sm font-black font-noto truncate ${selectedTemplateLabel ? 'text-[#1E3A8A]' : 'text-slate-400'}`}>
+                            {selectedTemplateLabel || t('template_title', lang)}
                           </span>
                         </div>
-                        <ChevronDown className={`text-slate-300 transition-all ${showTemplateDropdownBulk ? 'rotate-180' : ''}`} size={20} />
+                        <ChevronDown className={`text-slate-400 shrink-0 transition-transform ${showTemplateDropdownBulk ? 'rotate-180' : ''}`} size={18} />
                       </button>
+
                       {showTemplateDropdownBulk && (
-                        <div className="absolute top-full left-0 right-0 mt-3 bg-white rounded-[2rem] shadow-bubble border border-slate-100 z-[100] p-2 max-h-60 overflow-y-auto animate-in slide-in-from-top-2">
-                          {templates.length > 0 ? templates.map(tmp => (
-                            <button key={tmp.id} onClick={() => { 
-                              setBulkMessage(tmp.body); 
-                              setSelectedTemplateId(tmp.id);
-                              setShowTemplateDropdownBulk(false); 
-                            }} className={`w-full text-left px-5 py-3.5 rounded-xl mb-1 transition-all ${selectedTemplateId === tmp.id ? 'bg-blue-50' : 'hover:bg-slate-50'}`}>
-                              <p className="text-[10px] font-black text-[#2563EB] uppercase mb-0.5">{tmp.title}</p>
-                              <p className="text-xs font-bold text-[#1E3A8A] truncate">{tmp.body}</p>
-                            </button>
-                          )) : (
-                            <div className="p-5 text-center text-slate-400 text-xs font-bold">{t('no_templates', lang)}</div>
-                          )}
+                        <div className="mt-2 p-3 rounded-2xl bg-white border border-slate-200 shadow-lg animate-in slide-in-from-top-2">
+                          <SmsReadyTemplatesPicker
+                            lang={lang}
+                            institutionName={madrasah?.name}
+                            customTemplates={templates}
+                            globalDbTemplates={globalDbTemplates}
+                            selectedId={selectedTemplateId}
+                            compact
+                            onSelect={(payload: SelectedSmsTemplatePayload) => {
+                              setBulkMessage(payload.body);
+                              setSelectedTemplateId(payload.id);
+                              setSelectedTemplateLabel(payload.title);
+                              setLoadedGlobalTemplate(
+                                payload.isGlobal
+                                  ? { title: payload.title, originalBody: payload.body }
+                                  : null
+                              );
+                              setShowTemplateDropdownBulk(false);
+                            }}
+                          />
                         </div>
                       )}
                     </div>
                   </div>
                 </div>
 
-                <div className="space-y-7 flex flex-col">
-                  <div className="space-y-4 flex-1 flex flex-col">
-                    <div className="flex items-center justify-between px-1">
+                <div className="space-y-5 flex flex-col">
+                  <div className="space-y-3 flex-1 flex flex-col">
+                    <div className="flex items-center justify-between gap-2 px-1">
                       <h4 className="text-[11px] font-black text-[#1E3A8A] uppercase tracking-widest">{t('step_3_message', lang)}</h4>
-                    </div>
-                    <div className="flex items-center justify-end px-1 mt-1">
-                      <button 
+                      <button
+                        type="button"
                         onClick={() => setShowShortcodes(!showShortcodes)}
-                        className="text-[10px] font-black text-[#2563EB] uppercase tracking-widest flex items-center gap-1 hover:opacity-80 transition-all"
+                        className="text-[10px] font-black text-[#2563EB] uppercase tracking-widest flex items-center gap-1 hover:opacity-80 transition-all cursor-pointer"
                       >
                         <Info size={12} /> Shortcodes
                       </button>
                     </div>
 
                     {showShortcodes && (
-                      <div className="bg-blue-50/50 p-3 rounded-2xl border border-blue-100/50 mb-2 animate-in slide-in-from-top-2">
+                      <div className="bg-blue-50/50 p-3 rounded-2xl border border-blue-100/50 mb-1 animate-in slide-in-from-top-2">
                         <div className="flex flex-wrap gap-1.5 mb-2">
                           {availableShortcodes.map(sc => (
                             <button
                               key={sc.code}
+                              type="button"
                               onClick={() => {
                                 setBulkMessage(prev => prev + sc.code);
                               }}
-                              className="px-2 py-1 bg-white border border-blue-100 rounded-lg text-[10px] font-bold text-[#1E3A8A] hover:bg-blue-100 transition-colors"
+                              className="px-2 py-1 bg-white border border-blue-100 rounded-lg text-[10px] font-bold text-[#1E3A8A] hover:bg-blue-100 transition-colors cursor-pointer"
                             >
                               {sc.code} <span className="text-slate-400 font-normal">({sc.label})</span>
                             </button>
@@ -1107,23 +1127,41 @@ const WalletSMS: React.FC<WalletSMSProps> = ({ lang, madrasah, triggerRefresh, d
                     )}
 
                     <div className="relative flex-1 flex flex-col">
-                      <textarea className="w-full flex-1 min-h-[128px] px-5 py-5 bg-slate-50 border-2 border-slate-100 rounded-[1.8rem] text-[#1E3A8A] font-bold outline-none font-noto resize-none" placeholder={t('sms', lang) + "..."} value={bulkMessage} onChange={(e) => {
+                      <textarea className="w-full flex-1 min-h-[148px] px-5 py-5 pb-11 bg-slate-50 border-2 border-slate-100 focus:border-blue-300 rounded-[1.8rem] text-[#1E3A8A] font-bold outline-none font-noto resize-none leading-relaxed" placeholder={lang === 'bn' ? 'বাম পাশ থেকে যেকোনো রেডি টেমপ্লেট ক্লিক করুন অথবা নিজে মেসেজ লিখুন...' : 'Click any ready template or compose your SMS here...'} value={bulkMessage} onChange={(e) => {
                         setBulkMessage(e.target.value);
-                        setSelectedTemplateId(null);
                       }} />
-                      <div className="absolute bottom-4 right-5 bg-white px-2 py-0.5 rounded-lg border border-slate-100 shadow-sm flex gap-2">
+                      <div className="absolute bottom-3.5 right-4 bg-white px-2.5 py-1 rounded-lg border border-slate-200 shadow-xs flex items-center gap-2">
                          {(() => {
                             const previewMsg = madrasah ? ShortcodeService.getPreviewMessage(bulkMessage, madrasah.name) : bulkMessage;
                             const info = getSmsLengthInfo(previewMsg);
                             return (
                               <>
                                 <span className="text-[10px] font-black text-slate-400">{info.isBangla ? 'Bangla' : 'English'}</span>
-                                <span className="text-[10px] font-black text-[#2563EB]">{info.length}/{info.maxAllowed} ({info.parts} SMS)</span>
+                                <span className={`text-[10px] font-black tabular-nums ${info.parts <= 1 ? 'text-emerald-600' : 'text-amber-600'}`}>
+                                  {info.length}/{info.maxAllowed} ({info.parts} SMS)
+                                </span>
                               </>
                             );
                          })()}
                       </div>
                     </div>
+
+                    {loadedGlobalTemplate && bulkMessage.trim() && bulkMessage.trim() !== loadedGlobalTemplate.originalBody.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingId(null);
+                          setTempTitle(loadedGlobalTemplate.title || selectedTemplateLabel || '');
+                          setTempBody(bulkMessage.trim());
+                          setTempSystemEvent('');
+                          setShowAddModal(true);
+                        }}
+                        className="self-start px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[11px] font-black inline-flex items-center gap-1.5 transition-all cursor-pointer font-noto"
+                      >
+                        <Save size={12} />
+                        <span>{lang === 'bn' ? 'নিজের টেমপ্লেট হিসেবে সেভ করুন' : 'Save as My Template'}</span>
+                      </button>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-1 gap-3 mt-auto">

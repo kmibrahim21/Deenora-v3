@@ -102,14 +102,68 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
         : '0.0'
   ) : '';
 
-  const finalGrade = hasAnyMark ? (
-    student.grade && student.grade !== 'F' && student.grade !== 'রাসিব' && student.grade !== 'Failed'
-      ? student.grade 
-      : (student.grade === 'রাসিব' || student.grade === 'Failed') ? student.grade
+  const localizeGradeLabel = React.useCallback((raw: any): string => {
+    const val = String(raw ?? "").trim();
+    if (!val || val === "-") return val || "-";
+    const norm = val.replace(/\s+/g, " ").toLowerCase();
+
+    if (val === "মুমতায" || val === "মুমতাজ" || val === "মমতাজ" || norm === "mumtaz") {
+      return isBangla ? "মুমতায" : "Mumtaz";
+    }
+    if (
+      val === "জাইয়্যেদ জিদ্দান" ||
+      val === "জায়্যিদ জিদ্দান" ||
+      val === "জায়্যিদ জিদ্দান" ||
+      val === "জা. জিদ্দান" ||
+      norm === "jayyid jiddan" ||
+      norm === "jayyid-jiddan"
+    ) {
+      return isBangla ? "জায়্যিদ জিদ্দান" : "Jayyid Jiddan";
+    }
+    if (val === "জাইয়্যেদ" || val === "জায়্যিদ" || val === "জায়্যিদ" || norm === "jayyid") {
+      return isBangla ? "জায়্যিদ" : "Jayyid";
+    }
+    if (val === "মাকবুল" || val === "মকবুল" || norm === "maqbul" || norm === "makbul") {
+      return isBangla ? "মাকবুল" : "Maqbul";
+    }
+    if (
+      val === "রাসিব" ||
+      val === "রাসেব" ||
+      val === "ফেল" ||
+      norm === "rasib" ||
+      norm === "fail" ||
+      norm === "failed"
+    ) {
+      return isBangla ? "রাসিব" : "Rasib";
+    }
+    return val;
+  }, [isBangla]);
+
+  const isFailGrade = (raw: any): boolean => {
+    const val = String(raw ?? "").trim();
+    const norm = val.toLowerCase();
+    return (
+      val === "F" ||
+      val === "রাসিব" ||
+      val === "রাসেব" ||
+      val === "ফেল" ||
+      norm === "f" ||
+      norm === "rasib" ||
+      norm === "fail" ||
+      norm === "failed"
+    );
+  };
+
+  const rawFinalGrade = hasAnyMark ? (
+    student.grade && !isFailGrade(student.grade)
+      ? student.grade
+      : isFailGrade(student.grade) ? student.grade
       : averageGpa === '5.0' ? 'A+' : Number(averageGpa) >= 4.0 ? 'A' : Number(averageGpa) >= 3.5 ? 'A-' : Number(averageGpa) >= 3.0 ? 'B' : Number(averageGpa) >= 2.0 ? 'C' : Number(averageGpa) >= 1.0 ? 'D' : 'F'
   ) : '';
 
-  const isPassed = hasAnyMark && finalGrade !== 'F' && finalGrade !== 'রাসিব' && finalGrade !== 'Failed';
+  const finalGrade = rawFinalGrade ? localizeGradeLabel(rawFinalGrade) : '';
+
+  const isPassed = hasAnyMark && !isFailGrade(rawFinalGrade);
 
   const formattedAttendance = React.useMemo(() => {
     const att = student.attendance;
@@ -121,30 +175,35 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
 
   const assessmentText = React.useMemo(() => {
     if (!hasAnyMark) return '-';
+    const norm = String(rawFinalGrade || '').trim().toLowerCase();
+    const isMumtaz = rawFinalGrade === 'A+' || rawFinalGrade === 'মুমতাজ' || rawFinalGrade === 'মুমতায' || rawFinalGrade === 'মমতাজ' || norm === 'mumtaz';
+    const isJayyidJiddan = rawFinalGrade === 'A' || rawFinalGrade === 'জায়্যিদ জিদ্দান' || rawFinalGrade === 'জাইয়্যেদ জিদ্দান' || rawFinalGrade === 'জায়্যিদ জিদ্দান' || rawFinalGrade === 'জা. জিদ্দান' || norm === 'jayyid jiddan';
+    const isJayyid = rawFinalGrade === 'জায়্যিদ' || rawFinalGrade === 'জাইয়্যেদ' || rawFinalGrade === 'জায়্যিদ' || norm === 'jayyid';
+    const isMaqbul = rawFinalGrade === 'মকবুল' || rawFinalGrade === 'মাকবুল' || norm === 'maqbul' || norm === 'makbul';
+
     if (isBangla) {
-      if (finalGrade === 'A+' || finalGrade === 'মুমতাজ' || finalGrade === 'মুমতায') return 'চমৎকার';
-      if (finalGrade === 'A' || finalGrade === 'জায়্যিদ জিদ্দান' || finalGrade === 'জা. জিদ্দান') return 'উত্তম';
-      if (finalGrade === 'জায়্যিদ') return 'সন্তোষজনক';
-      if (finalGrade === 'মকবুল' || finalGrade === 'মাকবুল') return 'সাধারণ';
+      if (isMumtaz) return 'চমৎকার';
+      if (isJayyidJiddan) return 'উত্তম';
+      if (isJayyid) return 'সন্তোষজনক';
+      if (isMaqbul) return 'সাধারণ';
       if (isPassed) return 'সন্তোষজনক';
       return 'প্রচেষ্টা প্রয়োজন';
     }
-    if (finalGrade === 'A+' || finalGrade === 'মুমতাজ' || finalGrade === 'মুমতায') return 'Outstanding';
-    if (finalGrade === 'A' || finalGrade === 'জায়্যিদ জিদ্দান' || finalGrade === 'জা. জিদ্দান') return 'Very Good';
-    if (finalGrade === 'জায়্যিদ') return 'Good';
-    if (finalGrade === 'মকবুল' || finalGrade === 'মাকবুল') return 'Satisfactory';
+    if (isMumtaz) return 'Outstanding';
+    if (isJayyidJiddan) return 'Very Good';
+    if (isJayyid) return 'Good';
+    if (isMaqbul) return 'Satisfactory';
     if (isPassed) return 'Satisfactory';
     return 'Needs Improvement';
-  }, [isBangla, finalGrade, isPassed, hasAnyMark]);
+  }, [isBangla, rawFinalGrade, isPassed, hasAnyMark]);
 
   return (
     <div 
-      className={`w-[794px] h-[1123px] bg-white p-0 m-0 ${isBangla ? 'font-solaiman' : 'font-inter font-sans'} text-slate-900 relative overflow-hidden print-container shadow-2xl`} 
+      className="w-[794px] h-[1123px] bg-white p-0 m-0 font-marksheet-unified text-slate-900 relative overflow-hidden print-container shadow-2xl" 
       style={{ 
         boxSizing: 'border-box', 
-        fontFamily: isBangla 
-          ? "'SolaimanLipi', 'Hind Siliguri', sans-serif" 
-          : "'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" 
+        fontFamily: "'Hind Siliguri', 'Noto Sans Bengali', 'Inter', 'SolaimanLipi', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+        fontSynthesis: 'weight style'
       }}
     >
       
@@ -153,29 +212,27 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
       <div className="absolute inset-[10px] border-[1px] border-[#1E3A8A] pointer-events-none"></div>
       <div className="absolute inset-[13px] border-[2px] border-[#1E3A8A] border-double pointer-events-none"></div>
 
-      {/* Fonts Import & Print Styles */}
+      {/* Unified Bold-Capable Fonts & Print Styles (identical crisp bold typography for both Bangla & English) */}
       <style>{`
-        @import url('https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=Noto+Serif+Bengali:wght@400;700;900&family=Inter:wght@400;600;700;800&family=Tiro+Bangla&family=JetBrains+Mono:wght@500;700&display=swap');
+        @import url('https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=Noto+Sans+Bengali:wght@400;600;700;800&family=Inter:wght@400;600;700;800&display=swap');
         @font-face {
           font-family: 'SolaimanLipi';
           src: url('data:font/ttf;base64,${solaimanLipiBase64}') format('truetype');
-          font-weight: normal;
+          font-weight: 400;
           font-style: normal;
           font-display: swap;
         }
-        @font-face {
-          font-family: 'SolaimanLipi';
-          src: url('data:font/ttf;base64,${solaimanLipiBase64}') format('truetype');
-          font-weight: bold;
-          font-style: normal;
-          font-display: swap;
+        .font-marksheet-unified, .font-marksheet-unified * {
+          font-family: 'Hind Siliguri', 'Noto Sans Bengali', 'Inter', 'SolaimanLipi', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif !important;
+          font-synthesis: weight style;
         }
-        .font-solaiman, .font-solaiman * { font-family: 'SolaimanLipi', 'Hind Siliguri', sans-serif !important; }
-        .font-tiro { font-family: 'Tiro Bangla', serif; }
-        .font-noto { font-family: 'SolaimanLipi', 'Hind Siliguri', sans-serif; }
-        .font-noto-serif { font-family: 'Noto Serif Bengali', serif; }
-        .font-mono { font-family: 'JetBrains Mono', monospace; }
-        .font-inter { font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
+        .font-marksheet-unified .font-bold,
+        .font-marksheet-unified .font-extrabold,
+        .font-marksheet-unified .font-black,
+        .font-marksheet-unified th,
+        .font-marksheet-unified strong {
+          font-weight: 700 !important;
+        }
         
         @media print {
           body { margin: 0; padding: 0; }
@@ -412,11 +469,14 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
                     }
                   });
 
-                  return rows.map((row, i) => (
+                  return rows.map((row, i) => {
+                    const displayGrade = localizeGradeLabel(row.grade);
+                    const rowFailed = isFailGrade(row.grade);
+                    return (
                     <tr key={i} className={`${row.isParentRow ? "bg-blue-50/60 font-black" : (i % 2 === 0 ? "bg-white" : "bg-slate-50/50")}`}>
                       <td className="border border-slate-300 py-1 px-1 text-center font-bold text-slate-950 text-[13.5px]">{toBnNum(row.sl)}</td>
-                      <td className={`border border-slate-300 py-1 px-2.5 font-bold ${isBangla ? 'font-tiro' : 'font-sans'} text-slate-950 text-[14px] leading-normal ${row.isParentRow ? 'text-[#1E3A8A]' : ''}`}>
-                        {row.name} {row.is_optional ? <span className="text-[11px] font-black text-blue-600 bg-blue-50 px-1 rounded-sm ml-1 uppercase leading-none border border-blue-200">Optional</span> : ''}
+                      <td className={`border border-slate-300 py-1 px-2.5 font-bold text-slate-950 text-[14px] leading-normal ${row.isParentRow ? 'text-[#1E3A8A]' : ''}`}>
+                        {row.name} {row.is_optional ? <span className="text-[11px] font-black text-blue-600 bg-blue-50 px-1 rounded-sm ml-1 uppercase leading-none border border-blue-200">{isBangla ? 'ঐচ্ছিক' : 'Optional'}</span> : ''}
                       </td>
                       <td className="border border-slate-300 py-1 px-1 text-center font-bold text-slate-950 text-[14.5px]">{toBnNum(row.full)}</td>
                       <td className="border border-slate-300 py-1 px-1 text-center font-bold text-slate-950 text-[14.5px]">{toBnNum(row.pass)}</td>
@@ -429,10 +489,11 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
                         </>
                       )}
                       <td className="border border-slate-300 py-1 px-1 text-center font-black text-slate-950 bg-blue-50/40 text-[16px]">{row.obtained !== '' && row.obtained !== undefined && row.obtained !== null ? toBnNum(row.obtained) : ''}</td>
-                      <td className={`border border-slate-300 py-1 px-1 text-center font-black text-[16px] ${row.grade === 'F' || row.grade === 'রাসিব' ? 'text-red-700 bg-red-50/50' : 'text-slate-950'}`}>{row.grade}</td>
-                      <td className={`border border-slate-300 py-1 px-1 text-center font-bold text-[15px] ${row.grade === 'F' || row.grade === 'রাসিব' ? 'text-red-700 bg-red-50/50' : 'text-slate-950'}`}>{toBnNum(row.gp)}</td>
+                      <td className={`border border-slate-300 py-1 px-1 text-center font-black text-[15px] whitespace-nowrap ${rowFailed ? 'text-red-700 bg-red-50/50' : 'text-slate-950'}`}>{displayGrade}</td>
+                      <td className={`border border-slate-300 py-1 px-1 text-center font-bold text-[15px] ${rowFailed ? 'text-red-700 bg-red-50/50' : 'text-slate-950'}`}>{toBnNum(row.gp)}</td>
                     </tr>
-                  ));
+                    );
+                  });
                 })()}
               </tbody>
               <tfoot>
@@ -476,11 +537,11 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
               </div>
             </div>
 
-            <div className="col-span-4 bg-[#1E3A8A] text-white rounded-xl p-3 flex flex-col items-center justify-center text-center shadow-sm">
+            <div className="col-span-4 bg-[#1E3A8A] text-white rounded-xl p-3 flex flex-col items-center justify-center text-center shadow-sm overflow-hidden">
               <p className="text-[12px] font-black uppercase tracking-wider text-blue-100 mb-1 whitespace-nowrap">{isBangla ? 'সর্বমোট ফলাফল' : 'Final Grade & GPA'}</p>
-              <div className="flex items-baseline gap-2 whitespace-nowrap">
-                <h2 className="text-[34px] font-black text-white leading-none">{hasAnyMark ? finalGrade : '-'}</h2>
-                {hasAnyMark && averageGpa ? <span className="text-[19px] font-black text-blue-200">({toBnNum(averageGpa)})</span> : null}
+              <div className="flex flex-wrap items-baseline justify-center gap-x-1.5 gap-y-0.5 leading-tight">
+                <h2 className={`${finalGrade.length > 9 ? 'text-[18px]' : finalGrade.length > 4 ? 'text-[23px]' : 'text-[34px]'} font-black text-white leading-none`}>{hasAnyMark ? finalGrade : '-'}</h2>
+                {hasAnyMark && averageGpa ? <span className={`${finalGrade.length > 6 ? 'text-[14px]' : 'text-[19px]'} font-black text-blue-200 whitespace-nowrap`}>({toBnNum(averageGpa)})</span> : null}
               </div>
             </div>
           </div>

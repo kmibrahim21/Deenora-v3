@@ -1057,10 +1057,11 @@ export interface AdminSMSStock {
 
 export interface SMSTemplate {
   id: string;
-  institution_id: string;
+  institution_id: string | null;
   title: string;
   body: string;
   created_at: string;
+  is_global?: boolean;
 }
 
 export interface CalendarEvent {

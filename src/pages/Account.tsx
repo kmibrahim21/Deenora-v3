@@ -878,7 +878,20 @@ const Account: React.FC<AccountProps> = ({
     if (!madrasah) return;
     setSaving(true);
     try {
-      const currentConfig = (madrasah.config_json as any) || {};
+      // Fetch latest config_json first so updates from PublicSiteManager (e.g. public_site) are never overwritten
+      let latestConfigObj: any = (madrasah.config_json as any) || {};
+      try {
+        const { data: latestRow } = await supabase
+          .from('institutions')
+          .select('config_json')
+          .eq('id', madrasah.id)
+          .maybeSingle();
+        if (latestRow?.config_json && typeof latestRow.config_json === 'object') {
+          latestConfigObj = latestRow.config_json;
+        }
+      } catch {}
+
+      const currentConfig = latestConfigObj;
       const updatedConfig = { 
         ...currentConfig, 
         user_pin: newPin.trim(),
@@ -906,21 +919,50 @@ const Account: React.FC<AccountProps> = ({
         requestManager.invalidatePattern('dashboard_');
       }
 
-      const { error } = await supabase.from('institutions').update({ 
-        name: newName.trim(), 
-        address: newAddress.trim() || null,
-        phone: newPhone.trim(), 
-        contact_email: newContactEmail.trim() || null,
-        voice_sender_id: voiceSenderId.trim() || null,
-        logo_url: logoUrl,
-        config_json: updatedConfig
-      }).eq('id', madrasah.id);
-      if (error) throw error;
+      const { data: updatedRows, error } = await supabase
+        .from('institutions')
+        .update({ 
+          name: newName.trim(), 
+          address: newAddress.trim() || null,
+          phone: newPhone.trim(), 
+          contact_email: newContactEmail.trim() || null,
+          voice_sender_id: voiceSenderId.trim() || null,
+          logo_url: logoUrl,
+          config_json: updatedConfig
+        })
+        .eq('id', madrasah.id)
+        .select('id');
+
+      if (error || !updatedRows || updatedRows.length === 0) {
+        const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+        const fallbackRes = await fetch('/api/branches', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            action: 'update-settings',
+            institutionId: madrasah.id,
+            name: newName.trim(),
+            address: newAddress.trim() || null,
+            phone: newPhone.trim(),
+            contact_email: newContactEmail.trim() || null,
+            voice_sender_id: voiceSenderId.trim() || null,
+            logo_url: logoUrl,
+            config_json: updatedConfig,
+          }),
+        });
+        const fallbackJson = await fallbackRes.json().catch(() => ({}));
+        if (!fallbackRes.ok) {
+          throw new Error(fallbackJson.error || error?.message || 'প্রোফাইল আপডেট করা যায়নি।');
+        }
+      }
+
       if (onProfileUpdate) onProfileUpdate();
       setIsEditingProfile(false);
       setMadrasah(prev => prev ? { ...prev, name: newName, address: newAddress, phone: newPhone, contact_email: newContactEmail, voice_sender_id: voiceSenderId, config_json: updatedConfig } : null);
       setShowSuccessModal({ show: true, title: t('success', lang), message: 'Profile updated successfully' });
-    } catch (err: any) { alert(err.message); } finally { setSaving(false); }
+    } catch (err: any) {
+      setShowSuccessModal({ show: true, title: lang === 'bn' ? 'ত্রুটি' : 'Error', message: err?.message || 'Update failed' });
+    } finally { setSaving(false); }
   };
 
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {

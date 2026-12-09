@@ -1167,6 +1167,7 @@ const AuthenticatedApp: React.FC = () => {
             lang={lang}
             activeYear={selectedYear || activeYear}
             onApproved={() => triggerRefresh()}
+            onUpdated={() => refreshMadrasah()}
             onBack={() => setView('account')}
             isPageMode={true}
           />

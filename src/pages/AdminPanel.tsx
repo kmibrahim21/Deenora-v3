@@ -18,6 +18,8 @@ import { saveJsPdf, downloadBlob } from '../utils/fileDownloader';
 import { SOLAIMAN_LIPI_FONT_STYLE, downloadServerPdf, wrapHtmlForPdf } from '../utils/serverPdfHelper';
 import { elementToImageDataUrl } from '../utils/admissionFormPdf';
 import { globalAudioPlayer } from '../utils/audioPlayer';
+import GlobalSmsTemplatesManager from '../components/sms/GlobalSmsTemplatesManager';
+import { extractPlainSmsBody } from '../constants/defaultSmsTemplates';
 
 interface InstitutionWithStats extends Institution {
   student_count?: number;
@@ -3443,6 +3445,21 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                       <h5 className={`text-xl font-black ${madrasah?.theme === 'dark' ? 'text-emerald-400' : 'text-emerald-500'}`}>{globalStats.adminSMSStock.toLocaleString('bn-BD')}</h5>
                     </div>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPaymentTab('sms');
+                      setView('approvals');
+                    }}
+                    className={`w-full py-3 px-4 rounded-2xl border text-xs font-black font-noto flex items-center justify-center gap-2 transition-all cursor-pointer active:scale-[0.98] ${
+                      madrasah?.theme === 'dark'
+                        ? 'bg-blue-950/40 border-blue-800/60 text-blue-300 hover:bg-blue-900/40'
+                        : 'bg-blue-50 border-blue-200/80 text-blue-700 hover:bg-blue-100'
+                    }`}
+                  >
+                    <Globe size={15} />
+                    <span>সবার জন্য গ্লোবাল SMS টেমপ্লেট ম্যানেজ করুন</span>
+                  </button>
                 </div>
               </div>
 
@@ -4190,6 +4207,10 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                 </button>
               </div>
               
+              {paymentTab === 'sms' && (
+                <GlobalSmsTemplatesManager isDark={madrasah?.theme === 'dark'} />
+              )}
+
               {paymentTab === 'voice' && (
                 <div className="space-y-4">
                   <div className={`p-4 rounded-2xl border flex flex-col sm:flex-row items-center justify-between gap-3 ${madrasah?.theme === 'dark' ? 'bg-amber-900/20 border-amber-800/40 text-amber-200' : 'bg-amber-50 border-amber-200/80 text-amber-900'}`}>
@@ -6243,7 +6264,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                              className="w-full h-12 bg-slate-50 border border-slate-100 rounded-xl px-4 font-bold text-[#1E3A8A] outline-none focus:border-blue-200 transition-all text-sm"
                              onChange={(e) => {
                                const tmpl = instSmsTemplates.find(t => t.id === e.target.value);
-                               if (tmpl) setCommMessage(tmpl.body);
+                               if (tmpl) setCommMessage(extractPlainSmsBody(tmpl.body));
                              }}
                            >
                              <option value="">-- টেমপ্লেট নির্বাচন করুন --</option>

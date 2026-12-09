@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { getSupabaseAdmin } from '../lib/supabase-admin.js';
 
 const supabase = getSupabaseAdmin();
@@ -55,6 +56,79 @@ function isPublicWebsiteEnabled(inst: any): boolean {
   if (!inst) return false;
   const cfg = parseConfigJson(inst.config_json);
   return cfg?.modules?.public_website === true;
+}
+
+function parseSafeStudentExtraFromNotes(notes?: string | null): {
+  father_name: string;
+  department: string;
+} {
+  if (!notes || typeof notes !== 'string') {
+    return { father_name: '', department: '' };
+  }
+  const match = notes.match(/\[ADM_EXTRA:(\{[\s\S]*?\})\]/);
+  if (!match) {
+    return { father_name: '', department: '' };
+  }
+  try {
+    const parsed = JSON.parse(match[1]);
+    if (!parsed || typeof parsed !== 'object') {
+      return { father_name: '', department: '' };
+    }
+    return {
+      father_name: sanitizeText(parsed.father_name, 120),
+      department: sanitizeText(parsed.department, 100),
+    };
+  } catch {
+    return { father_name: '', department: '' };
+  }
+}
+
+function getBangladeshBoardGrade(
+  percentage: number,
+  passed: boolean
+): { letter_grade: string; grade_point: number } {
+  if (!passed) return { letter_grade: 'F', grade_point: 0 };
+  if (percentage >= 80) return { letter_grade: 'A+', grade_point: 5.0 };
+  if (percentage >= 70) return { letter_grade: 'A', grade_point: 4.0 };
+  if (percentage >= 60) return { letter_grade: 'A-', grade_point: 3.5 };
+  if (percentage >= 50) return { letter_grade: 'B', grade_point: 3.0 };
+  if (percentage >= 40) return { letter_grade: 'C', grade_point: 2.0 };
+  return { letter_grade: 'D', grade_point: 1.0 };
+}
+
+function getOverallGradeFromGpa(gpa: number, isPassed: boolean): string {
+  if (!isPassed) return 'F';
+  if (gpa >= 5.0) return 'A+';
+  if (gpa >= 4.0) return 'A';
+  if (gpa >= 3.5) return 'A-';
+  if (gpa >= 3.0) return 'B';
+  if (gpa >= 2.0) return 'C';
+  if (gpa >= 1.0) return 'D';
+  return 'F';
+}
+
+function getQawmiDivision(percentage: number, passed: boolean): string {
+  if (!passed) return 'রাসিব';
+  if (percentage >= 80) return 'মুমতায';
+  if (percentage >= 65) return 'জাইয়্যেদ জিদ্দান';
+  if (percentage >= 50) return 'জাইয়্যেদ';
+  return 'মাকবুল';
+}
+
+function isMissingColumnError(err: any): boolean {
+  if (!err) return false;
+  const code = String(err.code || '');
+  const msg = String(err.message || '');
+  return (
+    code === '42703' ||
+    code === 'PGRST204' ||
+    /column .* does not exist/i.test(msg) ||
+    /could not find the .* column/i.test(msg)
+  );
+}
+
+function roundTwo(val: number): number {
+  return Math.round(val * 100) / 100;
 }
 
 function filterEligibleAdmissionYears(years: any[]) {
@@ -527,9 +601,11 @@ export default async function handler(req: any, res: any) {
       return res.status(400).json({ error: 'Institution code is required' });
     }
 
-    // Handle GET ?action=result (On-demand single-student result lookup)
+    // Handle GET ?action=result (On-demand single-student official transcript lookup)
     if (queryAction === 'result') {
-      res.setHeader('Cache-Control', 'public, s-maxage=30, stale-while-revalidate=120');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+      res.setHeader('CDN-Cache-Control', 'no-store');
+      res.setHeader('Vercel-CDN-Cache-Control', 'no-store');
 
       const examId = sanitizeText(url.searchParams.get('examId') || req.query?.examId, 60);
       const classId = sanitizeText(url.searchParams.get('classId') || req.query?.classId, 60);
@@ -552,117 +628,505 @@ export default async function handler(req: any, res: any) {
         });
       }
 
-      // Find student scoped strictly to institution_id + class_id + roll (NEVER select phone numbers)
-      const { data: studentRow, error: stuErr } = await supabase
-        .from('students')
-        .select('id, student_name, roll, class_id')
-        .eq('institution_id', inst.id)
-        .eq('class_id', classId)
-        .eq('roll', rollNum)
-        .limit(1)
-        .maybeSingle();
+      const cfg = parseConfigJson(inst.config_json);
+      const isBefaq = cfg.result_engine === 'befaq';
+      const resultSystem =
+        typeof cfg.result_system === 'string' && cfg.result_system.trim()
+          ? cfg.result_system.trim()
+          : isBefaq
+            ? 'division'
+            : 'gpa';
+      const isDivisionSystem = isBefaq || resultSystem === 'division';
 
-      if (stuErr || !studentRow) {
+      // 1. Verify exam belongs strictly to inst.id and is published (is_published !== false)
+      let matchedEngine: 'befaq' | 'school' | null = null;
+      let examRecord: any = null;
+
+      const fetchBefaqExam = async () => {
+        const res1 = await supabase
+          .from('befaq_exams')
+          .select('id, exam_name, exam_year, is_published, created_at, academic_year_id')
+          .eq('id', examId)
+          .eq('institution_id', inst.id)
+          .maybeSingle();
+        if (!res1.error) return res1.data;
+        if (!isMissingColumnError(res1.error)) return null;
+        const res2 = await supabase
+          .from('befaq_exams')
+          .select('id, exam_name, exam_year, is_published, created_at')
+          .eq('id', examId)
+          .eq('institution_id', inst.id)
+          .maybeSingle();
+        if (!res2.error) return res2.data;
+        if (!isMissingColumnError(res2.error)) return null;
+        const res3 = await supabase
+          .from('befaq_exams')
+          .select('id, exam_name, created_at')
+          .eq('id', examId)
+          .eq('institution_id', inst.id)
+          .maybeSingle();
+        return res3.data || null;
+      };
+
+      const fetchSchoolExam = async () => {
+        const res1 = await supabase
+          .from('exams')
+          .select('id, exam_name, exam_date, is_published, created_at, academic_year_id')
+          .eq('id', examId)
+          .eq('institution_id', inst.id)
+          .maybeSingle();
+        if (!res1.error) return res1.data;
+        if (!isMissingColumnError(res1.error)) return null;
+        const res2 = await supabase
+          .from('exams')
+          .select('id, exam_name, exam_date, is_published, created_at')
+          .eq('id', examId)
+          .eq('institution_id', inst.id)
+          .maybeSingle();
+        if (!res2.error) return res2.data;
+        if (!isMissingColumnError(res2.error)) return null;
+        const res3 = await supabase
+          .from('exams')
+          .select('id, exam_name, created_at')
+          .eq('id', examId)
+          .eq('institution_id', inst.id)
+          .maybeSingle();
+        return res3.data || null;
+      };
+
+      if (isBefaq) {
+        examRecord = await fetchBefaqExam();
+        if (examRecord) {
+          matchedEngine = 'befaq';
+        } else {
+          examRecord = await fetchSchoolExam();
+          if (examRecord) matchedEngine = 'school';
+        }
+      } else {
+        examRecord = await fetchSchoolExam();
+        if (examRecord) {
+          matchedEngine = 'school';
+        } else {
+          examRecord = await fetchBefaqExam();
+          if (examRecord) matchedEngine = 'befaq';
+        }
+      }
+
+      if (!examRecord || !matchedEngine) {
+        return res.status(404).json({ error: 'নির্বাচিত পরীক্ষাটি পাওয়া যায়নি।' });
+      }
+      if (examRecord.is_published === false) {
+        res.setHeader('Cache-Control', 'no-store');
+        return res.status(403).json({ error: 'এই পরীক্ষার ফলাফল এখনো প্রকাশিত হয়নি।' });
+      }
+
+      // 2. Find student scoped strictly to institution_id + class_id + roll
+      // NEVER select guardian_phone, guardian_phone_2, guardian_name, address, or sensitive NIDs
+      const fetchSafeStudent = async () => {
+        const r1 = await supabase
+          .from('students')
+          .select(
+            'id, student_name, name_en, father_name, mother_name, roll, registration_number, date_of_birth, department, photo_url, notes, academic_year_id, class_id'
+          )
+          .eq('institution_id', inst.id)
+          .eq('class_id', classId)
+          .eq('roll', rollNum)
+          .limit(1)
+          .maybeSingle();
+        if (!r1.error) return r1.data;
+        if (!isMissingColumnError(r1.error)) return null;
+
+        const r2 = await supabase
+          .from('students')
+          .select(
+            'id, student_name, name_en, mother_name, roll, photo_url, notes, academic_year_id, class_id'
+          )
+          .eq('institution_id', inst.id)
+          .eq('class_id', classId)
+          .eq('roll', rollNum)
+          .limit(1)
+          .maybeSingle();
+        if (!r2.error) return r2.data;
+        if (!isMissingColumnError(r2.error)) return null;
+
+        const r3 = await supabase
+          .from('students')
+          .select('id, student_name, roll, notes, class_id')
+          .eq('institution_id', inst.id)
+          .eq('class_id', classId)
+          .eq('roll', rollNum)
+          .limit(1)
+          .maybeSingle();
+        return r3.data || null;
+      };
+
+      const studentRow: any = await fetchSafeStudent();
+      if (!studentRow) {
         return res.status(404).json({ error: 'এই শ্রেণি ও রোল নম্বরে কোনো শিক্ষার্থী পাওয়া যায়নি।' });
       }
 
-      const { data: classRow } = await supabase
-        .from('classes')
-        .select('class_name')
-        .eq('id', classId)
-        .eq('institution_id', inst.id)
-        .maybeSingle();
+      // Parse safe public extra fields from [ADM_EXTRA:...] server-side (NEVER return raw notes)
+      const safeExtra = parseSafeStudentExtraFromNotes(studentRow.notes);
+      const resolvedFatherName =
+        safeExtra.father_name || sanitizeText(studentRow.father_name, 120) || '';
+      const resolvedDepartment =
+        safeExtra.department || sanitizeText(studentRow.department, 100) || '';
+      const resolvedPhotoUrl =
+        studentRow.photo_url && isSafePhotoUrl(String(studentRow.photo_url))
+          ? String(studentRow.photo_url).trim()
+          : '';
 
-      const cfg = parseConfigJson(inst.config_json);
-      const isBefaq = cfg.result_engine === 'befaq';
+      const targetAcademicYearId =
+        (typeof examRecord.academic_year_id === 'string' && UUID_REGEX.test(examRecord.academic_year_id)
+          ? examRecord.academic_year_id
+          : null) ||
+        (typeof studentRow.academic_year_id === 'string' && UUID_REGEX.test(studentRow.academic_year_id)
+          ? studentRow.academic_year_id
+          : null);
 
-      let marksList: Array<{
+      const [classRes, academicYearRes] = await Promise.all([
+        supabase
+          .from('classes')
+          .select('class_name')
+          .eq('id', classId)
+          .eq('institution_id', inst.id)
+          .maybeSingle(),
+        targetAcademicYearId
+          ? supabase
+              .from('academic_years')
+              .select('year_name')
+              .eq('id', targetAcademicYearId)
+              .eq('institution_id', inst.id)
+              .maybeSingle()
+          : Promise.resolve({ data: null, error: null }),
+      ]);
+
+      // 3. Fetch subject-wise marks ordered by sort_order ascending
+      type RawSubjectMark = {
+        subject_id: string;
         subject_name: string;
         marks_obtained: number;
         full_marks: number;
         pass_marks: number;
-      }> = [];
-      let examName = '';
+        sort_order: number;
+      };
 
-      if (isBefaq) {
-        const { data: befaqExam } = await supabase
-          .from('befaq_exams')
-          .select('id, exam_name')
-          .eq('id', examId)
-          .eq('institution_id', inst.id)
-          .maybeSingle();
-        examName = befaqExam?.exam_name || '';
+      let rawMarks: RawSubjectMark[] = [];
 
-        const { data: bMarks } = await supabase
+      if (matchedEngine === 'befaq') {
+        let bMarksRes: any = await supabase
           .from('befaq_results')
-          .select('marks_obtained, subject_id, befaq_subjects(subject_name, total_marks, passing_marks)')
+          .select(
+            'marks_obtained, subject_id, befaq_subjects(subject_name, total_marks, passing_marks, sort_order)'
+          )
           .eq('exam_id', examId)
           .eq('student_id', studentRow.id);
 
-        if (bMarks && bMarks.length > 0) {
-          marksList = bMarks.map((m: any) => {
+        if (bMarksRes.error && isMissingColumnError(bMarksRes.error)) {
+          bMarksRes = await supabase
+            .from('befaq_results')
+            .select(
+              'marks_obtained, subject_id, befaq_subjects(subject_name, total_marks, passing_marks)'
+            )
+            .eq('exam_id', examId)
+            .eq('student_id', studentRow.id);
+        }
+
+        if (bMarksRes.data && bMarksRes.data.length > 0) {
+          rawMarks = bMarksRes.data.map((m: any, idx: number) => {
             const sub = Array.isArray(m.befaq_subjects) ? m.befaq_subjects[0] : m.befaq_subjects;
+            const fullMarks = Number(sub?.total_marks) > 0 ? Number(sub.total_marks) : 100;
+            const rawPass = sub?.passing_marks;
+            const passMarks =
+              rawPass !== null && rawPass !== undefined && rawPass !== '' && Number.isFinite(Number(rawPass))
+                ? Math.max(0, Number(rawPass))
+                : Math.ceil(fullMarks * 0.33);
+            const sortOrder =
+              sub?.sort_order !== null && sub?.sort_order !== undefined && Number.isFinite(Number(sub.sort_order))
+                ? Number(sub.sort_order)
+                : 9000 + idx;
             return {
-              subject_name: sub?.subject_name || 'বিষয়',
-              marks_obtained: Number(m.marks_obtained || 0),
-              full_marks: Number(sub?.total_marks || 100),
-              pass_marks: Number(sub?.passing_marks || 33),
+              subject_id: String(m.subject_id || idx),
+              subject_name: sanitizeText(sub?.subject_name, 140) || 'বিষয়',
+              marks_obtained: roundTwo(Number(m.marks_obtained || 0)),
+              full_marks: roundTwo(fullMarks),
+              pass_marks: roundTwo(passMarks),
+              sort_order: sortOrder,
             };
           });
         }
-      }
-
-      // Standard exams / exam_marks / exam_subjects (also fallback if befaq yielded empty)
-      if (marksList.length === 0) {
-        const { data: schoolExam } = await supabase
-          .from('exams')
-          .select('id, exam_name')
-          .eq('id', examId)
-          .eq('institution_id', inst.id)
-          .maybeSingle();
-        if (schoolExam?.exam_name) examName = schoolExam.exam_name;
-
-        const { data: sMarks } = await supabase
+      } else {
+        let sMarksRes: any = await supabase
           .from('exam_marks')
-          .select('marks_obtained, subject_id, exam_subjects(subject_name, full_marks, pass_marks)')
+          .select(
+            'marks_obtained, subject_id, exam_subjects(subject_name, full_marks, pass_marks, sort_order)'
+          )
           .eq('exam_id', examId)
           .eq('student_id', studentRow.id);
 
-        if (sMarks && sMarks.length > 0) {
-          marksList = sMarks.map((m: any) => {
+        if (sMarksRes.error && isMissingColumnError(sMarksRes.error)) {
+          sMarksRes = await supabase
+            .from('exam_marks')
+            .select('marks_obtained, subject_id, exam_subjects(subject_name, full_marks, pass_marks)')
+            .eq('exam_id', examId)
+            .eq('student_id', studentRow.id);
+        }
+
+        if (sMarksRes.data && sMarksRes.data.length > 0) {
+          rawMarks = sMarksRes.data.map((m: any, idx: number) => {
             const sub = Array.isArray(m.exam_subjects) ? m.exam_subjects[0] : m.exam_subjects;
+            const fullMarks = Number(sub?.full_marks) > 0 ? Number(sub.full_marks) : 100;
+            const rawPass = sub?.pass_marks;
+            const passMarks =
+              rawPass !== null && rawPass !== undefined && rawPass !== '' && Number.isFinite(Number(rawPass))
+                ? Math.max(0, Number(rawPass))
+                : Math.ceil(fullMarks * 0.33);
+            const sortOrder =
+              sub?.sort_order !== null && sub?.sort_order !== undefined && Number.isFinite(Number(sub.sort_order))
+                ? Number(sub.sort_order)
+                : 9000 + idx;
             return {
-              subject_name: sub?.subject_name || 'বিষয়',
-              marks_obtained: Number(m.marks_obtained || 0),
-              full_marks: Number(sub?.full_marks || 100),
-              pass_marks: Number(sub?.pass_marks || 33),
+              subject_id: String(m.subject_id || idx),
+              subject_name: sanitizeText(sub?.subject_name, 140) || 'বিষয়',
+              marks_obtained: roundTwo(Number(m.marks_obtained || 0)),
+              full_marks: roundTwo(fullMarks),
+              pass_marks: roundTwo(passMarks),
+              sort_order: sortOrder,
             };
           });
         }
       }
 
-      if (marksList.length === 0) {
+      if (rawMarks.length === 0) {
         return res.status(404).json({
           error: 'নির্বাচিত পরীক্ষায় এই শিক্ষার্থীর কোনো ফলাফল এখনো প্রকাশিত হয়নি।',
         });
       }
 
-      const total_marks = marksList.reduce((acc, m) => acc + m.marks_obtained, 0);
-      const max_total = marksList.reduce((acc, m) => acc + m.full_marks, 0);
+      rawMarks.sort((a, b) => {
+        if (a.sort_order !== b.sort_order) return a.sort_order - b.sort_order;
+        return a.subject_name.localeCompare(b.subject_name, 'bn');
+      });
+
+      const marksList: Array<{
+        subject_id?: string;
+        subject_name: string;
+        marks_obtained: number;
+        full_marks: number;
+        pass_marks: number;
+        class_highest?: number | null;
+        passed: boolean;
+        percentage: number;
+        letter_grade: string;
+        grade_point: number;
+        division?: string;
+      }> = rawMarks.map((m) => {
+        const passed = m.marks_obtained >= m.pass_marks;
+        const pct = m.full_marks > 0 ? roundTwo((m.marks_obtained / m.full_marks) * 100) : 0;
+        const boardGrade = getBangladeshBoardGrade(pct, passed);
+        const subDivision = getQawmiDivision(pct, passed);
+        return {
+          subject_id: m.subject_id,
+          subject_name: m.subject_name,
+          marks_obtained: m.marks_obtained,
+          full_marks: m.full_marks,
+          pass_marks: m.pass_marks,
+          class_highest: m.marks_obtained,
+          passed,
+          percentage: pct,
+          letter_grade: boardGrade.letter_grade,
+          grade_point: boardGrade.grade_point,
+          division: isDivisionSystem ? subDivision : undefined,
+        };
+      });
+
+      const total_marks = roundTwo(marksList.reduce((acc, m) => acc + m.marks_obtained, 0));
+      const max_total = roundTwo(marksList.reduce((acc, m) => acc + m.full_marks, 0));
+      const percentage = max_total > 0 ? roundTwo((total_marks / max_total) * 100) : 0;
+      const is_passed = marksList.length > 0 && marksList.every((m) => m.passed);
+      const rawGpa = is_passed
+        ? marksList.reduce((acc, m) => acc + m.grade_point, 0) / marksList.length
+        : 0;
+      const gpaNum = roundTwo(rawGpa);
+      const gpa = is_passed ? gpaNum.toFixed(2) : '0.00';
+      const overall_grade = getOverallGradeFromGpa(gpaNum, is_passed);
+      const division = getQawmiDivision(percentage, is_passed);
+
+      // 4. Lightweight class merit position among passing students in the same exam & class
+      let merit_position: number | null = null;
+      let total_class_students = 0;
+
+      try {
+        const { data: classStudents } = await supabase
+          .from('students')
+          .select('id')
+          .eq('institution_id', inst.id)
+          .eq('class_id', classId)
+          .limit(1000);
+
+        const classStudentIds = (classStudents || []).map((s: any) => s.id).filter(Boolean);
+        if (classStudentIds.length > 0) {
+          const subjectPassMap = new Map<string, number>();
+          for (const rm of rawMarks) {
+            subjectPassMap.set(rm.subject_id, rm.pass_marks);
+          }
+
+          let allClassMarks: any[] = [];
+          if (matchedEngine === 'befaq') {
+            const { data: bAll } = await supabase
+              .from('befaq_results')
+              .select('student_id, subject_id, marks_obtained, befaq_subjects(total_marks, passing_marks)')
+              .eq('exam_id', examId)
+              .in('student_id', classStudentIds);
+            allClassMarks = bAll || [];
+          } else {
+            const { data: sAll } = await supabase
+              .from('exam_marks')
+              .select('student_id, subject_id, marks_obtained, exam_subjects(full_marks, pass_marks)')
+              .eq('exam_id', examId)
+              .in('student_id', classStudentIds);
+            allClassMarks = sAll || [];
+          }
+
+          const aggByStudent = new Map<string, { total: number; passed: boolean; count: number }>();
+          const subjectHighestMap = new Map<string, number>();
+          for (const row of allClassMarks) {
+            const sid = String(row.student_id || '');
+            if (!sid) continue;
+            const subObj =
+              matchedEngine === 'befaq'
+                ? Array.isArray(row.befaq_subjects)
+                  ? row.befaq_subjects[0]
+                  : row.befaq_subjects
+                : Array.isArray(row.exam_subjects)
+                  ? row.exam_subjects[0]
+                  : row.exam_subjects;
+
+            const subId = String(row.subject_id || '');
+            let passMark = subjectPassMap.get(subId);
+            if (passMark === undefined) {
+              const fm =
+                matchedEngine === 'befaq'
+                  ? Number(subObj?.total_marks) || 100
+                  : Number(subObj?.full_marks) || 100;
+              const rp = matchedEngine === 'befaq' ? subObj?.passing_marks : subObj?.pass_marks;
+              passMark =
+                rp !== null && rp !== undefined && rp !== '' && Number.isFinite(Number(rp))
+                  ? Math.max(0, Number(rp))
+                  : Math.ceil(fm * 0.33);
+              if (subId) subjectPassMap.set(subId, passMark);
+            }
+
+            const obtained = Number(row.marks_obtained || 0);
+            if (subId) {
+              const prevHigh = subjectHighestMap.get(subId);
+              if (prevHigh === undefined || obtained > prevHigh) {
+                subjectHighestMap.set(subId, roundTwo(obtained));
+              }
+            }
+            const curr = aggByStudent.get(sid) || { total: 0, passed: true, count: 0 };
+            curr.total = roundTwo(curr.total + obtained);
+            if (obtained < passMark) curr.passed = false;
+            curr.count += 1;
+            aggByStudent.set(sid, curr);
+          }
+
+          for (const item of marksList) {
+            if (item.subject_id && subjectHighestMap.has(item.subject_id)) {
+              item.class_highest = subjectHighestMap.get(item.subject_id) ?? item.marks_obtained;
+            }
+          }
+
+          total_class_students = aggByStudent.size;
+
+          if (is_passed) {
+            const passingTotals = Array.from(aggByStudent.entries())
+              .filter(([, v]) => v.passed && v.count > 0)
+              .map(([sid, v]) => ({ sid, total: v.total }))
+              .sort((a, b) => b.total - a.total);
+
+            const myEntry = passingTotals.find((p) => p.sid === studentRow.id);
+            if (myEntry) {
+              const firstSameIdx = passingTotals.findIndex((p) => p.total === myEntry.total);
+              merit_position = firstSameIdx >= 0 ? firstSameIdx + 1 : null;
+            }
+          }
+        }
+      } catch {
+        // Non-critical: keep merit_position null if aggregate fails
+      }
+
+      const rawExamYear =
+        examRecord.exam_year ||
+        (examRecord.exam_date ? String(examRecord.exam_date).slice(0, 4) : '') ||
+        (examRecord.created_at ? String(examRecord.created_at).slice(0, 4) : '');
+
+      const verificationHash = crypto
+        .createHash('sha256')
+        .update(`${inst.id}:${examId}:${studentRow.id}:${total_marks}:${max_total}`)
+        .digest('hex')
+        .slice(0, 8)
+        .toUpperCase();
+      const verification_code = `DN-${verificationHash.slice(0, 4)}-${verificationHash.slice(4, 8)}`;
+
+      const safeLogoUrl =
+        inst.logo_url && isSafePhotoUrl(String(inst.logo_url)) ? String(inst.logo_url).trim() : '';
+      const rawSignatureUrl =
+        typeof cfg.signature_url === 'string' && isSafePhotoUrl(cfg.signature_url.trim())
+          ? cfg.signature_url.trim()
+          : '';
+      const psCfg = cfg?.public_site && typeof cfg.public_site === 'object' ? cfg.public_site : {};
 
       return res.status(200).json({
-        student_name: studentRow.student_name,
+        student_name: sanitizeText(studentRow.student_name, 140),
+        name_en: sanitizeText(studentRow.name_en, 140),
+        father_name: resolvedFatherName,
+        mother_name: sanitizeText(studentRow.mother_name, 120),
         roll: studentRow.roll,
-        class_name: classRow?.class_name || '',
-        exam_name: examName,
-        marks: marksList,
+        registration_number: sanitizeText(studentRow.registration_number, 60),
+        date_of_birth: sanitizeText(studentRow.date_of_birth, 30),
+        department: resolvedDepartment,
+        photo_url: resolvedPhotoUrl,
+        class_name: sanitizeText(classRes.data?.class_name, 120),
+        academic_year: sanitizeText(academicYearRes.data?.year_name, 60),
+        exam_name: sanitizeText(examRecord.exam_name, 160),
+        exam_year: sanitizeText(rawExamYear, 20),
+        exam_date: sanitizeText(examRecord.exam_date || examRecord.created_at, 40),
+        result_engine: matchedEngine,
+        result_system: isDivisionSystem ? 'division' : 'gpa',
+        marks: marksList.map(({ subject_id: _sid, ...rest }) => rest),
         total_marks,
         max_total,
+        percentage,
+        is_passed,
+        gpa,
+        overall_grade,
+        division,
+        merit_position,
+        total_class_students,
+        verification_code,
+        published_at: sanitizeText(examRecord.exam_date || examRecord.created_at, 40),
+        institution: {
+          name: sanitizeText(inst.name, 160),
+          address: sanitizeText(inst.address, 220),
+          logo_url: safeLogoUrl,
+          institute_code: sanitizeText(inst.institute_code || cfg.institute_code, 60),
+          institution_type: sanitizeText(inst.institution_type, 40) || 'madrasah',
+          signature_url: rawSignatureUrl,
+          signature_height: Number(cfg.signature_height) || 28,
+          student_photo_enabled: cfg?.modules?.student_photo === true,
+          result_system: isDivisionSystem ? 'division' : 'gpa',
+          result_engine: matchedEngine,
+          principal_name: sanitizeText(psCfg.principal_name, 120),
+          principal_title: sanitizeText(psCfg.principal_title, 100),
+        },
       });
     }
 
     // Default GET /api/public-site?code=<institute_code>
-    res.setHeader('Cache-Control', 'public, s-maxage=60, stale-while-revalidate=300');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+    res.setHeader('CDN-Cache-Control', 'no-store');
+    res.setHeader('Vercel-CDN-Cache-Control', 'no-store');
 
     const inst = await findActiveInstitution(code);
     if (!inst) {

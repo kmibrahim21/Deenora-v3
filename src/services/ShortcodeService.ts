@@ -40,26 +40,55 @@ export const ShortcodeService = {
   /**
    * Replaces shortcodes in a message with student-specific data.
    */
-  getPreviewMessage: (message: string, madrasahName: string): string => {
+  getPreviewMessage: (message: string, madrasahName: string, previewLang?: 'bn' | 'en'): string => {
     if (!message) return '';
+    const useEnglishDummy =
+      previewLang === 'en' ||
+      (previewLang === undefined && !/[^\x00-\x7F]/.test(message));
+
+    if (useEnglishDummy) {
+      const dummyEn = {
+        student_name: 'Abdullah',
+        teacher_name: 'Abdur Rahman',
+        father_name: 'Abdul Karim',
+        guardian_name: 'Abdul Karim',
+        class_name: 'Class 5',
+        roll: '12',
+        due_amount: 500,
+        paid_amount: 500,
+        result_grade: 'A+',
+        result_gpa: '5.00',
+        merit_position: '1st',
+        exam_name: 'Midterm',
+        exam_subject: 'English',
+        total_marks: 500,
+        obtained_marks: 450,
+        attendance_percentage: 95,
+        month: 'January',
+        institution_name: madrasahName || 'Institution',
+      };
+      return ShortcodeService.replaceShortcodes(message, dummyEn);
+    }
+
     const dummyData = {
-      student_name: 'মোহাম্মদ আব্দুল্লাহ',
+      student_name: 'আব্দুল্লাহ',
       teacher_name: 'আব্দুর রহমান',
       father_name: 'আব্দুল করিম',
       guardian_name: 'আব্দুল করিম',
-      class_name: 'প্রথম শ্রেণি',
+      class_name: '৫ম শ্রেণি',
       roll: '১২',
       due_amount: 500,
       paid_amount: 500,
       result_grade: 'A+',
       result_gpa: '5.00',
       merit_position: '১ম',
-      exam_name: 'প্রথম সাময়িক',
+      exam_name: '১ম সাময়িক',
       exam_subject: 'বাংলা',
       total_marks: 500,
       obtained_marks: 450,
       attendance_percentage: 95,
-      institution_name: madrasahName
+      month: 'জানুয়ারি',
+      institution_name: madrasahName || 'প্রতিষ্ঠান',
     };
     return ShortcodeService.replaceShortcodes(message, dummyData);
   },

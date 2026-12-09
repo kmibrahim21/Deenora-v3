@@ -750,9 +750,45 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       });
     }
 
+    // GET LATEST PUBLIC SITE CONFIG (RLS-safe for Super Admin, Main Admin & Child Branch Admin)
+    if (action === 'get-public-site-config') {
+      const { institutionId } = req.body;
+      if (!institutionId) {
+        return res.status(400).json({ error: 'institutionId is required' });
+      }
+
+      const authCheck = await verifyInstitutionAccess(req, supabase, institutionId);
+      if (!authCheck.ok) {
+        return res.status(authCheck.status).json({ error: authCheck.error });
+      }
+
+      const { data, error } = await supabase
+        .from('institutions')
+        .select('id, config_json')
+        .eq('id', institutionId)
+        .maybeSingle();
+
+      if (error || !data) {
+        return res.status(404).json({ error: 'প্রতিষ্ঠানের তথ্য পাওয়া যায়নি।' });
+      }
+
+      return res.status(200).json({ success: true, config_json: data.config_json || {} });
+    }
+
     // UPDATE INSTITUTION SETTINGS (Branch or Main)
     if (action === 'update-settings') {
-      const { institutionId, name, address, phone, contact_email, voice_sender_id, logo_url, config_json } = req.body;
+      const {
+        institutionId,
+        name,
+        address,
+        phone,
+        contact_email,
+        voice_sender_id,
+        logo_url,
+        config_json,
+        public_site_patch,
+        public_site_notices,
+      } = req.body;
       if (!institutionId) {
         return res.status(400).json({ error: 'institutionId is required' });
       }
@@ -769,7 +805,52 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       if (contact_email !== undefined) updatePayload.contact_email = contact_email ? String(contact_email).trim() : null;
       if (voice_sender_id !== undefined) updatePayload.voice_sender_id = voice_sender_id ? String(voice_sender_id).trim() : null;
       if (logo_url !== undefined) updatePayload.logo_url = logo_url;
-      if (config_json !== undefined) updatePayload.config_json = config_json;
+
+      // Atomic server-side merge for Public Website updates so Super Admin slug & other config_json keys are never lost
+      if (
+        (public_site_patch && typeof public_site_patch === 'object') ||
+        Array.isArray(public_site_notices)
+      ) {
+        const { data: currentInst, error: readErr } = await supabase
+          .from('institutions')
+          .select('config_json')
+          .eq('id', institutionId)
+          .maybeSingle();
+
+        if (readErr || !currentInst) {
+          return res.status(404).json({ error: 'প্রতিষ্ঠান খুঁজে পাওয়া যায়নি।' });
+        }
+
+        const latestCfg = parseBranchCfg(currentInst.config_json);
+        const latestPublicSite =
+          latestCfg.public_site && typeof latestCfg.public_site === 'object'
+            ? { ...latestCfg.public_site }
+            : {};
+        const preservedSlug = latestPublicSite.slug;
+
+        const mergedPublicSite: Record<string, any> = {
+          ...latestPublicSite,
+          ...(public_site_patch && typeof public_site_patch === 'object' ? public_site_patch : {}),
+        };
+
+        if (Array.isArray(public_site_notices)) {
+          mergedPublicSite.notices = public_site_notices;
+        }
+
+        // Strictly preserve Super Admin slug unless changed via Super Admin panel
+        if (preservedSlug !== undefined) {
+          mergedPublicSite.slug = preservedSlug;
+        } else {
+          delete mergedPublicSite.slug;
+        }
+
+        updatePayload.config_json = {
+          ...latestCfg,
+          public_site: mergedPublicSite,
+        };
+      } else if (config_json !== undefined) {
+        updatePayload.config_json = config_json;
+      }
 
       const { data, error } = await supabase
         .from('institutions')

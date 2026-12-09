@@ -215,13 +215,13 @@ const SmartFeeAnalytics: React.FC<SmartFeeAnalyticsProps> = ({ institutionId, la
     let mounted = true;
     supabase
       .from('voice_templates')
-      .select('id, title, admin_status, provider_status')
+      .select('id, institution_id, title, admin_status, status, provider_status')
       .eq('id', internetVoiceConfig.dueFeeTemplateId)
-      .eq('institution_id', institutionId)
+      .or(`institution_id.eq.${institutionId},and(institution_id.is.null,admin_status.eq.approved),and(institution_id.is.null,status.eq.approved)`)
       .maybeSingle()
       .then(({ data }) => {
         if (!mounted) return;
-        if (data && (data.admin_status || data.provider_status || 'approved') === 'approved') {
+        if (data && (data.admin_status || data.status || data.provider_status || 'approved') === 'approved') {
           setApprovedDueVoiceTemplate(data);
         } else {
           setApprovedDueVoiceTemplate(null);
@@ -665,14 +665,7 @@ const SmartFeeAnalytics: React.FC<SmartFeeAnalyticsProps> = ({ institutionId, la
       setVoiceRate(vRate || 0.45);
 
       let resolvedVoices: any[] = [];
-      const { data: localVoices } = await supabase
-        .from('voice_templates')
-        .select('id, provider_voice_name, title')
-        .eq('institution_id', institutionId);
-      
-      if (localVoices && localVoices.length > 0) {
-        resolvedVoices = localVoices;
-      } else {
+      try {
         const headers = await getAuthHeaders();
         const res = await fetch(`/api/awaj?action=templates&institution_id=${encodeURIComponent(institutionId)}`, { headers });
         if (res.ok) {
@@ -681,7 +674,25 @@ const SmartFeeAnalytics: React.FC<SmartFeeAnalyticsProps> = ({ institutionId, la
             resolvedVoices = json.templates;
           }
         }
+      } catch (apiErr) {
+        console.warn('SmartFeeAnalytics voice templates backend fetch fallback:', apiErr);
       }
+
+      if (resolvedVoices.length === 0) {
+        const { data: localVoices } = await supabase
+          .from('voice_templates')
+          .select('id, institution_id, provider_voice_name, title, admin_status, status, provider_status')
+          .or(`institution_id.eq.${institutionId},and(institution_id.is.null,admin_status.eq.approved),and(institution_id.is.null,status.eq.approved)`)
+          .order('created_at', { ascending: false });
+        if (localVoices && localVoices.length > 0) {
+          resolvedVoices = localVoices.map((row: any) => ({
+            ...row,
+            is_global: row.institution_id === null || String(row.provider_voice_name || '').startsWith('[GLOBAL] ')
+          }));
+        }
+      }
+
+      resolvedVoices = resolvedVoices.filter(v => (v.admin_status || v.status || 'approved') === 'approved');
 
       setVoices(resolvedVoices);
       if (resolvedVoices.length > 0) {
@@ -1654,9 +1665,28 @@ const SmartFeeAnalytics: React.FC<SmartFeeAnalyticsProps> = ({ institutionId, la
                       onChange={(e) => setSelectedVoiceId(e.target.value)}
                       className={`w-full h-14 rounded-2xl px-5 font-black text-sm outline-none appearance-none transition-all ${madrasah?.theme === 'dark' ? 'bg-slate-800 text-white border-slate-700 hover:border-blue-500/50' : 'bg-slate-50 text-[#1E3A8A] border-slate-200 hover:border-blue-500/50'} border-2 focus:border-[#2563EB] shadow-inner`}
                     >
-                      {voices.map(v => (
-                        <option key={v.id} value={v.id}>{v.title || v.provider_voice_name || 'Unknown Voice'}</option>
-                      ))}
+                      {voices.some(v => v.is_global || v.institution_id === null) && (
+                        <optgroup label={lang === 'bn' ? 'রেডি ভয়েস টেমপ্লেট (সবার জন্য)' : 'Ready Global Voice Templates'}>
+                          {voices
+                            .filter(v => v.is_global || v.institution_id === null)
+                            .map(v => (
+                              <option key={v.id} value={v.id}>
+                                ★ {v.title || v.provider_voice_name || 'Unknown Voice'} (সিস্টেম টেমপ্লেট)
+                              </option>
+                            ))}
+                        </optgroup>
+                      )}
+                      {voices.some(v => !v.is_global && v.institution_id !== null) && (
+                        <optgroup label={lang === 'bn' ? 'আপনার প্রতিষ্ঠানের ভয়েস' : 'Your Institution Voices'}>
+                          {voices
+                            .filter(v => !v.is_global && v.institution_id !== null)
+                            .map(v => (
+                              <option key={v.id} value={v.id}>
+                                {v.title || v.provider_voice_name || 'Unknown Voice'}
+                              </option>
+                            ))}
+                        </optgroup>
+                      )}
                     </select>
                     <div className="absolute right-5 top-1/2 -translate-y-1/2 pointer-events-none text-slate-400">
                       <ChevronDown size={20} />

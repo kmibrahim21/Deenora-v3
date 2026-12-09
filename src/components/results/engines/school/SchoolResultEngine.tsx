@@ -176,6 +176,7 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
   const [routineTermGroup, setRoutineTermGroup] = useState<string>('');
   const [selectedRoutineExamId, setSelectedRoutineExamId] = useState<string>('');
   const [selectedRoutineAllExamIds, setSelectedRoutineAllExamIds] = useState<string[]>([]);
+  const [selectedMasterClassIds, setSelectedMasterClassIds] = useState<string[]>([]);
   const [customRoutineTitle, setCustomRoutineTitle] = useState<string>('');
   const [routineSelectionMode, setRoutineSelectionMode] = useState<'all' | 'class' | 'saved'>('all');
   const [selectedRoutineClassId, setSelectedRoutineClassId] = useState<string>('');
@@ -389,17 +390,37 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
             }
           }
         } else {
+          const allowedClassIds = selectedMasterClassIds.length > 0 ? new Set(selectedMasterClassIds) : null;
           if (selectedRoutineAllExamIds.length > 0) {
-            relevantExams = exams.filter(e => selectedRoutineAllExamIds.includes(e.id));
+            relevantExams = exams.filter(e =>
+              selectedRoutineAllExamIds.includes(e.id) &&
+              (!allowedClassIds || allowedClassIds.has(e.class_id))
+            );
           } else {
-            if (!routineTermGroup) return;
-            const targetTerm = routineTermGroup;
-            relevantExams = exams.filter(e => e.exam_name.includes(targetTerm));
+            const classScopedExams = allowedClassIds
+              ? exams.filter(e => allowedClassIds.has(e.class_id))
+              : exams;
+            if (routineTermGroup) {
+              const targetTerm = routineTermGroup;
+              relevantExams = classScopedExams.filter(e => e.exam_name.includes(targetTerm));
+            } else if (allowedClassIds) {
+              const latestByClass = new Map<string, Exam>();
+              [...classScopedExams]
+                .sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''))
+                .forEach(e => {
+                  if (!latestByClass.has(e.class_id)) latestByClass.set(e.class_id, e);
+                });
+              relevantExams = Array.from(latestByClass.values());
+            } else {
+              return;
+            }
           }
         }
 
         if (relevantExams.length === 0) {
-          setDefaultSampleRoutine();
+          if (routineSelectionMode !== 'all' || routineData.length === 0) {
+            setDefaultSampleRoutine();
+          }
           return;
         }
 
@@ -410,7 +431,9 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
           .order('sort_order', { ascending: true });
 
         if (error || !allSubs || allSubs.length === 0) {
-          setDefaultSampleRoutine();
+          if (routineSelectionMode !== 'all' || routineData.length === 0) {
+            setDefaultSampleRoutine();
+          }
           return;
         }
 
@@ -573,7 +596,7 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
     };
 
     loadRoutineData();
-  }, [routineTermGroup, exams, classes, routineMorningTime, routineAfternoonTime, lang, routineSelectionMode, selectedRoutineClassId, selectedRoutineExamId, selectedRoutineAllExamIds]);
+  }, [routineTermGroup, exams, classes, routineMorningTime, routineAfternoonTime, lang, routineSelectionMode, selectedRoutineClassId, selectedRoutineExamId, selectedRoutineAllExamIds, selectedMasterClassIds]);
 
   // Automated name of the active exam
   const activeExamName = React.useMemo(() => {
@@ -615,11 +638,20 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
   // Compute display classes for routine mode
   const routineDisplayClasses = React.useMemo(() => {
     if (classes.length === 0) return [];
-    if (routineSelectionMode === 'all' && selectedRoutineAllExamIds.length > 0) {
-      return classes.filter(c => selectedRoutineAllExamIds.some(examId => exams.find(e => e.id === examId)?.class_id === c.id));
+    if (routineSelectionMode === 'all') {
+      if (selectedMasterClassIds.length > 0) {
+        const filtered = classes.filter(c => selectedMasterClassIds.includes(c.id));
+        if (filtered.length > 0) return filtered;
+      }
+      if (selectedRoutineAllExamIds.length > 0) {
+        const filtered = classes.filter(c =>
+          selectedRoutineAllExamIds.some(examId => exams.find(e => e.id === examId)?.class_id === c.id)
+        );
+        if (filtered.length > 0) return filtered;
+      }
     }
     return classes;
-  }, [classes, routineSelectionMode, selectedRoutineAllExamIds, exams]);
+  }, [classes, routineSelectionMode, selectedMasterClassIds, selectedRoutineAllExamIds, exams]);
 
   const handleAddRoutineDay = () => {
     const lastDay = routineData[routineData.length - 1];
@@ -670,6 +702,8 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
     setEditingRoutineId(null);
     setEditingRoutineName('');
     setCustomRoutineTitle('');
+    setSelectedMasterClassIds([]);
+    setSelectedRoutineAllExamIds([]);
   };
 
   const saveRoutineToDB = async (saveAsNew: boolean = false) => {
@@ -708,6 +742,7 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
         routinePrincipalMobile,
         selectedRoutineExamId,
         selectedRoutineAllExamIds,
+        selectedMasterClassIds,
         routineTermGroup
       };
 
@@ -782,7 +817,8 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
     if (routine.routinePrincipalName) setRoutinePrincipalName(routine.routinePrincipalName);
     if (routine.routinePrincipalMobile) setRoutinePrincipalMobile(routine.routinePrincipalMobile);
     if (routine.selectedRoutineExamId) setSelectedRoutineExamId(routine.selectedRoutineExamId);
-    if (routine.selectedRoutineAllExamIds) setSelectedRoutineAllExamIds(routine.selectedRoutineAllExamIds);
+    setSelectedRoutineAllExamIds(Array.isArray(routine.selectedRoutineAllExamIds) ? routine.selectedRoutineAllExamIds : []);
+    setSelectedMasterClassIds(Array.isArray(routine.selectedMasterClassIds) ? routine.selectedMasterClassIds : []);
     if (routine.routineTermGroup) setRoutineTermGroup(routine.routineTermGroup);
     if (routine.is_published !== undefined) setRoutineIsPublished(Boolean(routine.is_published));
 
@@ -2987,7 +3023,7 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
                   </div>
                 )}
 
-                {/* Name override for all classes */}
+                {/* Name override & class/exam selection for Master Routine */}
                 {routineSelectionMode === 'all' && (
                   <div className="space-y-4 pt-2 border-t border-dashed border-slate-200/50 animate-fadeIn">
                     <div className="space-y-1.5">
@@ -3000,31 +3036,137 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
                         placeholder={lang === 'bn' ? 'যেমন: প্রথম সাময়িক পরীক্ষা (ঐচ্ছিক)' : 'e.g., Half Yearly Exam (Optional)'}
                       />
                     </div>
+
+                    {/* Multi-select Classes for Master Routine */}
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest">
+                          {lang === 'bn' ? 'নির্দিষ্ট ক্লাস বাছাই করুন' : 'Select Classes'}
+                        </label>
+                        <div className="flex items-center gap-1.5">
+                          <span className={`text-[10px] font-black px-2 py-0.5 rounded-md ${
+                            selectedMasterClassIds.length > 0
+                              ? 'bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
+                              : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+                          }`}>
+                            {selectedMasterClassIds.length > 0
+                              ? (lang === 'bn' ? `${selectedMasterClassIds.length}/${classes.length} টি ক্লাস` : `${selectedMasterClassIds.length}/${classes.length} Selected`)
+                              : (lang === 'bn' ? `সব ক্লাস (${classes.length})` : `All (${classes.length})`)}
+                          </span>
+                          {classes.length > 0 && selectedMasterClassIds.length !== classes.length && (
+                            <button
+                              type="button"
+                              onClick={() => setSelectedMasterClassIds(classes.map(c => c.id))}
+                              className="text-[10px] font-black text-blue-600 hover:text-blue-700 dark:text-blue-400 px-1.5 py-0.5 rounded-md hover:bg-blue-50 dark:hover:bg-blue-950/40 transition-colors"
+                            >
+                              {lang === 'bn' ? 'সব বাছাই' : 'Select All'}
+                            </button>
+                          )}
+                          {selectedMasterClassIds.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setSelectedMasterClassIds([])}
+                              className="text-[10px] font-black text-slate-500 hover:text-red-600 px-1.5 py-0.5 rounded-md hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors"
+                            >
+                              {lang === 'bn' ? 'রিসেট' : 'Reset'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className={`max-h-44 overflow-y-auto w-full p-2.5 rounded-xl border ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700' : 'bg-slate-50 border-slate-200'}`}>
+                        {classes.length > 0 ? (
+                          <div className="flex flex-wrap gap-1.5">
+                            {classes.map((cls) => {
+                              const isSelected = selectedMasterClassIds.includes(cls.id);
+                              return (
+                                <button
+                                  key={cls.id}
+                                  type="button"
+                                  onClick={() => {
+                                    const nextIds = isSelected
+                                      ? selectedMasterClassIds.filter(id => id !== cls.id)
+                                      : [...selectedMasterClassIds, cls.id];
+                                    setSelectedMasterClassIds(nextIds);
+                                    if (nextIds.length > 0 && selectedRoutineAllExamIds.length > 0) {
+                                      setSelectedRoutineAllExamIds(prev =>
+                                        prev.filter(examId => {
+                                          const ex = exams.find(x => x.id === examId);
+                                          return ex ? nextIds.includes(ex.class_id) : false;
+                                        })
+                                      );
+                                    }
+                                  }}
+                                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-black border transition-all flex items-center gap-1.5 active:scale-95 ${
+                                    isSelected
+                                      ? 'bg-[#2563EB] border-[#2563EB] text-white shadow-xs'
+                                      : (madrasah?.theme === 'dark'
+                                          ? 'bg-slate-900 border-slate-700 text-slate-300 hover:border-blue-500'
+                                          : 'bg-white border-slate-200 text-slate-600 hover:border-blue-400 hover:text-blue-700')
+                                  }`}
+                                >
+                                  <span className={`w-3.5 h-3.5 rounded flex items-center justify-center text-[9px] leading-none border ${
+                                    isSelected
+                                      ? 'bg-white/20 border-white/40 text-white'
+                                      : (madrasah?.theme === 'dark' ? 'border-slate-600' : 'border-slate-300')
+                                  }`}>
+                                    {isSelected ? '✓' : ''}
+                                  </span>
+                                  <span>{cls.class_name}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <p className="text-[11px] font-bold text-slate-400 text-center py-2">
+                            {lang === 'bn' ? 'কোনো ক্লাস পাওয়া যায়নি' : 'No classes found'}
+                          </p>
+                        )}
+                      </div>
+                      <p className="text-[10px] font-bold text-slate-400 leading-snug">
+                        {selectedMasterClassIds.length === 0
+                          ? (lang === 'bn' ? 'কোনো ক্লাস বাছাই না করলে সব ক্লাস মাস্টার রুটিনে থাকবে।' : 'All classes are included when none are specifically picked.')
+                          : (lang === 'bn' ? 'শুধুমাত্র নির্বাচিত ক্লাসগুলো মাস্টার রুটিন ও পিডিএফ-এ দেখা যাবে।' : 'Only the selected classes will appear in the master routine & PDF.')}
+                      </p>
+                    </div>
+
                     <div className="space-y-1.5">
-                      <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest">{lang === 'bn' ? 'পরীক্ষা নির্বাচন করুন' : 'Select Exams'}</label>
-                      <div className={`max-h-60 overflow-y-auto w-full p-2 text-xs font-bold rounded-xl border ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-50 border-slate-200 text-slate-700'} space-y-2`}>
-                        {exams.sort((a, b) => b.created_at.localeCompare(a.created_at)).map((e) => {
-                          const cls = classes.find(c => c.id === e.class_id);
-                          return (
-                            <label key={e.id} className="flex items-start gap-2 cursor-pointer p-1.5 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg transition-colors">
-                              <input 
-                                type="checkbox" 
-                                className="rounded w-4 h-4 text-emerald-600 focus:ring-emerald-500 mt-0.5"
-                                checked={selectedRoutineAllExamIds.includes(e.id)}
-                                onChange={(evt) => {
-                                  if (evt.target.checked) {
-                                    setSelectedRoutineAllExamIds(prev => [...prev, e.id]);
-                                  } else {
-                                    setSelectedRoutineAllExamIds(prev => prev.filter(id => id !== e.id));
-                                  }
-                                }}
-                              />
-                              <span className="leading-tight">
-                                {e.exam_name} <span className="text-emerald-600 opacity-80 whitespace-nowrap ml-1">({cls?.class_name})</span>
-                              </span>
-                            </label>
-                          )
-                        })}
+                      <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest">{lang === 'bn' ? 'পরীক্ষা নির্বাচন করুন (ঐচ্ছিক)' : 'Select Exams (Optional)'}</label>
+                      <div className={`max-h-52 overflow-y-auto w-full p-2 text-xs font-bold rounded-xl border ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-50 border-slate-200 text-slate-700'} space-y-1.5`}>
+                        {(() => {
+                          const visibleExams = [...exams]
+                            .filter(e => selectedMasterClassIds.length === 0 || selectedMasterClassIds.includes(e.class_id))
+                            .sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
+                          if (visibleExams.length === 0) {
+                            return (
+                              <p className="text-[11px] font-bold text-slate-400 p-2 text-center">
+                                {lang === 'bn' ? 'নির্বাচিত ক্লাসের কোনো পরীক্ষা পাওয়া যায়নি (ম্যানুয়ালি বিষয় লিখতে পারবেন)' : 'No exams found for selected classes (you can type subjects manually)'}
+                              </p>
+                            );
+                          }
+                          return visibleExams.map((e) => {
+                            const cls = classes.find(c => c.id === e.class_id);
+                            return (
+                              <label key={e.id} className="flex items-start gap-2 cursor-pointer p-1.5 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg transition-colors">
+                                <input 
+                                  type="checkbox" 
+                                  className="rounded w-4 h-4 text-emerald-600 focus:ring-emerald-500 mt-0.5"
+                                  checked={selectedRoutineAllExamIds.includes(e.id)}
+                                  onChange={(evt) => {
+                                    if (evt.target.checked) {
+                                      setSelectedRoutineAllExamIds(prev => [...prev, e.id]);
+                                    } else {
+                                      setSelectedRoutineAllExamIds(prev => prev.filter(id => id !== e.id));
+                                    }
+                                  }}
+                                />
+                                <span className="leading-tight">
+                                  {e.exam_name} <span className="text-emerald-600 opacity-80 whitespace-nowrap ml-1">({cls?.class_name})</span>
+                                </span>
+                              </label>
+                            );
+                          });
+                        })()}
                       </div>
                     </div>
                   </div>
@@ -3342,7 +3484,11 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
                                 </span>
                                 <span>•</span>
                                 <span className="bg-slate-100 dark:bg-slate-700/60 text-slate-600 dark:text-slate-300 px-1.5 sm:px-2 py-0.5 rounded-md text-[9px] sm:text-[10px] font-bold">
-                                  {r.routineSelectionMode === 'all' ? (lang === 'bn' ? 'মাস্টার রুটিন' : 'Master Routine') : (lang === 'bn' ? 'সিঙ্গেল ক্লাস' : 'Single Class')}
+                                  {r.routineSelectionMode === 'all'
+                                    ? (Array.isArray(r.selectedMasterClassIds) && r.selectedMasterClassIds.length > 0
+                                        ? (lang === 'bn' ? `মাস্টার রুটিন (${r.selectedMasterClassIds.length} ক্লাস)` : `Master (${r.selectedMasterClassIds.length} Classes)`)
+                                        : (lang === 'bn' ? 'মাস্টার রুটিন' : 'Master Routine'))
+                                    : (lang === 'bn' ? 'সিঙ্গেল ক্লাস' : 'Single Class')}
                                 </span>
                                 {r.updatedAt && r.updatedAt !== r.createdAt && (
                                   <>
@@ -3375,6 +3521,13 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
                                   setIsDownloading(true);
                                   try {
                                     const tempName = formatExamRoutineTitle(r.customRoutineTitle, r.activeExamName);
+                                    const savedClassesList = r.routineSelectionMode === 'all'
+                                      ? (Array.isArray(r.selectedMasterClassIds) && r.selectedMasterClassIds.length > 0
+                                          ? classes.filter(c => r.selectedMasterClassIds.includes(c.id))
+                                          : (Array.isArray(r.selectedRoutineAllExamIds) && r.selectedRoutineAllExamIds.length > 0
+                                              ? classes.filter(c => r.selectedRoutineAllExamIds.some((examId: string) => exams.find(e => e.id === examId)?.class_id === c.id))
+                                              : classes))
+                                      : classes;
                                     await generateExamRoutinePDF(
                                       { ...madrasah, name: madrasah?.name || 'School' } as any,
                                       tempName,
@@ -3383,7 +3536,7 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
                                       {
                                         routineSelectionMode: r.routineSelectionMode,
                                         selectedRoutineClassId: r.selectedRoutineClassId,
-                                        classesList: classes,
+                                        classesList: savedClassesList.length > 0 ? savedClassesList : classes,
                                         routineMorningTime: r.routineMorningTime,
                                         routineAfternoonTime: r.routineAfternoonTime,
                                         routineInstructions: r.routineInstructions,
@@ -3697,9 +3850,7 @@ const previewLogoSize = isClassMode ? 'w-[68px] h-[68px]' : 'w-[88px] h-[88px]';
                                     { id: '3', class_name: lang === 'bn' ? 'তৃতীয় শ্রেণি' : 'Class 3' }
                                   ];
                                   const displayClassesList = classes.length > 0 
-                                    ? (routineSelectionMode === 'all' && selectedRoutineAllExamIds.length > 0 
-                                        ? classes.filter(c => selectedRoutineAllExamIds.some(examId => exams.find(e => e.id === examId)?.class_id === c.id)) 
-                                        : classes) 
+                                    ? (routineDisplayClasses.length > 0 ? routineDisplayClasses : classes)
                                     : defaultClassesList;
                                   
                                   const getSubjectForClassAndDayAndShift = (cls: any, dayIdx: number, shift: 'morning' | 'afternoon') => {

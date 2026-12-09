@@ -454,6 +454,56 @@ async function deductInstitutionBalance(institutionId: string, amount: number): 
   return updatedInst ? Number(updatedInst.balance || 0) : null;
 }
 
+function isGlobalVoiceTemplateRow(row: any): boolean {
+  if (!row) return false;
+  return row.institution_id === null || String(row.provider_voice_name || '').startsWith('[GLOBAL] ');
+}
+
+async function getSystemGlobalInstitutionId(): Promise<string | null> {
+  const { data } = await supabase
+    .from('institutions')
+    .select('id')
+    .eq('name', 'SYSTEM_GLOBAL_INTERNAL')
+    .limit(1)
+    .maybeSingle();
+  return data?.id || null;
+}
+
+async function insertVoiceTemplateSafely(payload: Record<string, any>, isGlobalUpload: boolean) {
+  let attemptPayload: Record<string, any> = { ...payload };
+  let { data, error } = await supabase
+    .from('voice_templates')
+    .insert(attemptPayload)
+    .select()
+    .single();
+
+  if (error && (error.code === 'PGRST204' || String(error.message || '').includes("'status'")) && 'status' in attemptPayload) {
+    const { status: _omitStatus, ...withoutStatus } = attemptPayload;
+    attemptPayload = withoutStatus;
+    ({ data, error } = await supabase.from('voice_templates').insert(attemptPayload).select().single());
+  }
+
+  if (error && error.code === '23502' && isGlobalUpload) {
+    const sysInstId = await getSystemGlobalInstitutionId();
+    if (sysInstId) {
+      const baseName = attemptPayload.provider_voice_name || attemptPayload.title || 'Voice';
+      const markerName = String(baseName).startsWith('[GLOBAL] ') ? baseName : `[GLOBAL] ${baseName}`;
+      ({ data, error } = await supabase
+        .from('voice_templates')
+        .insert({
+          ...attemptPayload,
+          institution_id: sysInstId,
+          provider_voice_name: markerName
+        })
+        .select()
+        .single());
+    }
+  }
+
+  if (error) throw error;
+  return data;
+}
+
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   const url = new URL(req.url || '', `http://${req.headers.host || 'localhost'}`);
   const urlPath = url.pathname;
@@ -577,9 +627,37 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
       if (!auth.resolvedInstitutionId) return res.status(400).json({ error: 'institution_id is required' });
 
+      const rawTemplateId = body.voice_template_id ? String(body.voice_template_id).trim() : null;
+      if (rawTemplateId && isUuidString(rawTemplateId) && !auth.isSuperAdmin) {
+        const { data: tplRow } = await supabase
+          .from('voice_templates')
+          .select('id, institution_id, status, admin_status, provider_status, provider_voice_name')
+          .eq('id', rawTemplateId)
+          .maybeSingle();
+        if (tplRow) {
+          const isGlobalTpl = isGlobalVoiceTemplateRow(tplRow);
+          if (isGlobalTpl) {
+            const tplStatus = tplRow.admin_status || tplRow.status || tplRow.provider_status || 'approved';
+            if (tplStatus !== 'approved') {
+              return res.status(403).json({ error: 'Forbidden: Global voice template is not approved' });
+            }
+          } else if (tplRow.institution_id && tplRow.institution_id !== auth.resolvedInstitutionId && !auth.callerInstIds.has(tplRow.institution_id)) {
+            const { data: tplInst } = await supabase
+              .from('institutions')
+              .select('config_json')
+              .eq('id', tplRow.institution_id)
+              .maybeSingle();
+            const tplParentId = parseJsonObj(tplInst?.config_json)?.parent_institution_id;
+            if (!tplParentId || !auth.callerInstIds.has(tplParentId)) {
+              return res.status(403).json({ error: 'Forbidden: Voice template belongs to another institution' });
+            }
+          }
+        }
+      }
+
       const insertPayload: Record<string, any> = {
         institution_id: auth.resolvedInstitutionId,
-        voice_template_id: body.voice_template_id || null,
+        voice_template_id: rawTemplateId || null,
         total_numbers: Math.max(0, Math.floor(Number(body.total_numbers || 0))),
         provider_campaign_id: body.provider_campaign_id ? String(body.provider_campaign_id) : null,
         status: body.status || 'sending'
@@ -791,13 +869,19 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
       const { data: existing, error: fetchErr } = await supabase
         .from('voice_templates')
-        .select('id, institution_id')
+        .select('id, institution_id, provider_voice_name')
         .eq('id', templateId)
         .single();
       if (fetchErr || !existing) return res.status(404).json({ error: 'Template not found' });
 
-      const auth = await verifyCallerAndInstitutionAccess(req, existing.institution_id);
+      const isGlobalTpl = isGlobalVoiceTemplateRow(existing);
+      const auth = await verifyCallerAndInstitutionAccess(req, existing.institution_id, {
+        allowAnyAuthenticated: isGlobalTpl
+      });
       if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
+      if (isGlobalTpl && !auth.isSuperAdmin) {
+        return res.status(403).json({ error: 'Forbidden: Only Super Admin or Manager can rename global voice templates' });
+      }
 
       const { data: updated, error: updErr } = await supabase
         .from('voice_templates')
@@ -807,7 +891,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         .single();
       if (updErr) throw updErr;
 
-      return res.status(200).json({ success: true, template: updated });
+      return res.status(200).json({
+        success: true,
+        template: { ...updated, is_global: isGlobalVoiceTemplateRow(updated) }
+      });
     } catch (err: any) {
       console.error('update_template error:', err);
       return res.status(500).json({ error: err.message || 'Failed to update voice template' });
@@ -824,13 +911,19 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
       const { data: existing, error: fetchErr } = await supabase
         .from('voice_templates')
-        .select('id, institution_id, file_url')
+        .select('id, institution_id, file_url, provider_voice_id, provider_voice_name')
         .eq('id', templateId)
         .single();
       if (fetchErr || !existing) return res.status(404).json({ error: 'Template not found' });
 
-      const auth = await verifyCallerAndInstitutionAccess(req, existing.institution_id);
+      const isGlobalTpl = isGlobalVoiceTemplateRow(existing);
+      const auth = await verifyCallerAndInstitutionAccess(req, existing.institution_id, {
+        allowAnyAuthenticated: isGlobalTpl
+      });
       if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
+      if (isGlobalTpl && !auth.isSuperAdmin) {
+        return res.status(403).json({ error: 'Forbidden: Only Super Admin or Manager can delete global voice templates' });
+      }
 
       if (existing.file_url) {
         try {
@@ -1014,25 +1107,37 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const finalContentType = canonicalMimeMap[normalizedExt] || 'audio/mpeg';
 
       const targetInstId = (body.institution_id || req.query.institution_id || null) as string | null;
+      const isGlobalUpload = body.is_global === true || body.is_global === 'true' || req.query.is_global === 'true';
       const uploadMode = String(body.upload_mode || req.query.upload_mode || 'gsm').toLowerCase();
-      const inputDuration = body.duration ? Number(body.duration) : null;
+      const inputDuration = body.duration && !isNaN(Number(body.duration)) && Number(body.duration) > 0
+        ? Math.ceil(Number(body.duration))
+        : null;
 
       // Strictly require verified Bearer JWT on all voice uploads (never trust client-supplied role booleans)
-      const uploadAuth = await verifyCallerAndInstitutionAccess(req, targetInstId, {
-        allowAnyAuthenticated: !targetInstId && uploadMode !== 'internet_only'
+      const uploadAuth = await verifyCallerAndInstitutionAccess(req, isGlobalUpload ? null : targetInstId, {
+        allowAnyAuthenticated: isGlobalUpload || (!targetInstId && uploadMode !== 'internet_only')
       });
       if (!uploadAuth.ok) {
         return res.status(uploadAuth.status).json({ message: uploadAuth.error, error: uploadAuth.error });
       }
+      if (isGlobalUpload && !uploadAuth.isSuperAdmin) {
+        return res.status(403).json({
+          message: 'Forbidden: Only Super Admin or Manager can upload global voice templates',
+          error: 'Forbidden: Only Super Admin or Manager can upload global voice templates'
+        });
+      }
+
       const isVerifiedSuperAdmin = uploadAuth.isStrictSuperAdmin;
-      const resolvedInstId = uploadAuth.resolvedInstitutionId || targetInstId;
+      const canAutoApprove = isGlobalUpload || isVerifiedSuperAdmin;
+      const resolvedInstId = isGlobalUpload ? null : (uploadAuth.resolvedInstitutionId || targetInstId);
+      const initStatus = canAutoApprove ? 'approved' : 'pending';
 
       // INTERNET-ONLY VOICE UPLOAD (Zero-Cost Internet Voice Call Broadcast -> Supabase Storage, skip Awaj)
       if (uploadMode === 'internet_only') {
-        if (!resolvedInstId) {
+        if (!isGlobalUpload && !resolvedInstId) {
           return res.status(400).json({ message: 'Valid institution_id is required for internet voice upload' });
         }
-        const storagePath = `voices/${cleanFilename}`;
+        const storagePath = isGlobalUpload ? `voices/global/${cleanFilename}` : `voices/${cleanFilename}`;
         let uploadResult = await supabase.storage
           .from('voice-templates')
           .upload(storagePath, fileBuffer, { contentType: finalContentType, upsert: true });
@@ -1050,34 +1155,26 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
         const { data: pubData } = supabase.storage.from('voice-templates').getPublicUrl(storagePath);
         const publicUrl = pubData?.publicUrl || '';
-        const initStatus = isVerifiedSuperAdmin ? 'approved' : 'pending';
 
-        const { data: dbItem, error: dbErr } = await supabase
-          .from('voice_templates')
-          .insert({
-            institution_id: resolvedInstId,
-            title: voiceName,
-            file_url: publicUrl,
-            admin_status: initStatus,
-            provider_status: 'internet_only',
-            provider_voice_name: voiceName,
-            provider_voice_id: null,
-            duration: inputDuration
-          })
-          .select()
-          .single();
-
-        if (dbErr) {
-          throw new Error(dbErr.message || 'Failed to save internet voice template');
-        }
+        const dbItem = await insertVoiceTemplateSafely({
+          institution_id: isGlobalUpload ? null : resolvedInstId,
+          title: voiceName,
+          file_url: publicUrl,
+          status: initStatus,
+          admin_status: initStatus,
+          provider_status: 'internet_only',
+          provider_voice_name: voiceName,
+          provider_voice_id: null,
+          duration: inputDuration
+        }, isGlobalUpload);
 
         return res.status(201).json({
           success: true,
           file_url: publicUrl,
           preview_url: publicUrl,
           previewUrl: publicUrl,
-          voice_template: dbItem,
-          message: 'Internet voice uploaded successfully'
+          voice_template: { ...dbItem, is_global: isGlobalVoiceTemplateRow(dbItem) },
+          message: isGlobalUpload ? 'Global internet voice uploaded successfully' : 'Internet voice uploaded successfully'
         });
       }
 
@@ -1093,7 +1190,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const formHeaders = formData.getHeaders();
       const formBuffer = formData.getBuffer();
 
-      console.log(`Uploading voice to Awaj Digital: name="${voiceName}", filename="${filename}", size=${fileBuffer.length} bytes, formLength=${formBuffer.length}`);
+      console.log(`Uploading voice to Awaj Digital: name="${voiceName}", filename="${filename}", global=${isGlobalUpload}, size=${fileBuffer.length} bytes, formLength=${formBuffer.length}`);
 
       const response = await fetchWithTimeout(`${AWAJ_BASE_URL}/voices/upload`, {
         method: 'POST',
@@ -1147,28 +1244,26 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const fileUrl = rawFileUrl || '';
 
       let savedTemplate: any = null;
-      if (resolvedInstId) {
+      if (isGlobalUpload || resolvedInstId) {
         try {
-          const initStatus = isVerifiedSuperAdmin ? 'approved' : 'pending';
-          const { data: dbItem, error: dbErr } = await supabase.from('voice_templates').insert({
-            institution_id: resolvedInstId,
+          const dbItem = await insertVoiceTemplateSafely({
+            institution_id: isGlobalUpload ? null : resolvedInstId,
             title: voiceName,
             file_url: fileUrl,
+            status: initStatus,
             admin_status: initStatus,
             provider_status: initStatus,
             provider_voice_name: providerVoiceName,
             provider_voice_id: providerVoiceId ? String(providerVoiceId) : null,
             duration: inputDuration
-          }).select().single();
-
-          if (dbErr) {
-            console.error('Error auto-inserting voice_template in api/awaj:', dbErr);
-          } else {
-            savedTemplate = dbItem;
-            console.log('Successfully saved voice_template:', dbItem.id, 'status:', initStatus, 'url:', fileUrl);
-          }
+          }, isGlobalUpload);
+          savedTemplate = { ...dbItem, is_global: isGlobalVoiceTemplateRow(dbItem) };
+          console.log('Successfully saved voice_template:', dbItem.id, 'global:', isGlobalUpload, 'status:', initStatus, 'url:', fileUrl);
         } catch (dbEx) {
           console.error('Exception inserting voice_template in api/awaj:', dbEx);
+          if (isGlobalUpload) {
+            throw dbEx;
+          }
         }
       }
 
@@ -1178,24 +1273,37 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         preview_url: fileUrl,
         previewUrl: fileUrl,
         voice_template: savedTemplate,
-        message: 'Voice uploaded successfully'
+        message: isGlobalUpload ? 'Global voice uploaded successfully' : 'Voice uploaded successfully'
       });
     }
 
     // LIST DATABASE VOICE TEMPLATES
     if (action === 'templates' || action === 'list_templates') {
       const requestedInstId = String(req.query.institution_id || req.body?.institution_id || '').trim() || null;
+      const onlyGlobal = req.query.only_global === 'true' || req.body?.only_global === true;
       const tplAuth = await verifyCallerAndInstitutionAccess(req, requestedInstId, { allowAnyAuthenticated: true });
       if (!tplAuth.ok) {
         return res.status(tplAuth.status).json({ error: tplAuth.error });
       }
 
       let query = supabase.from('voice_templates').select('*');
-      if (!tplAuth.isSuperAdmin) {
+      if (onlyGlobal) {
+        if (!tplAuth.isSuperAdmin) {
+          return res.status(403).json({ error: 'Forbidden: Only Super Admin or Manager can list all global voice templates' });
+        }
+        const sysGlobalInstId = await getSystemGlobalInstitutionId();
+        if (sysGlobalInstId) {
+          query = query.or(`institution_id.is.null,institution_id.eq.${sysGlobalInstId}`);
+        } else {
+          query = query.is('institution_id', null);
+        }
+      } else if (!tplAuth.isSuperAdmin) {
         if (!tplAuth.resolvedInstitutionId) {
           return res.status(403).json({ error: 'Forbidden: Institution context required' });
         }
-        query = query.eq('institution_id', tplAuth.resolvedInstitutionId);
+        query = query.or(
+          `institution_id.eq.${tplAuth.resolvedInstitutionId},and(institution_id.is.null,admin_status.eq.approved),and(institution_id.is.null,status.eq.approved)`
+        );
       } else if (requestedInstId && isUuidString(requestedInstId)) {
         // Super admin/manager viewing a specific institution still gets all or filtered as before; preserve super admin global listing when no specific institution filter is forced
       }
@@ -1237,7 +1345,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         }
       }
 
-      return res.status(200).json({ success: true, templates: rawTemplates });
+      const templates = rawTemplates.map((row: any) => ({
+        ...row,
+        is_global: isGlobalVoiceTemplateRow(row)
+      }));
+
+      return res.status(200).json({ success: true, templates });
     }
 
     // VOICES LIST & DELETE
@@ -1265,8 +1378,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         if (!voicesAuth.isSuperAdmin) {
           const { data: matchedTemplates } = await supabase
             .from('voice_templates')
-            .select('id, institution_id')
+            .select('id, institution_id, provider_voice_name')
             .eq('provider_voice_id', String(voiceIdToDelete));
+          const hasGlobalMatch = (matchedTemplates || []).some((row: any) => isGlobalVoiceTemplateRow(row));
+          if (hasGlobalMatch) {
+            return res.status(403).json({ error: 'Forbidden: Only Super Admin or Manager can delete global voice templates' });
+          }
           const owned = await (async () => {
             for (const row of matchedTemplates || []) {
               if (row.institution_id && voicesAuth.callerInstIds.has(row.institution_id)) return true;
@@ -1356,12 +1473,34 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             const { data: dbVoices } = safeKey
               ? await supabase
                   .from('voice_templates')
-                  .select('id, file_url, title, provider_voice_name, provider_voice_id, status, admin_status, provider_status')
+                  .select('id, institution_id, file_url, title, provider_voice_name, provider_voice_id, status, admin_status, provider_status')
                   .or(orFilter)
-                  .limit(1)
+                  .limit(5)
               : { data: null };
-            if (dbVoices && dbVoices[0]) {
-              const matched = dbVoices[0];
+            const explicitTemplateId = body.voice_template_id ? String(body.voice_template_id).trim() : null;
+            const matched = (dbVoices || []).find((row: any) =>
+              (explicitTemplateId && row.id === explicitTemplateId) ||
+              isGlobalVoiceTemplateRow(row) ||
+              (row.institution_id && broadcastAuth.callerInstIds.has(row.institution_id))
+            ) || (dbVoices && dbVoices[0]);
+
+            if (matched) {
+              if (!broadcastAuth.isSuperAdmin && explicitTemplateId && matched.id === explicitTemplateId) {
+                const isGlobalTpl = isGlobalVoiceTemplateRow(matched);
+                if (isGlobalTpl) {
+                  const tplStatus = matched.admin_status || matched.status || matched.provider_status || 'approved';
+                  if (tplStatus !== 'approved') {
+                    return res.status(403).json({ error: 'Forbidden: Global voice template is not approved' });
+                  }
+                } else if (matched.institution_id && !broadcastAuth.callerInstIds.has(matched.institution_id)) {
+                  const { data: instRow } = await supabase.from('institutions').select('config_json').eq('id', matched.institution_id).maybeSingle();
+                  const parentId = parseJsonObj(instRow?.config_json)?.parent_institution_id;
+                  if (!parentId || !broadcastAuth.callerInstIds.has(parentId)) {
+                    return res.status(403).json({ error: 'Forbidden: Voice template belongs to another institution' });
+                  }
+                }
+              }
+
               if (matched.file_url && matched.file_url.trim().startsWith('http')) {
                 dbResolvedFileUrl = matched.file_url.trim();
                 if (voicesList.length === 0) {
@@ -1373,7 +1512,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
                 dbResolvedVoiceId = matched.provider_voice_id;
               }
               if (matched.provider_voice_name) {
-                dbResolvedVoiceName = matched.provider_voice_name;
+                dbResolvedVoiceName = String(matched.provider_voice_name).replace(/^\[GLOBAL\]\s*/, '');
               }
               if (matched.title) {
                 dbResolvedTitle = matched.title;

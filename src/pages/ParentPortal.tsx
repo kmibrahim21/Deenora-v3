@@ -946,6 +946,9 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
       if (isSingleClassMode && r.selectedRoutineClassId && studentClassId && r.selectedRoutineClassId !== studentClassId) {
         return;
       }
+      if (!isSingleClassMode && Array.isArray(r.selectedMasterClassIds) && r.selectedMasterClassIds.length > 0 && studentClassId && !r.selectedMasterClassIds.includes(studentClassId)) {
+        return;
+      }
 
       const classDays: any[] = [];
       let hasAnyAfternoonInRoutine = false;

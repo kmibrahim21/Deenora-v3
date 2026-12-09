@@ -143,7 +143,7 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
   
   // Voices state
   const [voices, setVoices] = useState<any[]>([]);
-  const [voiceStatusFilter, setVoiceStatusFilter] = useState<'pending' | 'approved' | 'awaj'>('pending');
+  const [voiceStatusFilter, setVoiceStatusFilter] = useState<'pending' | 'approved' | 'awaj'>(canApproveVoice ? 'pending' : 'approved');
   const [editingVoice, setEditingVoice] = useState<{ id: string; title: string } | null>(null);
   const [isUpdatingTitle, setIsUpdatingTitle] = useState(false);
   const [voiceDurations, setVoiceDurations] = useState<{ [id: string]: number }>({});
@@ -1042,12 +1042,22 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
       if (!fetchSuccess) {
         let templateQuery = supabase.from('voice_templates').select('*');
         if (!canApproveVoice && madrasah?.id) {
-          templateQuery = templateQuery.eq('institution_id', madrasah.id);
+          templateQuery = templateQuery.or(
+            `institution_id.eq.${madrasah.id},and(institution_id.is.null,admin_status.eq.approved),and(institution_id.is.null,status.eq.approved)`
+          );
         }
         const { data: localVoices } = await templateQuery.order('created_at', { ascending: false });
         if (localVoices) {
-          fetchedVoices = localVoices;
+          fetchedVoices = localVoices.map((row: any) => ({
+            ...row,
+            is_global: row.institution_id === null || String(row.provider_voice_name || '').startsWith('[GLOBAL] ')
+          }));
         }
+      } else {
+        fetchedVoices = fetchedVoices.map((row: any) => ({
+          ...row,
+          is_global: Boolean(row.is_global || row.institution_id === null || String(row.provider_voice_name || '').startsWith('[GLOBAL] '))
+        }));
       }
 
       setVoices(fetchedVoices);
@@ -3290,11 +3300,14 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
                         <ChevronDown className={`text-slate-300 transition-all ${showVoiceDropdown ? 'rotate-180' : ''}`} size={20} />
                       </button>
                       {showVoiceDropdown && (
-                        <div className="absolute top-full left-0 right-0 mt-3 bg-white rounded-[2rem] shadow-bubble border border-slate-100 z-[100] p-2 max-h-64 overflow-y-auto">
-                          {dropdownVoices.length > 0 ? (
-                            dropdownVoices.map(v => {
-                              const isApproved = v.admin_status === 'approved';
+                        <div className="absolute top-full left-0 right-0 mt-3 bg-white rounded-[2rem] shadow-bubble border border-slate-100 z-[100] p-2 max-h-72 overflow-y-auto">
+                          {dropdownVoices.length > 0 ? (() => {
+                            const globalDropdownVoices = dropdownVoices.filter(v => Boolean(v.is_global || v.institution_id === null));
+                            const customDropdownVoices = dropdownVoices.filter(v => !v.is_global && v.institution_id !== null);
+                            const renderVoiceOption = (v: any) => {
+                              const isApproved = (v.admin_status || v.status || 'approved') === 'approved';
                               const isInternetTpl = v.provider_status === 'internet_only';
+                              const isGlobalTpl = Boolean(v.is_global || v.institution_id === null);
                               return (
                                 <button
                                   key={v.id}
@@ -3316,6 +3329,13 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
                                   <div className="min-w-0 flex-1">
                                     <div className="flex items-center gap-1.5 flex-wrap">
                                       <span className="font-black font-noto truncate">{v.title}</span>
+                                      {isGlobalTpl && (
+                                        <span className={`text-[9px] font-black px-1.5 py-0.5 rounded font-noto ${
+                                          selectedVoiceId === v.id ? 'bg-white/25 text-white' : 'bg-indigo-100 text-indigo-700'
+                                        }`}>
+                                          সিস্টেম টেমপ্লেট
+                                        </span>
+                                      )}
                                       <span className={`text-[9px] font-black px-1.5 py-0.5 rounded font-noto ${
                                         selectedVoiceId === v.id
                                           ? 'bg-white/20 text-white'
@@ -3339,8 +3359,31 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
                                   ) : null}
                                 </button>
                               );
-                            })
-                          ) : (
+                            };
+
+                            return (
+                              <>
+                                {globalDropdownVoices.length > 0 && (
+                                  <div className="mb-2">
+                                    <p className="px-3 py-1.5 text-[10px] font-black text-indigo-600 uppercase tracking-wider font-noto">
+                                      রেডি ভয়েস টেমপ্লেট (সবার জন্য)
+                                    </p>
+                                    {globalDropdownVoices.map(renderVoiceOption)}
+                                  </div>
+                                )}
+                                {customDropdownVoices.length > 0 && (
+                                  <div>
+                                    {globalDropdownVoices.length > 0 && (
+                                      <p className="px-3 py-1.5 text-[10px] font-black text-slate-400 uppercase tracking-wider font-noto border-t border-slate-100 mt-1 pt-2">
+                                        আপনার প্রতিষ্ঠানের ভয়েস
+                                      </p>
+                                    )}
+                                    {customDropdownVoices.map(renderVoiceOption)}
+                                  </div>
+                                )}
+                              </>
+                            );
+                          })() : (
                             <div className="p-4 text-center">
                               <p className="text-xs font-bold text-slate-400 font-noto">
                                 {pendingVoicesCount > 0 
@@ -3573,156 +3616,234 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
               })}
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-3">
-               {loading ? (
-                  <div className="col-span-full flex justify-center py-10"><Loader2 className="animate-spin text-[#2563EB]" size={30} /></div>
-               ) : filteredVoices.length > 0 ? (
-                  filteredVoices.map(v => {
-                    const status = v.admin_status || v.provider_status || 'approved';
-                    const isPending = status === 'pending';
-                    const isRejected = status === 'rejected';
-                    const audioTargetUrl = v.file_url || v.preview_url || v.url;
+            {loading ? (
+              <div className="flex justify-center py-10"><Loader2 className="animate-spin text-[#2563EB]" size={30} /></div>
+            ) : filteredVoices.length > 0 ? (() => {
+              const globalFilteredVoices = filteredVoices.filter(v => Boolean(v.is_global || v.institution_id === null));
+              const customFilteredVoices = filteredVoices.filter(v => !v.is_global && v.institution_id !== null);
+              const canModifyGlobal = isSuperAdmin || isManager;
 
-                    return (
-                      <div key={v.id} className="bg-white p-4 sm:p-5 rounded-[2.2rem] border border-slate-100 shadow-bubble space-y-3 min-w-0">
-                         <div className="flex items-start justify-between gap-3">
-                            <div className="flex items-start gap-3 min-w-0 flex-1">
-                               <div className={`w-10 h-10 rounded-xl flex items-center justify-center border shrink-0 mt-0.5 ${
-                                 isPending ? 'bg-amber-50 text-amber-600 border-amber-100' :
-                                 isRejected ? 'bg-red-50 text-red-600 border-red-100' :
-                                 'bg-emerald-50 text-emerald-600 border-emerald-100'
+              const renderVoiceCard = (v: any) => {
+                const status = v.admin_status || v.provider_status || 'approved';
+                const isPending = status === 'pending';
+                const isRejected = status === 'rejected';
+                const isGlobalTpl = Boolean(v.is_global || v.institution_id === null);
+                const audioTargetUrl = v.file_url || v.preview_url || v.url;
+                const canMutateThisVoice = !isGlobalTpl || canModifyGlobal;
+                const isInternetTpl = v.provider_status === 'internet_only';
+
+                return (
+                  <div key={v.id} className={`p-4 sm:p-5 rounded-[2.2rem] border shadow-bubble space-y-3 min-w-0 ${isGlobalTpl ? 'bg-gradient-to-br from-white to-indigo-50/40 border-indigo-100' : 'bg-white border-slate-100'}`}>
+                     <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-start gap-3 min-w-0 flex-1">
+                           <div className={`w-10 h-10 rounded-xl flex items-center justify-center border shrink-0 mt-0.5 ${
+                             isPending ? 'bg-amber-50 text-amber-600 border-amber-100' :
+                             isRejected ? 'bg-red-50 text-red-600 border-red-100' :
+                             isGlobalTpl ? 'bg-indigo-50 text-indigo-600 border-indigo-100' :
+                             'bg-emerald-50 text-emerald-600 border-emerald-100'
+                           }`}>
+                              {isGlobalTpl ? <Volume2 size={18} /> : <Mic size={18} />}
+                           </div>
+                           <div className="min-w-0 flex-1">
+                             <div className="flex items-center gap-1.5 flex-wrap">
+                               <h4 className="font-black text-[#1E3A8A] text-sm sm:text-[15px] font-noto break-words">{v.title}</h4>
+                               {canMutateThisVoice && (
+                                 <button
+                                   onClick={() => setEditingVoice({ id: v.id, title: v.title })}
+                                   className="p-1 text-slate-400 hover:text-blue-600 rounded-lg hover:bg-blue-50 transition-colors cursor-pointer shrink-0"
+                                   title={lang === 'bn' ? 'ভয়েস নাম এডিট করুন' : 'Edit Title'}
+                                 >
+                                   <Edit2 size={13} />
+                                 </button>
+                               )}
+                             </div>
+                             <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                               {isGlobalTpl && (
+                                 <span className="text-[9px] font-black px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700 border border-indigo-200 flex items-center gap-1 w-fit font-noto">
+                                   <Sparkles size={10} /> সিস্টেম টেমপ্লেট
+                                 </span>
+                               )}
+                               {isPending ? (
+                                 <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200 flex items-center gap-1 w-fit font-noto">
+                                   <Clock size={10} /> {lang === 'bn' ? 'অপেক্ষমাণ (পেন্ডিং)' : 'Pending'}
+                                 </span>
+                               ) : isRejected ? (
+                                 <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-full bg-red-100 text-red-700 border border-red-200 flex items-center gap-1 w-fit font-noto">
+                                   <XCircle size={10} /> {lang === 'bn' ? 'বাতিলকৃত' : 'Rejected'}
+                                 </span>
+                               ) : (
+                                 <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 border border-emerald-200 flex items-center gap-1 w-fit font-noto">
+                                   <CheckCircle2 size={10} /> {lang === 'bn' ? 'অনুমোদিত' : 'Approved'}
+                                 </span>
+                               )}
+                               <span className={`text-[9px] font-black px-2 py-0.5 rounded-full border font-noto ${
+                                 isInternetTpl ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-blue-50 text-blue-700 border-blue-200'
                                }`}>
-                                  <Mic size={18} />
-                               </div>
-                               <div className="min-w-0 flex-1">
-                                 <div className="flex items-center gap-1.5 flex-wrap">
-                                   <h4 className="font-black text-[#1E3A8A] text-sm sm:text-[15px] font-noto break-words">{v.title}</h4>
-                                   <button
-                                     onClick={() => setEditingVoice({ id: v.id, title: v.title })}
-                                     className="p-1 text-slate-400 hover:text-blue-600 rounded-lg hover:bg-blue-50 transition-colors cursor-pointer shrink-0"
-                                     title={lang === 'bn' ? 'ভয়েস নাম এডিট করুন' : 'Edit Title'}
-                                   >
-                                     <Edit2 size={13} />
-                                   </button>
-                                 </div>
-                                 <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
-                                   {isPending ? (
-                                     <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200 flex items-center gap-1 w-fit font-noto">
-                                       <Clock size={10} /> {lang === 'bn' ? 'অপেক্ষমাণ (পেন্ডিং)' : 'Pending'}
-                                     </span>
-                                   ) : isRejected ? (
-                                     <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-full bg-red-100 text-red-700 border border-red-200 flex items-center gap-1 w-fit font-noto">
-                                       <XCircle size={10} /> {lang === 'bn' ? 'বাতিলকৃত' : 'Rejected'}
-                                     </span>
-                                   ) : (
-                                     <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 border border-emerald-200 flex items-center gap-1 w-fit font-noto">
-                                       <CheckCircle2 size={10} /> {lang === 'bn' ? 'অনুমোদিত' : 'Approved'}
-                                     </span>
-                                   )}
-                                   <span className="text-[9px] font-black text-[#2563EB] bg-blue-50 border border-blue-200/80 px-2 py-0.5 rounded-full flex items-center gap-1 w-fit font-noto">
-                                     <Clock size={10} className="text-blue-500" />
-                                     {v.duration || voiceDurations[v.id] ? `${v.duration || voiceDurations[v.id]} সেকেন্ড` : 'ডিউরেশন...' }
-                                   </span>
-                                   {canApproveVoice && (
-                                     <span className="text-[9px] font-black text-slate-500 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded-full flex items-center gap-1 w-fit font-noto">
-                                       <Building2 size={10} className="text-blue-500" />
-                                       {allInstitutions.find(i => i.id === v.institution_id)?.name || 'সিস্টেম / গ্লোবাল'}
-                                     </span>
-                                   )}
-                                 </div>
-                                </div>
+                                 {isInternetTpl ? 'ইন্টারনেট (ফ্রি)' : 'জিএসএম'}
+                               </span>
+                               <span className="text-[9px] font-black text-[#2563EB] bg-blue-50 border border-blue-200/80 px-2 py-0.5 rounded-full flex items-center gap-1 w-fit font-noto">
+                                 <Clock size={10} className="text-blue-500" />
+                                 {v.duration || voiceDurations[v.id] ? `${v.duration || voiceDurations[v.id]} সেকেন্ড` : 'ডিউরেশন...' }
+                               </span>
+                               {canApproveVoice && (
+                                 <span className="text-[9px] font-black text-slate-500 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded-full flex items-center gap-1 w-fit font-noto">
+                                   <Building2 size={10} className="text-blue-500" />
+                                   {allInstitutions.find(i => i.id === v.institution_id)?.name || 'সিস্টেম / গ্লোবাল'}
+                                 </span>
+                               )}
+                             </div>
                             </div>
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              {audioTargetUrl && (
-                                <button 
-                                  onClick={() => togglePlay(v.id, audioTargetUrl)}
-                                  className={`w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center transition-all cursor-pointer ${playingId === v.id ? 'bg-amber-100 text-amber-600' : 'bg-blue-50 text-[#2563EB] hover:bg-blue-100'}`}
-                                  title={lang === 'bn' ? 'প্লে করে শুনুন' : 'Play Audio'}
-                                >
-                                  {playingId === v.id ? <Pause size={18} /> : <Play size={18} fill="currentColor" />}
-                                </button>
-                              )}
-                              <button 
-                                onClick={() => setShowDeleteConfirm({ id: v.id, providerId: v.provider_voice_id, fileUrl: v.file_url, title: v.title })}
-                                className="w-9 h-9 sm:w-10 sm:h-10 bg-red-50 text-red-500 rounded-full flex items-center justify-center hover:bg-red-100 transition-colors cursor-pointer"
-                                title="মুছে ফেলুন"
-                              >
-                                <Trash2 size={16} />
-                              </button>
-                            </div>
-                         </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {audioTargetUrl && (
+                            <button 
+                              onClick={() => togglePlay(v.id, audioTargetUrl)}
+                              className={`w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center transition-all cursor-pointer ${playingId === v.id ? 'bg-amber-100 text-amber-600' : 'bg-blue-50 text-[#2563EB] hover:bg-blue-100'}`}
+                              title={lang === 'bn' ? 'প্লে করে শুনুন' : 'Play Audio'}
+                            >
+                              {playingId === v.id ? <Pause size={18} /> : <Play size={18} fill="currentColor" />}
+                            </button>
+                          )}
+                          {canMutateThisVoice && (
+                            <button 
+                              onClick={() => setShowDeleteConfirm({ id: v.id, providerId: v.provider_voice_id, fileUrl: v.file_url, title: v.title })}
+                              className="w-9 h-9 sm:w-10 sm:h-10 bg-red-50 text-red-500 rounded-full flex items-center justify-center hover:bg-red-100 transition-colors cursor-pointer"
+                              title="মুছে ফেলুন"
+                            >
+                              <Trash2 size={16} />
+                            </button>
+                          )}
+                        </div>
+                     </div>
 
-                         {/* Admin / Manager Approval Action Buttons if Pending */}
-                         {isPending && canApproveVoice && (
-                           <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
-                             <button
-                               onClick={() => handleApproveVoice(v.id)}
-                               className="flex-1 py-2 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 transition-all shadow-sm active:scale-95 cursor-pointer"
-                             >
-                               <CheckCircle2 size={14} />
-                               <span>{lang === 'bn' ? 'অনুমোদন করুন' : 'Approve'}</span>
-                             </button>
-                             <button
-                               onClick={() => handleRejectVoice(v.id)}
-                               className="py-2 px-3 bg-red-50 hover:bg-red-100 text-red-600 font-bold text-xs rounded-xl flex items-center justify-center gap-1 transition-all border border-red-200 cursor-pointer"
-                             >
-                               <XCircle size={14} />
-                               <span>{lang === 'bn' ? 'বাতিল' : 'Reject'}</span>
-                             </button>
-                           </div>
-                         )}
+                     {!isPending && !isRejected && (
+                       <div className="pt-1 flex items-center gap-2">
+                         <button
+                           type="button"
+                           onClick={() => {
+                             setSelectedVoiceId(v.id);
+                             if (isInternetTpl && canUseInternetVoiceCall) {
+                               setBroadcastMode('internet_voice');
+                             } else if (!isInternetTpl) {
+                               setBroadcastMode('gsm_voice');
+                             }
+                             setActiveTab('broadcast');
+                           }}
+                           className="w-full py-2.5 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black font-noto flex items-center justify-center gap-1.5 transition-all active:scale-95 cursor-pointer shadow-xs"
+                         >
+                           <Send size={13} />
+                           <span>{lang === 'bn' ? 'ব্রডকাস্টে সিলেক্ট করুন' : 'Select for Broadcast'}</span>
+                         </button>
+                       </div>
+                     )}
 
+                     {/* Admin / Manager Approval Action Buttons if Pending */}
+                     {isPending && canApproveVoice && (
+                       <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
+                         <button
+                           onClick={() => handleApproveVoice(v.id)}
+                           className="flex-1 py-2 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 transition-all shadow-sm active:scale-95 cursor-pointer"
+                         >
+                           <CheckCircle2 size={14} />
+                           <span>{lang === 'bn' ? 'অনুমোদন করুন' : 'Approve'}</span>
+                         </button>
+                         <button
+                           onClick={() => handleRejectVoice(v.id)}
+                           className="py-2 px-3 bg-red-50 hover:bg-red-100 text-red-600 font-bold text-xs rounded-xl flex items-center justify-center gap-1 transition-all border border-red-200 cursor-pointer"
+                         >
+                           <XCircle size={14} />
+                           <span>{lang === 'bn' ? 'বাতিল' : 'Reject'}</span>
+                         </button>
+                       </div>
+                     )}
 
-                         {/* Admin / Manager Re-approve Action if Rejected */}
-                         {isRejected && canApproveVoice && (
-                           <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
-                             <button
-                               onClick={() => handleApproveVoice(v.id)}
-                               className="flex-1 py-2 px-3 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 transition-all shadow-sm active:scale-95 cursor-pointer"
-                             >
-                               <CheckCircle2 size={14} />
-                               <span>{lang === 'bn' ? 'পুনরায় অনুমোদন দিন' : 'Re-Approve'}</span>
-                             </button>
-                           </div>
-                         )}
-                         {/* Info note for regular user when pending */}
-                         {isPending && !canApproveVoice && (
-                           <p className="text-[10px] font-bold text-amber-700 bg-amber-50 p-2.5 rounded-xl border border-amber-100 flex items-center gap-1.5 font-noto">
-                             <Info size={13} className="shrink-0 text-amber-600" />
-                             <span>{lang === 'bn' ? 'এটি এখন পেন্ডিং অবস্থায় আছে। এডমিন / ম্যানেজার অনুমোদন দিলেই ব্রডকাস্টে ব্যবহার করা যাবে।' : 'Pending approval from Admin / Manager.'}</span>
-                           </p>
-                         )}
+                     {/* Admin / Manager Re-approve Action if Rejected */}
+                     {isRejected && canApproveVoice && (
+                       <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
+                         <button
+                           onClick={() => handleApproveVoice(v.id)}
+                           className="flex-1 py-2 px-3 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 transition-all shadow-sm active:scale-95 cursor-pointer"
+                         >
+                           <CheckCircle2 size={14} />
+                           <span>{lang === 'bn' ? 'পুনরায় অনুমোদন দিন' : 'Re-Approve'}</span>
+                         </button>
+                       </div>
+                     )}
+                     {/* Info note for regular user when pending */}
+                     {isPending && !canApproveVoice && (
+                       <p className="text-[10px] font-bold text-amber-700 bg-amber-50 p-2.5 rounded-xl border border-amber-100 flex items-center gap-1.5 font-noto">
+                         <Info size={13} className="shrink-0 text-amber-600" />
+                         <span>{lang === 'bn' ? 'এটি এখন পেন্ডিং অবস্থায় আছে। এডমিন / ম্যানেজার অনুমোদন দিলেই ব্রডকাস্টে ব্যবহার করা যাবে।' : 'Pending approval from Admin / Manager.'}</span>
+                       </p>
+                     )}
 
-                         {childBranches.length > 0 && !isPending && !isRejected && (
-                           <div className="pt-2 border-t border-slate-100 flex justify-end">
-                             <button 
-                               onClick={() => {
-                                 setAssignModalVoice(v);
-                                 setSelectedBranchIds([]);
-                                 setAssignVoiceSuccess('');
-                                 setAssignVoiceError('');
-                               }}
-                               title="শাখা একাউন্টে এসাইন করুন"
-                               className="w-full py-2 px-3 rounded-xl bg-purple-50 hover:bg-purple-100 text-purple-700 text-xs font-black flex items-center justify-center gap-1.5 transition-all cursor-pointer border border-purple-100/60 shadow-sm active:scale-95"
-                             >
-                               <Building2 size={14} />
-                               <span>{lang === 'bn' ? 'শাখায় এসাইন করুন' : 'Assign to Branch'}</span>
-                             </button>
-                           </div>
-                         )}
-                      </div>
-                    );
-                  })
-               ) : (
-                  <div className="col-span-full text-center py-16 bg-slate-50 rounded-[3rem] border-2 border-dashed border-slate-200">
-                     <Mic className="w-10 h-10 text-slate-300 mx-auto mb-2" />
-                     <p className="text-slate-400 font-black text-xs uppercase tracking-widest">{t('no_templates', lang)}</p>
-                     <p className="text-slate-400 text-xs mt-1 font-noto">
-                       {lang === 'bn' ? 'নতুন ভয়েস বার্তা আপলোড বা রেকর্ড করতে উপরের বোতামে চাপ দিন' : 'Click the button above to upload or record a new voice message'}
-                     </p>
+                     {!isGlobalTpl && childBranches.length > 0 && !isPending && !isRejected && (
+                       <div className="pt-2 border-t border-slate-100 flex justify-end">
+                         <button 
+                           onClick={() => {
+                             setAssignModalVoice(v);
+                             setSelectedBranchIds([]);
+                             setAssignVoiceSuccess('');
+                             setAssignVoiceError('');
+                           }}
+                           title="শাখা একাউন্টে এসাইন করুন"
+                           className="w-full py-2 px-3 rounded-xl bg-purple-50 hover:bg-purple-100 text-purple-700 text-xs font-black flex items-center justify-center gap-1.5 transition-all cursor-pointer border border-purple-100/60 shadow-sm active:scale-95"
+                         >
+                           <Building2 size={14} />
+                           <span>{lang === 'bn' ? 'শাখায় এসাইন করুন' : 'Assign to Branch'}</span>
+                         </button>
+                       </div>
+                     )}
                   </div>
-               )}
-            </div>
+                );
+              };
+
+              return (
+                <div className="space-y-6">
+                  {globalFilteredVoices.length > 0 && (
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between px-1">
+                        <h4 className="text-xs font-black text-indigo-700 uppercase tracking-wider font-noto flex items-center gap-1.5">
+                          <Sparkles size={14} className="text-indigo-600" />
+                          <span>{lang === 'bn' ? 'রেডি ভয়েস টেমপ্লেট (সবার জন্য)' : 'Ready Voice Templates (Global)'}</span>
+                        </h4>
+                        <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 font-mono">
+                          {globalFilteredVoices.length}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-3">
+                        {globalFilteredVoices.map(renderVoiceCard)}
+                      </div>
+                    </div>
+                  )}
+
+                  {customFilteredVoices.length > 0 && (
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between px-1">
+                        <h4 className="text-xs font-black text-[#1E3A8A] uppercase tracking-wider font-noto flex items-center gap-1.5">
+                          <Mic size={14} className="text-[#2563EB]" />
+                          <span>{lang === 'bn' ? 'আপনার প্রতিষ্ঠানের ভয়েস' : 'Your Institution Voices'}</span>
+                        </h4>
+                        <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-mono">
+                          {customFilteredVoices.length}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-3">
+                        {customFilteredVoices.map(renderVoiceCard)}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })() : (
+              <div className="text-center py-16 bg-slate-50 rounded-[3rem] border-2 border-dashed border-slate-200">
+                 <Mic className="w-10 h-10 text-slate-300 mx-auto mb-2" />
+                 <p className="text-slate-400 font-black text-xs uppercase tracking-widest">{t('no_templates', lang)}</p>
+                 <p className="text-slate-400 text-xs mt-1 font-noto">
+                   {lang === 'bn' ? 'নতুন ভয়েস বার্তা আপলোড বা রেকর্ড করতে উপরের বোতামে চাপ দিন' : 'Click the button above to upload or record a new voice message'}
+                 </p>
+              </div>
+            )}
           </div>
         )}
 

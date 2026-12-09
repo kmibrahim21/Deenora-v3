@@ -275,9 +275,16 @@ function getEditorCopy(institutionType?: string, isBn = true) {
 function validateOptionalHttpUrl(raw: string): { valid: boolean; cleaned: string } {
   const trimmed = raw.trim();
   if (!trimmed) return { valid: true, cleaned: '' };
+  if (/^(javascript|data|vbscript|file):/i.test(trimmed)) {
+    return { valid: false, cleaned: trimmed };
+  }
+  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
   try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+    const parsed = new URL(candidate);
+    if (
+      (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+      parsed.hostname.includes('.')
+    ) {
       return { valid: true, cleaned: parsed.toString() };
     }
     return { valid: false, cleaned: trimmed };
@@ -382,6 +389,7 @@ interface PublicSiteManagerProps {
   activeYear?: { id?: string } | null;
   classesList?: Array<{ id: string; class_name: string }>;
   onApproved?: (admittedClassId: string) => void;
+  onUpdated?: () => void;
   onPendingCountChange?: (count: number) => void;
   onBack?: () => void;
   isPageMode?: boolean;
@@ -599,6 +607,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
   activeYear,
   classesList,
   onApproved,
+  onUpdated,
   onPendingCountChange,
   onBack,
   isPageMode = false,
@@ -653,6 +662,25 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
     let active = true;
     (async () => {
       try {
+        // Primary: fetch via verified server endpoint so Super Admin & Child Branch RLS never blocks latest config
+        const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+        const apiRes = await fetch('/api/branches', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            action: 'get-public-site-config',
+            institutionId: madrasah.id,
+          }),
+        });
+        if (apiRes.ok) {
+          const apiJson = await apiRes.json().catch(() => null);
+          if (active && apiJson?.config_json) {
+            setSiteForm(extractPublicSiteForm(apiJson.config_json, instType));
+            setWebsiteNotices(extractPublicSiteNotices(apiJson.config_json));
+            return;
+          }
+        }
+        // Fallback: direct Supabase read
         const { data } = await supabase
           .from('institutions')
           .select('config_json')
@@ -836,20 +864,6 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
         );
       }
 
-      // Fetch latest config_json to strictly preserve Super Admin's slug & other settings
-      const { data: latestRow } = await supabase
-        .from('institutions')
-        .select('config_json')
-        .eq('id', madrasah.id)
-        .maybeSingle();
-
-      const latestConfig = parseConfigJson(latestRow?.config_json ?? madrasah.config_json);
-      const latestPublicSite =
-        latestConfig.public_site && typeof latestConfig.public_site === 'object'
-          ? latestConfig.public_site
-          : {};
-      const preservedSlug = latestPublicSite.slug;
-
       const resolvedPreset = resolveThemePreset(nextFields.theme_preset, instType);
 
       const sanitizedForm: PublicSiteFormState = {
@@ -869,51 +883,88 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
         gallery_urls: (nextFields.gallery_urls || [])
           .filter((u) => typeof u === 'string' && u.trim())
           .slice(0, 4),
-        facebook_url: fbCheck.valid ? fbCheck.cleaned : latestPublicSite.facebook_url || '',
-        youtube_url: ytCheck.valid ? ytCheck.cleaned : latestPublicSite.youtube_url || '',
-        map_url: mapCheck.valid ? mapCheck.cleaned : latestPublicSite.map_url || '',
+        facebook_url: fbCheck.valid ? fbCheck.cleaned : '',
+        youtube_url: ytCheck.valid ? ytCheck.cleaned : '',
+        map_url: mapCheck.valid ? mapCheck.cleaned : '',
       };
 
-      const mergedPublicSite: Record<string, any> = onlyTheme
-        ? { ...latestPublicSite, theme_preset: resolvedPreset }
-        : { ...latestPublicSite, ...sanitizedForm };
+      const publicSitePatch: Record<string, any> = onlyTheme
+        ? { theme_preset: resolvedPreset }
+        : sanitizedForm;
 
-      if (preservedSlug !== undefined) {
-        mergedPublicSite.slug = preservedSlug;
+      let savedConfig: Record<string, any> | null = null;
+
+      // Primary: atomic server-side merge via /api/branches (works for Super Admin, Main Admin & Child Branch without RLS 0-row silent failures)
+      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+      const apiRes = await fetch('/api/branches', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          action: 'update-settings',
+          institutionId: madrasah.id,
+          public_site_patch: publicSitePatch,
+        }),
+      });
+      const apiJson = await apiRes.json().catch(() => ({}));
+
+      if (apiRes.ok && apiJson?.institution?.config_json) {
+        savedConfig = parseConfigJson(apiJson.institution.config_json);
+      } else if (apiRes.status === 403 || apiRes.status === 401) {
+        throw new Error(
+          apiJson?.error ||
+            (isBn
+              ? 'ওয়েবসাইট আপডেট করার অনুমতি নেই। পুনরায় লগইন করে চেষ্টা করুন।'
+              : 'Permission denied to update website settings.')
+        );
       } else {
-        delete mergedPublicSite.slug;
-      }
+        // Fallback: direct Supabase update WITH .select('id') row-count verification (never silently succeed on 0 rows)
+        const { data: latestRow } = await supabase
+          .from('institutions')
+          .select('config_json')
+          .eq('id', madrasah.id)
+          .maybeSingle();
 
-      const nextConfig = {
-        ...latestConfig,
-        public_site: mergedPublicSite,
-      };
-
-      const { error: updateErr } = await supabase
-        .from('institutions')
-        .update({ config_json: nextConfig })
-        .eq('id', madrasah.id);
-
-      if (updateErr) {
-        // Fallback for child branch accounts under strict client RLS
-        const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
-        const fallbackRes = await fetch('/api/branches', {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            action: 'update-settings',
-            institutionId: madrasah.id,
-            config_json: nextConfig,
-          }),
-        });
-        const fallbackJson = await fallbackRes.json().catch(() => ({}));
-        if (!fallbackRes.ok) {
-          throw new Error(fallbackJson.error || updateErr.message);
+        const latestConfig = parseConfigJson(latestRow?.config_json ?? madrasah.config_json);
+        const latestPublicSite =
+          latestConfig.public_site && typeof latestConfig.public_site === 'object'
+            ? latestConfig.public_site
+            : {};
+        const preservedSlug = latestPublicSite.slug;
+        const mergedPublicSite: Record<string, any> = {
+          ...latestPublicSite,
+          ...publicSitePatch,
+        };
+        if (preservedSlug !== undefined) {
+          mergedPublicSite.slug = preservedSlug;
+        } else {
+          delete mergedPublicSite.slug;
         }
+
+        const nextConfig = {
+          ...latestConfig,
+          public_site: mergedPublicSite,
+        };
+
+        const { data: updatedRows, error: updateErr } = await supabase
+          .from('institutions')
+          .update({ config_json: nextConfig })
+          .eq('id', madrasah.id)
+          .select('id, config_json');
+
+        if (updateErr || !updatedRows || updatedRows.length === 0) {
+          throw new Error(
+            apiJson?.error ||
+              updateErr?.message ||
+              (isBn
+                ? 'ওয়েবসাইটের তথ্য ডাটাবেসে সংরক্ষণ করা যায়নি। আবার চেষ্টা করুন।'
+                : 'Failed to persist website settings to database.')
+          );
+        }
+        savedConfig = parseConfigJson(updatedRows[0]?.config_json ?? nextConfig);
       }
 
-      if (madrasah && typeof madrasah === 'object') {
-        (madrasah as any).config_json = nextConfig;
+      if (madrasah && typeof madrasah === 'object' && savedConfig) {
+        (madrasah as any).config_json = savedConfig;
       }
       requestManager.invalidatePattern(`institution:${madrasah.id}`);
       if (onlyTheme) {
@@ -922,6 +973,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
         setSiteForm(sanitizedForm);
         setConfirmResetSite(false);
       }
+      onUpdated?.();
       showNotice(successMessage, 'success');
     } catch (err: any) {
       console.error('[PublicSiteManager] Save website info error:', err);
@@ -979,18 +1031,6 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
   ): Promise<boolean> => {
     if (!madrasah?.id) return false;
     try {
-      const { data: latestRow } = await supabase
-        .from('institutions')
-        .select('config_json')
-        .eq('id', madrasah.id)
-        .maybeSingle();
-
-      const latestConfig = parseConfigJson(latestRow?.config_json ?? madrasah.config_json);
-      const latestPublicSite =
-        latestConfig.public_site && typeof latestConfig.public_site === 'object'
-          ? latestConfig.public_site
-          : {};
-
       const sanitizedNotices: PublicSiteNoticeItem[] = nextNotices
         .filter((n) => n && (n.title.trim() || n.message.trim()))
         .map((n) => ({
@@ -1001,41 +1041,71 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
         }))
         .slice(0, 25);
 
-      const nextConfig = {
-        ...latestConfig,
-        public_site: {
-          ...latestPublicSite,
-          notices: sanitizedNotices,
-        },
-      };
+      let savedConfig: Record<string, any> | null = null;
 
-      const { error: updateErr } = await supabase
-        .from('institutions')
-        .update({ config_json: nextConfig })
-        .eq('id', madrasah.id);
+      // Primary: atomic server-side merge via /api/branches
+      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+      const apiRes = await fetch('/api/branches', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          action: 'update-settings',
+          institutionId: madrasah.id,
+          public_site_notices: sanitizedNotices,
+        }),
+      });
+      const apiJson = await apiRes.json().catch(() => ({}));
 
-      if (updateErr) {
-        const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
-        const fallbackRes = await fetch('/api/branches', {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            action: 'update-settings',
-            institutionId: madrasah.id,
-            config_json: nextConfig,
-          }),
-        });
-        const fallbackJson = await fallbackRes.json().catch(() => ({}));
-        if (!fallbackRes.ok) {
-          throw new Error(fallbackJson.error || updateErr.message);
+      if (apiRes.ok && apiJson?.institution?.config_json) {
+        savedConfig = parseConfigJson(apiJson.institution.config_json);
+      } else if (apiRes.status === 403 || apiRes.status === 401) {
+        throw new Error(
+          apiJson?.error ||
+            (isBn ? 'নোটিশ আপডেট করার অনুমতি নেই।' : 'Permission denied to update website notices.')
+        );
+      } else {
+        const { data: latestRow } = await supabase
+          .from('institutions')
+          .select('config_json')
+          .eq('id', madrasah.id)
+          .maybeSingle();
+
+        const latestConfig = parseConfigJson(latestRow?.config_json ?? madrasah.config_json);
+        const latestPublicSite =
+          latestConfig.public_site && typeof latestConfig.public_site === 'object'
+            ? latestConfig.public_site
+            : {};
+
+        const nextConfig = {
+          ...latestConfig,
+          public_site: {
+            ...latestPublicSite,
+            notices: sanitizedNotices,
+          },
+        };
+
+        const { data: updatedRows, error: updateErr } = await supabase
+          .from('institutions')
+          .update({ config_json: nextConfig })
+          .eq('id', madrasah.id)
+          .select('id, config_json');
+
+        if (updateErr || !updatedRows || updatedRows.length === 0) {
+          throw new Error(
+            apiJson?.error ||
+              updateErr?.message ||
+              (isBn ? 'ওয়েবসাইট নোটিশ সংরক্ষণ করা যায়নি।' : 'Failed to save website notice.')
+          );
         }
+        savedConfig = parseConfigJson(updatedRows[0]?.config_json ?? nextConfig);
       }
 
-      if (madrasah && typeof madrasah === 'object') {
-        (madrasah as any).config_json = nextConfig;
+      if (madrasah && typeof madrasah === 'object' && savedConfig) {
+        (madrasah as any).config_json = savedConfig;
       }
       requestManager.invalidatePattern(`institution:${madrasah.id}`);
       setWebsiteNotices(sanitizedNotices);
+      onUpdated?.();
       showNotice(successMessage, 'success');
       return true;
     } catch (err: any) {
@@ -2064,7 +2134,8 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                         )}
                       </div>
                       <input
-                        type="url"
+                        type="text"
+                        inputMode="url"
                         value={siteForm.facebook_url}
                         onChange={(e) => setSiteForm((prev) => ({ ...prev, facebook_url: e.target.value }))}
                         placeholder="https://facebook.com/..."
@@ -2088,7 +2159,8 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                         )}
                       </div>
                       <input
-                        type="url"
+                        type="text"
+                        inputMode="url"
                         value={siteForm.youtube_url}
                         onChange={(e) => setSiteForm((prev) => ({ ...prev, youtube_url: e.target.value }))}
                         placeholder="https://youtube.com/..."
@@ -2112,7 +2184,8 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                         )}
                       </div>
                       <input
-                        type="url"
+                        type="text"
+                        inputMode="url"
                         value={siteForm.map_url}
                         onChange={(e) => setSiteForm((prev) => ({ ...prev, map_url: e.target.value }))}
                         placeholder="https://maps.google.com/..."
@@ -2426,6 +2499,24 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                 </div>
               </div>
             </div>
+
+            {/* Inline feedback banner near Save button so mobile/scrolled users always see save/error status */}
+            {feedback && (
+              <div
+                className={`px-4 py-3 rounded-2xl border text-xs sm:text-sm font-bold flex items-center gap-2 ${
+                  feedback.type === 'success'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800 dark:bg-emerald-950/40 dark:border-emerald-800 dark:text-emerald-200'
+                    : 'bg-rose-50 border-rose-200 text-rose-800 dark:bg-rose-950/40 dark:border-rose-800 dark:text-rose-200'
+                }`}
+              >
+                {feedback.type === 'success' ? (
+                  <CheckCircle2 size={16} className="shrink-0" />
+                ) : (
+                  <AlertCircle size={16} className="shrink-0" />
+                )}
+                <span>{feedback.message}</span>
+              </div>
+            )}
 
             {/* Bottom Save & Reset Action Bar */}
             <div
