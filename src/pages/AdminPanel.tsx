@@ -8,7 +8,7 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { toPng, toJpeg } from 'html-to-image';
 // Fix: Import icons from lucide-react instead of ../supabase
-import { Loader2, Search, ChevronRight, User as UserIcon, ShieldCheck, Database, Globe, CheckCircle, XCircle, CreditCard, Save, X, Settings, Smartphone, MessageSquare, Key, Shield, ArrowLeft, ArrowRight, Copy, Check, Calendar, Users, Layers, MonitorSmartphone, Server, BarChart3, TrendingUp, RefreshCcw, Clock, Hash, History, Download, Zap, Activity, PieChart, Users2, CheckCircle2, AlertCircle, AlertTriangle, RefreshCw, Trash2, Edit2, Sliders, ToggleLeft, ToggleRight, GraduationCap, Banknote, PhoneCall, Mic, Plus, Play, Pause, Building2, Camera, MessageCircle, Send, BookOpen, Megaphone, Eye, EyeOff, GitFork, ExternalLink, Wifi } from 'lucide-react';
+import { Loader2, Search, ChevronRight, User as UserIcon, ShieldCheck, Database, Globe, CheckCircle, XCircle, CreditCard, Save, X, Settings, Smartphone, MessageSquare, Key, Shield, ArrowLeft, ArrowRight, Copy, Check, Calendar, Users, Layers, MonitorSmartphone, Server, BarChart3, TrendingUp, RefreshCcw, Clock, Hash, History, Download, Zap, Activity, PieChart, Users2, CheckCircle2, AlertCircle, AlertTriangle, RefreshCw, Trash2, Edit2, Sliders, ToggleLeft, ToggleRight, GraduationCap, Banknote, PhoneCall, Mic, Plus, Play, Pause, Building2, Camera, MessageCircle, Send, BookOpen, Megaphone, Eye, EyeOff, GitFork, ExternalLink, Wifi, FileSpreadsheet, Wrench } from 'lucide-react';
 import { supabase, smsApi, getAuthHeaders } from 'supabase';
 import { requestManager } from '../services/RequestManager';
 import { Institution, Language, Transaction, AdminSMSStock, SystemSettings, Profile } from 'types';
@@ -19,6 +19,7 @@ import { SOLAIMAN_LIPI_FONT_STYLE, downloadServerPdf, wrapHtmlForPdf } from '../
 import { elementToImageDataUrl } from '../utils/admissionFormPdf';
 import { globalAudioPlayer } from '../utils/audioPlayer';
 import GlobalSmsTemplatesManager from '../components/sms/GlobalSmsTemplatesManager';
+import AdminInstitutionSupportTools from '../components/admin/AdminInstitutionSupportTools';
 import { extractPlainSmsBody } from '../constants/defaultSmsTemplates';
 
 interface InstitutionWithStats extends Institution {
@@ -135,6 +136,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
     if (detailsTab === 'permissions') return canWrite('permissions');
     if (detailsTab === 'subscription') return canWrite('subscription');
     if (detailsTab === 'history') return canWrite('history');
+    if (detailsTab === 'support') return canWrite('institution_info') || canWrite('institutions');
     return false;
   };
 
@@ -1230,7 +1232,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
     onConfirm: () => {},
   });
   const [isRefreshingStats, setIsRefreshingStats] = useState(false);
-  const [detailsTab, setDetailsTab] = useState<'institution' | 'api' | 'permissions' | 'subscription' | 'history'>('institution');
+  const [detailsTab, setDetailsTab] = useState<'institution' | 'api' | 'permissions' | 'subscription' | 'history' | 'support'>('institution');
 
   useEffect(() => {
     if (selectedUser?.id && (detailsTab === 'history' || view === 'details')) {
@@ -2301,7 +2303,11 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
   }, [madrasahs, selectedUser]);
 
   // Fix: Add missing handleUserClick function to manage details view and stats
-  const handleUserClick = async (user: InstitutionWithStats) => {
+  const handleUserClick = async (
+    user: InstitutionWithStats,
+    initialTab: 'institution' | 'api' | 'permissions' | 'subscription' | 'history' | 'support' = 'institution'
+  ) => {
+    setDetailsTab(initialTab);
     setSelectedUser(user);
     setEditName(user.name || '');
     setEditPhone(user.phone || '');
@@ -3800,6 +3806,18 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
 
                       <div className="flex items-center gap-2 relative z-10">
                         <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleUserClick(m, 'support');
+                          }}
+                          title="সেটআপ / এক্সেল"
+                          aria-label="সেটআপ / এক্সেল"
+                          className="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center hover:bg-indigo-100 transition-colors cursor-pointer"
+                        >
+                          <FileSpreadsheet size={14} />
+                        </button>
+                        <button
                           onClick={(e) => {
                             e.stopPropagation();
                             if (onNavigateToVoiceBroadcast) onNavigateToVoiceBroadcast([m.id]);
@@ -4501,11 +4519,27 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                           <p className={`text-lg font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'} font-noto leading-tight`}>
                             {tr.institutions?.config_json?.institute_code ? `[${tr.institutions.config_json.institute_code}] ` : ''}{tr.institutions?.name}
                           </p>
-                          {tr.institutions?.reve_api_key && (
-                            <span className={`px-2 py-1 text-[9px] font-black uppercase tracking-widest rounded-lg border ${madrasah?.theme === 'dark' ? 'bg-purple-500/10 text-purple-400 border-purple-500/20' : 'bg-purple-50 text-purple-600 border-purple-100'} whitespace-nowrap`}>
-                              Masking
-                            </span>
-                          )}
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {tr.institution_id && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const matched = madrasahs.find(m => m.id === tr.institution_id) || (tr.institutions ? { ...tr.institutions, id: tr.institution_id } : null);
+                                  if (matched) handleUserClick(matched as any, 'support');
+                                }}
+                                title="সেটআপ / এক্সেল"
+                                className="px-2 py-1 rounded-lg bg-indigo-50 text-indigo-600 hover:bg-indigo-100 text-[10px] font-black flex items-center gap-1 transition-colors cursor-pointer"
+                              >
+                                <FileSpreadsheet size={12} />
+                                <span>সেটআপ</span>
+                              </button>
+                            )}
+                            {tr.institutions?.reve_api_key && (
+                              <span className={`px-2 py-1 text-[9px] font-black uppercase tracking-widest rounded-lg border ${madrasah?.theme === 'dark' ? 'bg-purple-500/10 text-purple-400 border-purple-500/20' : 'bg-purple-50 text-purple-600 border-purple-100'} whitespace-nowrap`}>
+                                Masking
+                              </span>
+                            )}
+                          </div>
                         </div>
                         <div className="flex flex-col gap-1">
                            {tr.description && (
@@ -4947,6 +4981,12 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                         className={`px-8 py-4 rounded-2xl font-black text-[11px] uppercase tracking-widest transition-all whitespace-nowrap flex items-center gap-3 shrink-0 ${detailsTab === 'history' ? (madrasah?.theme === 'dark' ? 'bg-blue-500 text-white shadow-lg shadow-blue-500/20' : 'bg-blue-600 text-white shadow-lg shadow-blue-600/20') : (madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-400 border border-slate-700 hover:bg-slate-700' : 'bg-slate-100 text-slate-500 border border-slate-200 hover:bg-slate-200')}`}
                       >
                          <History size={18} /> {lang === 'bn' ? 'ইতিহাস' : 'History'}
+                      </button>
+                      <button 
+                        onClick={() => setDetailsTab('support')}
+                        className={`px-8 py-4 rounded-2xl font-black text-[11px] uppercase tracking-widest transition-all whitespace-nowrap flex items-center gap-3 shrink-0 ${detailsTab === 'support' ? (madrasah?.theme === 'dark' ? 'bg-indigo-500 text-white shadow-lg shadow-indigo-500/20' : 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/20') : (madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-400 border border-slate-700 hover:bg-slate-700' : 'bg-slate-100 text-slate-500 border border-slate-200 hover:bg-slate-200')}`}
+                      >
+                         <Wrench size={18} /> {lang === 'bn' ? 'সেটআপ ও সাপোর্ট' : 'Setup & Support'}
                       </button>
                    </div>
 
@@ -5973,9 +6013,46 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                         </div>
                       )}
 
-                       <button onClick={handleUserUpdate} disabled={isUpdatingUser} className={`w-full h-16 ${madrasah?.theme === 'dark' ? 'bg-blue-500 hover:bg-blue-600' : 'bg-blue-600 hover:bg-blue-700'} text-white font-black rounded-[2rem] shadow-xl shadow-blue-500/20 active:scale-95 transition-all flex items-center justify-center gap-3 text-lg mt-8`}>
-                         {isUpdatingUser ? <Loader2 className="animate-spin" size={24} /> : <><Save size={24} /> Save Profile Changes</>}
-                      </button>
+                      {detailsTab === 'support' && selectedUser && (
+                        <AdminInstitutionSupportTools
+                          institution={selectedUser}
+                          isDark={madrasah?.theme === 'dark'}
+                          lang={lang}
+                          canEditSupport={canWrite('institution_info') || canWrite('institutions')}
+                          canResetPassword={canWrite('institution_info') || canWrite('api_security')}
+                          onDataChanged={async () => {
+                            try {
+                              const { data: { session } } = await supabase.auth.getSession();
+                              if (session?.access_token && selectedUser?.id) {
+                                const res = await fetch('/api/admin', {
+                                  method: 'POST',
+                                  headers: {
+                                    'Content-Type': 'application/json',
+                                    'Authorization': `Bearer ${session.access_token}`
+                                  },
+                                  body: JSON.stringify({ action: 'get_user_stats', id: selectedUser.id })
+                                });
+                                const result = await res.json();
+                                if (result.students !== undefined) {
+                                  setUserStats({
+                                    students: result.students,
+                                    classes: result.classes
+                                  });
+                                }
+                              }
+                            } catch (e) {
+                              console.error('Error refreshing user stats after support action:', e);
+                            }
+                            initData(true, true);
+                          }}
+                        />
+                      )}
+
+                      {detailsTab !== 'support' && (
+                        <button onClick={handleUserUpdate} disabled={isUpdatingUser} className={`w-full h-16 ${madrasah?.theme === 'dark' ? 'bg-blue-500 hover:bg-blue-600' : 'bg-blue-600 hover:bg-blue-700'} text-white font-black rounded-[2rem] shadow-xl shadow-blue-500/20 active:scale-95 transition-all flex items-center justify-center gap-3 text-lg mt-8`}>
+                          {isUpdatingUser ? <Loader2 className="animate-spin" size={24} /> : <><Save size={24} /> Save Profile Changes</>}
+                        </button>
+                      )}
                    </div>
                 </div>
              </div>

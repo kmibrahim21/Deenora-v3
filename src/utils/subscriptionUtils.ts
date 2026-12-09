@@ -187,7 +187,7 @@ export function isUnexpiredTrialInstitution(
 }
 
 export function isInstitutionPaidForMonth(
-  madrasah: Pick<Institution, 'config_json'> | null | undefined,
+  madrasah: Pick<Institution, 'config_json' | 'subscription_end' | 'status'> | null | undefined,
   targetYYYYMM: string
 ): boolean {
   if (!madrasah || !targetYYYYMM) return false;
@@ -196,7 +196,14 @@ export function isInstitutionPaidForMonth(
   const paidMonths = extractPaidMonths(madrasah);
   if (paidMonths.includes(targetYYYYMM)) return true;
   const manualActivationMonth = String(cfg.manual_activation_month || subCfg.manual_activation_month || '').trim();
-  return manualActivationMonth === targetYYYYMM;
+  if (manualActivationMonth === targetYYYYMM) return true;
+  if (String(madrasah.status || '').toLowerCase() !== 'trial' && madrasah.subscription_end) {
+    const subEndDateStr = formatToDhakaDateStr(madrasah.subscription_end);
+    if (subEndDateStr && subEndDateStr >= `${targetYYYYMM}-16`) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function computeMonthlyBillingMonths(

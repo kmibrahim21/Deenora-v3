@@ -13,6 +13,7 @@ import { ResultSheetTemplate } from '../pdf/ResultSheetTemplate';
 import { generateResultPDF } from '../../utils/pdfGenerator';
 
 export interface PublicMarksheetSubject {
+  id?: string;
   subject_name: string;
   marks_obtained: number;
   full_marks: number;
@@ -23,6 +24,14 @@ export interface PublicMarksheetSubject {
   letter_grade: string;
   grade_point: number;
   division?: string;
+  cq_marks?: number | null;
+  mcq_marks?: number | null;
+  practical_marks?: number | null;
+  cq_full_marks?: number | null;
+  mcq_full_marks?: number | null;
+  practical_full_marks?: number | null;
+  is_optional?: boolean;
+  pair_with_id?: string | null;
 }
 
 export interface PublicMarksheetInstitution {
@@ -36,6 +45,7 @@ export interface PublicMarksheetInstitution {
   student_photo_enabled?: boolean;
   result_system?: 'gpa' | 'division' | 'high_school' | string;
   result_engine?: 'befaq' | 'school' | string;
+  optional_subject_total_mode?: 'include' | 'exclude' | 'bonus_above_40';
   principal_name?: string;
   principal_title?: string;
 }
@@ -200,6 +210,7 @@ const PublicMarksheetModal = forwardRef<PublicMarksheetHandle, PublicMarksheetMo
       };
 
       const marks = (Array.isArray(result.marks) ? result.marks : []).map((m) => ({
+        id: m.id,
         subject_name: m.subject_name,
         marks_obtained: m.marks_obtained,
         full_marks: m.full_marks,
@@ -212,6 +223,14 @@ const PublicMarksheetModal = forwardRef<PublicMarksheetHandle, PublicMarksheetMo
           ? m.division || (m.passed ? 'মাকবুল' : 'রাসিব')
           : m.letter_grade,
         grade_point: Number.isFinite(m.grade_point) ? m.grade_point.toFixed(2) : '0.00',
+        cq_marks: m.cq_marks ?? null,
+        mcq_marks: m.mcq_marks ?? null,
+        practical_marks: m.practical_marks ?? null,
+        cq_full_marks: m.cq_full_marks ?? null,
+        mcq_full_marks: m.mcq_full_marks ?? null,
+        practical_full_marks: m.practical_full_marks ?? null,
+        is_optional: Boolean(m.is_optional),
+        pair_with_id: m.pair_with_id ?? null,
       }));
 
       const madrasah = {
@@ -223,6 +242,7 @@ const PublicMarksheetModal = forwardRef<PublicMarksheetHandle, PublicMarksheetMo
         config_json: {
           result_system: resultSystem,
           result_engine: resultEngine,
+          optional_subject_total_mode: src?.optional_subject_total_mode || 'include',
           signature_url: isSafeImageSrc(src?.signature_url) ? src?.signature_url : null,
           signature_height: Number(src?.signature_height) || 28,
           modules: {

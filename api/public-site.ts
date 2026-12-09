@@ -1,5 +1,11 @@
 import crypto from 'crypto';
 import { getSupabaseAdmin } from '../lib/supabase-admin.js';
+import {
+  getComponentPassMark,
+  resolvePassMark,
+  hasHighSchoolComponentFailure,
+  getSubjectGradeAndPoint,
+} from '../src/utils/resultCalculations.js';
 
 const supabase = getSupabaseAdmin();
 
@@ -83,19 +89,6 @@ function parseSafeStudentExtraFromNotes(notes?: string | null): {
   }
 }
 
-function getBangladeshBoardGrade(
-  percentage: number,
-  passed: boolean
-): { letter_grade: string; grade_point: number } {
-  if (!passed) return { letter_grade: 'F', grade_point: 0 };
-  if (percentage >= 80) return { letter_grade: 'A+', grade_point: 5.0 };
-  if (percentage >= 70) return { letter_grade: 'A', grade_point: 4.0 };
-  if (percentage >= 60) return { letter_grade: 'A-', grade_point: 3.5 };
-  if (percentage >= 50) return { letter_grade: 'B', grade_point: 3.0 };
-  if (percentage >= 40) return { letter_grade: 'C', grade_point: 2.0 };
-  return { letter_grade: 'D', grade_point: 1.0 };
-}
-
 function getOverallGradeFromGpa(gpa: number, isPassed: boolean): string {
   if (!isPassed) return 'F';
   if (gpa >= 5.0) return 'A+';
@@ -129,6 +122,241 @@ function isMissingColumnError(err: any): boolean {
 
 function roundTwo(val: number): number {
   return Math.round(val * 100) / 100;
+}
+
+function parseNullableNum(val: unknown): number | null {
+  if (val === null || val === undefined || String(val).trim() === '') return null;
+  const n = Number(val);
+  return Number.isFinite(n) ? roundTwo(n) : null;
+}
+
+type PublicEvaluatableSubjectMark = {
+  subject_id: string;
+  marks_obtained: number;
+  full_marks: number;
+  pass_marks: number;
+  cq_marks: number | null;
+  mcq_marks: number | null;
+  practical_marks: number | null;
+  cq_full_marks: number | null;
+  mcq_full_marks: number | null;
+  practical_full_marks: number | null;
+  is_optional: boolean;
+  pair_with_id: string | null;
+};
+
+function evaluatePublicStudentMarks(params: {
+  entries: PublicEvaluatableSubjectMark[];
+  matchedEngine: 'befaq' | 'school';
+  resultSystem: string;
+  optTotalMode: 'include' | 'exclude' | 'bonus_above_40';
+  isOptionalForStudent: (subjectId: string, fallbackIsOptional?: boolean) => boolean;
+}): {
+  total_marks: number;
+  max_total: number;
+  percentage: number;
+  is_passed: boolean;
+  gpaNum: number;
+  gpa: string;
+  overall_grade: string;
+  division: string;
+} {
+  const { entries, matchedEngine, resultSystem, optTotalMode, isOptionalForStudent } = params;
+  const byId = new Map<string, PublicEvaluatableSubjectMark>();
+  for (const entry of entries) {
+    if (entry.subject_id && !byId.has(entry.subject_id)) {
+      byId.set(entry.subject_id, entry);
+    }
+  }
+
+  const processedIds = new Set<string>();
+  let totalMarks = 0;
+  let totalPossible = 0;
+  let passStatus = true;
+  let pointsSum = 0;
+  let numMainSubjects = 0;
+  const isHighSchool = matchedEngine === 'school' && resultSystem === 'high_school';
+
+  for (const sub of entries) {
+    if (processedIds.has(sub.subject_id)) continue;
+
+    // Child subjects are evaluated together with their parent when parent exists
+    if (matchedEngine === 'school' && sub.pair_with_id && byId.has(sub.pair_with_id)) {
+      continue;
+    }
+
+    const children =
+      matchedEngine === 'school'
+        ? entries.filter((c) => c.pair_with_id && c.pair_with_id === sub.subject_id)
+        : [];
+
+    if (children.length > 0) {
+      const isPairOptional =
+        isOptionalForStudent(sub.subject_id, sub.is_optional) ||
+        children.some((c) => isOptionalForStudent(c.subject_id, c.is_optional));
+      const isOptionalEffectively =
+        isPairOptional && (resultSystem === 'grading_optional' || resultSystem === 'high_school');
+
+      let combinedObtained = sub.marks_obtained;
+      let combinedFull = sub.full_marks;
+      let combinedFailed = false;
+
+      if (
+        isHighSchool &&
+        hasHighSchoolComponentFailure(
+          {
+            cq_full_marks: sub.cq_full_marks,
+            mcq_full_marks: sub.mcq_full_marks,
+            practical_full_marks: sub.practical_full_marks,
+          },
+          {
+            cq: sub.cq_marks,
+            mcq: sub.mcq_marks,
+            practical: sub.practical_marks,
+          }
+        )
+      ) {
+        combinedFailed = true;
+      }
+
+      for (const child of children) {
+        combinedObtained += child.marks_obtained;
+        combinedFull += child.full_marks;
+        if (
+          isHighSchool &&
+          hasHighSchoolComponentFailure(
+            {
+              cq_full_marks: child.cq_full_marks,
+              mcq_full_marks: child.mcq_full_marks,
+              practical_full_marks: child.practical_full_marks,
+            },
+            {
+              cq: child.cq_marks,
+              mcq: child.mcq_marks,
+              practical: child.practical_marks,
+            }
+          )
+        ) {
+          combinedFailed = true;
+        }
+        processedIds.add(child.subject_id);
+      }
+
+      const combinedPassMark = getComponentPassMark(combinedFull);
+      if (combinedObtained < combinedPassMark) {
+        combinedFailed = true;
+      }
+
+      const pct = combinedFull > 0 ? (combinedObtained / combinedFull) * 100 : 0;
+      const { gpa: gpStr } = getSubjectGradeAndPoint(pct, !combinedFailed);
+      const gp = parseFloat(gpStr) || 0;
+
+      if (!isOptionalEffectively && combinedFailed) {
+        passStatus = false;
+      }
+
+      if (!isOptionalEffectively || optTotalMode === 'include') {
+        totalMarks += combinedObtained;
+        totalPossible += combinedFull;
+      } else if (optTotalMode === 'bonus_above_40') {
+        const passMarks = resolvePassMark(sub.pass_marks, combinedFull);
+        totalMarks += Math.max(0, combinedObtained - passMarks);
+      }
+
+      if (resultSystem === 'grading_optional' || resultSystem === 'high_school') {
+        if (!isPairOptional) {
+          pointsSum += gp;
+          numMainSubjects += 1;
+        } else if (gp > 2) {
+          pointsSum += gp - 2;
+        }
+      } else {
+        pointsSum += gp;
+        numMainSubjects += 1;
+      }
+
+      processedIds.add(sub.subject_id);
+    } else {
+      const score = sub.marks_obtained;
+      const full = sub.full_marks;
+      const pass = sub.pass_marks;
+      let failed = score < pass;
+
+      if (
+        isHighSchool &&
+        hasHighSchoolComponentFailure(
+          {
+            cq_full_marks: sub.cq_full_marks,
+            mcq_full_marks: sub.mcq_full_marks,
+            practical_full_marks: sub.practical_full_marks,
+          },
+          {
+            cq: sub.cq_marks,
+            mcq: sub.mcq_marks,
+            practical: sub.practical_marks,
+          }
+        )
+      ) {
+        failed = true;
+      }
+
+      const isOptionalEffectively =
+        isOptionalForStudent(sub.subject_id, sub.is_optional) &&
+        (resultSystem === 'grading_optional' || resultSystem === 'high_school');
+
+      if (!isOptionalEffectively && failed) {
+        passStatus = false;
+      }
+
+      const pct = full > 0 ? (score / full) * 100 : 0;
+      const { gpa: gpStr } = getSubjectGradeAndPoint(pct, !failed);
+      const gp = parseFloat(gpStr) || 0;
+
+      if (!isOptionalEffectively || optTotalMode === 'include') {
+        totalMarks += score;
+        totalPossible += full;
+      } else if (optTotalMode === 'bonus_above_40') {
+        totalMarks += Math.max(0, score - pass);
+      }
+
+      if (resultSystem === 'grading_optional' || resultSystem === 'high_school') {
+        if (!isOptionalEffectively) {
+          pointsSum += gp;
+          numMainSubjects += 1;
+        } else if (gp > 2) {
+          pointsSum += gp - 2;
+        }
+      } else {
+        pointsSum += gp;
+        numMainSubjects += 1;
+      }
+
+      processedIds.add(sub.subject_id);
+    }
+  }
+
+  const total_marks = roundTwo(totalMarks);
+  const max_total = roundTwo(totalPossible);
+  const percentage = max_total > 0 ? roundTwo((total_marks / max_total) * 100) : 0;
+  const is_passed = entries.length > 0 && passStatus;
+  let gpaNum = 0;
+  if (is_passed && numMainSubjects > 0) {
+    gpaNum = Math.min(5.0, roundTwo(pointsSum / numMainSubjects));
+  }
+  const gpa = is_passed ? gpaNum.toFixed(2) : '0.00';
+  const overall_grade = getOverallGradeFromGpa(gpaNum, is_passed);
+  const division = getQawmiDivision(percentage, is_passed);
+
+  return {
+    total_marks,
+    max_total,
+    percentage,
+    is_passed,
+    gpaNum,
+    gpa,
+    overall_grade,
+    division,
+  };
 }
 
 function filterEligibleAdmissionYears(years: any[]) {
@@ -629,14 +857,12 @@ export default async function handler(req: any, res: any) {
       }
 
       const cfg = parseConfigJson(inst.config_json);
-      const isBefaq = cfg.result_engine === 'befaq';
-      const resultSystem =
-        typeof cfg.result_system === 'string' && cfg.result_system.trim()
-          ? cfg.result_system.trim()
-          : isBefaq
-            ? 'division'
-            : 'gpa';
-      const isDivisionSystem = isBefaq || resultSystem === 'division';
+      const classEngine =
+        typeof cfg?.class_result_engines?.[classId] === 'string'
+          ? cfg.class_result_engines[classId].trim()
+          : '';
+      const isBefaq =
+        classEngine === 'befaq' || (!classEngine && cfg.result_engine === 'befaq');
 
       // 1. Verify exam belongs strictly to inst.id and is published (is_published !== false)
       let matchedEngine: 'befaq' | 'school' | null = null;
@@ -801,13 +1027,56 @@ export default async function handler(req: any, res: any) {
           : Promise.resolve({ data: null, error: null }),
       ]);
 
+      const classSystem =
+        typeof cfg?.class_result_systems?.[classId] === 'string'
+          ? cfg.class_result_systems[classId].trim()
+          : '';
+      const resultSystem =
+        matchedEngine === 'befaq'
+          ? 'division'
+          : classSystem ||
+            (classEngine === 'high_school'
+              ? 'high_school'
+              : classEngine === 'gpa'
+                ? 'gpa'
+                : '') ||
+            (typeof cfg.result_system === 'string' && cfg.result_system.trim()
+              ? cfg.result_system.trim()
+              : '') ||
+            (cfg.result_engine === 'high_school' ? 'high_school' : 'gpa');
+      const isDivisionSystem = matchedEngine === 'befaq' || resultSystem === 'division';
+      const isHighSchool = matchedEngine === 'school' && resultSystem === 'high_school';
+      const optTotalMode: 'include' | 'exclude' | 'bonus_above_40' =
+        cfg?.optional_subject_total_mode === 'exclude' ||
+        cfg?.optional_subject_total_mode === 'bonus_above_40'
+          ? cfg.optional_subject_total_mode
+          : 'include';
+      const meritRankingMode: 'gpa_first' | 'total_marks_first' | 'off' =
+        cfg?.merit_ranking_mode === 'gpa_first' || cfg?.merit_ranking_mode === 'off'
+          ? cfg.merit_ranking_mode
+          : 'total_marks_first';
+
+      const getIsOptionalForStudent = (
+        targetStudentId: string,
+        subjectId: string,
+        fallbackIsOptional?: boolean
+      ): boolean => {
+        if (matchedEngine !== 'school') return false;
+        if (resultSystem === 'high_school') {
+          const studentOptSubId =
+            cfg?.exam_student_optional_subjects?.[examId]?.[targetStudentId] ??
+            cfg?.class_student_optional_subjects?.[classId]?.[targetStudentId];
+          if (studentOptSubId !== undefined) {
+            return String(studentOptSubId) === String(subjectId);
+          }
+          return Boolean(fallbackIsOptional);
+        }
+        return resultSystem === 'grading_optional' ? Boolean(fallbackIsOptional) : false;
+      };
+
       // 3. Fetch subject-wise marks ordered by sort_order ascending
-      type RawSubjectMark = {
-        subject_id: string;
+      type RawSubjectMark = PublicEvaluatableSubjectMark & {
         subject_name: string;
-        marks_obtained: number;
-        full_marks: number;
-        pass_marks: number;
         sort_order: number;
       };
 
@@ -836,11 +1105,7 @@ export default async function handler(req: any, res: any) {
           rawMarks = bMarksRes.data.map((m: any, idx: number) => {
             const sub = Array.isArray(m.befaq_subjects) ? m.befaq_subjects[0] : m.befaq_subjects;
             const fullMarks = Number(sub?.total_marks) > 0 ? Number(sub.total_marks) : 100;
-            const rawPass = sub?.passing_marks;
-            const passMarks =
-              rawPass !== null && rawPass !== undefined && rawPass !== '' && Number.isFinite(Number(rawPass))
-                ? Math.max(0, Number(rawPass))
-                : Math.ceil(fullMarks * 0.33);
+            const passMarks = resolvePassMark(sub?.passing_marks, fullMarks);
             const sortOrder =
               sub?.sort_order !== null && sub?.sort_order !== undefined && Number.isFinite(Number(sub.sort_order))
                 ? Number(sub.sort_order)
@@ -851,6 +1116,14 @@ export default async function handler(req: any, res: any) {
               marks_obtained: roundTwo(Number(m.marks_obtained || 0)),
               full_marks: roundTwo(fullMarks),
               pass_marks: roundTwo(passMarks),
+              cq_marks: null,
+              mcq_marks: null,
+              practical_marks: null,
+              cq_full_marks: null,
+              mcq_full_marks: null,
+              practical_full_marks: null,
+              is_optional: false,
+              pair_with_id: null,
               sort_order: sortOrder,
             };
           });
@@ -859,10 +1132,20 @@ export default async function handler(req: any, res: any) {
         let sMarksRes: any = await supabase
           .from('exam_marks')
           .select(
-            'marks_obtained, subject_id, exam_subjects(subject_name, full_marks, pass_marks, sort_order)'
+            'marks_obtained, cq_marks, mcq_marks, practical_marks, subject_id, exam_subjects(subject_name, full_marks, pass_marks, cq_full_marks, mcq_full_marks, practical_full_marks, is_optional, pair_with_id, sort_order)'
           )
           .eq('exam_id', examId)
           .eq('student_id', studentRow.id);
+
+        if (sMarksRes.error && isMissingColumnError(sMarksRes.error)) {
+          sMarksRes = await supabase
+            .from('exam_marks')
+            .select(
+              'marks_obtained, subject_id, exam_subjects(subject_name, full_marks, pass_marks, sort_order)'
+            )
+            .eq('exam_id', examId)
+            .eq('student_id', studentRow.id);
+        }
 
         if (sMarksRes.error && isMissingColumnError(sMarksRes.error)) {
           sMarksRes = await supabase
@@ -876,11 +1159,7 @@ export default async function handler(req: any, res: any) {
           rawMarks = sMarksRes.data.map((m: any, idx: number) => {
             const sub = Array.isArray(m.exam_subjects) ? m.exam_subjects[0] : m.exam_subjects;
             const fullMarks = Number(sub?.full_marks) > 0 ? Number(sub.full_marks) : 100;
-            const rawPass = sub?.pass_marks;
-            const passMarks =
-              rawPass !== null && rawPass !== undefined && rawPass !== '' && Number.isFinite(Number(rawPass))
-                ? Math.max(0, Number(rawPass))
-                : Math.ceil(fullMarks * 0.33);
+            const passMarks = resolvePassMark(sub?.pass_marks, fullMarks);
             const sortOrder =
               sub?.sort_order !== null && sub?.sort_order !== undefined && Number.isFinite(Number(sub.sort_order))
                 ? Number(sub.sort_order)
@@ -891,6 +1170,14 @@ export default async function handler(req: any, res: any) {
               marks_obtained: roundTwo(Number(m.marks_obtained || 0)),
               full_marks: roundTwo(fullMarks),
               pass_marks: roundTwo(passMarks),
+              cq_marks: parseNullableNum(m.cq_marks),
+              mcq_marks: parseNullableNum(m.mcq_marks),
+              practical_marks: parseNullableNum(m.practical_marks),
+              cq_full_marks: parseNullableNum(sub?.cq_full_marks),
+              mcq_full_marks: parseNullableNum(sub?.mcq_full_marks),
+              practical_full_marks: parseNullableNum(sub?.practical_full_marks),
+              is_optional: Boolean(sub?.is_optional),
+              pair_with_id: sub?.pair_with_id ? String(sub.pair_with_id) : null,
               sort_order: sortOrder,
             };
           });
@@ -909,7 +1196,8 @@ export default async function handler(req: any, res: any) {
       });
 
       const marksList: Array<{
-        subject_id?: string;
+        id: string;
+        subject_id: string;
         subject_name: string;
         marks_obtained: number;
         full_marks: number;
@@ -920,12 +1208,38 @@ export default async function handler(req: any, res: any) {
         letter_grade: string;
         grade_point: number;
         division?: string;
+        cq_marks: number | null;
+        mcq_marks: number | null;
+        practical_marks: number | null;
+        cq_full_marks: number | null;
+        mcq_full_marks: number | null;
+        practical_full_marks: number | null;
+        is_optional: boolean;
+        pair_with_id: string | null;
       }> = rawMarks.map((m) => {
-        const passed = m.marks_obtained >= m.pass_marks;
+        let passed = m.marks_obtained >= m.pass_marks;
+        if (
+          isHighSchool &&
+          hasHighSchoolComponentFailure(
+            {
+              cq_full_marks: m.cq_full_marks,
+              mcq_full_marks: m.mcq_full_marks,
+              practical_full_marks: m.practical_full_marks,
+            },
+            {
+              cq: m.cq_marks,
+              mcq: m.mcq_marks,
+              practical: m.practical_marks,
+            }
+          )
+        ) {
+          passed = false;
+        }
         const pct = m.full_marks > 0 ? roundTwo((m.marks_obtained / m.full_marks) * 100) : 0;
-        const boardGrade = getBangladeshBoardGrade(pct, passed);
+        const subGrade = getSubjectGradeAndPoint(pct, passed);
         const subDivision = getQawmiDivision(pct, passed);
         return {
+          id: m.subject_id,
           subject_id: m.subject_id,
           subject_name: m.subject_name,
           marks_obtained: m.marks_obtained,
@@ -934,23 +1248,38 @@ export default async function handler(req: any, res: any) {
           class_highest: m.marks_obtained,
           passed,
           percentage: pct,
-          letter_grade: boardGrade.letter_grade,
-          grade_point: boardGrade.grade_point,
+          letter_grade: subGrade.grade,
+          grade_point: Number(subGrade.gpa) || 0,
           division: isDivisionSystem ? subDivision : undefined,
+          cq_marks: m.cq_marks,
+          mcq_marks: m.mcq_marks,
+          practical_marks: m.practical_marks,
+          cq_full_marks: m.cq_full_marks,
+          mcq_full_marks: m.mcq_full_marks,
+          practical_full_marks: m.practical_full_marks,
+          is_optional: getIsOptionalForStudent(studentRow.id, m.subject_id, m.is_optional),
+          pair_with_id: m.pair_with_id,
         };
       });
 
-      const total_marks = roundTwo(marksList.reduce((acc, m) => acc + m.marks_obtained, 0));
-      const max_total = roundTwo(marksList.reduce((acc, m) => acc + m.full_marks, 0));
-      const percentage = max_total > 0 ? roundTwo((total_marks / max_total) * 100) : 0;
-      const is_passed = marksList.length > 0 && marksList.every((m) => m.passed);
-      const rawGpa = is_passed
-        ? marksList.reduce((acc, m) => acc + m.grade_point, 0) / marksList.length
-        : 0;
-      const gpaNum = roundTwo(rawGpa);
-      const gpa = is_passed ? gpaNum.toFixed(2) : '0.00';
-      const overall_grade = getOverallGradeFromGpa(gpaNum, is_passed);
-      const division = getQawmiDivision(percentage, is_passed);
+      const studentEval = evaluatePublicStudentMarks({
+        entries: rawMarks,
+        matchedEngine,
+        resultSystem,
+        optTotalMode,
+        isOptionalForStudent: (subId, fallbackOpt) =>
+          getIsOptionalForStudent(studentRow.id, subId, fallbackOpt),
+      });
+
+      const {
+        total_marks,
+        max_total,
+        percentage,
+        is_passed,
+        gpa,
+        overall_grade,
+        division,
+      } = studentEval;
 
       // 4. Lightweight class merit position among passing students in the same exam & class
       let merit_position: number | null = null;
@@ -966,11 +1295,6 @@ export default async function handler(req: any, res: any) {
 
         const classStudentIds = (classStudents || []).map((s: any) => s.id).filter(Boolean);
         if (classStudentIds.length > 0) {
-          const subjectPassMap = new Map<string, number>();
-          for (const rm of rawMarks) {
-            subjectPassMap.set(rm.subject_id, rm.pass_marks);
-          }
-
           let allClassMarks: any[] = [];
           if (matchedEngine === 'befaq') {
             const { data: bAll } = await supabase
@@ -980,16 +1304,26 @@ export default async function handler(req: any, res: any) {
               .in('student_id', classStudentIds);
             allClassMarks = bAll || [];
           } else {
-            const { data: sAll } = await supabase
+            let sAllRes: any = await supabase
               .from('exam_marks')
-              .select('student_id, subject_id, marks_obtained, exam_subjects(full_marks, pass_marks)')
+              .select(
+                'student_id, subject_id, marks_obtained, cq_marks, mcq_marks, practical_marks, exam_subjects(full_marks, pass_marks, cq_full_marks, mcq_full_marks, practical_full_marks, is_optional, pair_with_id)'
+              )
               .eq('exam_id', examId)
               .in('student_id', classStudentIds);
-            allClassMarks = sAll || [];
+            if (sAllRes.error && isMissingColumnError(sAllRes.error)) {
+              sAllRes = await supabase
+                .from('exam_marks')
+                .select('student_id, subject_id, marks_obtained, exam_subjects(full_marks, pass_marks)')
+                .eq('exam_id', examId)
+                .in('student_id', classStudentIds);
+            }
+            allClassMarks = sAllRes.data || [];
           }
 
-          const aggByStudent = new Map<string, { total: number; passed: boolean; count: number }>();
+          const entriesByStudent = new Map<string, PublicEvaluatableSubjectMark[]>();
           const subjectHighestMap = new Map<string, number>();
+
           for (const row of allClassMarks) {
             const sid = String(row.student_id || '');
             if (!sid) continue;
@@ -1003,32 +1337,41 @@ export default async function handler(req: any, res: any) {
                   : row.exam_subjects;
 
             const subId = String(row.subject_id || '');
-            let passMark = subjectPassMap.get(subId);
-            if (passMark === undefined) {
-              const fm =
-                matchedEngine === 'befaq'
-                  ? Number(subObj?.total_marks) || 100
-                  : Number(subObj?.full_marks) || 100;
-              const rp = matchedEngine === 'befaq' ? subObj?.passing_marks : subObj?.pass_marks;
-              passMark =
-                rp !== null && rp !== undefined && rp !== '' && Number.isFinite(Number(rp))
-                  ? Math.max(0, Number(rp))
-                  : Math.ceil(fm * 0.33);
-              if (subId) subjectPassMap.set(subId, passMark);
-            }
+            const fm =
+              matchedEngine === 'befaq'
+                ? Number(subObj?.total_marks) > 0
+                  ? Number(subObj.total_marks)
+                  : 100
+                : Number(subObj?.full_marks) > 0
+                  ? Number(subObj.full_marks)
+                  : 100;
+            const rp = matchedEngine === 'befaq' ? subObj?.passing_marks : subObj?.pass_marks;
+            const passMark = resolvePassMark(rp, fm);
+            const obtained = roundTwo(Number(row.marks_obtained || 0));
 
-            const obtained = Number(row.marks_obtained || 0);
             if (subId) {
               const prevHigh = subjectHighestMap.get(subId);
               if (prevHigh === undefined || obtained > prevHigh) {
-                subjectHighestMap.set(subId, roundTwo(obtained));
+                subjectHighestMap.set(subId, obtained);
               }
             }
-            const curr = aggByStudent.get(sid) || { total: 0, passed: true, count: 0 };
-            curr.total = roundTwo(curr.total + obtained);
-            if (obtained < passMark) curr.passed = false;
-            curr.count += 1;
-            aggByStudent.set(sid, curr);
+
+            const list = entriesByStudent.get(sid) || [];
+            list.push({
+              subject_id: subId,
+              marks_obtained: obtained,
+              full_marks: roundTwo(fm),
+              pass_marks: roundTwo(passMark),
+              cq_marks: matchedEngine === 'school' ? parseNullableNum(row.cq_marks) : null,
+              mcq_marks: matchedEngine === 'school' ? parseNullableNum(row.mcq_marks) : null,
+              practical_marks: matchedEngine === 'school' ? parseNullableNum(row.practical_marks) : null,
+              cq_full_marks: matchedEngine === 'school' ? parseNullableNum(subObj?.cq_full_marks) : null,
+              mcq_full_marks: matchedEngine === 'school' ? parseNullableNum(subObj?.mcq_full_marks) : null,
+              practical_full_marks: matchedEngine === 'school' ? parseNullableNum(subObj?.practical_full_marks) : null,
+              is_optional: matchedEngine === 'school' ? Boolean(subObj?.is_optional) : false,
+              pair_with_id: matchedEngine === 'school' && subObj?.pair_with_id ? String(subObj.pair_with_id) : null,
+            });
+            entriesByStudent.set(sid, list);
           }
 
           for (const item of marksList) {
@@ -1037,17 +1380,47 @@ export default async function handler(req: any, res: any) {
             }
           }
 
-          total_class_students = aggByStudent.size;
+          total_class_students = entriesByStudent.size;
 
-          if (is_passed) {
-            const passingTotals = Array.from(aggByStudent.entries())
-              .filter(([, v]) => v.passed && v.count > 0)
-              .map(([sid, v]) => ({ sid, total: v.total }))
-              .sort((a, b) => b.total - a.total);
+          if (is_passed && meritRankingMode !== 'off') {
+            const passingStudents = Array.from(entriesByStudent.entries())
+              .map(([sid, entries]) => {
+                const ev = evaluatePublicStudentMarks({
+                  entries,
+                  matchedEngine,
+                  resultSystem,
+                  optTotalMode,
+                  isOptionalForStudent: (subId, fallbackOpt) =>
+                    getIsOptionalForStudent(sid, subId, fallbackOpt),
+                });
+                return {
+                  sid,
+                  passed: ev.is_passed,
+                  total: ev.total_marks,
+                  gpaNum: ev.gpaNum,
+                  count: entries.length,
+                };
+              })
+              .filter((v) => v.passed && v.count > 0)
+              .sort((a, b) => {
+                if (meritRankingMode === 'gpa_first') {
+                  const gpaDiff = b.gpaNum - a.gpaNum;
+                  if (Math.abs(gpaDiff) > 0.001) return gpaDiff;
+                }
+                const marksDiff = b.total - a.total;
+                if (Math.abs(marksDiff) > 0.001) return marksDiff;
+                const gpaDiff = b.gpaNum - a.gpaNum;
+                if (Math.abs(gpaDiff) > 0.001) return gpaDiff;
+                return 0;
+              });
 
-            const myEntry = passingTotals.find((p) => p.sid === studentRow.id);
+            const myEntry = passingStudents.find((p) => p.sid === studentRow.id);
             if (myEntry) {
-              const firstSameIdx = passingTotals.findIndex((p) => p.total === myEntry.total);
+              const firstSameIdx = passingStudents.findIndex(
+                (p) =>
+                  Math.abs(p.total - myEntry.total) <= 0.001 &&
+                  (meritRankingMode !== 'gpa_first' || Math.abs(p.gpaNum - myEntry.gpaNum) <= 0.001)
+              );
               merit_position = firstSameIdx >= 0 ? firstSameIdx + 1 : null;
             }
           }
@@ -1093,7 +1466,7 @@ export default async function handler(req: any, res: any) {
         exam_year: sanitizeText(rawExamYear, 20),
         exam_date: sanitizeText(examRecord.exam_date || examRecord.created_at, 40),
         result_engine: matchedEngine,
-        result_system: isDivisionSystem ? 'division' : 'gpa',
+        result_system: isDivisionSystem ? 'division' : resultSystem,
         marks: marksList.map(({ subject_id: _sid, ...rest }) => rest),
         total_marks,
         max_total,
@@ -1115,8 +1488,9 @@ export default async function handler(req: any, res: any) {
           signature_url: rawSignatureUrl,
           signature_height: Number(cfg.signature_height) || 28,
           student_photo_enabled: cfg?.modules?.student_photo === true,
-          result_system: isDivisionSystem ? 'division' : 'gpa',
+          result_system: isDivisionSystem ? 'division' : resultSystem,
           result_engine: matchedEngine,
+          optional_subject_total_mode: optTotalMode,
           principal_name: sanitizeText(psCfg.principal_name, 120),
           principal_title: sanitizeText(psCfg.principal_title, 100),
         },

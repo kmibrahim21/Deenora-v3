@@ -317,14 +317,18 @@ export default async function handler(req, res) {
     if (userId) {
       const [{ data: ap }, { data: up }] = await Promise.all([
         supabase.from('institutions').select('is_super_admin').eq('id', userId).maybeSingle(),
-        supabase.from('profiles').select('role').eq('id', userId).maybeSingle()
+        supabase.from('profiles').select('role, permissions, is_active').eq('id', userId).maybeSingle()
       ]);
       adminProfile = ap;
       userProfile = up;
     }
 
     if (!userProfile && userEmail) {
-      const { data: upByEmail } = await supabase.from('profiles').select('role').eq('email', userEmail).maybeSingle();
+      const { data: upByEmail } = await supabase
+        .from('profiles')
+        .select('role, permissions, is_active')
+        .eq('email', userEmail)
+        .maybeSingle();
       if (upByEmail) userProfile = upByEmail;
     }
 
@@ -332,6 +336,10 @@ export default async function handler(req, res) {
     const isSuperAdmin = isSuperAdminEmail || !!adminProfile?.is_super_admin || roleStr === 'super_admin';
     const isManager = roleStr === 'manager';
     const isMarketer = roleStr === 'marketer';
+
+    if (!isSuperAdmin && userProfile?.is_active === false) {
+      return res.status(403).json({ error: 'Forbidden: Account is inactive' });
+    }
 
     if (action === 'get_marketer_dashboard') {
       if (!isMarketer && !isSuperAdmin && !isManager) {
@@ -475,8 +483,41 @@ export default async function handler(req, res) {
       return res.status(403).json({ error: 'Forbidden: Requires Super Admin or Manager role' });
     }
 
+    const ensureManagerWriteAccess = async (requiredPermKeys: string[]): Promise<boolean> => {
+      if (isSuperAdmin) return true;
+      if (!isManager) return false;
+      const profilePerms = (userProfile?.permissions && typeof userProfile.permissions === 'object')
+        ? userProfile.permissions
+        : {};
+      let globalManagerPerms: Record<string, any> = {};
+      try {
+        const { data: sysRow } = await supabase
+          .from('system_settings')
+          .select('manager_permissions')
+          .eq('id', '00000000-0000-0000-0000-000000000001')
+          .maybeSingle();
+        if (sysRow?.manager_permissions && typeof sysRow.manager_permissions === 'object') {
+          globalManagerPerms = sysRow.manager_permissions;
+        }
+      } catch {
+        // Non-fatal fallback to profile permissions
+      }
+      if (profilePerms.read_only === true || globalManagerPerms.read_only === true) {
+        return false;
+      }
+      return requiredPermKeys.some((k) => Boolean(globalManagerPerms[k] || profilePerms[k]));
+    };
+
     // Invalidate cache if action is a mutation/write action
-    if (action && typeof action === 'string' && !action.startsWith('get_') && !action.startsWith('audit_') && !action.startsWith('check_')) {
+    if (
+      action &&
+      typeof action === 'string' &&
+      !action.startsWith('get_') &&
+      !action.startsWith('audit_') &&
+      !action.startsWith('check_') &&
+      action !== 'admin_export_institution_students' &&
+      !(action === 'admin_cleanup_duplicate_students' && body?.mode === 'preview')
+    ) {
       serverAdminCache.invalidate();
     }
 
@@ -2376,6 +2417,984 @@ export default async function handler(req, res) {
       if (profDelErr) throw profDelErr;
 
       return res.status(200).json({ success: true, message: 'সফলভাবে ডিলিট করা হয়েছে।' });
+    }
+
+    if (action === 'get_institution_academic_years') {
+      const targetInstId = String(body.institution_id || body.id || '').trim();
+      if (!targetInstId) return res.status(400).json({ error: 'Institution ID is required' });
+
+      const { data: inst, error: instErr } = await supabase
+        .from('institutions')
+        .select('id, name, config_json')
+        .eq('id', targetInstId)
+        .maybeSingle();
+
+      if (instErr) throw instErr;
+      if (!inst) return res.status(404).json({ error: 'Institution not found' });
+
+      const instCfg = parseConfigJson(inst.config_json);
+
+      const [{ data: years, error: yearsErr }, studentRows, classesRes] = await Promise.all([
+        supabase
+          .from('academic_years')
+          .select('*')
+          .eq('institution_id', targetInstId)
+          .order('start_date', { ascending: false }),
+        fetchAllRows<{ academic_year_id: string | null }>((from, to) =>
+          supabase
+            .from('students')
+            .select('academic_year_id')
+            .eq('institution_id', targetInstId)
+            .range(from, to)
+        ),
+        supabase
+          .from('classes')
+          .select('id, class_name, sort_order')
+          .eq('institution_id', targetInstId)
+          .order('sort_order', { ascending: true })
+      ]);
+
+      if (yearsErr) throw yearsErr;
+
+      const countsByYear: Record<string, number> = {};
+      let unassignedCount = 0;
+      for (const s of studentRows || []) {
+        if (s.academic_year_id) {
+          countsByYear[s.academic_year_id] = (countsByYear[s.academic_year_id] || 0) + 1;
+        } else {
+          unassignedCount += 1;
+        }
+      }
+
+      const activeYearRow = (years || []).find((y: any) => y.status === 'active') || null;
+      return res.status(200).json({
+        success: true,
+        years: years || [],
+        classes: classesRes.data || [],
+        counts_by_year: countsByYear,
+        unassigned_students_count: unassignedCount,
+        total_students_count: (studentRows || []).length,
+        active_academic_year_id: instCfg.active_academic_year_id || activeYearRow?.id || null,
+      });
+    }
+
+    if (action === 'upsert_institution_academic_year') {
+      const allowed = await ensureManagerWriteAccess(['institution_info', 'institutions']);
+      if (!allowed) {
+        return res.status(403).json({ error: 'Forbidden: আপনার শিক্ষাবর্ষ পরিবর্তন করার অনুমতি নেই' });
+      }
+
+      const targetInstId = String(body.institution_id || body.id || '').trim();
+      const yearId = body.year_id ? String(body.year_id).trim() : '';
+      const yearName = String(body.year_name || '').trim();
+      const startDate = String(body.start_date || '').trim();
+      const endDate = String(body.end_date || '').trim();
+      const hijriStartDate = body.hijri_start_date ? String(body.hijri_start_date).trim() : null;
+      const hijriEndDate = body.hijri_end_date ? String(body.hijri_end_date).trim() : null;
+      const requestedStatus = body.status === 'active' ? 'active' : body.status === 'archived' ? 'archived' : undefined;
+
+      if (!targetInstId) return res.status(400).json({ error: 'Institution ID is required' });
+      if (!yearName || !startDate || !endDate) {
+        return res.status(400).json({ error: 'শিক্ষাবর্ষের নাম, শুরুর তারিখ ও শেষের তারিখ আবশ্যক' });
+      }
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
+        return res.status(400).json({ error: 'তারিখের ফরম্যাট YYYY-MM-DD হতে হবে' });
+      }
+      if (startDate > endDate) {
+        return res.status(400).json({ error: 'শুরুর তারিখ শেষের তারিখের চেয়ে বড় হতে পারবে না' });
+      }
+
+      const { data: inst, error: instErr } = await supabase
+        .from('institutions')
+        .select('id, config_json')
+        .eq('id', targetInstId)
+        .maybeSingle();
+
+      if (instErr) throw instErr;
+      if (!inst) return res.status(404).json({ error: 'Institution not found' });
+
+      const existingYearsRes = await supabase
+        .from('academic_years')
+        .select('id, status')
+        .eq('institution_id', targetInstId);
+      if (existingYearsRes.error) throw existingYearsRes.error;
+      const existingYears = existingYearsRes.data || [];
+
+      const isFirstYear = existingYears.length === 0 && !yearId;
+      const effectiveStatus: 'active' | 'archived' = requestedStatus || (isFirstYear ? 'active' : 'archived');
+
+      if (effectiveStatus === 'active') {
+        const { error: archErr } = await supabase
+          .from('academic_years')
+          .update({ status: 'archived' })
+          .eq('institution_id', targetInstId);
+        if (archErr) throw archErr;
+      }
+
+      const payload: Record<string, any> = {
+        year_name: yearName,
+        start_date: startDate,
+        end_date: endDate,
+        hijri_start_date: hijriStartDate,
+        hijri_end_date: hijriEndDate,
+        status: effectiveStatus,
+      };
+
+      const isMissingCol = (err: any) => {
+        const code = String(err?.code || '');
+        const msg = String(err?.message || '').toLowerCase();
+        return code === '42703' || code === 'PGRST204' || msg.includes('does not exist') || msg.includes('could not find');
+      };
+
+      let savedYear: any = null;
+      if (yearId) {
+        const { data: existingYear } = await supabase
+          .from('academic_years')
+          .select('id')
+          .eq('id', yearId)
+          .eq('institution_id', targetInstId)
+          .maybeSingle();
+        if (!existingYear) {
+          return res.status(404).json({ error: 'Academic year not found for this institution' });
+        }
+
+        let updRes = await supabase
+          .from('academic_years')
+          .update(payload)
+          .eq('id', yearId)
+          .eq('institution_id', targetInstId)
+          .select()
+          .single();
+
+        if (updRes.error && isMissingCol(updRes.error)) {
+          const { hijri_start_date: _hs, hijri_end_date: _he, ...legacyPayload } = payload;
+          updRes = await supabase
+            .from('academic_years')
+            .update(legacyPayload)
+            .eq('id', yearId)
+            .eq('institution_id', targetInstId)
+            .select()
+            .single();
+        }
+        if (updRes.error) throw updRes.error;
+        savedYear = updRes.data;
+      } else {
+        const insertPayload: Record<string, any> = { institution_id: targetInstId, ...payload };
+        let insRes = await supabase
+          .from('academic_years')
+          .insert(insertPayload)
+          .select()
+          .single();
+
+        if (insRes.error && isMissingCol(insRes.error)) {
+          const { hijri_start_date: _hs, hijri_end_date: _he, ...legacyInsert } = insertPayload;
+          insRes = await supabase
+            .from('academic_years')
+            .insert(legacyInsert)
+            .select()
+            .single();
+        }
+        if (insRes.error) throw insRes.error;
+        savedYear = insRes.data;
+      }
+
+      if (savedYear && effectiveStatus === 'active') {
+        const instCfg = parseConfigJson(inst.config_json);
+        const updatedConfig = {
+          ...instCfg,
+          academic_year_start: savedYear.start_date,
+          active_academic_year_id: savedYear.id,
+        };
+        const { error: cfgErr } = await supabase
+          .from('institutions')
+          .update({ config_json: updatedConfig })
+          .eq('id', targetInstId);
+        if (cfgErr) throw cfgErr;
+      }
+
+      return res.status(200).json({ success: true, year: savedYear });
+    }
+
+    if (action === 'admin_excel_import_students') {
+      const allowed = await ensureManagerWriteAccess(['institution_info', 'institutions']);
+      if (!allowed) {
+        return res.status(403).json({ error: 'Forbidden: আপনার শিক্ষার্থী আপলোড করার অনুমতি নেই' });
+      }
+
+      const targetInstId = String(body.institution_id || body.id || '').trim();
+      const targetYearId = body.academic_year_id ? String(body.academic_year_id).trim() : null;
+      const skipDuplicates = body.skip_duplicates !== false;
+      const incomingRows = Array.isArray(body.rows) ? body.rows : [];
+
+      if (!targetInstId) return res.status(400).json({ error: 'Institution ID is required' });
+      if (incomingRows.length === 0) return res.status(400).json({ error: 'কোনো শিক্ষার্থীর তথ্য পাওয়া যায়নি' });
+      if (incomingRows.length > 5000) {
+        return res.status(400).json({ error: 'একবারে সর্বোচ্চ ৫০০০ জন শিক্ষার্থী আপলোড করা যাবে' });
+      }
+
+      const { data: inst, error: instErr } = await supabase
+        .from('institutions')
+        .select('id, name, config_json')
+        .eq('id', targetInstId)
+        .maybeSingle();
+      if (instErr) throw instErr;
+      if (!inst) return res.status(404).json({ error: 'Institution not found' });
+
+      if (targetYearId) {
+        const { data: yrRow } = await supabase
+          .from('academic_years')
+          .select('id')
+          .eq('id', targetYearId)
+          .eq('institution_id', targetInstId)
+          .maybeSingle();
+        if (!yrRow) {
+          return res.status(400).json({ error: 'নির্বাচিত শিক্ষাবর্ষ এই প্রতিষ্ঠানের জন্য সঠিক নয়' });
+        }
+      }
+
+      // Enforce student_limit respecting shared branch pools
+      const instCfg = parseConfigJson(inst.config_json);
+      const parentId = instCfg?.parent_institution_id;
+      const isBranch = Boolean(parentId && parentId !== targetInstId);
+      const rootId = isBranch ? parentId : targetInstId;
+      let rootCfg = instCfg;
+      if (isBranch) {
+        const { data: rootInst } = await supabase
+          .from('institutions')
+          .select('id, config_json')
+          .eq('id', rootId)
+          .maybeSingle();
+        if (rootInst) rootCfg = parseConfigJson(rootInst.config_json);
+      }
+
+      const studentLimit = Number(rootCfg?.student_limit || 0);
+      let remainingQuota = Infinity;
+      if (studentLimit > 0) {
+        const isShared = rootCfg?.shared_branch_student_limit !== false;
+        let familyIds = [targetInstId];
+        if (isShared) {
+          const { data: childBranches } = await supabase
+            .from('institutions')
+            .select('id')
+            .filter('config_json->>parent_institution_id', 'eq', rootId);
+          familyIds = Array.from(new Set([rootId, ...(childBranches || []).map((b: any) => b.id)]));
+        }
+        const { count: activeCount } = await supabase
+          .from('students')
+          .select('*', { count: 'exact', head: true })
+          .in('institution_id', familyIds)
+          .neq('is_active', false)
+          .not('class_id', 'is', null);
+        const currCount = activeCount || 0;
+        if (currCount >= studentLimit) {
+          return res.status(400).json({
+            error: `দুঃখিত, এই প্রতিষ্ঠানের সর্বোচ্চ শিক্ষার্থী সীমা (${studentLimit} জন) ইতিমধ্যেই পূর্ণ হয়ে গেছে (বর্তমান: ${currCount} জন)।`
+          });
+        }
+        remainingQuota = Math.max(0, studentLimit - currCount);
+      }
+
+      const normalizeDigits = (val: unknown): string =>
+        String(val ?? '')
+          .replace(/[০-৯]/g, (d) => String('০১২৩৪৫৬৭৮৯'.indexOf(d)))
+          .trim();
+
+      const normalizePhoneKey = (val: unknown): string => {
+        const digits = normalizeDigits(val).replace(/\D/g, '');
+        if (!digits) return '';
+        if (digits.startsWith('880') && digits.length >= 13) return digits.slice(2);
+        return digits;
+      };
+
+      // Fetch existing classes for this institution
+      const { data: existingClasses, error: clsErr } = await supabase
+        .from('classes')
+        .select('id, class_name, sort_order')
+        .eq('institution_id', targetInstId);
+      if (clsErr) throw clsErr;
+
+      const classMap = new Map<string, string>();
+      let maxSortOrder = 0;
+      for (const c of existingClasses || []) {
+        if (c?.class_name) classMap.set(String(c.class_name).trim().toLowerCase(), c.id);
+        const so = Number(c?.sort_order || 0);
+        if (so > maxSortOrder) maxSortOrder = so;
+      }
+
+      // Collect missing classes to auto-create
+      const missingClassNames: string[] = [];
+      const seenNewClassKeys = new Set<string>();
+      for (const row of incomingRows) {
+        const clsName = String(row?.className || row?.class_name || '').trim();
+        const stName = String(row?.studentName || row?.student_name || '').trim();
+        const ph = String(row?.phone || row?.guardian_phone || '').trim();
+        if (!clsName || !stName || !ph) continue;
+        const key = clsName.toLowerCase();
+        if (!classMap.has(key) && !seenNewClassKeys.has(key)) {
+          seenNewClassKeys.add(key);
+          missingClassNames.push(clsName);
+        }
+      }
+
+      let createdClassesCount = 0;
+      if (missingClassNames.length > 0) {
+        const newClassPayloads = missingClassNames.map((name, idx) => ({
+          institution_id: targetInstId,
+          class_name: name,
+          sort_order: maxSortOrder + idx + 1,
+        }));
+        let clsIns = await supabase
+          .from('classes')
+          .insert(newClassPayloads)
+          .select('id, class_name');
+        if (clsIns.error && (clsIns.error.code === '42703' || clsIns.error.code === 'PGRST204')) {
+          clsIns = await supabase
+            .from('classes')
+            .insert(missingClassNames.map((name) => ({ institution_id: targetInstId, class_name: name })))
+            .select('id, class_name');
+        }
+        if (clsIns.error) throw clsIns.error;
+        for (const nc of clsIns.data || []) {
+          if (nc?.class_name) {
+            classMap.set(String(nc.class_name).trim().toLowerCase(), nc.id);
+            createdClassesCount += 1;
+          }
+        }
+      }
+
+      // Load existing students for duplicate checks in target academic year
+      const existingStudents = await fetchAllRows<{
+        id: string;
+        class_id: string | null;
+        roll: number | null;
+        student_name: string | null;
+        guardian_phone: string | null;
+        academic_year_id: string | null;
+      }>((from, to) => {
+        let q = supabase
+          .from('students')
+          .select('id, class_id, roll, student_name, guardian_phone, academic_year_id')
+          .eq('institution_id', targetInstId);
+        if (targetYearId) {
+          q = q.eq('academic_year_id', targetYearId);
+        }
+        return q.range(from, to);
+      });
+
+      const existingRollKeys = new Set<string>();
+      const existingNamePhoneKeys = new Set<string>();
+      for (const s of existingStudents) {
+        if (s.class_id && s.roll !== null && s.roll !== undefined) {
+          existingRollKeys.add(`${s.class_id}|${s.roll}`);
+        }
+        const nName = String(s.student_name || '').trim().toLowerCase();
+        const nPhone = normalizePhoneKey(s.guardian_phone);
+        if (nName && nPhone) {
+          existingNamePhoneKeys.add(`${nName}|${nPhone}`);
+        }
+      }
+
+      const skippedRows: Array<{ row: number; name: string; class: string; reason: string }> = [];
+      const toInsert: Array<{ rowNum: number; name: string; className: string; payload: Record<string, any> }> = [];
+
+      for (let i = 0; i < incomingRows.length; i++) {
+        const raw = incomingRows[i] || {};
+        const rowNum = Number(raw.rowNumber || i + 2);
+        const className = String(raw.className || raw.class_name || '').trim();
+        const studentName = String(raw.studentName || raw.student_name || '').trim();
+        const phone = normalizeDigits(raw.phone || raw.guardian_phone || '').replace(/\s+/g, '');
+        const phone2 = normalizeDigits(raw.phone2 || raw.guardian_phone_2 || '').replace(/\s+/g, '');
+        const rawRoll = normalizeDigits(raw.roll ?? '');
+        const parsedRoll = rawRoll ? parseInt(rawRoll, 10) : NaN;
+        const roll = !isNaN(parsedRoll) && parsedRoll >= 0 ? parsedRoll : null;
+
+        if (!className && !studentName && !phone) continue;
+
+        if (!className || !studentName || !phone) {
+          const missing: string[] = [];
+          if (!className) missing.push('শ্রেণি');
+          if (!studentName) missing.push('শিক্ষার্থীর নাম');
+          if (!phone) missing.push('মোবাইল নম্বর');
+          skippedRows.push({
+            row: rowNum,
+            name: studentName || 'অজানা',
+            class: className || 'অজানা',
+            reason: `প্রয়োজনীয় তথ্য (${missing.join(', ')}) অনুপস্থিত`,
+          });
+          continue;
+        }
+
+        const classId = classMap.get(className.toLowerCase());
+        if (!classId) {
+          skippedRows.push({
+            row: rowNum,
+            name: studentName,
+            class: className,
+            reason: 'শ্রেণি তৈরি করা যায়নি',
+          });
+          continue;
+        }
+
+        const rollKey = roll !== null ? `${classId}|${roll}` : '';
+        const namePhoneKey = `${studentName.toLowerCase()}|${normalizePhoneKey(phone)}`;
+
+        if (skipDuplicates) {
+          const isDupRoll = rollKey && existingRollKeys.has(rollKey);
+          const isDupNamePhone = normalizePhoneKey(phone) && existingNamePhoneKeys.has(namePhoneKey);
+          if (isDupRoll || isDupNamePhone) {
+            skippedRows.push({
+              row: rowNum,
+              name: studentName,
+              class: className,
+              reason: isDupRoll
+                ? 'এই শ্রেণিতে এই রোল নম্বর ইতিমধ্যেই রয়েছে (ডুপ্লিকেট স্কিপ)'
+                : 'একই নাম ও মোবাইল নম্বরের শিক্ষার্থী ইতিমধ্যেই রয়েছে (ডুপ্লিকেট স্কিপ)',
+            });
+            continue;
+          }
+        }
+
+        if (toInsert.length >= remainingQuota) {
+          skippedRows.push({
+            row: rowNum,
+            name: studentName,
+            class: className,
+            reason: `প্রতিষ্ঠানের সর্বোচ্চ শিক্ষার্থী কোটা (${studentLimit} জন) পূর্ণ হয়ে গেছে`,
+          });
+          continue;
+        }
+
+        if (rollKey) existingRollKeys.add(rollKey);
+        if (normalizePhoneKey(phone)) existingNamePhoneKeys.add(namePhoneKey);
+
+        const cleanBioId = normalizeDigits(raw.bioId || raw.biometric_id || '').replace(/\D/g, '');
+        const fatherName = String(raw.fatherName || raw.father_name || '').trim();
+        const motherName = String(raw.motherName || raw.mother_name || '').trim();
+        const guardianName = String(raw.guardianName || raw.guardian_name || fatherName || '').trim();
+
+        const extraTagObj: Record<string, string> = {};
+        if (cleanBioId) extraTagObj.biometric_id = cleanBioId;
+        if (fatherName) extraTagObj.father_name = fatherName;
+        const notesTag = Object.keys(extraTagObj).length > 0 ? `[ADM_EXTRA:${JSON.stringify(extraTagObj)}]` : null;
+
+        const payload: Record<string, any> = {
+          institution_id: targetInstId,
+          class_id: classId,
+          student_name: studentName,
+          roll,
+          guardian_name: guardianName || null,
+          guardian_phone: phone,
+          guardian_phone_2: phone2 || null,
+          section: String(raw.section || '').trim() || null,
+          admission_number: String(raw.admissionNumber || raw.admission_number || '').trim() || null,
+          address: String(raw.address || '').trim() || null,
+          date_of_birth: String(raw.dob || raw.date_of_birth || '').trim() || null,
+          name_en: String(raw.nameEn || raw.name_en || '').trim() || null,
+          registration_number: String(raw.regNo || raw.registration_number || '').trim() || null,
+          is_active: true,
+        };
+        if (targetYearId) payload.academic_year_id = targetYearId;
+        if (cleanBioId) payload.biometric_id = cleanBioId;
+        if (fatherName) payload.father_name = fatherName;
+        if (motherName) payload.mother_name = motherName;
+        if (notesTag) payload.notes = notesTag;
+
+        toInsert.push({ rowNum, name: studentName, className, payload });
+      }
+
+      const optionalColsToStripOnMissing = [
+        'father_name',
+        'mother_name',
+        'biometric_id',
+        'registration_number',
+        'section',
+        'name_en',
+        'notes',
+        'academic_year_id',
+      ];
+
+      const insertChunkSafe = async (items: typeof toInsert): Promise<number> => {
+        if (items.length === 0) return 0;
+        let payloads = items.map((x) => ({ ...x.payload }));
+        for (let attempt = 0; attempt < 6; attempt++) {
+          const { error } = await supabase.from('students').insert(payloads);
+          if (!error) return items.length;
+
+          const errCode = String(error.code || '');
+          const errMsg = String(error.message || '').toLowerCase();
+          if (errCode === '42703' || errCode === 'PGRST204' || errMsg.includes('column') || errMsg.includes('could not find')) {
+            let strippedAny = false;
+            for (const col of optionalColsToStripOnMissing) {
+              if (errMsg.includes(col)) {
+                payloads = payloads.map((p) => {
+                  const copy = { ...p };
+                  delete copy[col];
+                  return copy;
+                });
+                strippedAny = true;
+              }
+            }
+            if (!strippedAny) {
+              // Strip all optional fields except core columns
+              payloads = payloads.map((p) => {
+                const copy = { ...p };
+                for (const col of optionalColsToStripOnMissing) delete copy[col];
+                return copy;
+              });
+            }
+            continue;
+          }
+
+          // Fallback row-by-row for mixed chunk errors
+          let rowSuccess = 0;
+          for (let j = 0; j < payloads.length; j++) {
+            const { error: singleErr } = await supabase.from('students').insert(payloads[j]);
+            if (!singleErr) {
+              rowSuccess += 1;
+            } else {
+              skippedRows.push({
+                row: items[j].rowNum,
+                name: items[j].name,
+                class: items[j].className,
+                reason: singleErr.message || 'ডাটাবেজে সেভ করা যায়নি',
+              });
+            }
+          }
+          return rowSuccess;
+        }
+        return 0;
+      };
+
+      let insertedCount = 0;
+      const chunkSize = 100;
+      for (let idx = 0; idx < toInsert.length; idx += chunkSize) {
+        const chunk = toInsert.slice(idx, idx + chunkSize);
+        insertedCount += await insertChunkSafe(chunk);
+      }
+
+      return res.status(200).json({
+        success: true,
+        insertedCount,
+        createdClassesCount,
+        skippedCount: skippedRows.length,
+        skippedRows: skippedRows.slice(0, 200),
+      });
+    }
+
+    if (action === 'admin_export_institution_students') {
+      const targetInstId = String(body.institution_id || body.id || '').trim();
+      const targetYearId = body.academic_year_id ? String(body.academic_year_id).trim() : 'all';
+      const includeUnassigned = body.include_unassigned === true;
+      if (!targetInstId) return res.status(400).json({ error: 'Institution ID is required' });
+
+      const { data: inst, error: instErr } = await supabase
+        .from('institutions')
+        .select('id, name')
+        .eq('id', targetInstId)
+        .maybeSingle();
+      if (instErr) throw instErr;
+      if (!inst) return res.status(404).json({ error: 'Institution not found' });
+
+      const [classesRes, yearsRes, students] = await Promise.all([
+        supabase
+          .from('classes')
+          .select('id, class_name, sort_order')
+          .eq('institution_id', targetInstId),
+        supabase
+          .from('academic_years')
+          .select('id, year_name')
+          .eq('institution_id', targetInstId),
+        fetchAllRows<any>((from, to) => {
+          let q = supabase
+            .from('students')
+            .select('*')
+            .eq('institution_id', targetInstId);
+          if (targetYearId === 'unassigned') {
+            q = q.is('academic_year_id', null);
+          } else if (targetYearId && targetYearId !== 'all') {
+            if (includeUnassigned) {
+              q = q.or(`academic_year_id.eq.${targetYearId},academic_year_id.is.null`);
+            } else {
+              q = q.eq('academic_year_id', targetYearId);
+            }
+          }
+          return q.range(from, to);
+        }),
+      ]);
+
+      if (classesRes.error) throw classesRes.error;
+      const clsMap = new Map<string, { name: string; sort_order: number }>();
+      for (const c of classesRes.data || []) {
+        clsMap.set(c.id, { name: c.class_name || '', sort_order: Number(c.sort_order ?? 9999) });
+      }
+      const yrMap = new Map<string, string>();
+      for (const y of yearsRes.data || []) {
+        yrMap.set(y.id, y.year_name || '');
+      }
+
+      const sortedStudents = [...(students || [])].sort((a, b) => {
+        const ca = clsMap.get(a.class_id);
+        const cb = clsMap.get(b.class_id);
+        const orderDiff = (ca?.sort_order ?? 9999) - (cb?.sort_order ?? 9999);
+        if (orderDiff !== 0) return orderDiff;
+        const nameCmp = (ca?.name || '').localeCompare(cb?.name || '');
+        if (nameCmp !== 0) return nameCmp;
+        const ra = Number(a.roll ?? 999999);
+        const rb = Number(b.roll ?? 999999);
+        if (ra !== rb) return ra - rb;
+        return String(a.student_name || '').localeCompare(String(b.student_name || ''));
+      });
+
+      const extractBioId = (s: any): string => {
+        if (s?.biometric_id) return String(s.biometric_id);
+        if (typeof s?.notes === 'string' && s.notes.includes('[ADM_EXTRA:')) {
+          const m = s.notes.match(/\[ADM_EXTRA:(\{[^]*?\})\]/);
+          if (m?.[1]) {
+            try {
+              const parsed = JSON.parse(m[1]);
+              if (parsed?.biometric_id) return String(parsed.biometric_id);
+            } catch {
+              // ignore malformed tag
+            }
+          }
+        }
+        return '';
+      };
+
+      const rows = sortedStudents.map((s) => ({
+        'Class': clsMap.get(s.class_id)?.name || '',
+        'Roll': s.roll ?? '',
+        'Student Name': s.student_name || '',
+        'Guardian Name': s.guardian_name || '',
+        'Phone 1': s.guardian_phone || '',
+        'Phone 2': s.guardian_phone_2 || '',
+        'Section': s.section || '',
+        'Admission ID': s.admission_number || '',
+        'Address': s.address || '',
+        'Date of birth': s.date_of_birth || '',
+        'English Name': s.name_en || '',
+        'Registration No': s.registration_number || '',
+        'Biometric ID': extractBioId(s),
+        'Academic Year': yrMap.get(s.academic_year_id) || '',
+      }));
+
+      return res.status(200).json({
+        success: true,
+        institution_name: inst.name,
+        total_count: rows.length,
+        rows,
+      });
+    }
+
+    if (action === 'admin_cleanup_duplicate_students') {
+      const targetInstId = String(body.institution_id || body.id || '').trim();
+      const targetYearId = body.academic_year_id ? String(body.academic_year_id).trim() : 'all';
+      const mode = body.mode === 'delete' ? 'delete' : 'preview';
+
+      if (!targetInstId) return res.status(400).json({ error: 'Institution ID is required' });
+
+      if (mode === 'delete') {
+        const allowed = await ensureManagerWriteAccess(['institution_info', 'institutions']);
+        if (!allowed) {
+          return res.status(403).json({ error: 'Forbidden: আপনার ডুপ্লিকেট শিক্ষার্থী মুছে ফেলার অনুমতি নেই' });
+        }
+
+        const studentIds: string[] = Array.isArray(body.student_ids)
+          ? Array.from(new Set(body.student_ids.map((x: any) => String(x || '').trim()).filter(Boolean)))
+          : [];
+        if (studentIds.length === 0) {
+          return res.status(400).json({ error: 'মুছে ফেলার জন্য অন্তত একজন শিক্ষার্থী নির্বাচন করুন' });
+        }
+
+        let deletedCount = 0;
+        const batchSize = 100;
+        for (let i = 0; i < studentIds.length; i += batchSize) {
+          const chunk = studentIds.slice(i, i + batchSize);
+          const { data: delData, error: delErr } = await supabase
+            .from('students')
+            .delete()
+            .eq('institution_id', targetInstId)
+            .in('id', chunk)
+            .select('id');
+
+          if (delErr) {
+            return res.status(400).json({
+              error: `কিছু শিক্ষার্থীর সাথে ফি/হাজিরার রেকর্ড থাকায় ডিলিট করা যায়নি (${delErr.message})`
+            });
+          }
+          deletedCount += (delData || []).length;
+        }
+
+        return res.status(200).json({ success: true, deletedCount });
+      }
+
+      // Preview duplicate groups
+      const [classesRes, students] = await Promise.all([
+        supabase
+          .from('classes')
+          .select('id, class_name')
+          .eq('institution_id', targetInstId),
+        fetchAllRows<any>((from, to) => {
+          let q = supabase
+            .from('students')
+            .select('id, institution_id, class_id, roll, student_name, guardian_name, guardian_phone, academic_year_id, created_at, is_active')
+            .eq('institution_id', targetInstId);
+          if (targetYearId === 'unassigned') {
+            q = q.is('academic_year_id', null);
+          } else if (targetYearId && targetYearId !== 'all') {
+            q = q.eq('academic_year_id', targetYearId);
+          }
+          return q.range(from, to);
+        }),
+      ]);
+
+      if (classesRes.error) throw classesRes.error;
+      const clsNameMap = new Map<string, string>();
+      for (const c of classesRes.data || []) {
+        clsNameMap.set(c.id, c.class_name || '');
+      }
+
+      const normPhone = (p: any) => {
+        const d = String(p ?? '')
+          .replace(/[০-৯]/g, (c) => String('০১২৩৪৫৬৭৮৯'.indexOf(c)))
+          .replace(/\D/g, '');
+        if (!d) return '';
+        return d.startsWith('880') && d.length >= 13 ? d.slice(2) : d;
+      };
+
+      const n = students.length;
+      const parentIdx = Array.from({ length: n }, (_, i) => i);
+      const findRoot = (x: number): number => {
+        while (parentIdx[x] !== x) {
+          parentIdx[x] = parentIdx[parentIdx[x]];
+          x = parentIdx[x];
+        }
+        return x;
+      };
+      const union = (a: number, b: number) => {
+        const ra = findRoot(a);
+        const rb = findRoot(b);
+        if (ra !== rb) parentIdx[rb] = ra;
+      };
+
+      const rollBuckets = new Map<string, number>();
+      const namePhoneBuckets = new Map<string, number>();
+      const reasonMap = new Map<number, Set<string>>();
+
+      for (let i = 0; i < n; i++) {
+        const s = students[i];
+        const yrKey = s.academic_year_id || 'none';
+        if (s.class_id && s.roll !== null && s.roll !== undefined) {
+          const rk = `${yrKey}|${s.class_id}|roll:${s.roll}`;
+          if (rollBuckets.has(rk)) {
+            const prevIdx = rollBuckets.get(rk)!;
+            union(prevIdx, i);
+            reasonMap.set(findRoot(prevIdx), new Set([...(reasonMap.get(findRoot(prevIdx)) || []), 'একই শ্রেণি ও রোল']));
+          } else {
+            rollBuckets.set(rk, i);
+          }
+        }
+        const sName = String(s.student_name || '').trim().toLowerCase();
+        const sPhone = normPhone(s.guardian_phone);
+        if (sName && sPhone) {
+          const npk = `${yrKey}|${s.class_id || 'none'}|${sName}|${sPhone}`;
+          if (namePhoneBuckets.has(npk)) {
+            const prevIdx = namePhoneBuckets.get(npk)!;
+            union(prevIdx, i);
+            reasonMap.set(findRoot(prevIdx), new Set([...(reasonMap.get(findRoot(prevIdx)) || []), 'একই নাম ও মোবাইল']));
+          } else {
+            namePhoneBuckets.set(npk, i);
+          }
+        }
+      }
+
+      const clusters = new Map<number, any[]>();
+      for (let i = 0; i < n; i++) {
+        const r = findRoot(i);
+        if (!clusters.has(r)) clusters.set(r, []);
+        clusters.get(r)!.push(students[i]);
+      }
+
+      const dupClusters = Array.from(clusters.entries()).filter(([, members]) => members.length > 1);
+      const allDupIds = dupClusters.flatMap(([, members]) => members.map((m) => m.id));
+
+      const attCounts = new Map<string, number>();
+      const feeCounts = new Map<string, number>();
+      const markCounts = new Map<string, number>();
+
+      const countLinkedInBatches = async (
+        tableName: string,
+        targetMap: Map<string, number>,
+        filterByInst: boolean
+      ) => {
+        for (let i = 0; i < allDupIds.length; i += 200) {
+          const chunk = allDupIds.slice(i, i + 200);
+          try {
+            let q = supabase.from(tableName).select('student_id').in('student_id', chunk);
+            if (filterByInst) q = q.eq('institution_id', targetInstId);
+            const { data: rows, error } = await q;
+            if (!error && rows) {
+              for (const r of rows) {
+                if (r?.student_id) {
+                  targetMap.set(r.student_id, (targetMap.get(r.student_id) || 0) + 1);
+                }
+              }
+            }
+          } catch {
+            // ignore missing optional table
+          }
+        }
+      };
+
+      if (allDupIds.length > 0) {
+        await Promise.all([
+          countLinkedInBatches('attendance', attCounts, true),
+          countLinkedInBatches('fees', feeCounts, true),
+          countLinkedInBatches('exam_marks', markCounts, false),
+        ]);
+      }
+
+      const groups = dupClusters.map(([rootIdx, members]) => {
+        const enriched = members.map((m) => {
+          const linkedAtt = attCounts.get(m.id) || 0;
+          const linkedFees = feeCounts.get(m.id) || 0;
+          const linkedMarks = markCounts.get(m.id) || 0;
+          return {
+            id: m.id,
+            student_name: m.student_name || '',
+            class_id: m.class_id,
+            class_name: clsNameMap.get(m.class_id) || 'অজানা শ্রেণি',
+            roll: m.roll,
+            guardian_name: m.guardian_name || '',
+            guardian_phone: m.guardian_phone || '',
+            academic_year_id: m.academic_year_id,
+            created_at: m.created_at,
+            linked_attendance: linkedAtt,
+            linked_fees: linkedFees,
+            linked_marks: linkedMarks,
+            linked_total: linkedAtt + linkedFees + linkedMarks,
+          };
+        });
+
+        enriched.sort((a, b) => {
+          if (b.linked_total !== a.linked_total) return b.linked_total - a.linked_total;
+          const ca = a.created_at ? new Date(a.created_at).getTime() : 0;
+          const cb = b.created_at ? new Date(b.created_at).getTime() : 0;
+          if (ca !== cb) return ca - cb;
+          return a.id.localeCompare(b.id);
+        });
+
+        const [keep, ...duplicates] = enriched;
+        return {
+          key: keep.id,
+          reason: Array.from(reasonMap.get(rootIdx) || ['ডুপ্লিকেট রেকর্ড']).join(' ও '),
+          keep,
+          duplicates: duplicates.map((d) => ({
+            ...d,
+            recommended_delete: d.linked_total === 0,
+          })),
+        };
+      });
+
+      const safeToDeleteIds = groups.flatMap((g) =>
+        g.duplicates.filter((d) => d.recommended_delete).map((d) => d.id)
+      );
+
+      return res.status(200).json({
+        success: true,
+        groups,
+        total_groups: groups.length,
+        total_extra_records: groups.reduce((acc, g) => acc + g.duplicates.length, 0),
+        safe_to_delete_ids: safeToDeleteIds,
+      });
+    }
+
+    if (action === 'reset_institution_password') {
+      const allowed = await ensureManagerWriteAccess(['institution_info', 'api_security']);
+      if (!allowed) {
+        return res.status(403).json({ error: 'Forbidden: আপনার পাসওয়ার্ড রিসেট করার অনুমতি নেই' });
+      }
+
+      const targetInstId = String(body.institution_id || body.id || '').trim();
+      const newPassword = typeof body.new_password === 'string' ? body.new_password.trim() : '';
+
+      if (!targetInstId) return res.status(400).json({ error: 'Institution ID is required' });
+      if (!newPassword || newPassword.length < 6) {
+        return res.status(400).json({ error: 'নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে' });
+      }
+
+      const { data: inst, error: instErr } = await supabase
+        .from('institutions')
+        .select('id, name, email, is_super_admin')
+        .eq('id', targetInstId)
+        .maybeSingle();
+
+      if (instErr) throw instErr;
+      if (!inst) return res.status(404).json({ error: 'Institution not found' });
+      if (inst.is_super_admin) {
+        return res.status(403).json({ error: 'Forbidden: সুপার এডমিন অ্যাকাউন্টের পাসওয়ার্ড এখান থেকে রিসেট করা যাবে না' });
+      }
+
+      let targetAuthUserId: string | null = null;
+      let targetAuthEmail: string | null = inst.email || null;
+
+      // 1. Standard root institution id === auth.users.id
+      const { data: directAuth } = await supabase.auth.admin.getUserById(targetInstId);
+      if (directAuth?.user?.id) {
+        targetAuthUserId = directAuth.user.id;
+        targetAuthEmail = directAuth.user.email || targetAuthEmail;
+      }
+
+      // 2. Fallback: lookup primary admin profile linked to this institution
+      if (!targetAuthUserId) {
+        const { data: adminProf } = await supabase
+          .from('profiles')
+          .select('id, email')
+          .eq('institution_id', targetInstId)
+          .in('role', ['madrasah_admin', 'admin', 'principal'])
+          .limit(1)
+          .maybeSingle();
+
+        if (adminProf?.id) {
+          const { data: profAuth } = await supabase.auth.admin.getUserById(adminProf.id);
+          if (profAuth?.user?.id) {
+            targetAuthUserId = profAuth.user.id;
+            targetAuthEmail = profAuth.user.email || adminProf.email || targetAuthEmail;
+          }
+        }
+      }
+
+      // 3. Fallback: match by institution email if available
+      if (!targetAuthUserId && inst.email) {
+        const targetEmailLower = String(inst.email).trim().toLowerCase();
+        const { data: listed } = await supabase.auth.admin.listUsers({ perPage: 1000 });
+        const matched = (listed?.users || []).find(
+          (u: any) => String(u.email || '').trim().toLowerCase() === targetEmailLower
+        );
+        if (matched?.id) {
+          targetAuthUserId = matched.id;
+          targetAuthEmail = matched.email || targetAuthEmail;
+        }
+      }
+
+      if (!targetAuthUserId) {
+        return res.status(404).json({
+          error: 'এই প্রতিষ্ঠানের সাথে যুক্ত কোনো লগইন অ্যাকাউন্ট পাওয়া যায়নি'
+        });
+      }
+
+      const { error: resetErr } = await supabase.auth.admin.updateUserById(targetAuthUserId, {
+        password: newPassword,
+        email_confirm: true,
+      });
+
+      if (resetErr) throw resetErr;
+
+      return res.status(200).json({
+        success: true,
+        updated_user_id: targetAuthUserId,
+        email: targetAuthEmail,
+      });
     }
 
     return res.status(404).json({ error: 'Action not found' });
