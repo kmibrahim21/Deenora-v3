@@ -599,6 +599,7 @@ export default async function handler(req: any, res: any) {
       const rawGender = sanitizeText(body.gender, 20).toLowerCase();
       const gender = rawGender === 'male' || rawGender === 'female' ? rawGender : '';
       const father_name = sanitizeText(body.father_name, 140);
+      const mother_name = sanitizeText(body.mother_name, 140);
       const rawPhone = sanitizeText(body.guardian_phone, 30);
       const guardian_phone = toEnDigits(rawPhone).replace(/[^\d+]/g, '');
       const address = sanitizeText(body.address, 300);
@@ -736,7 +737,8 @@ export default async function handler(req: any, res: any) {
         date_of_birth: date_of_birth || null,
         gender: gender || null,
         father_name: father_name || null,
-        guardian_name: father_name || student_name,
+        mother_name: mother_name || null,
+        guardian_name: father_name || mother_name || student_name,
         guardian_phone,
         address: address || null,
         previous_institution: previous_institution || null,
@@ -799,6 +801,16 @@ export default async function handler(req: any, res: any) {
               attemptPayload.notes = existingNotes
                 ? `${existingNotes}\n${sessionMarker}`
                 : sessionMarker;
+            } else if (colMatch === 'mother_name' && mother_name) {
+              const safeMother = mother_name.replace(/[\r\n\]]+/g, ' ').trim();
+              if (safeMother) {
+                const motherMarker = `[MOTHER_NAME:${safeMother}]`;
+                const existingNotes =
+                  typeof attemptPayload.notes === 'string' ? attemptPayload.notes.trim() : '';
+                attemptPayload.notes = existingNotes
+                  ? `${existingNotes}\n${motherMarker}`
+                  : motherMarker;
+              }
             }
             delete attemptPayload[colMatch];
             continue;

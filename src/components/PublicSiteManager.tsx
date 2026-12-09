@@ -360,6 +360,7 @@ export interface OnlineAdmissionRow {
   date_of_birth?: string | null;
   gender?: string | null;
   father_name?: string | null;
+  mother_name?: string | null;
   guardian_name?: string | null;
   guardian_phone: string;
   address?: string | null;
@@ -368,6 +369,19 @@ export interface OnlineAdmissionRow {
   notes?: string | null;
   status: 'pending' | 'approved' | 'rejected';
   created_at?: string;
+}
+
+function extractAdmissionMotherName(app: OnlineAdmissionRow): string {
+  if (typeof app.mother_name === 'string' && app.mother_name.trim()) {
+    return app.mother_name.trim();
+  }
+  if (typeof app.notes === 'string' && app.notes) {
+    const match = app.notes.match(/\[MOTHER_NAME:([^\]]+)\]/i);
+    if (match?.[1]?.trim()) {
+      return match[1].trim();
+    }
+  }
+  return '';
 }
 
 function extractAdmissionSessionId(app: OnlineAdmissionRow): string | null {
@@ -1349,6 +1363,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
         Object.keys(extraFields).length > 0 ? packStudentNotesWithExtra('', extraFields) : null;
 
       const englishName = (app.name_en || app.student_name_en || '').trim() || null;
+      const resolvedMotherName = extractAdmissionMotherName(app);
 
       const basePayload: Record<string, any> = {
         institution_id: madrasah.id,
@@ -1356,8 +1371,14 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
         academic_year_id: validYearId,
         student_name: app.student_name.trim(),
         name_en: englishName,
-        guardian_name: (app.guardian_name || app.father_name || app.student_name).trim(),
+        guardian_name: (
+          app.guardian_name ||
+          app.father_name ||
+          resolvedMotherName ||
+          app.student_name
+        ).trim(),
         father_name: app.father_name?.trim() || null,
+        mother_name: resolvedMotherName || null,
         gender: app.gender || null,
         guardian_phone: app.guardian_phone.trim(),
         date_of_birth: app.date_of_birth || null,
@@ -1413,6 +1434,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
             continue;
           }
           delete attemptPayload.father_name;
+          delete attemptPayload.mother_name;
           delete attemptPayload.previous_institution;
           continue;
         }
@@ -3112,6 +3134,14 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                               {isBn ? 'পিতা:' : 'Father:'} {app.father_name}
                             </span>
                           )}
+                          {(() => {
+                            const mName = extractAdmissionMotherName(app);
+                            return mName ? (
+                              <span className="break-words">
+                                {isBn ? 'মাতা:' : 'Mother:'} {mName}
+                              </span>
+                            ) : null;
+                          })()}
                           <a
                             href={`tel:${app.guardian_phone}`}
                             className="inline-flex items-center gap-1 text-[#059669] dark:text-emerald-400 hover:underline tabular-nums"

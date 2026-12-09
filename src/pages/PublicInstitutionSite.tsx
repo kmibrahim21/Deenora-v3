@@ -788,6 +788,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
   const [dateOfBirth, setDateOfBirth] = useState('');
   const [gender, setGender] = useState<'male' | 'female' | ''>('male');
   const [fatherName, setFatherName] = useState('');
+  const [motherName, setMotherName] = useState('');
   const [guardianPhone, setGuardianPhone] = useState('');
   const [address, setAddress] = useState('');
   const [previousInstitution, setPreviousInstitution] = useState('');
@@ -1033,6 +1034,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
           date_of_birth: dateOfBirth,
           gender,
           father_name: fatherName.trim(),
+          mother_name: motherName.trim(),
           guardian_phone: cleanPhone,
           address: address.trim(),
           previous_institution: previousInstitution.trim(),
@@ -1074,6 +1076,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
     setDateOfBirth('');
     setGender('male');
     setFatherName('');
+    setMotherName('');
     setGuardianPhone('');
     setAddress('');
     setPreviousInstitution('');
@@ -3127,6 +3130,19 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                     </div>
 
                     <div>
+                      <label className="text-xs font-bold text-slate-700 block mb-1.5">
+                        মাতার নাম
+                      </label>
+                      <input
+                        type="text"
+                        value={motherName}
+                        onChange={(e) => setMotherName(e.target.value)}
+                        placeholder="মাতার পূর্ণ নাম"
+                        className={`w-full h-11 px-3.5 rounded-xl border border-slate-200 bg-slate-50 text-sm font-bold text-slate-900 outline-none focus:ring-2 ${tokens.focusRing} focus:bg-white transition-all`}
+                      />
+                    </div>
+
+                    <div className="sm:col-span-2">
                       <label className="text-xs font-bold text-slate-700 block mb-1.5">
                         অভিভাবকের মোবাইল নম্বর <span className="text-rose-600">*</span>
                       </label>
