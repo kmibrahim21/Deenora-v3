@@ -24,7 +24,9 @@ import {
   getInternetVoiceFeatureConfig,
   sendInternetVoiceBroadcast,
 } from '../utils/internetVoiceCall';
-import SmsReadyTemplatesPicker, { SelectedSmsTemplatePayload } from '../components/sms/SmsReadyTemplatesPicker';
+import { SelectedSmsTemplatePayload } from '../components/sms/SmsReadyTemplatesPicker';
+import SmsTemplatePickerModal from '../components/sms/SmsTemplatePickerModal';
+import VoiceTemplatePickerModal from '../components/voice/VoiceTemplatePickerModal';
 import { DEFAULT_GLOBAL_SMS_TEMPLATES } from '../constants/defaultSmsTemplates';
 import { ShortcodeService } from 'services/ShortcodeService';
 import { getSmsLengthInfo } from 'utils/smsUtils';
@@ -2843,11 +2845,11 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
                                     <div className="flex-1 relative">
                                         <button
                                             type="button"
-                                            onClick={() => setShowSmsTemplateDropdown(!showSmsTemplateDropdown)}
+                                            onClick={() => setShowSmsTemplateDropdown(true)}
                                             className={`w-full h-14 px-3 rounded-2xl border flex items-center justify-between active:scale-95 transition-all cursor-pointer ${isDark ? 'bg-slate-800 border-slate-700 text-slate-300' : 'bg-slate-50 border-slate-100 text-[#2563EB]'}`}
                                         >
-                                            <span className="text-[10px] font-black uppercase tracking-widest truncate font-noto">
-                                                {selectedSmsTemplateTitle || smsTemplates.find(t => t.id === selectedSmsTemplateId)?.title || (lang === 'bn' ? 'রেডি টেমপ্লেট' : 'Select Template')}
+                                            <span className="text-[11px] font-black truncate font-noto">
+                                                {selectedSmsTemplateTitle || smsTemplates.find(t => t.id === selectedSmsTemplateId)?.title || (lang === 'bn' ? 'টেমপ্লেট বাছাই' : 'Select Template')}
                                             </span>
                                             <ChevronDown size={14} className={`shrink-0 transition-transform duration-300 ${showSmsTemplateDropdown ? 'rotate-180' : ''}`} />
                                         </button>
@@ -2861,22 +2863,6 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
                                         <Info size={24} />
                                     </button>
                                 </div>
-
-                                {showSmsTemplateDropdown && (
-                                    <div className={`p-3 rounded-2xl border shadow-sm animate-in slide-in-from-top-2 ${isDark ? 'bg-slate-900 border-slate-700' : 'bg-slate-50/80 border-slate-200'}`}>
-                                        <SmsReadyTemplatesPicker
-                                            lang={lang}
-                                            institutionName={madrasah?.name}
-                                            customTemplates={smsTemplates}
-                                            globalDbTemplates={globalSmsTemplates}
-                                            selectedId={selectedSmsTemplateId}
-                                            onSelect={handleSelectAttendanceSmsTemplate}
-                                            defaultCategory="attendance"
-                                            compact
-                                            isDark={isDark}
-                                        />
-                                    </div>
-                                )}
 
                                 {/* Editable SMS Box before sending */}
                                 <div className={`p-3 rounded-2xl border space-y-2 ${isDark ? 'bg-slate-900/70 border-slate-700' : 'bg-slate-50/70 border-slate-200/80'}`}>
@@ -2944,33 +2930,16 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
                                     </button>
 
                                     <div className="flex-1 relative">
-                                        <button 
-                                            onClick={() => setShowVoiceTemplateDropdown(!showVoiceTemplateDropdown)}
-                                            className={`w-full h-14 px-3 rounded-2xl border flex items-center justify-between active:scale-95 transition-all ${isDark ? 'bg-slate-800 border-slate-700 text-slate-300' : 'bg-slate-50 border-slate-100 text-[#2563EB]'}`}
+                                        <button
+                                            type="button"
+                                            onClick={() => setShowVoiceTemplateDropdown(true)}
+                                            className={`w-full h-14 px-3 rounded-2xl border flex items-center justify-between active:scale-95 transition-all cursor-pointer ${isDark ? 'bg-slate-800 border-slate-700 text-slate-300' : 'bg-slate-50 border-slate-100 text-[#2563EB]'}`}
                                         >
-                                            <span className="text-[10px] font-black uppercase tracking-widest truncate">
-                                                {selectedVoiceTemplateId ? (voiceTemplates.find(v => v.id === selectedVoiceTemplateId)?.title || (lang === 'bn' ? 'নির্বাচন' : 'Select')) : (lang === 'bn' ? 'নির্বাচন' : 'Select')}
+                                            <span className="text-[11px] font-black truncate font-noto">
+                                                {selectedVoiceTemplateId ? (voiceTemplates.find(v => v.id === selectedVoiceTemplateId)?.title || (lang === 'bn' ? 'ভয়েস বাছাই' : 'Select Voice')) : (lang === 'bn' ? 'ভয়েস বাছাই' : 'Select Voice')}
                                             </span>
                                             <ChevronDown size={14} className={`shrink-0 transition-transform duration-300 ${showVoiceTemplateDropdown ? 'rotate-180' : ''}`} />
                                         </button>
-
-                                        {showVoiceTemplateDropdown && (
-                                            <div className={`absolute bottom-full right-0 mb-3 w-64 p-2 rounded-[1.5rem] shadow-xl border z-[110] max-h-48 overflow-y-auto animate-in slide-in-from-bottom-2 duration-300 ${isDark ? 'bg-slate-900 border-slate-700' : 'bg-white border-slate-200'}`}>
-                                                {voiceTemplates.length === 0 ? (
-                                                    <p className="p-4 text-xs text-slate-500 font-bold text-center italic">{lang === 'bn' ? 'কোনো অনুমোদিত ভয়েস নেই' : 'No approved voices found.'}</p>
-                                                ) : (
-                                                    voiceTemplates.map(v => (
-                                                        <button 
-                                                            key={v.id}
-                                                            onClick={() => { setSelectedVoiceTemplateId(v.id); setShowVoiceTemplateDropdown(false); }}
-                                                            className={`w-full text-left px-4 py-3 rounded-xl text-[11px] font-bold mb-1 transition-all ${selectedVoiceTemplateId === v.id ? (isDark ? 'bg-emerald-900/40 text-emerald-400' : 'bg-emerald-600 text-white') : (isDark ? 'text-slate-400 hover:bg-slate-800' : 'text-slate-600 hover:bg-slate-100')}`}
-                                                        >
-                                                            {v.title}
-                                                        </button>
-                                                    ))
-                                                )}
-                                            </div>
-                                        )}
                                     </div>
                                 </div>
 
@@ -3295,28 +3264,12 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
                                   {sendingAlerts ? <Loader2 className="animate-spin" size={20} /> : <><Send size={20} /> {t('absent_alert', lang)}</>}
                               </button>
                               <div className="flex-1 relative">
-                                  <button type="button" onClick={() => setShowSmsTemplateDropdown(!showSmsTemplateDropdown)} className={`w-full h-14 px-3 rounded-2xl border flex items-center justify-between active:scale-95 transition-all cursor-pointer ${isDark ? 'bg-slate-800 border-slate-700 text-slate-300' : 'bg-slate-50 border-slate-100 text-[#2563EB]'}`}>
-                                      <span className="text-[10px] font-black uppercase tracking-widest truncate font-noto">{selectedSmsTemplateTitle || smsTemplates.find(t => t.id === selectedSmsTemplateId)?.title || (lang === 'bn' ? 'রেডি টেমপ্লেট' : 'Select Template')}</span>
+                                  <button type="button" onClick={() => setShowSmsTemplateDropdown(true)} className={`w-full h-14 px-3 rounded-2xl border flex items-center justify-between active:scale-95 transition-all cursor-pointer ${isDark ? 'bg-slate-800 border-slate-700 text-slate-300' : 'bg-slate-50 border-slate-100 text-[#2563EB]'}`}>
+                                      <span className="text-[11px] font-black truncate font-noto">{selectedSmsTemplateTitle || smsTemplates.find(t => t.id === selectedSmsTemplateId)?.title || (lang === 'bn' ? 'টেমপ্লেট বাছাই' : 'Select Template')}</span>
                                       <ChevronDown size={14} className={`shrink-0 transition-transform duration-300 ${showSmsTemplateDropdown ? 'rotate-180' : ''}`} />
                                   </button>
                               </div>
                           </div>
-
-                          {showSmsTemplateDropdown && (
-                              <div className={`p-3 rounded-2xl border shadow-sm animate-in slide-in-from-top-2 ${isDark ? 'bg-slate-900 border-slate-700' : 'bg-slate-50/80 border-slate-200'}`}>
-                                  <SmsReadyTemplatesPicker
-                                      lang={lang}
-                                      institutionName={madrasah?.name}
-                                      customTemplates={smsTemplates}
-                                      globalDbTemplates={globalSmsTemplates}
-                                      selectedId={selectedSmsTemplateId}
-                                      onSelect={handleSelectAttendanceSmsTemplate}
-                                      defaultCategory="attendance"
-                                      compact
-                                      isDark={isDark}
-                                  />
-                              </div>
-                          )}
 
                           <div className={`p-3 rounded-2xl border space-y-2 ${isDark ? 'bg-slate-900/70 border-slate-700' : 'bg-slate-50/70 border-slate-200/80'}`}>
                               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -3387,60 +3340,10 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
                                   {sendingVoiceAlerts ? <Loader2 className="animate-spin" size={20} /> : <><MessageSquare size={20} /> {lang === 'bn' ? 'ভয়েস কল এলার্ট' : 'Voice Call Alert'}</>}
                               </button>
                               <div className="flex-1 relative">
-                                  <button onClick={() => setShowVoiceTemplateDropdown(!showVoiceTemplateDropdown)} className={`w-full h-14 px-3 rounded-2xl border flex items-center justify-between active:scale-95 transition-all ${isDark ? 'bg-slate-800 border-slate-700 text-slate-300' : 'bg-slate-50 border-slate-100 text-[#2563EB]'}`}>
-                                      <span className="text-[10px] font-black uppercase tracking-widest truncate">{selectedVoiceTemplateId ? (voiceTemplates.find(v => v.id === selectedVoiceTemplateId)?.title || (lang === 'bn' ? 'নির্বাচন' : 'Select')) : (lang === 'bn' ? 'নির্বাচন' : 'Select')}</span>
+                                  <button type="button" onClick={() => setShowVoiceTemplateDropdown(true)} className={`w-full h-14 px-3 rounded-2xl border flex items-center justify-between active:scale-95 transition-all cursor-pointer ${isDark ? 'bg-slate-800 border-slate-700 text-slate-300' : 'bg-slate-50 border-slate-100 text-[#2563EB]'}`}>
+                                      <span className="text-[11px] font-black truncate font-noto">{selectedVoiceTemplateId ? (voiceTemplates.find(v => v.id === selectedVoiceTemplateId)?.title || (lang === 'bn' ? 'ভয়েস বাছাই' : 'Select Voice')) : (lang === 'bn' ? 'ভয়েস বাছাই' : 'Select Voice')}</span>
                                       <ChevronDown size={14} className={`shrink-0 transition-transform duration-300 ${showVoiceTemplateDropdown ? 'rotate-180' : ''}`} />
                                   </button>
-                                  {showVoiceTemplateDropdown && (
-                                      <div className={`absolute bottom-full right-0 mb-3 w-72 p-2 rounded-[1.5rem] shadow-xl border z-[110] max-h-60 overflow-y-auto animate-in slide-in-from-bottom-2 duration-300 ${isDark ? 'bg-slate-900 border-slate-700' : 'bg-white border-slate-200'}`}>
-                                          {voiceTemplates.length === 0 ? (
-                                              <p className="p-4 text-xs text-slate-500 font-bold text-center italic">{lang === 'bn' ? 'কোনো অনুমোদিত ভয়েস নেই' : 'No approved voices found.'}</p>
-                                          ) : (() => {
-                                              const approvedForDropdown = voiceTemplates.filter(v => (v.admin_status || v.status || 'approved') === 'approved');
-                                              const globalList = approvedForDropdown.filter(v => Boolean(v.is_global || v.institution_id === null));
-                                              const customList = approvedForDropdown.filter(v => !v.is_global && v.institution_id !== null);
-                                              const renderOpt = (v: any) => (
-                                                  <button
-                                                      key={v.id}
-                                                      onClick={() => { setSelectedVoiceTemplateId(v.id); setShowVoiceTemplateDropdown(false); }}
-                                                      className={`w-full text-left px-3.5 py-2.5 rounded-xl text-[11px] font-bold mb-1 transition-all flex items-center justify-between gap-2 ${
-                                                          selectedVoiceTemplateId === v.id
-                                                              ? (isDark ? 'bg-emerald-900/40 text-emerald-400' : 'bg-emerald-600 text-white')
-                                                              : (isDark ? 'text-slate-300 hover:bg-slate-800' : 'text-slate-700 hover:bg-slate-100')
-                                                      }`}
-                                                  >
-                                                      <span className="truncate font-noto">{v.title}</span>
-                                                      {(v.is_global || v.institution_id === null) && (
-                                                          <span className={`text-[9px] font-black px-1.5 py-0.5 rounded shrink-0 font-noto ${
-                                                              selectedVoiceTemplateId === v.id ? 'bg-white/20 text-white' : 'bg-indigo-100 text-indigo-700'
-                                                          }`}>সিস্টেম</span>
-                                                      )}
-                                                  </button>
-                                              );
-                                              if (approvedForDropdown.length === 0) {
-                                                  return <p className="p-4 text-xs text-slate-500 font-bold text-center italic">{lang === 'bn' ? 'কোনো অনুমোদিত ভয়েস নেই' : 'No approved voices found.'}</p>;
-                                              }
-                                              return (
-                                                  <>
-                                                      {globalList.length > 0 && (
-                                                          <div className="mb-1.5">
-                                                              <p className="px-3 py-1 text-[9px] font-black text-indigo-500 uppercase tracking-wider font-noto">রেডি ভয়েস টেমপ্লেট (সবার জন্য)</p>
-                                                              {globalList.map(renderOpt)}
-                                                          </div>
-                                                      )}
-                                                      {customList.length > 0 && (
-                                                          <div>
-                                                              {globalList.length > 0 && (
-                                                                  <p className="px-3 py-1 text-[9px] font-black text-slate-400 uppercase tracking-wider font-noto border-t border-slate-100 dark:border-slate-800 mt-1 pt-1.5">আপনার প্রতিষ্ঠানের ভয়েস</p>
-                                                              )}
-                                                              {customList.map(renderOpt)}
-                                                          </div>
-                                                      )}
-                                                  </>
-                                              );
-                                          })()}
-                                      </div>
-                                  )}
                               </div>
                           </div>
 
@@ -5130,6 +5033,32 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
           </div>
         </div>
       )}
+      <SmsTemplatePickerModal
+        isOpen={showSmsTemplateDropdown}
+        onClose={() => setShowSmsTemplateDropdown(false)}
+        lang={lang}
+        institutionName={madrasah?.name}
+        customTemplates={smsTemplates}
+        globalDbTemplates={globalSmsTemplates}
+        selectedId={selectedSmsTemplateId}
+        onSelect={handleSelectAttendanceSmsTemplate}
+        defaultCategory="attendance"
+        isDark={isDark}
+      />
+
+      <VoiceTemplatePickerModal
+        isOpen={showVoiceTemplateDropdown}
+        onClose={() => setShowVoiceTemplateDropdown(false)}
+        voices={voiceTemplates}
+        selectedVoiceId={selectedVoiceTemplateId}
+        onSelect={(v) => {
+          setSelectedVoiceTemplateId(v.id);
+          setShowVoiceTemplateDropdown(false);
+        }}
+        lang={lang}
+        isDark={isDark}
+        onlyApproved
+      />
     </div>
   );
 };

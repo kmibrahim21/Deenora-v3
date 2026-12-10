@@ -12,6 +12,7 @@ import { useOfflineStatus } from 'hooks/useOffline';
 import VoiceBroadcast from './VoiceBroadcast';
 import PaymentCheckout from '../components/PaymentCheckout';
 import SmsReadyTemplatesPicker, { SelectedSmsTemplatePayload } from '../components/sms/SmsReadyTemplatesPicker';
+import SmsTemplatePickerModal from '../components/sms/SmsTemplatePickerModal';
 
 import { requestManager } from 'services/RequestManager';
 
@@ -942,6 +943,13 @@ const WalletSMS: React.FC<WalletSMSProps> = ({ lang, madrasah, triggerRefresh, d
                     setShowAddModal(true);
                   }}
                   onDeleteCustom={(tmp) => setShowDeleteConfirm(tmp)}
+                  onCreateCustom={() => {
+                    setEditingId(null);
+                    setTempTitle('');
+                    setTempBody('');
+                    setTempSystemEvent('');
+                    setShowAddModal(true);
+                  }}
                 />
               </div>
             )}
@@ -1049,8 +1057,8 @@ const WalletSMS: React.FC<WalletSMSProps> = ({ lang, madrasah, triggerRefresh, d
                     <div className="relative">
                       <button
                         type="button"
-                        onClick={() => setShowTemplateDropdownBulk(!showTemplateDropdownBulk)}
-                        className="w-full h-[56px] px-4 sm:px-5 rounded-2xl border-2 bg-slate-50 border-slate-100 flex items-center justify-between cursor-pointer"
+                        onClick={() => setShowTemplateDropdownBulk(true)}
+                        className="w-full h-[56px] px-4 sm:px-5 rounded-2xl border-2 bg-slate-50 border-slate-100 hover:border-blue-200 flex items-center justify-between cursor-pointer transition-colors"
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
                           <BookOpen size={17} className="text-[#2563EB] shrink-0" />
@@ -1061,29 +1069,34 @@ const WalletSMS: React.FC<WalletSMSProps> = ({ lang, madrasah, triggerRefresh, d
                         <ChevronDown className={`text-slate-400 shrink-0 transition-transform ${showTemplateDropdownBulk ? 'rotate-180' : ''}`} size={18} />
                       </button>
 
-                      {showTemplateDropdownBulk && (
-                        <div className="mt-2 p-3 rounded-2xl bg-white border border-slate-200 shadow-lg animate-in slide-in-from-top-2">
-                          <SmsReadyTemplatesPicker
-                            lang={lang}
-                            institutionName={madrasah?.name}
-                            customTemplates={templates}
-                            globalDbTemplates={globalDbTemplates}
-                            selectedId={selectedTemplateId}
-                            compact
-                            onSelect={(payload: SelectedSmsTemplatePayload) => {
-                              setBulkMessage(payload.body);
-                              setSelectedTemplateId(payload.id);
-                              setSelectedTemplateLabel(payload.title);
-                              setLoadedGlobalTemplate(
-                                payload.isGlobal
-                                  ? { title: payload.title, originalBody: payload.body }
-                                  : null
-                              );
-                              setShowTemplateDropdownBulk(false);
-                            }}
-                          />
-                        </div>
-                      )}
+                      <SmsTemplatePickerModal
+                        isOpen={showTemplateDropdownBulk}
+                        onClose={() => setShowTemplateDropdownBulk(false)}
+                        lang={lang}
+                        institutionName={madrasah?.name}
+                        customTemplates={templates}
+                        globalDbTemplates={globalDbTemplates}
+                        selectedId={selectedTemplateId}
+                        onSelect={(payload: SelectedSmsTemplatePayload) => {
+                          setBulkMessage(payload.body);
+                          setSelectedTemplateId(payload.id);
+                          setSelectedTemplateLabel(payload.title);
+                          setLoadedGlobalTemplate(
+                            payload.isGlobal
+                              ? { title: payload.title, originalBody: payload.body }
+                              : null
+                          );
+                          setShowTemplateDropdownBulk(false);
+                        }}
+                        onCreateCustom={() => {
+                          setShowTemplateDropdownBulk(false);
+                          setEditingId(null);
+                          setTempTitle('');
+                          setTempBody('');
+                          setTempSystemEvent('');
+                          setShowAddModal(true);
+                        }}
+                      />
                     </div>
                   </div>
                 </div>

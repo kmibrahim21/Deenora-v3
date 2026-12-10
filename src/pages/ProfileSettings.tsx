@@ -37,7 +37,9 @@ import {
   Square,
   PhoneCall,
   Wifi,
-  X
+  X,
+  ChevronDown,
+  Volume2
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { supabase, getAuthHeaders } from '../supabase';
@@ -50,6 +52,7 @@ import {
   getInternetVoiceFeatureConfig,
   uploadInternetVoiceTemplate,
 } from '../utils/internetVoiceCall';
+import VoiceTemplatePickerModal from '../components/voice/VoiceTemplatePickerModal';
 
 interface Props {
   madrasah: Institution | null;
@@ -98,6 +101,7 @@ const ProfileSettings: React.FC<Props> = ({ madrasah, lang, onBack, onProfileUpd
 
   const [voiceTemplatesList, setVoiceTemplatesList] = useState<any[]>([]);
   const [loadingVoiceTemplates, setLoadingVoiceTemplates] = useState(false);
+  const [voicePickerTarget, setVoicePickerTarget] = useState<'attendance' | 'due_fee' | null>(null);
   const [activeVoiceRecorderTarget, setActiveVoiceRecorderTarget] = useState<'attendance' | 'due_fee' | null>(null);
   const [customVoiceTitle, setCustomVoiceTitle] = useState('');
   const [customVoiceFile, setCustomVoiceFile] = useState<File | null>(null);
@@ -1788,25 +1792,41 @@ const ProfileSettings: React.FC<Props> = ({ madrasah, lang, onBack, onProfileUpd
                       <label className="text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-wider px-1">
                         {lang === 'bn' ? 'সুপার অ্যাডমিন অনুমোদিত ভয়েস টেমপ্লেট নির্বাচন' : 'Select SuperAdmin-Approved Voice Template'}
                       </label>
-                      <select
-                        value={featureInternetVoiceAttendanceTemplateId}
-                        onChange={(e) => setFeatureInternetVoiceAttendanceTemplateId(e.target.value)}
-                        className={`w-full h-11 px-3.5 rounded-xl border text-xs font-bold font-noto outline-none ${isDark ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-200 text-slate-800'}`}
-                      >
-                        <option value="">
-                          {approvedVoiceTemplates.length === 0
-                            ? (lang === 'bn' ? '-- কোনো অনুমোদিত ভয়েস পাওয়া যায়নি --' : '-- No approved voices found --')
-                            : (lang === 'bn' ? '-- অনুমোদিত ভয়েস নির্বাচন করুন --' : '-- Select approved voice --')}
-                        </option>
-                        {approvedVoiceTemplates.map((v) => (
-                          <option key={v.id} value={v.id}>
-                            {(v.is_global || v.institution_id === null) ? '★ ' : ''}
-                            {v.title}
-                            {(v.is_global || v.institution_id === null) ? ' [সিস্টেম টেমপ্লেট]' : ''}
-                            {v.provider_status === 'internet_only' ? ' (ফ্রি ইন্টারনেট)' : ''}
-                          </option>
-                        ))}
-                      </select>
+                      {(() => {
+                        const selectedTpl = approvedVoiceTemplates.find((v) => v.id === featureInternetVoiceAttendanceTemplateId);
+                        const isSys = Boolean(selectedTpl?.is_global || selectedTpl?.institution_id === null || String(selectedTpl?.provider_voice_name || '').startsWith('[GLOBAL] '));
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => setVoicePickerTarget('attendance')}
+                            className={`w-full min-h-[46px] px-3.5 py-2 rounded-xl border text-left flex items-center justify-between gap-2.5 transition-colors cursor-pointer ${
+                              isDark
+                                ? 'bg-slate-900 border-slate-700 hover:border-blue-500/40 text-white'
+                                : 'bg-white border-slate-200 hover:border-blue-300 text-slate-800'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                              <Volume2 size={15} className="text-[#2563EB] shrink-0" />
+                              <div className="min-w-0 flex-1">
+                                <p className={`text-xs font-bold font-noto truncate ${selectedTpl ? '' : 'text-slate-400'}`}>
+                                  {selectedTpl
+                                    ? selectedTpl.title
+                                    : approvedVoiceTemplates.length === 0
+                                    ? (lang === 'bn' ? 'কোনো অনুমোদিত ভয়েস পাওয়া যায়নি' : 'No approved voices found')
+                                    : (lang === 'bn' ? 'অনুমোদিত ভয়েস নির্বাচন করুন' : 'Select approved voice')}
+                                </p>
+                                {selectedTpl && (
+                                  <p className={`text-[10px] font-semibold font-noto truncate ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                                    {isSys ? (lang === 'bn' ? 'সিস্টেম ভয়েস' : 'System Voice') : (lang === 'bn' ? 'নিজের ভয়েস' : 'My Voice')}
+                                    {selectedTpl.provider_status === 'internet_only' ? (lang === 'bn' ? ' · ফ্রি ইন্টারনেট' : ' · Free Internet') : ''}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                            <ChevronDown size={15} className="text-slate-400 shrink-0" />
+                          </button>
+                        );
+                      })()}
                       {pendingVoiceTemplates.length > 0 && (
                         <p className="text-[10px] font-bold text-amber-600 dark:text-amber-400 font-noto px-1">
                           {lang === 'bn'
@@ -1860,25 +1880,41 @@ const ProfileSettings: React.FC<Props> = ({ madrasah, lang, onBack, onProfileUpd
                       <label className="text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-wider px-1">
                         {lang === 'bn' ? 'সুপার অ্যাডমিন অনুমোদিত ভয়েস টেমপ্লেট নির্বাচন' : 'Select SuperAdmin-Approved Voice Template'}
                       </label>
-                      <select
-                        value={featureInternetVoiceDueFeeTemplateId}
-                        onChange={(e) => setFeatureInternetVoiceDueFeeTemplateId(e.target.value)}
-                        className={`w-full h-11 px-3.5 rounded-xl border text-xs font-bold font-noto outline-none ${isDark ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-200 text-slate-800'}`}
-                      >
-                        <option value="">
-                          {approvedVoiceTemplates.length === 0
-                            ? (lang === 'bn' ? '-- কোনো অনুমোদিত ভয়েস পাওয়া যায়নি --' : '-- No approved voices found --')
-                            : (lang === 'bn' ? '-- অনুমোদিত ভয়েস নির্বাচন করুন --' : '-- Select approved voice --')}
-                        </option>
-                        {approvedVoiceTemplates.map((v) => (
-                          <option key={v.id} value={v.id}>
-                            {(v.is_global || v.institution_id === null) ? '★ ' : ''}
-                            {v.title}
-                            {(v.is_global || v.institution_id === null) ? ' [সিস্টেম টেমপ্লেট]' : ''}
-                            {v.provider_status === 'internet_only' ? ' (ফ্রি ইন্টারনেট)' : ''}
-                          </option>
-                        ))}
-                      </select>
+                      {(() => {
+                        const selectedTpl = approvedVoiceTemplates.find((v) => v.id === featureInternetVoiceDueFeeTemplateId);
+                        const isSys = Boolean(selectedTpl?.is_global || selectedTpl?.institution_id === null || String(selectedTpl?.provider_voice_name || '').startsWith('[GLOBAL] '));
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => setVoicePickerTarget('due_fee')}
+                            className={`w-full min-h-[46px] px-3.5 py-2 rounded-xl border text-left flex items-center justify-between gap-2.5 transition-colors cursor-pointer ${
+                              isDark
+                                ? 'bg-slate-900 border-slate-700 hover:border-blue-500/40 text-white'
+                                : 'bg-white border-slate-200 hover:border-blue-300 text-slate-800'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                              <Volume2 size={15} className="text-[#2563EB] shrink-0" />
+                              <div className="min-w-0 flex-1">
+                                <p className={`text-xs font-bold font-noto truncate ${selectedTpl ? '' : 'text-slate-400'}`}>
+                                  {selectedTpl
+                                    ? selectedTpl.title
+                                    : approvedVoiceTemplates.length === 0
+                                    ? (lang === 'bn' ? 'কোনো অনুমোদিত ভয়েস পাওয়া যায়নি' : 'No approved voices found')
+                                    : (lang === 'bn' ? 'অনুমোদিত ভয়েস নির্বাচন করুন' : 'Select approved voice')}
+                                </p>
+                                {selectedTpl && (
+                                  <p className={`text-[10px] font-semibold font-noto truncate ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                                    {isSys ? (lang === 'bn' ? 'সিস্টেম ভয়েস' : 'System Voice') : (lang === 'bn' ? 'নিজের ভয়েস' : 'My Voice')}
+                                    {selectedTpl.provider_status === 'internet_only' ? (lang === 'bn' ? ' · ফ্রি ইন্টারনেট' : ' · Free Internet') : ''}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                            <ChevronDown size={15} className="text-slate-400 shrink-0" />
+                          </button>
+                        );
+                      })()}
                       {pendingVoiceTemplates.length > 0 && (
                         <p className="text-[10px] font-bold text-amber-600 dark:text-amber-400 font-noto px-1">
                           {lang === 'bn'
@@ -2652,6 +2688,40 @@ const ProfileSettings: React.FC<Props> = ({ madrasah, lang, onBack, onProfileUpd
           </div>
         </div>
       </div>
+      <VoiceTemplatePickerModal
+        isOpen={Boolean(voicePickerTarget)}
+        onClose={() => setVoicePickerTarget(null)}
+        voices={approvedVoiceTemplates}
+        selectedVoiceId={
+          voicePickerTarget === 'attendance'
+            ? featureInternetVoiceAttendanceTemplateId
+            : voicePickerTarget === 'due_fee'
+            ? featureInternetVoiceDueFeeTemplateId
+            : null
+        }
+        onSelect={(v) => {
+          if (voicePickerTarget === 'attendance') {
+            setFeatureInternetVoiceAttendanceTemplateId(v.id);
+          } else if (voicePickerTarget === 'due_fee') {
+            setFeatureInternetVoiceDueFeeTemplateId(v.id);
+          }
+          setVoicePickerTarget(null);
+        }}
+        lang={lang}
+        isDark={isDark}
+        onlyApproved
+        title={
+          voicePickerTarget === 'due_fee'
+            ? (lang === 'bn' ? 'বকেয়া ফি ভয়েস নির্বাচন করুন' : 'Select Due Fee Voice')
+            : (lang === 'bn' ? 'হাজিরা ভয়েস নির্বাচন করুন' : 'Select Attendance Voice')
+        }
+        onCreateNew={() => {
+          const target = voicePickerTarget;
+          setVoicePickerTarget(null);
+          if (target) openInlineVoiceRecorder(target);
+        }}
+        createNewLabel={lang === 'bn' ? 'কাস্টম ভয়েস রেকর্ড / আপলোড' : 'Record / Upload Custom Voice'}
+      />
     </div>
   );
 };

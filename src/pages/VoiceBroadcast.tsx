@@ -52,6 +52,7 @@ import { requestManager } from 'services/RequestManager';
 import { isValidUUID } from 'utils/validation';
 import { globalAudioPlayer } from '../utils/audioPlayer';
 import { getFreshAccessToken, hasInternetVoicePermission, normalizeVoiceAudioUrl } from '../utils/internetVoiceCall';
+import VoiceTemplatePickerModal from '../components/voice/VoiceTemplatePickerModal';
 
 interface VoiceBroadcastProps {
   lang: Language;
@@ -144,6 +145,7 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
   // Voices state
   const [voices, setVoices] = useState<any[]>([]);
   const [voiceStatusFilter, setVoiceStatusFilter] = useState<'pending' | 'approved' | 'awaj'>(canApproveVoice ? 'pending' : 'approved');
+  const [voiceSourceTab, setVoiceSourceTab] = useState<'system' | 'custom'>('system');
   const [editingVoice, setEditingVoice] = useState<{ id: string; title: string } | null>(null);
   const [isUpdatingTitle, setIsUpdatingTitle] = useState(false);
   const [voiceDurations, setVoiceDurations] = useState<{ [id: string]: number }>({});
@@ -3301,107 +3303,59 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
                       )}
                     </div>
                     <div className="relative">
-                      <button onClick={() => setShowVoiceDropdown(!showVoiceDropdown)} className="w-full h-[60px] px-6 rounded-[1.5rem] border-2 bg-slate-50 border-slate-100 flex items-center justify-between">
-                        <span className="text-base font-black font-noto text-[#1E3A8A]">
-                          {selectedVoiceId ? selectableVoices.find(v => v.id === selectedVoiceId)?.title : t('select_voice', lang)}
-                        </span>
-                        <ChevronDown className={`text-slate-300 transition-all ${showVoiceDropdown ? 'rotate-180' : ''}`} size={20} />
-                      </button>
-                      {showVoiceDropdown && (
-                        <div className="absolute top-full left-0 right-0 mt-3 bg-white rounded-[2rem] shadow-bubble border border-slate-100 z-[100] p-2 max-h-72 overflow-y-auto">
-                          {dropdownVoices.length > 0 ? (() => {
-                            const globalDropdownVoices = dropdownVoices.filter(v => Boolean(v.is_global || v.institution_id === null));
-                            const customDropdownVoices = dropdownVoices.filter(v => !v.is_global && v.institution_id !== null);
-                            const renderVoiceOption = (v: any) => {
-                              const isApproved = (v.admin_status || v.status || 'approved') === 'approved';
-                              const isInternetTpl = v.provider_status === 'internet_only';
-                              const isGlobalTpl = Boolean(v.is_global || v.institution_id === null);
-                              return (
-                                <button
-                                  key={v.id}
-                                  type="button"
-                                  disabled={!isApproved}
-                                  onClick={() => {
-                                    if (!isApproved) return;
-                                    setSelectedVoiceId(v.id);
-                                    setShowVoiceDropdown(false);
-                                  }}
-                                  className={`w-full text-left px-4 py-3 rounded-xl mb-1 flex items-center justify-between gap-2 transition-all ${
-                                    !isApproved
-                                      ? 'bg-slate-50 text-slate-400 cursor-not-allowed opacity-75'
-                                      : selectedVoiceId === v.id
-                                      ? 'bg-[#2563EB] text-white cursor-pointer'
-                                      : 'hover:bg-slate-50 text-[#1E3A8A] cursor-pointer'
-                                  }`}
-                                >
-                                  <div className="min-w-0 flex-1">
-                                    <div className="flex items-center gap-1.5 flex-wrap">
-                                      <span className="font-black font-noto truncate">{v.title}</span>
-                                      {isGlobalTpl && (
-                                        <span className={`text-[9px] font-black px-1.5 py-0.5 rounded font-noto ${
-                                          selectedVoiceId === v.id ? 'bg-white/25 text-white' : 'bg-indigo-100 text-indigo-700'
-                                        }`}>
-                                          সিস্টেম টেমপ্লেট
-                                        </span>
-                                      )}
-                                      <span className={`text-[9px] font-black px-1.5 py-0.5 rounded font-noto ${
-                                        selectedVoiceId === v.id
-                                          ? 'bg-white/20 text-white'
-                                          : isInternetTpl
-                                          ? 'bg-emerald-100 text-emerald-700'
-                                          : 'bg-blue-100 text-blue-700'
-                                      }`}>
-                                        {isInternetTpl ? 'ইন্টারনেট (ফ্রি)' : 'জিএসএম'}
-                                      </span>
-                                    </div>
-                                    {!isApproved && (
-                                      <p className="text-[10px] font-bold text-amber-600 font-noto mt-0.5 flex items-center gap-1">
-                                        <Lock size={10} /> অ্যাপ্রুভাল পেন্ডিং — সুপার অ্যাডমিন অ্যাপ্রুভাল প্রয়োজন
-                                      </p>
-                                    )}
-                                  </div>
-                                  {(v.duration || voiceDurations[v.id]) ? (
-                                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 ${selectedVoiceId === v.id ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-500'}`}>
-                                      {v.duration || voiceDurations[v.id]}s
-                                    </span>
-                                  ) : null}
-                                </button>
-                              );
-                            };
-
-                            return (
-                              <>
-                                {globalDropdownVoices.length > 0 && (
-                                  <div className="mb-2">
-                                    <p className="px-3 py-1.5 text-[10px] font-black text-indigo-600 uppercase tracking-wider font-noto">
-                                      রেডি ভয়েস টেমপ্লেট (সবার জন্য)
-                                    </p>
-                                    {globalDropdownVoices.map(renderVoiceOption)}
-                                  </div>
+                      {(() => {
+                        const chosenVoice = selectedVoiceId ? selectableVoices.find(v => v.id === selectedVoiceId) : null;
+                        const chosenIsSystem = Boolean(chosenVoice?.is_global || chosenVoice?.institution_id === null || String(chosenVoice?.provider_voice_name || '').startsWith('[GLOBAL] '));
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => setShowVoiceDropdown(true)}
+                            className="w-full min-h-[60px] px-5 py-2.5 rounded-[1.5rem] border-2 bg-slate-50 border-slate-100 hover:border-blue-200 flex items-center justify-between gap-3 transition-colors cursor-pointer text-left"
+                          >
+                            <div className="flex items-center gap-3 min-w-0 flex-1">
+                              <div className="w-9 h-9 rounded-xl bg-[#EAF4FF] text-[#2563EB] flex items-center justify-center shrink-0">
+                                <Volume2 size={17} />
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <p className={`text-sm sm:text-base font-black font-noto truncate ${chosenVoice ? 'text-[#1E3A8A]' : 'text-slate-400'}`}>
+                                  {chosenVoice ? chosenVoice.title : t('select_voice', lang)}
+                                </p>
+                                {chosenVoice && (
+                                  <p className="text-[11px] font-bold text-slate-500 font-noto truncate">
+                                    {chosenIsSystem
+                                      ? (lang === 'bn' ? 'সিস্টেম ভয়েস' : 'System Voice')
+                                      : (lang === 'bn' ? 'নিজের ভয়েস' : 'My Voice')}
+                                    {' · '}
+                                    {chosenVoice.provider_status === 'internet_only'
+                                      ? (lang === 'bn' ? 'ইন্টারনেট (ফ্রি)' : 'Internet (Free)')
+                                      : (lang === 'bn' ? 'জিএসএম' : 'GSM')}
+                                  </p>
                                 )}
-                                {customDropdownVoices.length > 0 && (
-                                  <div>
-                                    {globalDropdownVoices.length > 0 && (
-                                      <p className="px-3 py-1.5 text-[10px] font-black text-slate-400 uppercase tracking-wider font-noto border-t border-slate-100 mt-1 pt-2">
-                                        আপনার প্রতিষ্ঠানের ভয়েস
-                                      </p>
-                                    )}
-                                    {customDropdownVoices.map(renderVoiceOption)}
-                                  </div>
-                                )}
-                              </>
-                            );
-                          })() : (
-                            <div className="p-4 text-center">
-                              <p className="text-xs font-bold text-slate-400 font-noto">
-                                {pendingVoicesCount > 0 
-                                  ? (lang === 'bn' ? 'আপনার আপলোডকৃত ভয়েসটি সুপার অ্যাডমিনের অনুমোদনের অপেক্ষায় আছে।' : 'Your voice is pending Super Admin approval.')
-                                  : (lang === 'bn' ? 'কোনো ভয়েস পাওয়া যায়নি।' : 'No voices found.')}
-                              </p>
+                              </div>
                             </div>
-                          )}
-                        </div>
-                      )}
+                            <ChevronDown className={`text-slate-400 shrink-0 transition-transform ${showVoiceDropdown ? 'rotate-180' : ''}`} size={20} />
+                          </button>
+                        );
+                      })()}
+
+                      <VoiceTemplatePickerModal
+                        isOpen={showVoiceDropdown}
+                        onClose={() => setShowVoiceDropdown(false)}
+                        voices={dropdownVoices}
+                        selectedVoiceId={selectedVoiceId}
+                        onSelect={(v) => {
+                          setSelectedVoiceId(v.id);
+                          setShowVoiceDropdown(false);
+                        }}
+                        lang={lang}
+                        voiceDurations={voiceDurations}
+                        onlyApproved={false}
+                        onCreateNew={() => {
+                          setShowVoiceDropdown(false);
+                          setActiveTab('templates');
+                          setShowUploadModal(true);
+                        }}
+                      />
                     </div>
                     {pendingVoicesCount > 0 && !canApproveVoice && (
                       <p className="text-[10px] font-bold text-amber-700 bg-amber-50 p-2 rounded-xl border border-amber-100 flex items-center gap-1.5 font-noto">
@@ -3806,6 +3760,82 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
                 );
               };
 
+              if (voiceStatusFilter === 'approved') {
+                const activeSource =
+                  voiceSourceTab === 'system' && globalFilteredVoices.length === 0 && customFilteredVoices.length > 0
+                    ? 'custom'
+                    : voiceSourceTab;
+                const activeList = activeSource === 'system' ? globalFilteredVoices : customFilteredVoices;
+
+                return (
+                  <div className="space-y-4">
+                    <div
+                      role="tablist"
+                      aria-label={lang === 'bn' ? 'ভয়েস টেমপ্লেটের ধরন' : 'Voice Template Source'}
+                      className="grid grid-cols-2 gap-1.5 p-1.5 rounded-2xl bg-slate-100/90 border border-slate-200/80 max-w-md"
+                    >
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={activeSource === 'system'}
+                        onClick={() => setVoiceSourceTab('system')}
+                        className={`min-h-[42px] px-3 py-2 rounded-xl text-xs font-black font-noto flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                          activeSource === 'system'
+                            ? 'bg-white text-[#1E3A8A] shadow-sm'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        <Volume2 size={14} className={activeSource === 'system' ? 'text-[#2563EB]' : 'text-slate-400'} />
+                        <span>{lang === 'bn' ? 'সিস্টেম ভয়েস' : 'System Voice'}</span>
+                        <span className="tabular-nums text-[11px] font-bold opacity-75">({globalFilteredVoices.length})</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={activeSource === 'custom'}
+                        onClick={() => setVoiceSourceTab('custom')}
+                        className={`min-h-[42px] px-3 py-2 rounded-xl text-xs font-black font-noto flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                          activeSource === 'custom'
+                            ? 'bg-white text-[#1E3A8A] shadow-sm'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        <Mic size={14} className={activeSource === 'custom' ? 'text-[#2563EB]' : 'text-slate-400'} />
+                        <span>{lang === 'bn' ? 'নিজের ভয়েস' : 'My Voice'}</span>
+                        <span className="tabular-nums text-[11px] font-bold opacity-75">({customFilteredVoices.length})</span>
+                      </button>
+                    </div>
+
+                    {activeList.length > 0 ? (
+                      <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-3">
+                        {activeList.map(renderVoiceCard)}
+                      </div>
+                    ) : (
+                      <div className="text-center py-12 px-4 bg-slate-50 rounded-[2rem] border-2 border-dashed border-slate-200 space-y-2.5">
+                        <div className="w-11 h-11 rounded-2xl bg-white border border-slate-200 text-slate-400 flex items-center justify-center mx-auto">
+                          {activeSource === 'system' ? <Volume2 size={20} /> : <Mic size={20} />}
+                        </div>
+                        <p className="text-xs font-black text-slate-600 font-noto">
+                          {activeSource === 'system'
+                            ? (lang === 'bn' ? 'কোনো সিস্টেম ভয়েস পাওয়া যায়নি' : 'No system voices available')
+                            : (lang === 'bn' ? 'আপনার প্রতিষ্ঠানের কোনো অনুমোদিত ভয়েস নেই' : 'No approved custom voices yet')}
+                        </p>
+                        {activeSource === 'custom' && (
+                          <button
+                            type="button"
+                            onClick={() => setShowUploadModal(true)}
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-black font-noto transition-colors cursor-pointer"
+                          >
+                            <Plus size={14} />
+                            <span>{lang === 'bn' ? 'নতুন ভয়েস রেকর্ড / আপলোড' : 'Record / Upload Voice'}</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              }
+
               return (
                 <div className="space-y-6">
                   {globalFilteredVoices.length > 0 && (
@@ -3813,9 +3843,9 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
                       <div className="flex items-center justify-between px-1">
                         <h4 className="text-xs font-black text-indigo-700 uppercase tracking-wider font-noto flex items-center gap-1.5">
                           <Sparkles size={14} className="text-indigo-600" />
-                          <span>{lang === 'bn' ? 'রেডি ভয়েস টেমপ্লেট (সবার জন্য)' : 'Ready Voice Templates (Global)'}</span>
+                          <span>{lang === 'bn' ? 'সিস্টেম ভয়েস (সবার জন্য)' : 'System Voices (Global)'}</span>
                         </h4>
-                        <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 font-mono">
+                        <span className="text-[11px] font-bold text-slate-500 tabular-nums">
                           {globalFilteredVoices.length}
                         </span>
                       </div>
@@ -3830,9 +3860,9 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
                       <div className="flex items-center justify-between px-1">
                         <h4 className="text-xs font-black text-[#1E3A8A] uppercase tracking-wider font-noto flex items-center gap-1.5">
                           <Mic size={14} className="text-[#2563EB]" />
-                          <span>{lang === 'bn' ? 'আপনার প্রতিষ্ঠানের ভয়েস' : 'Your Institution Voices'}</span>
+                          <span>{lang === 'bn' ? 'নিজের ভয়েস (প্রতিষ্ঠানের)' : 'My Voices (Institution)'}</span>
                         </h4>
-                        <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-mono">
+                        <span className="text-[11px] font-bold text-slate-500 tabular-nums">
                           {customFilteredVoices.length}
                         </span>
                       </div>

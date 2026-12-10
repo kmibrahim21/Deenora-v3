@@ -269,10 +269,43 @@ const SmartFeeAnalytics: React.FC<SmartFeeAnalyticsProps> = ({ institutionId, la
   }, [institutionId, passedClassesLength, role, allowedClassesJson]);
 
   const [isRevalidating, setIsRevalidating] = useState(false);
+  const prevRefreshKeyRef = useRef<number>(refreshKey ?? 0);
+  const prevActiveYearIdRef = useRef<string | undefined>(activeYear?.id);
+  const examMonthsKey = JSON.stringify(parseConfigJson(madrasah?.config_json)?.fee_structure_exam_months || null);
 
   useEffect(() => {
-    fetchAnalytics();
-    fetchTemplates();
+    if (activeYear?.id && activeYear.id !== prevActiveYearIdRef.current) {
+      prevActiveYearIdRef.current = activeYear.id;
+      if (initialMonth) {
+        setSelectedMonth(initialMonth);
+      }
+    }
+  }, [activeYear?.id, initialMonth]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const run = async () => {
+      const currentRefreshKey = refreshKey ?? 0;
+      if (currentRefreshKey > 0 && currentRefreshKey !== prevRefreshKeyRef.current) {
+        prevRefreshKeyRef.current = currentRefreshKey;
+        await Promise.all([
+          requestManager.invalidate(`fetch:ledger:ledger_analytics:${institutionId}`),
+          requestManager.invalidate(`fetch:fee_structures:fee_structs:${institutionId}`),
+          requestManager.invalidate(`fetch:students:students:${institutionId}`),
+          requestManager.invalidate(`fetch:student_fee_settings:fee_settings:${institutionId}`),
+          requestManager.invalidate('rpc:get_fee_reminder_list'),
+        ]);
+        if (!cancelled) {
+          fetchAnalytics(true);
+          fetchTemplates();
+        }
+        return;
+      }
+      prevRefreshKeyRef.current = currentRefreshKey;
+      fetchAnalytics();
+      fetchTemplates();
+    };
+    run();
 
     const keys = [
       `fee_structs:${institutionId}`,
@@ -281,8 +314,11 @@ const SmartFeeAnalytics: React.FC<SmartFeeAnalyticsProps> = ({ institutionId, la
       `ledger:${institutionId}`
     ];
     const unsubs = keys.map(k => requestManager.subscribe(k, () => fetchAnalytics(true)));
-    return () => unsubs.forEach(u => u());
-  }, [institutionId, selectedMonth, selectedReminderMonth, selectedReminderClassId, selectedYear, selectedDate, dateRange, viewMode, selectedClassId, refreshKey]);
+    return () => {
+      cancelled = true;
+      unsubs.forEach(u => u());
+    };
+  }, [institutionId, selectedMonth, selectedReminderMonth, selectedReminderClassId, selectedYear, selectedDate, dateRange, viewMode, selectedClassId, refreshKey, activeYear?.id, examMonthsKey, localClasses.length]);
 
   const fetchTemplates = async () => {
     if (!isValidUUID(institutionId)) return;
@@ -303,7 +339,25 @@ const SmartFeeAnalytics: React.FC<SmartFeeAnalyticsProps> = ({ institutionId, la
     }
     
     try {
-      const activeYearId = madrasah?.config_json?.active_academic_year_id;
+      const parsedConfig = parseConfigJson(madrasah?.config_json);
+      const activeYearId = activeYear?.id || parsedConfig?.active_academic_year_id;
+      const examMonthsMap: Record<string, string[]> = parsedConfig?.fee_structure_exam_months || {};
+
+      const isStructureActiveInMonth = (structure: any, monthStr: string): boolean => {
+        const isExpired = structure.due_date && structure.due_date.slice(0, 7) < monthStr;
+        const isNotStarted = structure.start_date && structure.start_date.slice(0, 7) > monthStr;
+        if (isExpired || isNotStarted) return false;
+        const configuredExamMonths = examMonthsMap[structure.id];
+        if (Array.isArray(configuredExamMonths) && configuredExamMonths.length > 0) {
+          const monthPart = monthStr.slice(5, 7);
+          const normalized = configuredExamMonths.map((em: any) => String(em).trim());
+          if (!normalized.includes(monthPart) && !normalized.includes(monthStr)) {
+            return false;
+          }
+        }
+        return true;
+      };
+
       let dateFilter = selectedMonth;
       if (viewMode === 'daily') dateFilter = selectedDate;
       else if (viewMode === 'yearly') dateFilter = selectedYear;
@@ -320,7 +374,7 @@ const SmartFeeAnalytics: React.FC<SmartFeeAnalyticsProps> = ({ institutionId, la
       // Use requestManager for cached data fetches
       const [structuresRes, studentsRes, settingsRes, ledgerRes] = await Promise.all([
         requestManager.cachedFetch('fee_structures', (q) => q.select('id, fee_name, amount, class_id, start_date, due_date').eq('institution_id', institutionId), `fee_structs:${institutionId}`),
-        requestManager.cachedFetch('students', (q) => q.select('id, student_name, class_id, academic_year_id, guardian_phone, roll, notes').eq('institution_id', institutionId), `students:${institutionId}`),
+        requestManager.cachedFetch('students', (q) => q.select('id, student_name, class_id, academic_year_id, guardian_phone, roll, notes, is_active').eq('institution_id', institutionId), `students:${institutionId}`),
         requestManager.cachedFetch('student_fee_settings', (q) => q.select('student_id, fee_structure_id, is_enabled, custom_amount').eq('institution_id', institutionId), `fee_settings:${institutionId}`),
         requestManager.cachedFetch('ledger', (q) => {
             let query = q.select('id, transaction_date, amount, type, category, description')
@@ -348,7 +402,7 @@ const SmartFeeAnalytics: React.FC<SmartFeeAnalyticsProps> = ({ institutionId, la
       const structures = structuresRes.data;
       if (!structures) return;
 
-      let students = studentsRes.data;
+      let students = studentsRes.data?.filter((s: any) => s.is_active !== false);
       if (activeYearId) {
         students = students?.filter(s => s.academic_year_id === activeYearId || !s.academic_year_id);
       }
@@ -378,6 +432,22 @@ const SmartFeeAnalytics: React.FC<SmartFeeAnalyticsProps> = ({ institutionId, la
       let totalExpense = 0;
       let totalIncome = 0;
 
+      const resolveClassIdFromLedger = (
+        studentInfoStr: string,
+        studentNameStr: string,
+        fallbackMap: Record<string, string>
+      ): string | undefined => {
+        const match = studentInfoStr.match(/\((.*?)\s*\|/);
+        const classNameFromDesc = match ? match[1].trim() : null;
+        if (classNameFromDesc && localClasses.length > 0) {
+          const matchedClass = localClasses.find(
+            (c) => c.class_name.trim().toLowerCase() === classNameFromDesc.toLowerCase()
+          );
+          if (matchedClass?.id) return matchedClass.id;
+        }
+        return fallbackMap[studentNameStr];
+      };
+
       if (ledger) {
         let filteredLedger = ledger.filter(l => isDateInRange(l.transaction_date));
         
@@ -399,7 +469,7 @@ const SmartFeeAnalytics: React.FC<SmartFeeAnalyticsProps> = ({ institutionId, la
             const studentInfo = parts.slice(1).join(' - ');
             const studentName = studentInfo.split(' (')[0].trim();
             
-            return fullStudentClassMap[studentName] === selectedClassId;
+            return resolveClassIdFromLedger(studentInfo, studentName, fullStudentClassMap) === selectedClassId;
           });
         }
         
@@ -422,7 +492,7 @@ const SmartFeeAnalytics: React.FC<SmartFeeAnalyticsProps> = ({ institutionId, la
         // filter structures by selected class if needed
         if (selectedClassId !== 'all' && s.class_id !== null && s.class_id !== selectedClassId) return;
 
-        // ... existing active months logic ...
+        // Calculate active months respecting start_date, due_date, and fee_structure_exam_months
         let activeMonthsCount = 0;
         const acStart = activeYear?.start_date ? new Date(activeYear.start_date) : new Date(new Date().getFullYear(), 0, 1);
         const startMonthIdx = acStart.getFullYear() === parseInt(selectedYear) ? acStart.getMonth() + 1 : 1;
@@ -430,15 +500,11 @@ const SmartFeeAnalytics: React.FC<SmartFeeAnalyticsProps> = ({ institutionId, la
         if (viewMode === 'yearly') {
             for (let m = startMonthIdx; m <= 12; m++) {
                 const mStr = `${selectedYear}-${String(m).padStart(2, '0')}`;
-                const isExpired = s.due_date && s.due_date.slice(0, 7) < mStr;
-                const isNotStarted = s.start_date && s.start_date.slice(0, 7) > mStr;
-                if (!isExpired && !isNotStarted) activeMonthsCount++;
+                if (isStructureActiveInMonth(s, mStr)) activeMonthsCount++;
             }
         } else {
-            const evalMonth = selectedMonth; 
-            const isExpired = s.due_date && s.due_date.slice(0, 7) < evalMonth;
-            const isNotStarted = s.start_date && s.start_date.slice(0, 7) > evalMonth;
-            if (!isExpired && !isNotStarted) activeMonthsCount = 1;
+            const evalMonth = selectedMonth;
+            if (isStructureActiveInMonth(s, evalMonth)) activeMonthsCount = 1;
         }
         if (activeMonthsCount === 0) return;
 
@@ -521,18 +587,14 @@ const SmartFeeAnalytics: React.FC<SmartFeeAnalyticsProps> = ({ institutionId, la
         const feePart = parts[0];
         const studentInfo = parts.slice(1).join(' - ');
         const studentName = studentInfo.split(' (')[0].trim();
-        const match = studentInfo.match(/\((.*?)\s*\|/);
-        const classNameFromDesc = match ? match[1].trim() : null;
-        let classId = studentClassMap[studentName];
-        if (!classId && classNameFromDesc && localClasses.length > 0) {
-            classId = localClasses.find(c => c.class_name.trim() === classNameFromDesc)?.id;
-        }
+        const classId = resolveClassIdFromLedger(studentInfo, studentName, studentClassMap) || fullStudentClassMap[studentName];
         if (selectedClassId !== 'all' && classId !== selectedClassId) return;
-        const fees = feePart.split(',').map(f => f.trim());
+        const fees = feePart.split(',').map(f => f.trim()).filter(Boolean);
         let totalStructureAmount = 0;
         const matchedStructures: any[] = [];
         fees.forEach(f => {
             const normalizedF = (f || '').toLowerCase().trim();
+            if (!normalizedF) return;
             const structure = structures.find(s => {
                 const sName = (s.fee_name || '').toLowerCase().trim();
                 return (sName === normalizedF || sName.includes(normalizedF) || normalizedF.includes(sName)) && 
@@ -543,7 +605,7 @@ const SmartFeeAnalytics: React.FC<SmartFeeAnalyticsProps> = ({ institutionId, la
             });
 
             if (structure) {
-                totalStructureAmount += structure.amount;
+                totalStructureAmount += Number(structure.amount) || 0;
                 matchedStructures.push(structure);
             }
         });
@@ -551,31 +613,43 @@ const SmartFeeAnalytics: React.FC<SmartFeeAnalyticsProps> = ({ institutionId, la
         if (matchedStructures.length > 0) {
             matchedStructures.forEach(structure => {
                 const feeName = structure.fee_name.trim();
-                if (breakdownMap[feeName]) {
-                    breakdownMap[feeName].transactions += 1;
-                    const ratio = totalStructureAmount > 0 ? (structure.amount / totalStructureAmount) : (1 / matchedStructures.length);
-                    const allocatedAmount = amountToUse * ratio;
-                    breakdownMap[feeName].collected += allocatedAmount;
+                if (!breakdownMap[feeName]) {
+                    breakdownMap[feeName] = { expected: 0, collected: 0, students: 0, transactions: 0 };
                 }
+                breakdownMap[feeName].transactions += 1;
+                const ratio = totalStructureAmount > 0 ? ((Number(structure.amount) || 0) / totalStructureAmount) : (1 / matchedStructures.length);
+                const allocatedAmount = amountToUse * ratio;
+                breakdownMap[feeName].collected += allocatedAmount;
             });
             totalCollected += amountToUse;
         } else {
             const breakdownKeys = Object.keys(breakdownMap);
-            if (breakdownKeys.length === 1) {
-                const k = breakdownKeys[0];
-                breakdownMap[k].transactions += 1;
-                breakdownMap[k].collected += amountToUse;
-            } else if (breakdownKeys.length > 1) {
-                let matchedKey = breakdownKeys.find(k => {
+            const targetFeeNames: string[] = [];
+
+            fees.forEach(rawFee => {
+                const cleanedFee = rawFee.replace(/^\[.*?\]\s*/, '').trim();
+                if (!cleanedFee) return;
+                const normF = cleanedFee.toLowerCase();
+                const matchedKey = breakdownKeys.find(k => {
                     const normK = k.toLowerCase().trim();
-                    return fees.some(f => {
-                        const normF = f.toLowerCase().trim();
-                        return normK.includes(normF) || normF.includes(normK);
-                    });
+                    return normK === normF || normK.includes(normF) || normF.includes(normK);
                 });
-                if (!matchedKey) matchedKey = breakdownKeys[0];
-                breakdownMap[matchedKey].transactions += 1;
-                breakdownMap[matchedKey].collected += amountToUse;
+                targetFeeNames.push(matchedKey || cleanedFee);
+            });
+
+            if (targetFeeNames.length > 0) {
+                const perFeeAmount = amountToUse / targetFeeNames.length;
+                targetFeeNames.forEach(feeName => {
+                    if (!breakdownMap[feeName]) {
+                        breakdownMap[feeName] = { expected: 0, collected: 0, students: 0, transactions: 0 };
+                    }
+                    breakdownMap[feeName].transactions += 1;
+                    breakdownMap[feeName].collected += perFeeAmount;
+                });
+            } else if (breakdownKeys.length > 0) {
+                const fallbackKey = breakdownKeys[0];
+                breakdownMap[fallbackKey].transactions += 1;
+                breakdownMap[fallbackKey].collected += amountToUse;
             }
             totalCollected += amountToUse;
         }
@@ -611,11 +685,8 @@ const SmartFeeAnalytics: React.FC<SmartFeeAnalyticsProps> = ({ institutionId, la
               structures.forEach(s => {
                 if (s.class_id !== null && s.class_id !== classId) return;
 
-                const isExpired = s.due_date && s.due_date.slice(0, 7) < monthStr;
-                const isNotStarted = s.start_date && s.start_date.slice(0, 7) > monthStr;
-
                 const isBeforeAccStart = accStartDate && monthStr < accStartDate.slice(0, 7);
-                if (isExpired || isNotStarted || isBeforeAccStart) return;
+                if (!isStructureActiveInMonth(s, monthStr) || isBeforeAccStart) return;
 
                 const setting = allSettings?.find(as => as.student_id === studentId && as.fee_structure_id === s.id);
                 if (setting ? setting.is_enabled : true) {

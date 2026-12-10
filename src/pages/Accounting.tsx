@@ -1337,7 +1337,15 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
               <SmartFeeAnalytics 
                 institutionId={madrasah.id} 
                 lang={lang} 
-                month={activeYear?.start_date ? activeYear.start_date.slice(0, 7) : new Date().toISOString().slice(0, 7)} 
+                month={(() => {
+                  const todayMonth = getTodayDateString().slice(0, 7);
+                  const startMonth = activeYear?.start_date ? String(activeYear.start_date).slice(0, 7) : '';
+                  const endMonth = activeYear?.end_date ? String(activeYear.end_date).slice(0, 7) : '';
+                  if (startMonth && todayMonth < startMonth) return startMonth;
+                  if (endMonth && todayMonth > endMonth) return endMonth;
+                  return todayMonth;
+                })()} 
+                refreshKey={refreshKey}
                 classes={classes}
                 madrasah={madrasah}
                 role={role}

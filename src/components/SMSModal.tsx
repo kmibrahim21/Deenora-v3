@@ -5,7 +5,8 @@ import { Language, Student, Institution, SMSTemplate } from 'types';
 import { supabase, smsApi, getAuthHeaders } from 'supabase';
 import { getSmsLengthInfo } from 'utils/smsUtils';
 import { ShortcodeService } from 'services/ShortcodeService';
-import SmsReadyTemplatesPicker, { SelectedSmsTemplatePayload } from 'components/sms/SmsReadyTemplatesPicker';
+import { SelectedSmsTemplatePayload } from 'components/sms/SmsReadyTemplatesPicker';
+import SmsTemplatePickerModal from 'components/sms/SmsTemplatePickerModal';
 
 interface SMSModalProps {
   students: Student[];
@@ -202,11 +203,11 @@ const SMSModal: React.FC<SMSModalProps> = ({ students, madrasah, lang, onClose, 
             </div>
             <button
               type="button"
-              onClick={() => setShowTemplateDropdown(!showTemplateDropdown)}
-              className={`w-full flex items-center justify-between px-4 py-3 rounded-xl border text-xs font-black shadow-xs transition-all cursor-pointer ${isDark ? 'bg-slate-800 border-slate-700 text-slate-200' : 'bg-slate-50 border-slate-200 text-slate-700'}`}
+              onClick={() => setShowTemplateDropdown(true)}
+              className={`w-full flex items-center justify-between px-4 py-3 rounded-xl border text-xs font-black shadow-xs transition-all cursor-pointer ${isDark ? 'bg-slate-800 border-slate-700 text-slate-200 hover:border-blue-500/40' : 'bg-slate-50 border-slate-200 text-slate-700 hover:border-blue-200'}`}
             >
               <div className="flex items-center gap-2 min-w-0">
-                <BookOpen size={15} className="text-[#8D30F4] shrink-0" />
+                <BookOpen size={15} className="text-[#2563EB] shrink-0" />
                 <span className="truncate font-noto">
                   {selectedTemplateTitle || (lang === 'bn' ? 'টেমপ্লেট বেছে নিন' : 'Choose Template')}
                 </span>
@@ -214,20 +215,17 @@ const SMSModal: React.FC<SMSModalProps> = ({ students, madrasah, lang, onClose, 
               <ChevronDown size={16} className={`text-slate-400 shrink-0 transition-transform ${showTemplateDropdown ? 'rotate-180' : ''}`} />
             </button>
 
-            {showTemplateDropdown && (
-              <div className={`p-3 rounded-2xl border animate-in slide-in-from-top-2 ${isDark ? 'bg-slate-900/90 border-slate-700' : 'bg-slate-50/70 border-slate-200'}`}>
-                <SmsReadyTemplatesPicker
-                  lang={lang}
-                  institutionName={madrasah?.name}
-                  customTemplates={templates}
-                  globalDbTemplates={globalDbTemplates}
-                  selectedId={selectedTemplateId}
-                  onSelect={handleSelectTemplate}
-                  compact
-                  isDark={isDark}
-                />
-              </div>
-            )}
+            <SmsTemplatePickerModal
+              isOpen={showTemplateDropdown}
+              onClose={() => setShowTemplateDropdown(false)}
+              lang={lang}
+              institutionName={madrasah?.name}
+              customTemplates={templates}
+              globalDbTemplates={globalDbTemplates}
+              selectedId={selectedTemplateId}
+              onSelect={handleSelectTemplate}
+              isDark={isDark}
+            />
           </div>
 
           {/* Editable SMS Textarea */}
