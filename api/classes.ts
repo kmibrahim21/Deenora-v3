@@ -113,18 +113,32 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           .eq('id', authData.user.id)
           .maybeSingle();
 
-        const isSuperAdmin = userProfile?.role === 'super_admin';
-        const belongsToInstitution = userProfile?.institution_id === instId;
+        const isSuperAdmin = userProfile?.role === 'super_admin' || userProfile?.role === 'manager';
+        const belongsToInstitution = userProfile?.institution_id === instId || authData.user.id === instId;
 
         if (!isSuperAdmin && !belongsToInstitution) {
-          // Also check if user is a branch/owner admin via institutions table
-          const { data: ownedInst } = await supabase
+          // Check if the target institution is a child branch belonging to the caller's institution
+          const { data: instRow } = await supabase
             .from('institutions')
-            .select('id')
+            .select('id, config_json')
             .eq('id', instId)
-            .eq('user_id', authData.user.id)
             .maybeSingle();
-          if (!ownedInst) {
+
+          let cfg: any = instRow?.config_json || {};
+          if (typeof cfg === 'string') {
+            try { cfg = JSON.parse(cfg); } catch { cfg = {}; }
+          }
+
+          const isParentOwner = Boolean(
+            instRow &&
+            cfg?.parent_institution_id &&
+            (
+              (userProfile?.institution_id && cfg.parent_institution_id === userProfile.institution_id) ||
+              cfg.parent_institution_id === authData.user.id
+            )
+          );
+
+          if (!isParentOwner) {
             return res.status(403).json({ error: 'Forbidden: Unauthorized institution access' });
           }
         }

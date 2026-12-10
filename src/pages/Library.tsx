@@ -120,8 +120,29 @@ export default function Library({ lang, madrasah, profile }: LibraryProps) {
         supabase.from('teachers').select('id, teacher_name, mobile, name:teacher_name, phone:mobile').eq('institution_id', madrasah.id).eq('is_active', true),
         clProm
       ]);
+      let teachersList = tcRes.data || [];
+      if (tcRes.error || teachersList.length === 0) {
+        try {
+          const tRes = await fetch(`/api/teachers/list?institute_id=${encodeURIComponent(madrasah.id)}&t=${Date.now()}`);
+          if (tRes.ok) {
+            const tJson = await tRes.json().catch(() => ({}));
+            if (Array.isArray(tJson.teachers)) {
+              teachersList = tJson.teachers
+                .filter((t: any) => t.is_active !== false)
+                .map((t: any) => ({
+                  id: t.id,
+                  teacher_name: t.teacher_name || t.name,
+                  mobile: t.mobile || t.phone,
+                  name: t.name || t.teacher_name,
+                  phone: t.phone || t.mobile,
+                }));
+            }
+          }
+        } catch {}
+      }
+
       if (stRes.data) setStudents(stRes.data);
-      if (tcRes.data) setTeachers(tcRes.data);
+      setTeachers(teachersList);
       if (clRes.data) setClasses(sortMadrasahClasses(clRes.data));
     } catch (e) {}
   };

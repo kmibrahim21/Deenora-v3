@@ -378,8 +378,11 @@ const Account: React.FC<AccountProps> = ({
       const effectiveRate = madrasah.custom_subscription_fee || (stats.students > 0 && stats.students <= 200 ? selectedPackage.rate : stats.students * 1);
       const amount = effectiveRate * duration;
 
+      const parentInstId = (madrasah.config_json as any)?.parent_institution_id;
+      const billingInstitutionId = parentInstId || madrasah.id;
+
       const { data, error } = await supabase.from('transactions').insert({
-        institution_id: madrasah.id,
+        institution_id: billingInstitutionId,
         amount: amount,
         transaction_id: `PENDING_${Date.now()}`,
         description: `Subscription Upgrade: ${selectedPackage.name} (${subscriptionType}) via ${paymentMethod.toUpperCase()}`,
@@ -655,10 +658,13 @@ const Account: React.FC<AccountProps> = ({
     if (!initialMadrasah) return;
     setLoadingHistory(true);
     try {
+      const billingInstId =
+        (initialMadrasah.config_json as any)?.parent_institution_id ||
+        initialMadrasah.id;
       const { data, error } = await supabase
         .from('transactions')
         .select('*')
-        .eq('institution_id', initialMadrasah.id)
+        .eq('institution_id', billingInstId)
         .eq('module', 'subscription')
         .order('created_at', { ascending: false });
       
@@ -779,10 +785,75 @@ const Account: React.FC<AccountProps> = ({
     if (!initialMadrasah) return;
     setLoadingStats(true);
     try {
-      const { data: profile } = await supabase.from('institutions').select('*').eq('id', initialMadrasah.id).maybeSingle();
-      if (profile) {
-        setMadrasah(profile);
-        if (profile.logo_url) setLogoUrl(profile.logo_url);
+      const { data: instProfile } = await supabase.from('institutions').select('*').eq('id', initialMadrasah.id).maybeSingle();
+      if (instProfile) {
+        const parseCfg = (c: any) => {
+          if (!c) return {};
+          if (typeof c === 'string') {
+            try { return JSON.parse(c); } catch { return {}; }
+          }
+          return typeof c === 'object' ? c : {};
+        };
+
+        const initCfg = parseCfg(initialMadrasah.config_json);
+        const freshCfg = parseCfg(instProfile.config_json);
+        const parentInstId = freshCfg.parent_institution_id || initCfg.parent_institution_id;
+
+        if (parentInstId) {
+          const isBranchManuallyRestricted =
+            freshCfg.branch_manually_disabled === true || instProfile.status === 'suspended';
+
+          const mergedPaidMonths = Array.from(
+            new Set([
+              ...(Array.isArray(initCfg.paid_months) ? initCfg.paid_months : []),
+              ...(Array.isArray(freshCfg.paid_months) ? freshCfg.paid_months : []),
+            ])
+          ).sort();
+
+          const mergedConfig: any = {
+            ...freshCfg,
+            parent_institution_id: parentInstId,
+            ...(initCfg.package_name ? { package_name: initCfg.package_name } : {}),
+            ...(initCfg.package_rate !== undefined && freshCfg.package_rate === undefined ? { package_rate: initCfg.package_rate } : {}),
+            ...(initCfg.subscription_type && !freshCfg.subscription_type ? { subscription_type: initCfg.subscription_type } : {}),
+            ...(initCfg.manual_activation_month && !freshCfg.manual_activation_month ? { manual_activation_month: initCfg.manual_activation_month } : {}),
+            ...(mergedPaidMonths.length > 0 ? { paid_months: mergedPaidMonths } : {}),
+            ...(freshCfg.signature_url || initCfg.signature_url
+              ? {
+                  signature_url: freshCfg.signature_url || initCfg.signature_url,
+                  ...((freshCfg.signature_height || initCfg.signature_height)
+                    ? { signature_height: freshCfg.signature_height || initCfg.signature_height }
+                    : {}),
+                }
+              : {}),
+            modules: {
+              ...(freshCfg.modules || {}),
+              ...(initCfg.modules || {}),
+            },
+          };
+
+          const rawChildCustomFee = (instProfile as any).custom_subscription_fee;
+          const preservedCustomFee =
+            rawChildCustomFee !== null && rawChildCustomFee !== undefined && Number(rawChildCustomFee) > 0
+              ? rawChildCustomFee
+              : ((initialMadrasah as any).custom_subscription_fee ?? rawChildCustomFee);
+
+          const mergedInst: Institution = {
+            ...instProfile,
+            status: !isBranchManuallyRestricted && initialMadrasah.status ? initialMadrasah.status : instProfile.status,
+            is_active: !isBranchManuallyRestricted && initialMadrasah.is_active !== undefined ? initialMadrasah.is_active : instProfile.is_active,
+            subscription_end: initialMadrasah.subscription_end || instProfile.subscription_end,
+            logo_url: instProfile.logo_url || initialMadrasah.logo_url,
+            custom_subscription_fee: preservedCustomFee,
+            config_json: mergedConfig,
+          };
+
+          setMadrasah(mergedInst);
+          if (mergedInst.logo_url) setLogoUrl(mergedInst.logo_url);
+        } else {
+          setMadrasah(instProfile);
+          if (instProfile.logo_url) setLogoUrl(instProfile.logo_url);
+        }
       }
 
       const [stdRes, clsRes, teacherRes] = await Promise.all([

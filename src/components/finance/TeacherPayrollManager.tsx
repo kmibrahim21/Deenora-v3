@@ -208,19 +208,37 @@ export const TeacherPayrollManager: React.FC<TeacherPayrollManagerProps> = ({
           console.warn('[Payroll] Branches config fetch fallback warning:', cfgFallbackErr);
         }
       }
-      if (teachersRes.error) throw teachersRes.error;
+      let rawTeachers: any[] = teachersRes.data || [];
+      let teacherFallbackOk = false;
+      if (teachersRes.error || rawTeachers.length === 0) {
+        try {
+          const tRes = await fetch(`/api/teachers/list?institute_id=${encodeURIComponent(madrasah.id)}&t=${Date.now()}`);
+          if (tRes.ok) {
+            const tJson = await tRes.json().catch(() => ({}));
+            if (Array.isArray(tJson.teachers)) {
+              rawTeachers = tJson.teachers;
+              teacherFallbackOk = true;
+            }
+          }
+        } catch (tErr) {
+          console.warn('[Payroll] Teachers API fallback warning:', tErr);
+        }
+        if (teachersRes.error && !teacherFallbackOk) {
+          throw teachersRes.error;
+        }
+      }
       if (ledgerRes.error) throw ledgerRes.error;
 
       const parsedCfg = parseConfigJson(instConfigRaw ?? madrasah.config_json);
       setLiveConfig(parsedCfg);
 
-      const sortedTeachers = [...(teachersRes.data || [])].sort((a: any, b: any) => {
+      const sortedTeachers = [...rawTeachers].sort((a: any, b: any) => {
         const aPerms = parseConfigJson(a.permissions);
         const bPerms = parseConfigJson(b.permissions);
         const aOrder = Number(aPerms.sort_order ?? 0) || 0;
         const bOrder = Number(bPerms.sort_order ?? 0) || 0;
         if (aOrder !== bOrder) return aOrder - bOrder;
-        return String(a.teacher_name || '').localeCompare(String(b.teacher_name || ''));
+        return String(a.teacher_name || a.name || '').localeCompare(String(b.teacher_name || b.name || ''));
       });
       setTeachers(sortedTeachers);
 

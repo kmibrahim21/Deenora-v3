@@ -221,6 +221,19 @@ const DataManagement: React.FC<DataManagementProps> = ({ lang, madrasah, onBack,
         supabase.from('library_books').select('*').eq('institution_id', instId)
       ]);
 
+      let backupTeachers = teachersRes.data || [];
+      if (teachersRes.error || backupTeachers.length === 0) {
+        try {
+          const tRes = await fetch(`/api/teachers/list?institute_id=${encodeURIComponent(instId)}&t=${Date.now()}`);
+          if (tRes.ok) {
+            const tJson = await tRes.json().catch(() => ({}));
+            if (Array.isArray(tJson.teachers)) {
+              backupTeachers = tJson.teachers;
+            }
+          }
+        } catch {}
+      }
+
       const exams = examsRes.data || [];
       const examIds = exams.map(e => e.id);
 
@@ -244,7 +257,7 @@ const DataManagement: React.FC<DataManagementProps> = ({ lang, madrasah, onBack,
         data: {
           classes: classesRes.data || [],
           students: studentsRes.data || [],
-          teachers: teachersRes.data || [],
+          teachers: backupTeachers,
           exams: exams,
           exam_subjects: examSubjects,
           exam_marks: examMarks,
@@ -543,6 +556,19 @@ const DataManagement: React.FC<DataManagementProps> = ({ lang, madrasah, onBack,
         supabase.from('library_books').select('*').eq('institution_id', instId)
       ]);
 
+      let backupTeachers = teachersRes.data || [];
+      if (teachersRes.error || backupTeachers.length === 0) {
+        try {
+          const tRes = await fetch(`/api/teachers/list?institute_id=${encodeURIComponent(instId)}&t=${Date.now()}`);
+          if (tRes.ok) {
+            const tJson = await tRes.json().catch(() => ({}));
+            if (Array.isArray(tJson.teachers)) {
+              backupTeachers = tJson.teachers;
+            }
+          }
+        } catch {}
+      }
+
       const exams = examsRes.data || [];
       const examIds = exams.map(e => e.id);
 
@@ -566,7 +592,7 @@ const DataManagement: React.FC<DataManagementProps> = ({ lang, madrasah, onBack,
         data: {
           classes: classesRes.data || [],
           students: studentsRes.data || [],
-          teachers: teachersRes.data || [],
+          teachers: backupTeachers,
           exams: exams,
           exam_subjects: examSubjects,
           exam_marks: examMarks,

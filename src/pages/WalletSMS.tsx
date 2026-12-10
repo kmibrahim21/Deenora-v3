@@ -395,10 +395,30 @@ const WalletSMS: React.FC<WalletSMSProps> = ({ lang, madrasah, triggerRefresh, d
   const fetchTeachers = async () => {
     if (!madrasah) return;
     try {
-      const { data } = await supabase.from('teachers').select('id, teacher_name, mobile, name:teacher_name, phone:mobile, designation, photo_url, is_active, status, permissions').eq('institution_id', madrasah.id).eq('is_active', true);
+      const { data: directData, error: directError } = await supabase
+        .from('teachers')
+        .select('id, teacher_name, mobile, name:teacher_name, phone:mobile, designation, photo_url, is_active, status, permissions')
+        .eq('institution_id', madrasah.id)
+        .eq('is_active', true);
+
+      let data = directData || [];
+      if (directError || data.length === 0) {
+        try {
+          const tRes = await fetch(`/api/teachers/list?institute_id=${encodeURIComponent(madrasah.id)}&t=${Date.now()}`);
+          if (tRes.ok) {
+            const tJson = await tRes.json().catch(() => ({}));
+            if (Array.isArray(tJson.teachers)) {
+              data = tJson.teachers.filter((t: any) => t.is_active !== false);
+            }
+          }
+        } catch (fallbackErr) {
+          console.warn('Teachers API fallback failed in WalletSMS:', fallbackErr);
+        }
+      }
+
       if (data) {
         const today = new Date().toISOString().split('T')[0];
-        const formattedTeachers = data.map(t => {
+        const formattedTeachers = data.map((t: any) => {
           let parsedPermissions: any = {};
           if (typeof t.permissions === 'string') {
             try { parsedPermissions = JSON.parse(t.permissions); } catch(e) {}
@@ -407,13 +427,13 @@ const WalletSMS: React.FC<WalletSMSProps> = ({ lang, madrasah, triggerRefresh, d
           }
           return {
             ...t,
-            name: t.teacher_name,
-            phone: t.mobile,
+            name: t.teacher_name || t.name,
+            phone: t.mobile || t.phone,
             leave_date: parsedPermissions.leave_date
           };
         });
         
-        const activeTeachers = formattedTeachers.filter(t => {
+        const activeTeachers = formattedTeachers.filter((t: any) => {
           if (!t.leave_date) return true;
           const ld = String(t.leave_date).trim();
           if (ld === '') return true;
