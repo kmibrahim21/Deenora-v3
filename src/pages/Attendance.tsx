@@ -68,9 +68,12 @@ const findMatchingAttendance = (records: any[], studentId: string, currentSessio
     return studentRecords[0];
   }
 
-  // 3. Fallback: if student has exactly 1 attendance record for this date, use it
-  if (studentRecords.length === 1) {
-    return studentRecords[0];
+  // 3. Fallback: ONLY run when class has <= 1 session OR currentSession is 'daily'/'all'
+  const isMultiSessionClass = Boolean(sessionsList && sessionsList.length > 1);
+  if (!isMultiSessionClass || currentSession === 'daily' || currentSession === 'all') {
+    if (studentRecords.length === 1) {
+      return studentRecords[0];
+    }
   }
 
   return null;
@@ -1226,33 +1229,51 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
           return;
         }
 
-        // 2. Fetch attendance records for this date (filter strictly by cid when a single class is selected)
-        let attQuery = supabase
-          .from('attendance')
-          .select('student_id, status, arrival_time, class_id, session')
-          .eq('institution_id', madrasah?.id)
-          .eq('date', reportDate);
+        // 2. Fetch attendance records for this date in paginated batches of 1000 to prevent PostgREST truncation
+        let attendanceRecords: any[] = [];
+        let dailyPage = 0;
+        const dailyPageSize = 1000;
+        let hasMoreDaily = true;
 
-        if (cid && cid !== 'all') {
-          attQuery = attQuery.eq('class_id', cid);
-        }
+        while (hasMoreDaily) {
+          let attQuery = supabase
+            .from('attendance')
+            .select('student_id, status, arrival_time, class_id, session')
+            .eq('institution_id', madrasah?.id)
+            .eq('date', reportDate)
+            .order('id', { ascending: true })
+            .range(dailyPage * dailyPageSize, (dailyPage + 1) * dailyPageSize - 1);
 
-        if (selectedSession && selectedSession !== 'all' && selectedSession !== 'daily') {
-          const isMorning = selectedSession === 'morning' || (sessions.length > 0 && selectedSession === sessions[0].id);
-          const isAfternoon = selectedSession === 'afternoon' || (sessions.length > 1 && selectedSession === sessions[1].id);
-          if (isMorning) {
-            attQuery = attQuery.or(`session.eq.${selectedSession},session.eq.morning,session.is.null`);
-          } else if (isAfternoon) {
-            attQuery = attQuery.or(`session.eq.${selectedSession},session.eq.afternoon`);
+          if (cid && cid !== 'all') {
+            attQuery = attQuery.eq('class_id', cid);
+          }
+
+          if (selectedSession && selectedSession !== 'all' && selectedSession !== 'daily') {
+            const isMorning = selectedSession === 'morning' || (sessions.length > 0 && selectedSession === sessions[0].id);
+            const isAfternoon = selectedSession === 'afternoon' || (sessions.length > 1 && selectedSession === sessions[1].id);
+            if (isMorning) {
+              attQuery = attQuery.or(`session.eq.${selectedSession},session.eq.morning,session.is.null`);
+            } else if (isAfternoon) {
+              attQuery = attQuery.or(`session.eq.${selectedSession},session.eq.afternoon`);
+            } else {
+              attQuery = attQuery.eq('session', selectedSession);
+            }
+          }
+
+          const { data: attPageData, error: attError } = await attQuery;
+          if (attError) throw attError;
+
+          if (attPageData && attPageData.length > 0) {
+            attendanceRecords = attendanceRecords.concat(attPageData);
+            if (attPageData.length < dailyPageSize) {
+              hasMoreDaily = false;
+            } else {
+              dailyPage++;
+            }
           } else {
-            attQuery = attQuery.eq('session', selectedSession);
+            hasMoreDaily = false;
           }
         }
-
-        const { data: attData, error: attError } = await attQuery;
-        if (attError) throw attError;
-
-        const attendanceRecords = attData || [];
 
         // If not a single attendance record exists for this date
         if (attendanceRecords.length === 0) {
@@ -1310,12 +1331,14 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
           } else if (statuses.length === 0) {
             // Student's class took attendance today, but this student did not punch -> Absent
             finalStatus = 'absent';
+          } else if (statuses.includes('absent') && (statuses.includes('present') || statuses.includes('late'))) {
+            finalStatus = 'half_day';
+          } else if (statuses.includes('half_day')) {
+            finalStatus = 'half_day';
           } else if (statuses.includes('leave')) {
             finalStatus = 'leave';
           } else if (statuses.includes('late')) {
             finalStatus = 'late';
-          } else if (statuses.includes('half_day')) {
-            finalStatus = 'half_day';
           } else if (statuses.includes('present')) {
             finalStatus = 'present';
           } else {
@@ -1471,6 +1494,7 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
             .eq('institution_id', madrasah?.id)
             .gte('date', startDate)
             .lte('date', endDate)
+            .order('id', { ascending: true })
             .range(page * pageSize, (page + 1) * pageSize - 1);
 
           if (cid && cid !== 'all') {
@@ -1695,7 +1719,7 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
     await CacheService.clearCache('stats', madrasah.id);
 
     try {
-      const activeYearId = madrasah.config_json?.active_academic_year_id;
+      const activeYearId = activeYear?.id || madrasah.config_json?.active_academic_year_id;
       const isUuid = (val: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
       const validatedYearId = (activeYearId && isUuid(activeYearId)) ? activeYearId : null;
       
