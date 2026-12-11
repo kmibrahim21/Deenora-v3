@@ -26,6 +26,19 @@
       ]
     },
     {
+      "source": "/ads.txt",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "text/plain; charset=utf-8"
+        },
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=3600"
+        }
+      ]
+    },
+    {
       "source": "/manifest.webmanifest",
       "headers": [
         {
@@ -169,7 +182,7 @@
       "destination": "/api/$1"
     },
     {
-      "source": "/((?!api/|assets/|manifest\\.webmanifest|sw\\.js|registerSW\\.js|workbox-.*\\.js|.*\\.(?:png|jpg|jpeg|svg|ico|webp|json|webmanifest|js|css|woff2?|exe|html|txt|xml)$).*)",
+      "source": "/((?!api/|assets/|ads\\.txt|manifest\\.webmanifest|sw\\.js|registerSW\\.js|workbox-.*\\.js|.*\\.(?:png|jpg|jpeg|svg|ico|webp|json|webmanifest|js|css|woff2?|exe|html|txt|xml)$).*)",
       "destination": "/index.html"
     }
   ],
