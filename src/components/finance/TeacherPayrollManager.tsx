@@ -603,6 +603,7 @@ export const TeacherPayrollManager: React.FC<TeacherPayrollManagerProps> = ({
 
       requestManager.invalidatePattern(`stats:${madrasah.id}`);
       requestManager.invalidatePattern('fetch:ledger:');
+      requestManager.invalidatePattern('fetch_all:ledger:');
       requestManager.invalidatePattern('dashboard_');
 
       if (data) {
@@ -676,6 +677,7 @@ export const TeacherPayrollManager: React.FC<TeacherPayrollManagerProps> = ({
 
       requestManager.invalidatePattern(`stats:${madrasah.id}`);
       requestManager.invalidatePattern('fetch:ledger:');
+      requestManager.invalidatePattern('fetch_all:ledger:');
       requestManager.invalidatePattern('dashboard_');
 
       if (Array.isArray(data)) {

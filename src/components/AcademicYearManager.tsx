@@ -1102,6 +1102,7 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
       requestManager.invalidatePattern(`fees:${institution.id}`);
       requestManager.invalidatePattern(`stats:${institution.id}`);
       requestManager.invalidatePattern('fetch:ledger:');
+      requestManager.invalidatePattern('fetch_all:ledger:');
       requestManager.invalidatePattern(`dashboard_`);
 
       setCurrentYear(updatedYear);
@@ -1666,6 +1667,7 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
       requestManager.invalidatePattern(`stats:${institution.id}`);
       requestManager.invalidatePattern(`dashboard_`);
       requestManager.invalidatePattern(`fetch:ledger:`);
+      requestManager.invalidatePattern(`fetch_all:ledger:`);
 
       setExecutingLog((prev) => [
         ...prev,

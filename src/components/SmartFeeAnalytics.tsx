@@ -289,10 +289,10 @@ const SmartFeeAnalytics: React.FC<SmartFeeAnalyticsProps> = ({ institutionId, la
       if (currentRefreshKey > 0 && currentRefreshKey !== prevRefreshKeyRef.current) {
         prevRefreshKeyRef.current = currentRefreshKey;
         await Promise.all([
-          requestManager.invalidate(`fetch:ledger:ledger_analytics:${institutionId}`),
+          requestManager.invalidate(`fetch_all:ledger:ledger_analytics:${institutionId}`),
           requestManager.invalidate(`fetch:fee_structures:fee_structs:${institutionId}`),
-          requestManager.invalidate(`fetch:students:students:${institutionId}`),
-          requestManager.invalidate(`fetch:student_fee_settings:fee_settings:${institutionId}`),
+          requestManager.invalidate(`fetch_all:students:students:${institutionId}`),
+          requestManager.invalidate(`fetch_all:student_fee_settings:fee_settings:${institutionId}`),
           requestManager.invalidate('rpc:get_fee_reminder_list'),
         ]);
         if (!cancelled) {
@@ -373,10 +373,10 @@ const SmartFeeAnalytics: React.FC<SmartFeeAnalyticsProps> = ({ institutionId, la
 
       // Use requestManager for cached data fetches
       const [structuresRes, studentsRes, settingsRes, ledgerRes] = await Promise.all([
-        requestManager.cachedFetch('fee_structures', (q) => q.select('id, fee_name, amount, class_id, start_date, due_date').eq('institution_id', institutionId), `fee_structs:${institutionId}`),
-        requestManager.cachedFetch('students', (q) => q.select('id, student_name, class_id, academic_year_id, guardian_phone, roll, notes, is_active').eq('institution_id', institutionId), `students:${institutionId}`),
-        requestManager.cachedFetch('student_fee_settings', (q) => q.select('student_id, fee_structure_id, is_enabled, custom_amount').eq('institution_id', institutionId), `fee_settings:${institutionId}`),
-        requestManager.cachedFetch('ledger', (q) => {
+        requestManager.cachedFetch('fee_structures', (q) => q.select('id, fee_name, amount, class_id, start_date, due_date, academic_year_id').eq('institution_id', institutionId), `fee_structs:${institutionId}`),
+        requestManager.cachedFetchAll('students', (q) => q.select('id, student_name, class_id, academic_year_id, guardian_phone, roll, notes, is_active').eq('institution_id', institutionId).order('id', { ascending: true }), `students:${institutionId}`),
+        requestManager.cachedFetchAll('student_fee_settings', (q) => q.select('student_id, fee_structure_id, is_enabled, custom_amount').eq('institution_id', institutionId).order('id', { ascending: true }), `fee_settings:${institutionId}`),
+        requestManager.cachedFetchAll('ledger', (q) => {
             let query = q.select('id, transaction_date, amount, type, category, description')
                          .eq('institution_id', institutionId);
             
@@ -395,12 +395,14 @@ const SmartFeeAnalytics: React.FC<SmartFeeAnalyticsProps> = ({ institutionId, la
                 query = query.gte('transaction_date', startOfFetch).lte('transaction_date', endOfFetch);
             }
             
-            return query.order('transaction_date', { ascending: false }).limit(5000);
+            return query.order('transaction_date', { ascending: false }).order('id', { ascending: false });
         }, `ledger_analytics:${institutionId}:${activeYear?.id || selectedYear}:${viewMode === 'custom' ? dateRange.start + dateRange.end : (viewMode === 'daily' ? selectedDate : 'year')}`)
       ]);
 
-      const structures = structuresRes.data;
-      if (!structures) return;
+      if (!structuresRes.data) return;
+      const structures = structuresRes.data.filter(
+        (fs: any) => !activeYearId || !fs.academic_year_id || fs.academic_year_id === activeYearId
+      );
 
       let students = studentsRes.data?.filter((s: any) => s.is_active !== false);
       if (activeYearId) {

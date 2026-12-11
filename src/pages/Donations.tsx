@@ -240,6 +240,7 @@ const Donations: React.FC<DonationsProps> = ({
       await CacheService.clearCache('stats', madrasah.id);
       requestManager.invalidatePattern(`ledger:${madrasah.id}`);
       requestManager.invalidatePattern('fetch:ledger:');
+      requestManager.invalidatePattern('fetch_all:ledger:');
       requestManager.invalidatePattern(`stats:${madrasah.id}`);
       requestManager.invalidatePattern('dashboard_');
     } catch (err) {

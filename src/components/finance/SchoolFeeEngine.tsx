@@ -768,7 +768,8 @@ export const SchoolFeeEngine: React.FC<SchoolFeeEngineProps> = ({ activeTab, mad
         requestManager.invalidatePattern(`dashboard_`),
         sId ? requestManager.invalidatePattern(`accounting-fees-${sId}`) : Promise.resolve(),
         sId ? requestManager.invalidatePattern(`accounting-history-${sId}`) : Promise.resolve(),
-        requestManager.invalidatePattern(`fetch:ledger:`)
+        requestManager.invalidatePattern(`fetch:ledger:`),
+        requestManager.invalidatePattern(`fetch_all:ledger:`)
       ]);
 
       clearGlobalSchoolFeeCache();

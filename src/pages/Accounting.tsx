@@ -422,8 +422,8 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
       fetchData();
       fetchClasses();
       
-      const unsubscribeLedger = requestManager.subscribe(`fetch:ledger:ledger:${madrasah.id}:`, (result) => {
-        if (result.data) setLedger(sanitizeLedgerEntries(result.data));
+      const unsubscribeLedger = requestManager.subscribe(`fetch_all:ledger:ledger:${madrasah.id}:`, (result) => {
+        if (result.data) setLedger(sanitizeLedgerEntries(filterLedgerByActiveYear(result.data)));
       });
       
       const unsubscribeClasses = requestManager.subscribe(`fetch:classes:classes:${madrasah.id}`, (result) => {
@@ -478,6 +478,30 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
     return uuidRegex.test(yearId) ? yearId : null;
   }, [madrasah]);
 
+  const filterLedgerByActiveYear = (rows: any[]) => {
+    if (!rows || !activeYearId) return rows || [];
+    let config = madrasah?.config_json as any;
+    if (typeof config === 'string') {
+      try { config = JSON.parse(config); } catch { config = {}; }
+    }
+    const startDate = activeYear?.start_date ? String(activeYear.start_date).slice(0, 10) : (config?.academic_year_start ? String(config.academic_year_start).slice(0, 10) : '');
+    const endDate = activeYear?.end_date ? String(activeYear.end_date).slice(0, 10) : '';
+    return rows.filter((entry: any) => {
+      if (entry.academic_year_id === activeYearId) return true;
+      if (!entry.academic_year_id) {
+        if (startDate && endDate && entry.transaction_date) {
+          const txDate = String(entry.transaction_date).slice(0, 10);
+          return txDate >= startDate && txDate <= endDate;
+        }
+        if (startDate && entry.transaction_date) {
+          return String(entry.transaction_date).slice(0, 10) >= startDate;
+        }
+        return true;
+      }
+      return false;
+    });
+  };
+
   const fetchData = async (force = false) => {
     if (!madrasah?.id) return;
     
@@ -493,28 +517,28 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
 
         const cacheKey = `ledger:${madrasah.id}:${activeYearId || 'current'}`;
 
-        const { data } = await requestManager.cachedFetch(
+        const { data } = await requestManager.cachedFetchAll(
           'ledger',
           (q) => {
             let query = q.select('id, institution_id, academic_year_id, type, amount, category, description, transaction_date, created_at').eq('institution_id', madrasah.id);
+            let config = madrasah.config_json as any;
+            if (typeof config === 'string') {
+              try { config = JSON.parse(config); } catch (e) { config = {}; }
+            }
             if (activeYearId) {
-              query = query.eq('academic_year_id', activeYearId);
+              query = query.or(`academic_year_id.eq.${activeYearId},academic_year_id.is.null`);
             } else {
-              let config = madrasah.config_json as any;
-              if (typeof config === 'string') {
-                try { config = JSON.parse(config); } catch (e) { config = {}; }
-              }
               const yearStart = config?.academic_year_start;
               if (yearStart) query = query.gte('transaction_date', yearStart);
             }
-            return query.order('transaction_date', { ascending: false }).order('id', { ascending: false }).limit(5000);
+            return query.order('transaction_date', { ascending: false }).order('id', { ascending: false });
           },
           cacheKey,
           CACHE_TTLS.MEDIUM
         );
 
         if (data) {
-          const safeLedger = sanitizeLedgerEntries(data);
+          const safeLedger = sanitizeLedgerEntries(filterLedgerByActiveYear(data));
           setLedger(safeLedger);
           await CacheService.cacheData('fees', madrasah.id, safeLedger);
         }
@@ -642,6 +666,7 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
       // Clear all relevant caches
       if (madrasah?.id) {
         requestManager.invalidatePattern('fetch:ledger:');
+        requestManager.invalidatePattern('fetch_all:ledger:');
         requestManager.invalidatePattern(`stats:${madrasah.id}`);
         requestManager.invalidatePattern(`fees:${madrasah.id}`);
         requestManager.invalidatePattern(`dashboard_`);
@@ -673,21 +698,58 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
     setIsSyncing(true);
 
     try {
-      // 1. Fetch all ledger entries for the institution
-      const { data: allLedger, error: lErr } = await supabase
-        .from('ledger')
-        .select('id, description, category')
-        .eq('institution_id', madrasah.id);
-      
-      if (lErr) throw lErr;
+      // 1. Fetch all ledger entries for the institution (paginated to prevent 1,000-row truncation)
+      const allLedger: any[] = [];
+      let lPage = 0;
+      const pageSize = 1000;
+      let hasMoreLedger = true;
 
-      // 2. Fetch all student fee records for the institution
-      const { data: allFees, error: fErr } = await supabase
-        .from('fees')
-        .select('id, student_id, month, amount_paid')
-        .eq('institution_id', madrasah.id);
+      while (hasMoreLedger) {
+        const { data: ledgerPage, error: lErr } = await supabase
+          .from('ledger')
+          .select('id, description, category')
+          .eq('institution_id', madrasah.id)
+          .order('id', { ascending: true })
+          .range(lPage * pageSize, (lPage + 1) * pageSize - 1);
 
-      if (fErr) throw fErr;
+        if (lErr) throw lErr;
+        if (ledgerPage && ledgerPage.length > 0) {
+          allLedger.push(...ledgerPage);
+          if (ledgerPage.length < pageSize) {
+            hasMoreLedger = false;
+          } else {
+            lPage++;
+          }
+        } else {
+          hasMoreLedger = false;
+        }
+      }
+
+      // 2. Fetch all student fee records for the institution (paginated to prevent 1,000-row truncation)
+      const allFees: any[] = [];
+      let fPage = 0;
+      let hasMoreFees = true;
+
+      while (hasMoreFees) {
+        const { data: feesPage, error: fErr } = await supabase
+          .from('fees')
+          .select('id, student_id, month, amount_paid')
+          .eq('institution_id', madrasah.id)
+          .order('id', { ascending: true })
+          .range(fPage * pageSize, (fPage + 1) * pageSize - 1);
+
+        if (fErr) throw fErr;
+        if (feesPage && feesPage.length > 0) {
+          allFees.push(...feesPage);
+          if (feesPage.length < pageSize) {
+            hasMoreFees = false;
+          } else {
+            fPage++;
+          }
+        } else {
+          hasMoreFees = false;
+        }
+      }
 
       if (!allFees || allFees.length === 0) {
         setSyncModal({ 
@@ -856,6 +918,7 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
       requestManager.invalidatePattern(`all_fees_qawmi:${madrasah.id}`);
       requestManager.invalidatePattern(`accounting-history`);
       requestManager.invalidatePattern(`fetch:ledger:`);
+      requestManager.invalidatePattern(`fetch_all:ledger:`);
       clearGlobalSchoolFeeCache();
       clearGlobalQawmiFeeCache();
       if (triggerRefresh) triggerRefresh();
@@ -1160,6 +1223,7 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
       setShowCategoryDropdown(false);
 
       requestManager.invalidatePattern('fetch:ledger:');
+      requestManager.invalidatePattern('fetch_all:ledger:');
       requestManager.invalidatePattern(`ledger:${madrasah.id}`);
       requestManager.invalidatePattern(`stats:${madrasah.id}`);
       requestManager.invalidatePattern(`dashboard_`);

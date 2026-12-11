@@ -903,6 +903,7 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
     // Invalidate dashboard stats & ledger Pattern-based caches
     requestManager.invalidatePattern(`stats:${madrasah.id}`);
     requestManager.invalidatePattern('fetch:ledger:');
+    requestManager.invalidatePattern('fetch_all:ledger:');
     requestManager.invalidatePattern(`dashboard_`);
 
     try {

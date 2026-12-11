@@ -217,13 +217,13 @@ export const QawmiFeeEngine: React.FC<QawmiFeeEngineProps> = ({ activeTab, madra
         // Fetch ALL fees for the madrasah for the current academic cycle and previous year to catch all relevant payments
         const fetchStartMonth = `${Number(startMonth.slice(0, 4)) - 1}-01`;
 
-        const { data: allFeesData } = await requestManager.cachedFetch(
+        const { data: allFeesData } = await requestManager.cachedFetchAll(
           'fees',
           (q) => {
             let query = q.select('student_id, amount_paid, discount, month')
               .eq('institution_id', madrasah.id)
               .gte('month', fetchStartMonth)
-              .limit(100000);
+              .order('id', { ascending: true });
             if (activeYearId) {
               query = query.or(`academic_year_id.eq.${activeYearId},academic_year_id.is.null`);
             }
@@ -256,9 +256,9 @@ export const QawmiFeeEngine: React.FC<QawmiFeeEngineProps> = ({ activeTab, madra
         const previousMonths = getMonthsInRange(startMonth, selectedMonth).filter(m => m < selectedMonth);
 
         // Fetch student fee settings for the whole institution
-        const { data: allSettings } = await requestManager.cachedFetch(
+        const { data: allSettings } = await requestManager.cachedFetchAll(
           'student_fee_settings',
-          (q) => q.select('*').eq('institution_id', madrasah.id),
+          (q) => q.select('*').eq('institution_id', madrasah.id).order('id', { ascending: true }),
           `settings:${madrasah.id}`,
           CACHE_TTLS.MEDIUM
         );
@@ -755,7 +755,8 @@ export const QawmiFeeEngine: React.FC<QawmiFeeEngineProps> = ({ activeTab, madra
         requestManager.invalidatePattern(`dashboard_`),
         sId ? requestManager.invalidatePattern(`accounting-fees-${sId}`) : Promise.resolve(),
         sId ? requestManager.invalidatePattern(`accounting-history-${sId}`) : Promise.resolve(),
-        requestManager.invalidatePattern(`fetch:ledger:`)
+        requestManager.invalidatePattern(`fetch:ledger:`),
+        requestManager.invalidatePattern(`fetch_all:ledger:`)
       ]);
 
       clearGlobalQawmiFeeCache();

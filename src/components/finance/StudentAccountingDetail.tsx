@@ -290,7 +290,8 @@ const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ stude
           requestManager.invalidatePattern(`dashboard_`),
           sId ? requestManager.invalidatePattern(`accounting-fees-${sId}`) : Promise.resolve(),
           sId ? requestManager.invalidatePattern(`accounting-history-${sId}`) : Promise.resolve(),
-          requestManager.invalidatePattern(`fetch:ledger:`)
+          requestManager.invalidatePattern(`fetch:ledger:`),
+          requestManager.invalidatePattern(`fetch_all:ledger:`)
         ]);
         
         clearGlobalSchoolFeeCache();
@@ -561,6 +562,7 @@ const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ stude
           await requestManager.invalidatePattern(`accounting-history-${student.student_id}`);
       }
       await requestManager.invalidatePattern(`fetch:ledger:`);
+      await requestManager.invalidatePattern(`fetch_all:ledger:`);
       
       clearGlobalSchoolFeeCache();
       clearGlobalQawmiFeeCache();
