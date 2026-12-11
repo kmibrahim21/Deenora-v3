@@ -5,6 +5,7 @@ import { ArrowLeft, Plus, Save, Trash2, Download, Loader2, Calculator, Check, X,
 import { t } from 'translations';
 import { generateFinalResultPDF } from '../../../../utils/pdfGenerator';
 import { sortMadrasahClasses } from 'pages/Classes';
+import { fetchAllPaginated } from '../../../../utils/paginatedQuery';
 
 interface FinalResultsProps {
   lang: Language;
@@ -211,17 +212,20 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
 
       if (!students) throw new Error('No students found');
 
-      // 2. Fetch Marks and Subjects for all exams
+      // 2. Fetch Marks and Subjects for all exams (paginated to prevent 1,000-row truncation)
       const examDataPromises = result.exams.map(async (config) => {
-        const { data: marks } = await supabase
-          .from('befaq_results')
-          .select('*')
-          .eq('exam_id', config.exam_id);
-        
-        const { data: subjects } = await supabase
-          .from('befaq_subjects')
-          .select('*')
-          .eq('exam_id', config.exam_id);
+        const [{ data: marks }, { data: subjects }] = await Promise.all([
+          fetchAllPaginated(() =>
+            supabase
+              .from('befaq_results')
+              .select('*')
+              .eq('exam_id', config.exam_id)
+          ),
+          supabase
+            .from('befaq_subjects')
+            .select('*')
+            .eq('exam_id', config.exam_id)
+        ]);
           
         return {
           examId: config.exam_id,

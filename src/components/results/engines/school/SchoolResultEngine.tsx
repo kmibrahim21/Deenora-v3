@@ -1257,9 +1257,9 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
       return query;
     }, `students:${classId}:${activeYearId || 'no-year'}`);
 
-    // 2. Fetch existing marks
-    const { data: marks } = await requestManager.cachedFetch('exam_marks', (q: any) => 
-      q.select('*').eq('exam_id', examId),
+    // 2. Fetch existing marks (paginated to avoid 1,000-row truncation)
+    const { data: marks } = await requestManager.cachedFetchAll('exam_marks', (q: any) => 
+      q.eq('exam_id', examId).order('id', { ascending: true }),
       `exam_marks:${examId}`
     );
     
@@ -1388,7 +1388,7 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
           if ((window as any)._hasIsActive !== false) query = query.eq('is_active', true);
           return query;
         }, `students:${classId}:${activeYearId || 'no-year'}`),
-        requestManager.cachedFetch('exam_marks', (q: any) => q.select('*').eq('exam_id', examId), `exam_marks:${examId}`),
+        requestManager.cachedFetchAll('exam_marks', (q: any) => q.eq('exam_id', examId).order('id', { ascending: true }), `exam_marks:${examId}`),
         fetchClassAttendanceStats(classId)
       ]);
 

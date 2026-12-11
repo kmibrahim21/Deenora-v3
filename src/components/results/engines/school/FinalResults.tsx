@@ -6,6 +6,7 @@ import { t } from 'translations';
 import { generateFinalResultPDF, generateFinalIndividualResultPDF, generateFinalMassMarksheetsPDF } from '../../../../utils/pdfGenerator';
 import { sortMadrasahClasses } from 'pages/Classes';
 import { FileText } from 'lucide-react';
+import { fetchAllPaginated } from '../../../../utils/paginatedQuery';
 
 interface FinalResultsProps {
   lang: Language;
@@ -298,18 +299,27 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
         console.error('Error fetching att stats in final results:', e);
       }
 
-      // 2. Fetch Marks and Subjects for all exams
+      // 2. Fetch Marks and Subjects for all exams (paginated to prevent 1,000-row truncation)
       const examDataPromises = result.exams!.map(async (config) => {
-        const { data: marks } = await supabase
-          .from('exam_marks')
-          .select('*, exam_subjects(subject_name, full_marks, pass_marks, is_optional)')
-          .eq('exam_id', config.exam_id);
+        const [{ data: marks }, { data: examSubjects }] = await Promise.all([
+          fetchAllPaginated(() =>
+            supabase
+              .from('exam_marks')
+              .select('*, exam_subjects(id, subject_name, full_marks, pass_marks, is_optional)')
+              .eq('exam_id', config.exam_id)
+          ),
+          supabase
+            .from('exam_subjects')
+            .select('id, subject_name, full_marks, pass_marks, is_optional')
+            .eq('exam_id', config.exam_id)
+        ]);
         
         return {
           examId: config.exam_id,
           examName: config.exam?.exam_name || 'Exam',
           weight: config.weight,
-          marks: marks || []
+          marks: marks || [],
+          subjects: examSubjects || []
         };
       });
 
@@ -351,10 +361,16 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
             const fullMarks = subjectMarkEntryFromAnyStudent.exam_subjects?.full_marks || 100;
             const passMarks = subjectMarkEntryFromAnyStudent.exam_subjects?.pass_marks || 33;
             if (resultSystem === 'high_school') {
-              const studentOptSubId = (madrasah?.config_json as any)?.class_student_optional_subjects?.[selectedClassId]?.[student.id];
+              const effectiveClassId = result.class_id || selectedClassId;
+              const studentOptSubId =
+                currentConfig?.class_student_optional_subjects?.[effectiveClassId]?.[student.id] ??
+                currentConfig?.exam_student_optional_subjects?.[exam.examId]?.[student.id];
               if (studentOptSubId !== undefined) {
-                const subObj = examsData.flatMap((e: any) => e.subjects || []).find((s: any) => s.id === studentOptSubId);
-                if (subObj && subObj.subject_name === sub) {
+                const subObj =
+                  (exam.subjects || []).find((s: any) => s.id === studentOptSubId) ||
+                  examsData.flatMap((e: any) => e.subjects || []).find((s: any) => s.id === studentOptSubId);
+                const matchesMarkSubjectId = subjectMarkEntryFromAnyStudent?.subject_id === studentOptSubId;
+                if ((subObj && subObj.subject_name === sub) || matchesMarkSubjectId) {
                   isOptional = true;
                 }
               } else if (subjectMarkEntryFromAnyStudent.exam_subjects?.is_optional) {
@@ -421,7 +437,7 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
 
           studentMarks[sub] = weightedSum.toFixed(1);
           termBreakdown[sub] = subTerms;
-          const optTotalMode = (madrasah?.config_json as any)?.optional_subject_total_mode || 'include';
+          const optTotalMode = currentConfig?.optional_subject_total_mode || 'include';
           const isOptionalEffectively = isOptional && (resultSystem === 'grading_optional' || resultSystem === 'high_school');
 
           if (isOptionalEffectively) {

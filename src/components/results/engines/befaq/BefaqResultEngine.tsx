@@ -13,6 +13,7 @@ import FinalResults from './FinalResults';
 import ExamSettingsModal from '../../ExamSettingsModal';
 import { SmartDatePicker } from '../../../../components/common/SmartDatePicker';
 import { getComponentPassMark, resolvePassMark } from '../../../../utils/resultCalculations';
+import { fetchAllPaginated } from '../../../../utils/paginatedQuery';
 
 interface BefaqResultEngineProps {
   lang: Language;
@@ -903,7 +904,9 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
       studentQuery = studentQuery.or(`academic_year_id.eq.${activeYearId},academic_year_id.is.null`);
     }
     const { data: stds } = await studentQuery;
-    const { data: marks } = await supabase.from('befaq_results').select('*').eq('exam_id', examId);
+    const { data: marks } = await fetchAllPaginated(() =>
+      supabase.from('befaq_results').select('*').eq('exam_id', examId)
+    );
     
     if (stds) setStudents(stds);
     if (marks) {
@@ -942,7 +945,7 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
       const [subsRes, stdsRes, marksRes] = await Promise.all([
         supabase.from('befaq_subjects').select('*').eq('exam_id', examId).order('sort_order', { ascending: true }),
         studentQuery,
-        supabase.from('befaq_results').select('*').eq('exam_id', examId)
+        fetchAllPaginated(() => supabase.from('befaq_results').select('*').eq('exam_id', examId))
       ]);
 
       if (subsRes.data) setSubjects(subsRes.data);
@@ -1454,77 +1457,99 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
     // Proactively ensure JWT is valid before running parallel delete/insert writes
     await ensureValidSupabaseSession(120);
 
-    // Delete cleared/deleted marks first
-    if (toDelete.length > 0) {
-        const deletePromises = toDelete.map((item) => {
-            return supabase.from('befaq_results')
-                .delete()
-                .eq('exam_id', selectedExam.id)
-                .eq('student_id', item.student_id)
-                .eq('subject_id', item.subject_id);
-        });
-        try {
-            const delResults = await Promise.all(deletePromises);
-            const firstDelError = delResults.find(r => r.error)?.error;
-            if (firstDelError) {
-                console.error("Error deleting cleared marks:", firstDelError);
-                const msg = firstDelError.message || '';
-                if (/jwt expired|invalid jwt|refresh_token|pgrst301/i.test(msg)) {
-                    alert(lang === 'bn' ? 'আপনার লগইন সেশন মেয়াদোত্তীর্ণ হয়েছে। অনুগ্রহ করে পেজ রিলোড করে পুনরায় লগইন করুন।' : 'Your session has expired. Please reload and log in again.');
-                } else {
-                    alert("Error saving marks: " + msg);
-                }
-                setIsSaving(false);
-                return;
-            }
-        } catch (delErr) {
-            console.error("Error deleting cleared marks:", delErr);
-        }
+    // Fetch existing rows once (paginated) so we can batch update/insert/delete safely by primary key id
+    const { data: existingRows, error: fetchExistingErr } = await fetchAllPaginated<{ id: string; student_id: string; subject_id: string }>(() =>
+      supabase
+        .from('befaq_results')
+        .select('id, student_id, subject_id')
+        .eq('exam_id', selectedExam.id)
+    );
+
+    if (fetchExistingErr) {
+      console.error("Error fetching existing marks:", fetchExistingErr);
+      const msg = fetchExistingErr.message || '';
+      if (/jwt expired|invalid jwt|refresh_token|pgrst301/i.test(msg)) {
+        alert(lang === 'bn' ? 'আপনার লগইন সেশন মেয়াদোত্তীর্ণ হয়েছে। অনুগ্রহ করে পেজ রিলোড করে পুনরায় লগইন করুন।' : 'Your session has expired. Please reload and log in again.');
+      } else {
+        alert("Error saving marks: " + msg);
+      }
+      setIsSaving(false);
+      return;
     }
 
-    // We use a robust delete-and-insert strategy for each row to ensure it works
-    // perfectly even if the unique constraint is missing on the database.
-    // By using Promise.all, we perform these in parallel for maximum performance.
-    const savePromises = payload.map(async (row) => {
-        // Delete existing entry if any
-        const delRes = await supabase.from('befaq_results')
-            .delete()
-            .eq('exam_id', row.exam_id)
-            .eq('student_id', row.student_id)
-            .eq('subject_id', row.subject_id);
+    const existingIdMap = new Map<string, string>();
+    (existingRows || []).forEach(r => {
+      if (r.student_id && r.subject_id && r.id) {
+        existingIdMap.set(`${r.student_id}_${r.subject_id}`, r.id);
+      }
+    });
 
-        if (delRes.error) {
-            return delRes;
+    // Delete cleared/deleted marks by existing IDs in sequential chunks of 50
+    const idsToDelete = toDelete
+      .map(item => existingIdMap.get(`${item.student_id}_${item.subject_id}`))
+      .filter((id): id is string => Boolean(id));
+
+    if (idsToDelete.length > 0) {
+      for (let i = 0; i < idsToDelete.length; i += 50) {
+        const chunkIds = idsToDelete.slice(i, i + 50);
+        const { error: delError } = await supabase
+          .from('befaq_results')
+          .delete()
+          .in('id', chunkIds);
+
+        if (delError) {
+          console.error("Error deleting cleared marks:", delError);
+          const msg = delError.message || '';
+          if (/jwt expired|invalid jwt|refresh_token|pgrst301/i.test(msg)) {
+            alert(lang === 'bn' ? 'আপনার লগইন সেশন মেয়াদোত্তীর্ণ হয়েছে। অনুগ্রহ করে পেজ রিলোড করে পুনরায় লগইন করুন।' : 'Your session has expired. Please reload and log in again.');
+          } else {
+            alert("Error saving marks: " + msg);
+          }
+          setIsSaving(false);
+          return;
         }
+      }
+    }
 
-        // Insert new entry
-        return supabase.from('befaq_results').insert(row);
+    // Split payload into rowsToUpdate (existing id -> batched upsert on id) and rowsToInsert (new -> batched insert)
+    const rowsToUpdate: any[] = [];
+    const rowsToInsert: any[] = [];
+
+    payload.forEach(row => {
+      const existingId = existingIdMap.get(`${row.student_id}_${row.subject_id}`);
+      if (existingId) {
+        rowsToUpdate.push({ ...row, id: existingId });
+      } else {
+        rowsToInsert.push(row);
+      }
     });
 
     try {
-        const results = await Promise.all(savePromises);
-        const firstError = results.find(r => r.error);
-        if (firstError) {
-            console.error("Error saving marks:", firstError.error);
-            const msg = firstError.error.message || '';
-            if (/jwt expired|invalid jwt|refresh_token|pgrst301/i.test(msg)) {
-                alert(lang === 'bn' ? 'আপনার লগইন সেশন মেয়াদোত্তীর্ণ হয়েছে। অনুগ্রহ করে পেজ রিলোড করে পুনরায় লগইন করুন।' : 'Your session has expired. Please reload and log in again.');
-            } else {
-                alert("Error saving marks: " + msg);
-            }
-            setIsSaving(false);
-            return;
-        }
+      for (let i = 0; i < rowsToUpdate.length; i += 50) {
+        const chunk = rowsToUpdate.slice(i, i + 50);
+        const { error: upsertErr } = await supabase
+          .from('befaq_results')
+          .upsert(chunk, { onConflict: 'id' });
+        if (upsertErr) throw upsertErr;
+      }
+
+      for (let i = 0; i < rowsToInsert.length; i += 50) {
+        const chunk = rowsToInsert.slice(i, i + 50);
+        const { error: insertErr } = await supabase
+          .from('befaq_results')
+          .insert(chunk);
+        if (insertErr) throw insertErr;
+      }
     } catch (err: any) {
-        console.error("Error saving marks:", err);
-        const msg = err?.message || String(err);
-        if (/jwt expired|invalid jwt|refresh_token|pgrst301/i.test(msg)) {
-            alert(lang === 'bn' ? 'আপনার লগইন সেশন মেয়াদোত্তীর্ণ হয়েছে। অনুগ্রহ করে পেজ রিলোড করে পুনরায় লগইন করুন।' : 'Your session has expired. Please reload and log in again.');
-        } else {
-            alert("Error saving marks: " + msg);
-        }
-        setIsSaving(false);
-        return;
+      console.error("Error saving marks:", err);
+      const msg = err?.message || String(err);
+      if (/jwt expired|invalid jwt|refresh_token|pgrst301/i.test(msg)) {
+        alert(lang === 'bn' ? 'আপনার লগইন সেশন মেয়াদোত্তীর্ণ হয়েছে। অনুগ্রহ করে পেজ রিলোড করে পুনরায় লগইন করুন।' : 'Your session has expired. Please reload and log in again.');
+      } else {
+        alert("Error saving marks: " + msg);
+      }
+      setIsSaving(false);
+      return;
     }
 
     // Save manual attendance to madrasah config
@@ -1671,7 +1696,7 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
       const [{ data: subs }, { data: stds }, { data: marks }] = await Promise.all([
         supabase.from('befaq_subjects').select('*').eq('exam_id', examToUse.id).order('sort_order', { ascending: true }),
         studentQuery,
-        supabase.from('befaq_results').select('*').eq('exam_id', examToUse.id)
+        fetchAllPaginated(() => supabase.from('befaq_results').select('*').eq('exam_id', examToUse.id))
       ]);
 
       if (subs) {
@@ -1820,7 +1845,7 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
       const [{ data: subs }, { data: stds }, { data: marks }] = await Promise.all([
         supabase.from('befaq_subjects').select('*').eq('exam_id', examToUse.id).order('sort_order', { ascending: true }),
         studentQuery,
-        supabase.from('befaq_results').select('*').eq('exam_id', examToUse.id)
+        fetchAllPaginated(() => supabase.from('befaq_results').select('*').eq('exam_id', examToUse.id))
       ]);
 
       if (subs) {
