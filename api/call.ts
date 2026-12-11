@@ -1,5 +1,6 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import crypto from 'crypto';
+import { notifySuperAdminPendingVoice } from '../lib/super-admin-push.js';
 
 // In-memory token cache fallback if table is not yet migrated in Supabase
 const memoryTokens: Record<string, { token: string; updatedAt: number }> = {};
@@ -1828,6 +1829,134 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     } catch (err: any) {
       console.error('[Call API] mark_internet_voice_received error:', err);
       return res.status(500).json({ success: false, error: err.message || 'Internal Server Error' });
+    }
+  }
+
+  // 4e. NOTIFY SUPER ADMIN ON NEW PENDING VOICE TEMPLATE
+  if (req.method === 'POST' && action === 'notify_super_admin_pending_voice') {
+    try {
+      const { institution_id, institution_name, voice_id, voice_title } = req.body || {};
+      const authHeader = String(req.headers.authorization || '').trim();
+      const bearerToken = authHeader.replace(/^Bearer\s+/i, '').trim();
+      const internalHeader = String(req.headers['x-internal-service-key'] || '').trim();
+
+      const configuredServiceKey = String(
+        process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_SERVICE_ROLE_KEY || ''
+      ).trim();
+
+      const safeTimingEqual = (a: string, b: string): boolean => {
+        if (!a || !b) return false;
+        const bufA = Buffer.from(a, 'utf8');
+        const bufB = Buffer.from(b, 'utf8');
+        if (bufA.length !== bufB.length) return false;
+        return crypto.timingSafeEqual(bufA, bufB);
+      };
+
+      const isInternalServiceCall =
+        Boolean(configuredServiceKey) &&
+        (safeTimingEqual(bearerToken, configuredServiceKey) ||
+          safeTimingEqual(internalHeader, configuredServiceKey));
+
+      if (!isInternalServiceCall) {
+        if (!bearerToken || bearerToken === 'undefined' || bearerToken === 'null') {
+          return res.status(401).json({ success: false, error: 'Unauthorized: Missing Bearer token' });
+        }
+        const userRes = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
+          headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${bearerToken}` },
+        });
+        if (!userRes.ok) {
+          return res.status(401).json({ success: false, error: 'Unauthorized: Invalid or expired token' });
+        }
+        const authUser = await userRes.json();
+        const userId = authUser?.id;
+        if (!userId) {
+          return res.status(401).json({ success: false, error: 'Unauthorized: User not found' });
+        }
+
+        const sbHeaders = {
+          apikey: SUPABASE_KEY,
+          Authorization: `Bearer ${SUPABASE_KEY}`,
+          'Content-Type': 'application/json',
+        };
+        const sbGet = async (path: string): Promise<any[]> => {
+          try {
+            const r = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, { headers: sbHeaders });
+            if (!r.ok) return [];
+            const j = await r.json();
+            return Array.isArray(j) ? j : [];
+          } catch {
+            return [];
+          }
+        };
+
+        const [profRows, instRows, teacherRows] = await Promise.all([
+          sbGet(`profiles?select=id,institution_id,role&id=eq.${encodeURIComponent(userId)}&limit=1`),
+          sbGet(`institutions?select=id,is_super_admin&id=eq.${encodeURIComponent(userId)}&limit=1`),
+          sbGet(`teachers?select=id,institution_id&id=eq.${encodeURIComponent(userId)}&limit=1`),
+        ]);
+        const callerProfile = profRows[0];
+        const callerInst = instRows[0];
+        const callerTeacher = teacherRows[0];
+        const roleStr = String(callerProfile?.role || '').toLowerCase();
+        const isSuperOrManager =
+          Boolean(callerInst?.is_super_admin) || roleStr === 'super_admin' || roleStr === 'manager';
+
+        if (!isSuperOrManager && institution_id) {
+          const callerInstIds = new Set<string>(
+            [userId, callerProfile?.institution_id, callerInst?.id, callerTeacher?.institution_id].filter(Boolean) as string[]
+          );
+          if (!callerInstIds.has(String(institution_id))) {
+            const targetRows = await sbGet(
+              `institutions?select=id,config_json&id=eq.${encodeURIComponent(String(institution_id))}&limit=1`
+            );
+            let cfgObj: any = targetRows[0]?.config_json || {};
+            if (typeof cfgObj === 'string') {
+              try { cfgObj = JSON.parse(cfgObj); } catch { cfgObj = {}; }
+            }
+            if (!cfgObj?.parent_institution_id || !callerInstIds.has(String(cfgObj.parent_institution_id))) {
+              return res.status(403).json({ success: false, error: 'Forbidden: Access denied for this institution' });
+            }
+          }
+        }
+      }
+
+      if (voice_id) {
+        try {
+          const vRes = await fetch(
+            `${SUPABASE_URL}/rest/v1/voice_templates?select=id,admin_status&id=eq.${encodeURIComponent(String(voice_id))}&limit=1`,
+            {
+              headers: {
+                apikey: SUPABASE_KEY,
+                Authorization: `Bearer ${SUPABASE_KEY}`,
+              },
+            }
+          );
+          if (vRes.ok) {
+            const vRows = await vRes.json().catch(() => []);
+            if (Array.isArray(vRows) && vRows[0]?.admin_status === 'approved') {
+              return res.status(200).json({ success: true, sent: 0, skipped: 'already_approved' });
+            }
+          }
+        } catch {
+          // Non-fatal check
+        }
+      }
+
+      const result = await notifySuperAdminPendingVoice({
+        institutionId: institution_id ? String(institution_id) : null,
+        institutionName: institution_name ? String(institution_name) : null,
+        voiceId: voice_id ? String(voice_id) : null,
+        voiceTitle: voice_title ? String(voice_title) : null,
+        resolveServiceAccount: () => resolveServiceAccount(institution_id ? String(institution_id) : undefined),
+        getAccessToken: getFirebaseV1AccessToken,
+        getExtraTokensForUsers: (userIds) =>
+          userIds.map((uid) => memoryTokens[`user_${uid}`]?.token).filter(Boolean) as string[],
+      });
+
+      return res.status(200).json(result);
+    } catch (err: any) {
+      console.warn('[Call API] notify_super_admin_pending_voice non-fatal error:', err);
+      return res.status(200).json({ success: false, sent: 0, error: err?.message || 'Notification failed' });
     }
   }
 

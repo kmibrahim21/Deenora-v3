@@ -2751,6 +2751,23 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
           console.warn('Direct template save warning:', dbError.message);
         } else if (dbItem) {
           newVoiceRecord = dbItem;
+          if (initialStatus === 'pending') {
+            getAuthHeaders({ 'Content-Type': 'application/json' })
+              .then((authHeaders) =>
+                fetch('/api/call', {
+                  method: 'POST',
+                  headers: authHeaders,
+                  body: JSON.stringify({
+                    action: 'notify_super_admin_pending_voice',
+                    institution_id: madrasah.id,
+                    institution_name: madrasah.name,
+                    voice_id: dbItem.id,
+                    voice_title: cleanTitle,
+                  }),
+                })
+              )
+              .catch(() => {});
+          }
         }
       }
 

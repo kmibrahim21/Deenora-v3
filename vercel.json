@@ -180,6 +180,9 @@
     },
     "api/system.ts": {
       "maxDuration": 60
+    },
+    "api/awaj.ts": {
+      "maxDuration": 60
     }
   },
   "crons": [

@@ -502,8 +502,50 @@ const SuperAccount: React.FC<SuperAccountProps> = ({ lang, setLang, setView, onL
     }
   }, []);
 
-  const fetchPendingVoices = async () => {
-    setLoadingPendingVoices(true);
+  useEffect(() => {
+    if (!isSuperAdmin && !isManager) return;
+
+    const channel = supabase
+      .channel('super-admin-pending-voices')
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'voice_templates',
+          filter: 'admin_status=eq.pending',
+        },
+        () => {
+          fetchPendingVoices({ silent: true });
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'voice_templates',
+        },
+        (payload: any) => {
+          const newStatus = payload?.new?.admin_status || payload?.new?.provider_status;
+          const oldStatus = payload?.old?.admin_status || payload?.old?.provider_status;
+          if (newStatus === 'pending' || oldStatus === 'pending') {
+            fetchPendingVoices({ silent: true });
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [isSuperAdmin, isManager]);
+
+  const fetchPendingVoices = async (options?: { silent?: boolean } | any) => {
+    const isSilent = Boolean(options && typeof options === 'object' && options.silent === true);
+    if (!isSilent) {
+      setLoadingPendingVoices(true);
+    }
     try {
       const { data: { session } } = await supabase.auth.getSession();
       if (session?.access_token) {

@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import { getSupabaseAdmin } from '../lib/supabase-admin.js';
+import { notifySuperAdminPendingVoice } from '../lib/super-admin-push.js';
 
 const AWAJ_BASE_URL = 'https://api.awajdigital.com/api';
 const MAX_STREAM_AUDIO_BYTES = 20 * 1024 * 1024; // 20 MB
@@ -1170,6 +1171,31 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           duration: inputDuration
         }, isGlobalUpload);
 
+        if ((dbItem?.admin_status || initStatus) === 'pending') {
+          try {
+            let instName: string | null = null;
+            if (resolvedInstId) {
+              const { data: instRow } = await supabase
+                .from('institutions')
+                .select('name')
+                .eq('id', resolvedInstId)
+                .maybeSingle();
+              instName = instRow?.name || null;
+            }
+            await Promise.race([
+              notifySuperAdminPendingVoice({
+                institutionId: resolvedInstId,
+                institutionName: instName,
+                voiceId: dbItem?.id,
+                voiceTitle: dbItem?.title || voiceName,
+              }),
+              new Promise((resolve) => setTimeout(resolve, 3500)),
+            ]);
+          } catch (notifyErr) {
+            console.warn('[Awaj API] Non-fatal pending internet voice push error:', notifyErr);
+          }
+        }
+
         return res.status(201).json({
           success: true,
           file_url: publicUrl,
@@ -1203,7 +1229,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           ...formHeaders
         },
         body: formBuffer as any
-      });
+      }, 30000);
 
       const responseData = await response.json().catch(() => ({}));
       console.log(`Awaj Digital Upload Response Status: ${response.status}`, responseData);
@@ -1220,7 +1246,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       // Fallback: If previewUrl was missing from upload response, query Awaj voice list to find it immediately
       if (!rawFileUrl && (providerVoiceId || voiceName)) {
         try {
-          const awajListRes = await fetchWithTimeout(`${AWAJ_BASE_URL}/voices`, { headers: headers as any });
+          const awajListRes = await fetchWithTimeout(`${AWAJ_BASE_URL}/voices`, { headers: headers as any }, 8000);
           if (awajListRes.ok) {
             const listData = await awajListRes.json();
             const voiceList = Array.isArray(listData) ? listData : (listData.voices || listData.data || []);
@@ -1261,6 +1287,31 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           }, isGlobalUpload);
           savedTemplate = { ...dbItem, is_global: isGlobalVoiceTemplateRow(dbItem) };
           console.log('Successfully saved voice_template:', dbItem.id, 'global:', isGlobalUpload, 'status:', initStatus, 'url:', fileUrl);
+
+          if ((dbItem?.admin_status || initStatus) === 'pending') {
+            try {
+              let instName: string | null = null;
+              if (resolvedInstId) {
+                const { data: instRow } = await supabase
+                  .from('institutions')
+                  .select('name')
+                  .eq('id', resolvedInstId)
+                  .maybeSingle();
+                instName = instRow?.name || null;
+              }
+              await Promise.race([
+                notifySuperAdminPendingVoice({
+                  institutionId: resolvedInstId,
+                  institutionName: instName,
+                  voiceId: dbItem?.id,
+                  voiceTitle: dbItem?.title || voiceName,
+                }),
+                new Promise((resolve) => setTimeout(resolve, 3500)),
+              ]);
+            } catch (notifyErr) {
+              console.warn('[Awaj API] Non-fatal pending voice push error:', notifyErr);
+            }
+          }
         } catch (dbEx) {
           console.error('Exception inserting voice_template in api/awaj:', dbEx);
           if (isGlobalUpload) {
@@ -1745,7 +1796,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
                     ...formHeaders
                   },
                   body: formBuffer as any
-                });
+                }, 25000);
                 const upData = await upRes.json().catch(() => ({}));
                 console.log(`Auto-upload to Awaj response (${upRes.status}):`, upData);
                 
