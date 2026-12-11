@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from "motion/react";
 import { supabase } from "lib/supabase";
 import { requestManager } from "services/RequestManager";
 import { hardReload } from "utils/reloadUtils";
+import { fetchAllPaginated } from "utils/paginatedQuery";
 import { Institution, Class, Exam, Student, AcademicYear } from "types";
 import {
   Loader2,
@@ -1244,11 +1245,13 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
     try {
       const promotions: any[] = [];
 
-      // Fetch all students
-      const { data: students, error: stdErr } = await supabase
-        .from("students")
-        .select("*")
-        .eq("institution_id", institution.id);
+      // Fetch all students (paginated to avoid Supabase 1,000-row cap)
+      const { data: students, error: stdErr } = await fetchAllPaginated(() =>
+        supabase
+          .from("students")
+          .select("*")
+          .eq("institution_id", institution.id)
+      );
 
       if (stdErr) throw stdErr;
       if (!students) {
@@ -1266,10 +1269,13 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
       let subjects: any[] = [];
 
       if (selectedExamIds.length > 0) {
-        const { data: marksData } = await supabase
-          .from("exam_marks")
-          .select("*")
-          .in("exam_id", selectedExamIds);
+        const { data: marksData, error: marksErr } = await fetchAllPaginated(() =>
+          supabase
+            .from("exam_marks")
+            .select("*")
+            .in("exam_id", selectedExamIds)
+        );
+        if (marksErr) throw marksErr;
         marks = marksData || [];
 
         const { data: subjectsData } = await supabase

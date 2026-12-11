@@ -82,6 +82,14 @@ export const BranchManagementModal: React.FC<BranchManagementModalProps> = ({
 
   const isDark = madrasah?.theme === 'dark';
 
+  const rootInstitutionId = useMemo(() => {
+    let cfg: any = madrasah?.config_json;
+    if (typeof cfg === 'string') {
+      try { cfg = JSON.parse(cfg); } catch { cfg = {}; }
+    }
+    return cfg?.parent_institution_id || madrasah?.id || '';
+  }, [madrasah]);
+
   const fetchBranches = useCallback(async () => {
     if (!madrasah?.id) return;
     setLoading(true);
@@ -117,7 +125,7 @@ export const BranchManagementModal: React.FC<BranchManagementModalProps> = ({
 
   const handleAllocateBalance = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!allocatingBranch || !madrasah?.id) return;
+    if (!allocatingBranch || !rootInstitutionId) return;
 
     const numSms = Math.floor(Number(allocateSms) || 0);
     const numVoice = Number(Number(allocateVoice || 0).toFixed(2));
@@ -138,7 +146,7 @@ export const BranchManagementModal: React.FC<BranchManagementModalProps> = ({
         headers,
         body: JSON.stringify({
           action: 'allocate-balance',
-          parent_institution_id: madrasah.id,
+          parent_institution_id: rootInstitutionId,
           branch_id: allocatingBranch.id,
           sms_amount: numSms,
           voice_amount: numVoice
@@ -194,7 +202,7 @@ export const BranchManagementModal: React.FC<BranchManagementModalProps> = ({
       setError(lang === 'bn' ? 'অনুগ্রহ করে শাখার নাম দিন' : 'Please enter branch name');
       return;
     }
-    if (!madrasah?.id) return;
+    if (!rootInstitutionId) return;
 
     setSubmitting(true);
     setError('');
@@ -207,11 +215,11 @@ export const BranchManagementModal: React.FC<BranchManagementModalProps> = ({
         headers,
         body: JSON.stringify({
           action: 'create-branch',
-          parent_institution_id: madrasah.id,
+          parent_institution_id: rootInstitutionId,
           name: branchName.trim(),
           institution_type: institutionType,
           address: address.trim(),
-          phone: phone.trim() || madrasah.phone || '',
+          phone: phone.trim() || madrasah?.phone || '',
           email: email.trim() || ''
         })
       });
@@ -236,7 +244,7 @@ export const BranchManagementModal: React.FC<BranchManagementModalProps> = ({
   };
 
   const handleDeleteBranch = async (branchId: string) => {
-    if (!madrasah?.id) return;
+    if (!rootInstitutionId) return;
     setDeletingBranchId(branchId);
     setError('');
     setSuccessMessage('');
@@ -249,7 +257,7 @@ export const BranchManagementModal: React.FC<BranchManagementModalProps> = ({
         body: JSON.stringify({
           action: 'delete-branch',
           branch_id: branchId,
-          parent_institution_id: madrasah.id
+          parent_institution_id: rootInstitutionId
         })
       });
 
@@ -261,7 +269,7 @@ export const BranchManagementModal: React.FC<BranchManagementModalProps> = ({
 
       // If active branch was deleted, switch back to root
       if (activeBranchId === branchId) {
-        onSwitchBranch(madrasah.id);
+        onSwitchBranch(rootInstitutionId);
       }
 
       await fetchBranches();

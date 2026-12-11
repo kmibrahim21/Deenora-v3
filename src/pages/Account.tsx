@@ -167,6 +167,8 @@ const Account: React.FC<AccountProps> = ({
   const [paymentMethod, setPaymentMethod] = useState<'bkash' | 'nagad'>('bkash');
 
   const [stats, setStats] = useState({ students: 0, classes: 0, teachers: 0 });
+  const [rootBillingInst, setRootBillingInst] = useState<Institution | null>(null);
+  const [billingStudentCount, setBillingStudentCount] = useState<number | null>(null);
   const [loadingStats, setLoadingStats] = useState(true);
   const [packages, setPackages] = useState<any[]>([]);
   const [selectedPackage, setSelectedPackage] = useState<any>(null);
@@ -226,17 +228,17 @@ const Account: React.FC<AccountProps> = ({
           if (data.nagad_number) setAdminNagad(data.nagad_number);
           // @ts-ignore
           if (data.support_number) setSupportNumber(data.support_number);
-          else setSupportNumber('01766326edcba');
+          else setSupportNumber('+8801629780297');
           const pCfg = (data.sms_provider_config as any) || {};
           const manualOn = pCfg.manual_payment_enabled !== undefined ? pCfg.manual_payment_enabled !== false : pCfg.online_payment_enabled !== false;
           const epsOn = pCfg.eps_payment_enabled !== undefined ? pCfg.eps_payment_enabled !== false : pCfg.online_payment_enabled !== false;
           setOnlinePaymentEnabled(manualOn || epsOn);
         } else {
-          setSupportNumber('01766326edcba');
+          setSupportNumber('+8801629780297');
         }
       } catch (err) {
         console.error('Error fetching admin settings:', err);
-        setSupportNumber('01766326edcba');
+        setSupportNumber('+8801629780297');
       }
     };
     fetchAdminSettings();
@@ -374,12 +376,17 @@ const Account: React.FC<AccountProps> = ({
         }
       }
       
-      const duration = selectedMonthsForPayment.length;
-      const effectiveRate = madrasah.custom_subscription_fee || (stats.students > 0 && stats.students <= 200 ? selectedPackage.rate : stats.students * 1);
-      const amount = effectiveRate * duration;
-
       const parentInstId = (madrasah.config_json as any)?.parent_institution_id;
       const billingInstitutionId = parentInstId || madrasah.id;
+      const effectiveStudentsForRate =
+        parentInstId && billingStudentCount !== null ? billingStudentCount : stats.students;
+      const customFeeForBilling =
+        (parentInstId ? rootBillingInst?.custom_subscription_fee : undefined) ??
+        madrasah.custom_subscription_fee;
+
+      const duration = selectedMonthsForPayment.length;
+      const effectiveRate = customFeeForBilling || (effectiveStudentsForRate > 0 && effectiveStudentsForRate <= 200 ? selectedPackage.rate : effectiveStudentsForRate * 1);
+      const amount = effectiveRate * duration;
 
       const { data, error } = await supabase.from('transactions').insert({
         institution_id: billingInstitutionId,
@@ -850,8 +857,50 @@ const Account: React.FC<AccountProps> = ({
 
           setMadrasah(mergedInst);
           if (mergedInst.logo_url) setLogoUrl(mergedInst.logo_url);
+
+          try {
+            const [{ data: rootRow }, headers] = await Promise.all([
+              supabase.from('institutions').select('*').eq('id', parentInstId).maybeSingle(),
+              getAuthHeaders({ 'Content-Type': 'application/json' }),
+            ]);
+            setRootBillingInst(rootRow || null);
+
+            let resolvedTotalStudents: number | null = null;
+            try {
+              const branchRes = await fetch('/api/branches', {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({ action: 'get-branches', institutionId: initialMadrasah.id }),
+              });
+              if (branchRes.ok) {
+                const branchData = await branchRes.json();
+                if (typeof branchData?.totalStudentsAllBranches === 'number') {
+                  resolvedTotalStudents = branchData.totalStudentsAllBranches;
+                }
+              }
+            } catch {
+              // fallback below
+            }
+
+            if (resolvedTotalStudents === null) {
+              const { count: rootStdCount } = await supabase
+                .from('students')
+                .select('*', { count: 'exact', head: true })
+                .eq('institution_id', parentInstId)
+                .not('class_id', 'is', null);
+              if (typeof rootStdCount === 'number') {
+                resolvedTotalStudents = rootStdCount;
+              }
+            }
+            setBillingStudentCount(resolvedTotalStudents);
+          } catch {
+            setRootBillingInst(null);
+            setBillingStudentCount(null);
+          }
         } else {
           setMadrasah(instProfile);
+          setRootBillingInst(null);
+          setBillingStudentCount(null);
           if (instProfile.logo_url) setLogoUrl(instProfile.logo_url);
         }
       }
@@ -907,17 +956,7 @@ const Account: React.FC<AccountProps> = ({
     }
     setChangingPassword(true);
     try {
-      // Force session hydration to prevent "Auth session missing" errors
-      const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
-      if (sessionError || !sessionData.session) {
-        // Try to refresh if session is missing
-        const { data: refreshData, error: refreshError } = await supabase.auth.refreshSession();
-        if (refreshError || !refreshData.session) {
-          throw new Error(lang === 'bn' ? 'আপনার লগইন সেশন শেষ হয়ে গেছে। দয়া করে আবার লগইন করুন।' : 'Auth session expired. Please log out and log in again.');
-        }
-      }
-
-      // Special handling for teachers changing their PIN
+      // Special handling for teachers changing their PIN (teachers log in with PIN without a Supabase Auth session)
       if (profile?.role === 'teacher') {
          const response = await fetch('/api/teachers/update-pin', {
             method: 'POST',
@@ -930,6 +969,16 @@ const Account: React.FC<AccountProps> = ({
             throw new Error(data.error || 'Failed to update PIN');
          }
       } else {
+        // Force session hydration to prevent "Auth session missing" errors for Admin users
+        const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+        if (sessionError || !sessionData.session) {
+          // Try to refresh if session is missing
+          const { data: refreshData, error: refreshError } = await supabase.auth.refreshSession();
+          if (refreshError || !refreshData.session) {
+            throw new Error(lang === 'bn' ? 'আপনার লগইন সেশন শেষ হয়ে গেছে। দয়া করে আবার লগইন করুন।' : 'Auth session expired. Please log out and log in again.');
+          }
+        }
+
         // For Admin users, we update their Supabase auth password
         const { error } = await supabase.auth.updateUser({ password: newPassword });
         if (error) throw error;
@@ -1171,8 +1220,21 @@ const Account: React.FC<AccountProps> = ({
   const canSendMessages = isAdmin || !!profile?.permissions?.can_send_messages;
 
   if (isEditingSubscription) {
+    let parsedBillingCfg: any = madrasah?.config_json;
+    if (typeof parsedBillingCfg === 'string') {
+      try { parsedBillingCfg = JSON.parse(parsedBillingCfg); } catch { parsedBillingCfg = {}; }
+    }
+    const parentInstIdForBilling = parsedBillingCfg?.parent_institution_id as string | undefined;
+    const isChildBranchAccount = Boolean(parentInstIdForBilling);
+    const billingInstitution: Institution | null = isChildBranchAccount
+      ? (rootBillingInst || (madrasah ? { ...madrasah, id: parentInstIdForBilling! } : null))
+      : madrasah;
+    const effectiveBillingStudentCount =
+      isChildBranchAccount && billingStudentCount !== null ? billingStudentCount : stats.students;
+
     const currentRate = selectedPackage ? selectedPackage.rate : (Number((madrasah?.config_json as any)?.package_rate) || 0);
-    const effectiveRate = madrasah.custom_subscription_fee || (stats.students > 0 && stats.students <= 200 ? currentRate : stats.students * 1);
+    const effectiveCustomFee = billingInstitution?.custom_subscription_fee ?? madrasah.custom_subscription_fee;
+    const effectiveRate = effectiveCustomFee || (effectiveBillingStudentCount > 0 && effectiveBillingStudentCount <= 200 ? currentRate : effectiveBillingStudentCount * 1);
     const durationMonths = selectedMonths.length > 0 ? selectedMonths.length : (subscriptionType === 'monthly' ? 1 : subscriptionType === 'quarterly' ? 3 : 12);
     const calculatedFee = effectiveRate * durationMonths;
 
@@ -1235,11 +1297,26 @@ const Account: React.FC<AccountProps> = ({
           </div>
         </div>
 
+        {isChildBranchAccount && (
+          <div className={`mx-1 px-4 py-3 rounded-2xl border flex items-center gap-2.5 text-xs font-bold font-noto ${
+            madrasah?.theme === 'dark'
+              ? 'bg-blue-950/30 border-blue-800/50 text-blue-300'
+              : 'bg-blue-50 border-blue-200 text-blue-800'
+          }`}>
+            <Building2 size={16} className="shrink-0 text-blue-500" />
+            <span>
+              {lang === 'bn'
+                ? `সাবস্ক্রিপশন বিলিং মূল অ্যাকাউন্ট (${billingInstitution?.name || 'Main Account'})-এর অধীনে প্রযোজ্য।`
+                : `Subscription billing applies to the Main Account (${billingInstitution?.name || 'Main Account'}).`}
+            </span>
+          </div>
+        )}
+
         <SubscriptionExpiryBanner
-          madrasah={madrasah}
+          madrasah={billingInstitution || madrasah}
           profileRole={role}
           lang={lang}
-          studentCount={stats.students}
+          studentCount={effectiveBillingStudentCount}
           variant="account-inline"
         />
 
@@ -1279,7 +1356,7 @@ const Account: React.FC<AccountProps> = ({
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-3 border-t border-slate-700/10 dark:border-slate-700/40">
                   <div className="space-y-0.5">
                     <p className="text-[9px] font-bold text-slate-400 uppercase tracking-wider">{lang === 'bn' ? 'মোট শিক্ষার্থী' : 'Total Students'}</p>
-                    <p className={`text-lg sm:text-xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E3A8A]'}`}>{stats.students}</p>
+                    <p className={`text-lg sm:text-xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E3A8A]'}`}>{effectiveBillingStudentCount}</p>
                   </div>
                   <div className="space-y-0.5">
                     <p className="text-[9px] font-bold text-slate-400 uppercase tracking-wider">{lang === 'bn' ? 'বিলিং সাইকেল' : 'Billing Cycle'}</p>
@@ -1425,7 +1502,7 @@ const Account: React.FC<AccountProps> = ({
                 ) : selectedMonths.length > 0 ? (
                   <PaymentCheckout 
                     lang={lang}
-                    madrasah={madrasah!}
+                    madrasah={billingInstitution || madrasah!}
                     module="subscription"
                     onSuccess={(trx) => {
                       setShowSuccessModal({ 
@@ -1434,6 +1511,9 @@ const Account: React.FC<AccountProps> = ({
                         message: lang === 'bn' ? 'আপনার পেমেন্ট সফলভাবে যাচাই করা হয়েছে এবং আপনার সাবস্ক্রিপশন আপডেট করা হয়েছে।' : 'Your payment has been successfully verified and your subscription has been updated.' 
                       });
                       if (madrasah?.id) requestManager.invalidatePattern(`institution:${madrasah.id}`);
+                      if (billingInstitution?.id && billingInstitution.id !== madrasah?.id) {
+                        requestManager.invalidatePattern(`institution:${billingInstitution.id}`);
+                      }
                       if (onProfileUpdate) onProfileUpdate();
                       fetchPaymentHistory();
                     }}
@@ -1443,7 +1523,10 @@ const Account: React.FC<AccountProps> = ({
                       package_name: selectedPackage?.name,
                       subscription_type: subscriptionType,
                       source: 'account_subscription_page',
-                      expected_amount: calculatedFee
+                      expected_amount: calculatedFee,
+                      ...(isChildBranchAccount && billingInstitution?.id
+                        ? { root_institution_id: billingInstitution.id, initiated_from_branch_id: madrasah?.id }
+                        : {})
                     }}
                     fixedAmount={calculatedFee > 0 ? calculatedFee : undefined}
                   />
