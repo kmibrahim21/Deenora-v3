@@ -781,8 +781,8 @@ export const SchoolFeeEngine: React.FC<SchoolFeeEngineProps> = ({ activeTab, mad
             
             const templates = config?.features?.sms_templates || {};
             let template = templates.fee_collection || (lang === 'bn' 
-              ? `আস-সালামু আলাইকুম, {student_name} এর বেতন বাবদ {amount} টাকা জমা হয়েছে। ধন্যবাদ।`
-              : `As-salamu Alaikum, {amount} BDT has been received as fee for {student_name}. Thank you.`);
+              ? `{institution_name}\n{student_name}-এর {month} মাসের ফি ৳{amount} জমা হয়েছে। ধন্যবাদ।`
+              : `{institution_name}\nReceived BDT {amount} ({month} fee) for {student_name}. Thank you.`);
             
             const bnMonths = ['জানুয়ারি', 'ফেব্রুয়ারি', 'মার্চ', 'এপ্রিল', 'মে', 'জুন', 'জুলাই', 'আগস্ট', 'সেপ্টেম্বর', 'অক্টোবর', 'নভেম্বর', 'ডিসেম্বর'];
             const enMonths = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];

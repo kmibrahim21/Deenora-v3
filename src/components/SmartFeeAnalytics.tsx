@@ -1100,7 +1100,8 @@ const SmartFeeAnalytics: React.FC<SmartFeeAnalyticsProps> = ({ institutionId, la
       const firstData = {
         student_name: reminders[0].student_name,
         month: formattedMonth,
-        due_amount: Math.max(0, Number(reminders[0].balance_due))
+        due_amount: Math.max(0, Number(reminders[0].balance_due)),
+        institution_name: madrasah?.name || ''
       };
       const finalBody = ShortcodeService.replaceShortcodes(body, firstData);
 

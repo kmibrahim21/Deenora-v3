@@ -947,8 +947,8 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
           const smsApiModule = await import('../supabase').then(res => res.smsApi);
           const templates = (madrasah.config_json as any)?.features?.sms_templates || {};
           let template = templates.teacher_salary || (lang === 'bn' 
-            ? `আস-সালামু আলাইকুম, আপনার {month} মাসের বেতন বাবদ {amount} টাকা প্রদান করা হয়েছে।`
-            : `As-salamu Alaikum, {amount} BDT has been paid as your salary for {month}.`);
+            ? `{institution_name}\nআস-সালামু আলাইকুম, আপনার {month} মাসের বেতন বাবদ {amount} টাকা প্রদান করা হয়েছে।`
+            : `{institution_name}\nAs-salamu Alaikum, {amount} BDT has been paid as your salary for {month}.`);
           
           let smsText = template
              .replace(/\{month\}/g, formatSalaryMonth(salaryMonth))

@@ -1824,9 +1824,15 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
           const smsPromises = [];
           
           const templates = (madrasah?.config_json as any)?.features?.sms_templates || {};
-          let presentMsgEn = templates.attendance_present || '';
-          let absentMsgEn = templates.attendance_absent || '';
-          let lateMsgEn = templates.attendance_late || '';
+          let presentMsgEn = templates.attendance_present || (lang === 'bn'
+            ? '{institution_name}\n{student_name} (রোল:{roll}) আজ উপস্থিত।'
+            : '{institution_name}\n{student_name} (Roll:{roll}) is PRESENT today.');
+          let absentMsgEn = templates.attendance_absent || (lang === 'bn'
+            ? '{institution_name}\n{student_name} (রোল:{roll}) আজ অনুপস্থিত।'
+            : '{institution_name}\n{student_name} (Roll:{roll}) is ABSENT today.');
+          let lateMsgEn = templates.attendance_late || (lang === 'bn'
+            ? '{institution_name}\n{student_name} (রোল:{roll}) আজ দেরিতে এসেছে।'
+            : '{institution_name}\n{student_name} (Roll:{roll}) arrived LATE today.');
           let leaveMsgEn = templates.attendance_leave || '';
 
           const msgMap: Record<string, string> = {

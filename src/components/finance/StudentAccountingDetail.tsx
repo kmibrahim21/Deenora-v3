@@ -303,8 +303,8 @@ const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ stude
                     const { smsApi: smsApiModule } = await import('../../supabase');
                     const templates = config?.features?.sms_templates || {};
                     let template = templates.fee_collection || (lang === 'bn' 
-                        ? `আস-সালামু আলাইকুম, {student_name} এর বেতন বাবদ {amount} টাকা জমা হয়েছে। ধন্যবাদ।`
-                        : `As-salamu Alaikum, {amount} BDT has been received as fee for {student_name}. Thank you.`);
+                        ? `{institution_name}\n{student_name}-এর {month} মাসের ফি ৳{amount} জমা হয়েছে। ধন্যবাদ।`
+                        : `{institution_name}\nReceived BDT {amount} ({month} fee) for {student_name}. Thank you.`);
                     
                     const currentDue = Math.max(0, Number(student.balance_due || 0) - totalPaid - totalDisc);
                     

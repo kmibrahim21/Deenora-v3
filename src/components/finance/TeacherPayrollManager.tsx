@@ -534,8 +534,8 @@ export const TeacherPayrollManager: React.FC<TeacherPayrollManagerProps> = ({
       const template =
         templates.teacher_salary ||
         (isBn
-          ? 'আস-সালামু আলাইকুম, আপনার {month} মাসের বেতন বাবদ {amount} টাকা প্রদান করা হয়েছে।'
-          : 'As-salamu Alaikum, {amount} BDT has been paid as your salary for {month}.');
+          ? '{institution_name}\nআস-সালামু আলাইকুম, আপনার {month} মাসের বেতন বাবদ {amount} টাকা প্রদান করা হয়েছে।'
+          : '{institution_name}\nAs-salamu Alaikum, {amount} BDT has been paid as your salary for {month}.');
 
       const monthText = formatPayrollMonth(selectedMonth, lang);
       for (const item of entries) {
