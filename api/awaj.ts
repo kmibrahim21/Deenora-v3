@@ -123,6 +123,11 @@ async function fetchWavDuration(url: string): Promise<number> {
   return new Promise((resolve) => {
     try {
       const req = https.get(safeUrl.toString(), (res) => {
+        if (res.statusCode && (res.statusCode < 200 || res.statusCode >= 300)) {
+          res.resume();
+          resolve(0);
+          return;
+        }
         const chunks: Buffer[] = [];
         let totalLength = 0;
         let resolved = false;
@@ -130,8 +135,8 @@ async function fetchWavDuration(url: string): Promise<number> {
         res.on('data', (chunk) => {
           chunks.push(chunk);
           totalLength += chunk.length;
-          // WAV headers are in the first 4096 bytes
-          if (totalLength >= 4096) {
+          // WAV headers (including optional LIST/JUNK metadata) fit within first 16KB
+          if (totalLength >= 16384) {
             res.destroy();
           }
         });
@@ -146,23 +151,48 @@ async function fetchWavDuration(url: string): Promise<number> {
               return;
             }
             
-            const sampleRate = buffer.readUInt32LE(24);
-            const byteRate = buffer.readUInt32LE(28);
-            
-            let dataOffset = 12;
-            while (dataOffset < buffer.length - 8) {
-              const subchunkId = buffer.toString('ascii', dataOffset, dataOffset + 4);
-              const subchunkSize = buffer.readUInt32LE(dataOffset + 4);
-              if (subchunkId === 'data') {
-                const durationSec = subchunkSize / byteRate;
+            // Strictly verify RIFF/WAVE magic header so MP3/M4A/HTML never produces garbage duration
+            const riffId = buffer.toString('ascii', 0, 4);
+            const waveId = buffer.toString('ascii', 8, 12);
+            if (riffId !== 'RIFF' || waveId !== 'WAVE') {
+              resolve(0);
+              return;
+            }
+
+            let byteRate = 0;
+            let dataSize = 0;
+            let offset = 12;
+
+            while (offset + 8 <= buffer.length) {
+              const subchunkId = buffer.toString('ascii', offset, offset + 4);
+              const subchunkSize = buffer.readUInt32LE(offset + 4);
+
+              if (subchunkId === 'fmt ') {
+                if (offset + 16 <= buffer.length) {
+                  byteRate = buffer.readUInt32LE(offset + 8 + 8);
+                }
+              } else if (subchunkId === 'data') {
+                dataSize = subchunkSize;
+                break;
+              }
+
+              const paddedSize = subchunkSize + (subchunkSize % 2);
+              if (paddedSize <= 0 && subchunkSize === 0) {
+                offset += 8;
+              } else {
+                offset += 8 + paddedSize;
+              }
+            }
+
+            if (byteRate > 0 && dataSize > 0) {
+              const durationSec = dataSize / byteRate;
+              if (Number.isFinite(durationSec) && durationSec > 0 && durationSec < 36000) {
                 resolve(durationSec);
                 return;
               }
-              dataOffset += 8 + subchunkSize;
             }
-            
-            const estDuration = buffer.length / byteRate;
-            resolve(estDuration);
+
+            resolve(0);
           } catch (e) {
             resolve(0);
           }
@@ -1244,6 +1274,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const providerVoiceName = responseData.name || responseData.title || voiceName;
 
       // Fallback: If previewUrl was missing from upload response, query Awaj voice list to find it immediately
+      let providerReportedDuration = Number(
+        responseData.duration ?? responseData.duration_seconds ?? responseData.data?.duration ?? 0
+      ) || 0;
+
       if (!rawFileUrl && (providerVoiceId || voiceName)) {
         try {
           const awajListRes = await fetchWithTimeout(`${AWAJ_BASE_URL}/voices`, { headers: headers as any }, 8000);
@@ -1256,6 +1290,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             );
             if (matched) {
               rawFileUrl = matched.previewUrl || matched.file_url || matched.preview_url || matched.url || '';
+              if (!providerReportedDuration) {
+                providerReportedDuration = Number(matched.duration ?? matched.duration_seconds ?? matched.length ?? 0) || 0;
+              }
             }
           }
         } catch (enrichErr) {
@@ -1271,6 +1308,23 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       // Awaj Digital audio URL directly
       const fileUrl = rawFileUrl || '';
 
+      // Measure actual converted WAV duration from Awaj URL when available (authoritative over client estimate)
+      let finalDuration: number | null = inputDuration;
+      if (fileUrl && fileUrl.startsWith('https://')) {
+        try {
+          const actualWavSec = await fetchWavDuration(fileUrl);
+          if (actualWavSec > 0) {
+            finalDuration = Math.round(actualWavSec);
+          } else if (providerReportedDuration > 0) {
+            finalDuration = Math.round(providerReportedDuration);
+          }
+        } catch {
+          // Non-fatal: keep client/provider duration
+        }
+      } else if (providerReportedDuration > 0) {
+        finalDuration = Math.round(providerReportedDuration);
+      }
+
       let savedTemplate: any = null;
       if (isGlobalUpload || resolvedInstId) {
         try {
@@ -1283,10 +1337,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             provider_status: initStatus,
             provider_voice_name: providerVoiceName,
             provider_voice_id: providerVoiceId ? String(providerVoiceId) : null,
-            duration: inputDuration
+            duration: finalDuration
           }, isGlobalUpload);
           savedTemplate = { ...dbItem, is_global: isGlobalVoiceTemplateRow(dbItem) };
-          console.log('Successfully saved voice_template:', dbItem.id, 'global:', isGlobalUpload, 'status:', initStatus, 'url:', fileUrl);
+          console.log('Successfully saved voice_template:', dbItem.id, 'global:', isGlobalUpload, 'status:', initStatus, 'duration:', finalDuration, 'url:', fileUrl);
 
           if ((dbItem?.admin_status || initStatus) === 'pending') {
             try {

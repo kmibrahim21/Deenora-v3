@@ -2363,7 +2363,11 @@ export default async function handler(req, res) {
     }
 
     if (action === 'assign_voice') {
-      const { institution_id, voice_id, voice_name, preview_url, file_url, provider_status } = body;
+      const { institution_id, voice_id, voice_name, preview_url, file_url, provider_status, duration } = body;
+      const parsedDuration =
+        duration !== undefined && duration !== null && !isNaN(Number(duration)) && Number(duration) > 0
+          ? Math.round(Number(duration))
+          : null;
       
       let insertInstId = institution_id;
       if (institution_id === 'system') {
@@ -2419,7 +2423,8 @@ export default async function handler(req, res) {
         admin_status: 'approved',
         provider_status: provider_status || 'approved',
         provider_voice_id: voice_id ? voice_id.toString() : null,
-        provider_voice_name: voice_name
+        provider_voice_name: voice_name,
+        ...(parsedDuration ? { duration: parsedDuration } : {})
       }).select().single();
 
       if (error) throw error;

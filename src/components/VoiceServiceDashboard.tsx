@@ -33,6 +33,7 @@ export const VoiceServiceDashboard: React.FC<VoiceServiceDashboardProps> = ({ on
   const [apiError, setApiError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [audioDurations, setAudioDurations] = useState<Record<string, number>>({});
+  const syncedDurationIdsRef = useRef<Set<string>>(new Set());
   const [uploadFileDuration, setUploadFileDuration] = useState<number | null>(null);
 
   const getProxiedAudioUrl = useCallback((url?: string) => {
@@ -320,7 +321,8 @@ export const VoiceServiceDashboard: React.FC<VoiceServiceDashboardProps> = ({ on
           voice_name: vName,
           preview_url: vUrl,
           file_url: vUrl,
-          provider_status: 'approved'
+          provider_status: 'approved',
+          duration: audioDurations[assigningVoice.id] || assigningVoice.duration || assigningVoice.duration_seconds || null
         })
       });
 
@@ -561,28 +563,6 @@ export const VoiceServiceDashboard: React.FC<VoiceServiceDashboardProps> = ({ on
   useEffect(() => {
     fetchData();
   }, []);
-
-  useEffect(() => {
-    const allVoices = [...voices, ...assignedVoices];
-    const initialDurations: Record<string, number> = {};
-    let hasUpdates = false;
-
-    allVoices.forEach((v) => {
-      if (!v) return;
-      const key = v.id || v.provider_voice_id;
-      if (!key) return;
-      const rawDur = v.duration || v.duration_seconds || v.length || v.audio_duration;
-      if (rawDur && !isNaN(Number(rawDur)) && Number(rawDur) > 0) {
-        const secs = Math.round(Number(rawDur));
-        initialDurations[key] = secs;
-        hasUpdates = true;
-      }
-    });
-
-    if (hasUpdates) {
-      setAudioDurations(prev => ({ ...prev, ...initialDurations }));
-    }
-  }, [voices, assignedVoices]);
 
   const fetchBroadcastResult = async (id: string) => {
     setLoadingResult(true);
@@ -1129,8 +1109,10 @@ export const VoiceServiceDashboard: React.FC<VoiceServiceDashboardProps> = ({ on
                                 <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">অডিও প্লেয়ার</span>
                               </div>
                               {(() => {
-                                const rawDur = voice.duration || voice.duration_seconds || voice.length || audioDurations[voice.id];
-                                const secs = (rawDur && !isNaN(Number(rawDur)) && Number(rawDur) > 0) ? Math.round(Number(rawDur)) : (audioDurations[voice.id] || 0);
+                                const measuredDur = audioDurations[voice.id];
+                                const fallbackDur = voice.duration || voice.duration_seconds || voice.length;
+                                const rawDur = measuredDur || fallbackDur;
+                                const secs = (rawDur && !isNaN(Number(rawDur)) && Number(rawDur) > 0) ? Math.round(Number(rawDur)) : 0;
                                 return secs > 0 ? (
                                   <span className="text-[10px] font-black text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/60 px-2 py-0.5 rounded-full border border-blue-200/60 dark:border-blue-800/60 flex items-center gap-1 shrink-0">
                                     <Clock size={10} /> {secs} সেকেন্ড
@@ -1309,8 +1291,10 @@ export const VoiceServiceDashboard: React.FC<VoiceServiceDashboardProps> = ({ on
                                 <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">অডিও প্লেয়ার</span>
                               </div>
                               {(() => {
-                                const rawDur = voice.duration || voice.duration_seconds || voice.length || audioDurations[voice.id];
-                                const secs = (rawDur && !isNaN(Number(rawDur)) && Number(rawDur) > 0) ? Math.round(Number(rawDur)) : (audioDurations[voice.id] || 0);
+                                const measuredDur = audioDurations[voice.id];
+                                const fallbackDur = voice.duration || voice.duration_seconds || voice.length;
+                                const rawDur = measuredDur || fallbackDur;
+                                const secs = (rawDur && !isNaN(Number(rawDur)) && Number(rawDur) > 0) ? Math.round(Number(rawDur)) : 0;
                                 return secs > 0 ? (
                                   <span className="text-[10px] font-black text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 rounded-full border border-emerald-200/60 dark:border-emerald-800/60 flex items-center gap-1 shrink-0">
                                     <Clock size={10} /> {secs} সেকেন্ড
@@ -1331,6 +1315,25 @@ export const VoiceServiceDashboard: React.FC<VoiceServiceDashboardProps> = ({ on
                                 const secs = Math.round(e.currentTarget.duration);
                                 if (secs > 0 && !isNaN(secs) && isFinite(secs)) {
                                   setAudioDurations(prev => ({ ...prev, [voice.id]: secs }));
+                                  const storedDur = Number(voice.duration) || 0;
+                                  if (
+                                    voice.id &&
+                                    Math.abs(storedDur - secs) >= 2 &&
+                                    !syncedDurationIdsRef.current.has(String(voice.id))
+                                  ) {
+                                    syncedDurationIdsRef.current.add(String(voice.id));
+                                    supabase
+                                      .from('voice_templates')
+                                      .update({ duration: secs })
+                                      .eq('id', voice.id)
+                                      .then(({ error }) => {
+                                        if (!error) {
+                                          setAssignedVoices(prev =>
+                                            prev.map(item => (item.id === voice.id ? { ...item, duration: secs } : item))
+                                          );
+                                        }
+                                      });
+                                  }
                                 }
                               }}
                             />

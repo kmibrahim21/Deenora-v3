@@ -197,18 +197,22 @@ const SuperAccount: React.FC<SuperAccountProps> = ({ lang, setLang, setView, onL
   };
 
   useEffect(() => {
-    pendingVoices.forEach((v) => {
+    [...pendingVoices, ...globalVoices].forEach((v) => {
       const audioUrl = resolveAudioUrl(v);
-      if (v.id && audioUrl && !voiceDurations[v.id] && !v.duration) {
+      if (v.id && audioUrl && !voiceDurations[v.id]) {
         const audio = new Audio(audioUrl);
+        audio.preload = 'metadata';
         audio.onloadedmetadata = () => {
           if (audio.duration && !isNaN(audio.duration) && isFinite(audio.duration)) {
-            setVoiceDurations(prev => ({ ...prev, [v.id]: Math.ceil(audio.duration) }));
+            const realSecs = Math.round(audio.duration);
+            if (realSecs > 0) {
+              setVoiceDurations(prev => ({ ...prev, [v.id]: realSecs }));
+            }
           }
         };
       }
     });
-  }, [pendingVoices]);
+  }, [pendingVoices, globalVoices]);
 
   useEffect(() => {
     return () => {
@@ -4027,7 +4031,7 @@ const SuperAccount: React.FC<SuperAccountProps> = ({ lang, setLang, setView, onL
                       const instName = allInstitutions.find(i => i.id === v.institution_id)?.name || 'সিস্টেম / অজানা প্রতিষ্ঠান';
                       const isPlaying = playingVoiceId === v.id;
                       const currentSpeed = playbackSpeeds[v.id] || 1.0;
-                      const totalDuration = Number(v.duration) || voiceDurations[v.id] || 0;
+                      const totalDuration = voiceDurations[v.id] || Number(v.duration) || 0;
                       const currentTime = voiceCurrentTimes[v.id] || 0;
 
                       return (
@@ -4512,7 +4516,7 @@ const SuperAccount: React.FC<SuperAccountProps> = ({ lang, setLang, setView, onL
                       const audioUrl = resolveAudioUrl(gv);
                       const isPlaying = playingVoiceId === gv.id;
                       const isInternet = gv.provider_status === 'internet_only';
-                      const dur = Number(gv.duration) || voiceDurations[gv.id] || 0;
+                      const dur = voiceDurations[gv.id] || Number(gv.duration) || 0;
                       return (
                         <div
                           key={gv.id}

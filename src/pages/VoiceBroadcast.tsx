@@ -187,7 +187,7 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
       const audio = new Audio(previewObjectUrl);
       audio.onloadedmetadata = () => {
         if (audio.duration && !isNaN(audio.duration) && isFinite(audio.duration)) {
-          setUploadedFileDuration(Math.ceil(audio.duration));
+          setUploadedFileDuration(Math.round(audio.duration));
         }
       };
     } else {
@@ -196,8 +196,9 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
   }, [uploadFile, previewObjectUrl]);
 
   const originalDuration = useMemo(() => {
+    if (uploadedFileDuration > 0) return uploadedFileDuration;
     if (recordingTime > 0) return recordingTime;
-    return uploadedFileDuration;
+    return 0;
   }, [recordingTime, uploadedFileDuration]);
 
   const effectiveDuration = useMemo(() => {
@@ -210,9 +211,13 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
       const audioUrl = v.file_url || v.preview_url || v.url;
       if (v.id && audioUrl && !voiceDurations[v.id]) {
         const audio = new Audio(audioUrl);
+        audio.preload = 'metadata';
         audio.onloadedmetadata = () => {
           if (audio.duration && !isNaN(audio.duration) && isFinite(audio.duration)) {
-            setVoiceDurations(prev => ({ ...prev, [v.id]: Math.ceil(audio.duration) }));
+            const realSecs = Math.round(audio.duration);
+            if (realSecs > 0) {
+              setVoiceDurations(prev => ({ ...prev, [v.id]: realSecs }));
+            }
           }
         };
       }
@@ -266,7 +271,7 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
 
   const getPulsesForVoice = (voiceId: string) => {
     const vObj = voices.find(v => v.id === voiceId);
-    const duration = vObj?.duration || voiceDurations[voiceId] || 0;
+    const duration = voiceDurations[voiceId] || vObj?.duration || 0;
     if (duration > 30) {
       return Math.min(2, Math.ceil(duration / 30));
     }
@@ -2712,7 +2717,7 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
           filename: uploadFile.name,
           institution_id: madrasah.id,
           upload_mode: uploadMode,
-          duration: effectiveDuration
+          duration: originalDuration
         })
       });
 
@@ -2731,7 +2736,7 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
       let newVoiceRecord = resData.voice_template;
       if (newVoiceRecord) {
         if (!newVoiceRecord.file_url) newVoiceRecord.file_url = audioUrl;
-        if (!newVoiceRecord.duration) newVoiceRecord.duration = effectiveDuration;
+        if (!newVoiceRecord.duration) newVoiceRecord.duration = originalDuration;
       }
 
       // Fallback: if not saved by backend endpoint, save directly
@@ -2744,7 +2749,7 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
           provider_status: initialProviderStatus,
           provider_voice_name: providerVoiceName,
           provider_voice_id: providerVoiceId ? String(providerVoiceId) : null,
-          duration: effectiveDuration
+          duration: originalDuration
         }).select().single();
 
         if (dbError) {
@@ -2781,7 +2786,7 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
           provider_status: initialStatus,
           provider_voice_name: providerVoiceName,
           provider_voice_id: providerVoiceId ? String(providerVoiceId) : null,
-          duration: effectiveDuration,
+          duration: originalDuration,
           created_at: new Date().toISOString()
         };
       }
@@ -2800,6 +2805,9 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
 
       setUploadName('');
       setUploadFile(null);
+      setRecordingTime(0);
+      setPreviewSpeed(1.0);
+      setPreviewAudioPlaying(false);
       setShowUploadModal(false);
       fetchVoices();
     } catch (err: any) {
@@ -3682,7 +3690,7 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
                                </span>
                                <span className="text-[9px] font-black text-[#2563EB] bg-blue-50 border border-blue-200/80 px-2 py-0.5 rounded-full flex items-center gap-1 w-fit font-noto">
                                  <Clock size={10} className="text-blue-500" />
-                                 {v.duration || voiceDurations[v.id] ? `${v.duration || voiceDurations[v.id]} সেকেন্ড` : 'ডিউরেশন...' }
+                                 {voiceDurations[v.id] || v.duration ? `${voiceDurations[v.id] || v.duration} সেকেন্ড` : 'ডিউরেশন...' }
                                </span>
                                {canApproveVoice && (
                                  <span className="text-[9px] font-black text-slate-500 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded-full flex items-center gap-1 w-fit font-noto">
@@ -5155,6 +5163,8 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
                             className="hidden" 
                             onChange={(e) => {
                               if (e.target.files && e.target.files[0]) {
+                                setRecordingTime(0);
+                                setPreviewSpeed(1.0);
                                 setUploadFile(e.target.files[0]);
                               }
                             }} 
@@ -5170,6 +5180,8 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
                             className="hidden" 
                             onChange={(e) => {
                               if (e.target.files && e.target.files[0]) {
+                                setRecordingTime(0);
+                                setPreviewSpeed(1.0);
                                 setUploadFile(e.target.files[0]);
                               }
                             }} 
@@ -5211,7 +5223,7 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
                         </div>
                         <button 
                           type="button" 
-                          onClick={() => { setUploadFile(null); setPreviewAudioPlaying(false); }} 
+                          onClick={() => { setUploadFile(null); setRecordingTime(0); setPreviewSpeed(1.0); setPreviewAudioPlaying(false); }} 
                           className="w-8 h-8 rounded-full bg-red-50 text-red-500 hover:bg-red-100 flex items-center justify-center transition-colors shrink-0 cursor-pointer"
                           title="বাতিল করুন"
                         >
@@ -5344,6 +5356,9 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
                 type="button"
                 onClick={() => {
                   if (isRecording) stopRecording();
+                  setRecordingTime(0);
+                  setPreviewSpeed(1.0);
+                  setPreviewAudioPlaying(false);
                   setShowUploadModal(false);
                 }}
                 className="w-1/3 py-3.5 bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold rounded-2xl text-xs transition-all cursor-pointer font-noto"
