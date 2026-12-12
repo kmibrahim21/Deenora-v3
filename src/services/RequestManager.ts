@@ -239,6 +239,7 @@ class RequestManager {
         }
       }
 
+      this.cache.set(key, { data: allData, timestamp: Date.now(), count: finalCount });
       this.pending.delete(key);
       const result = { data: allData, error: null, count: finalCount };
       this.notify(key, result);

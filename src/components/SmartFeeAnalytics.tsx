@@ -271,6 +271,8 @@ const SmartFeeAnalytics: React.FC<SmartFeeAnalyticsProps> = ({ institutionId, la
   const [isRevalidating, setIsRevalidating] = useState(false);
   const prevRefreshKeyRef = useRef<number>(refreshKey ?? 0);
   const prevActiveYearIdRef = useRef<string | undefined>(activeYear?.id);
+  const isFetchingAnalyticsRef = useRef(false);
+  const lastAnalyticsCompletedAtRef = useRef(0);
   const examMonthsKey = JSON.stringify(parseConfigJson(madrasah?.config_json)?.fee_structure_exam_months || null);
 
   useEffect(() => {
@@ -313,7 +315,15 @@ const SmartFeeAnalytics: React.FC<SmartFeeAnalyticsProps> = ({ institutionId, la
       `fee_settings:${institutionId}`,
       `ledger:${institutionId}`
     ];
-    const unsubs = keys.map(k => requestManager.subscribe(k, () => fetchAnalytics(true)));
+    const unsubs = keys.map(k =>
+      requestManager.subscribe(k, () => {
+        if (cancelled) return;
+        if (isFetchingAnalyticsRef.current || Date.now() - lastAnalyticsCompletedAtRef.current < 2000) {
+          return;
+        }
+        fetchAnalytics(true);
+      })
+    );
     return () => {
       cancelled = true;
       unsubs.forEach(u => u());
@@ -332,6 +342,10 @@ const SmartFeeAnalytics: React.FC<SmartFeeAnalyticsProps> = ({ institutionId, la
 
   const fetchAnalytics = async (isBackground = false) => {
     if (!isValidUUID(institutionId)) return;
+    if (isBackground && (isFetchingAnalyticsRef.current || Date.now() - lastAnalyticsCompletedAtRef.current < 2000)) {
+      return;
+    }
+    isFetchingAnalyticsRef.current = true;
     if (!isBackground) {
       if (!stats) setLoading(true); 
     } else {
@@ -735,6 +749,8 @@ const SmartFeeAnalytics: React.FC<SmartFeeAnalyticsProps> = ({ institutionId, la
     } catch (err) {
       console.error('Smart Fee Analytics Error:', err);
     } finally {
+      isFetchingAnalyticsRef.current = false;
+      lastAnalyticsCompletedAtRef.current = Date.now();
       setLoading(false);
       setIsRevalidating(false);
     }
