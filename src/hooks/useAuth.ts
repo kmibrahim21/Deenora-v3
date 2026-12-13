@@ -204,7 +204,7 @@ export const useAuth = () => {
 
           const { data: institutionData, error: mError } = await requestManager.cachedFetch(
             'institutions',
-            (q) => q.select('id, name, address, phone, contact_email, logo_url, institution_type, config_json, theme, status, is_active, is_super_admin, created_at, email, balance, sms_balance, subscription_end, voice_sender_id, sms_rate, voice_rate').eq('id', targetInstId),
+            (q) => q.select('id, name, address, phone, contact_email, logo_url, institution_type, institute_code, custom_subscription_fee, config_json, theme, status, is_active, is_super_admin, created_at, email, balance, sms_balance, subscription_end, voice_sender_id, sms_rate, voice_rate').eq('id', targetInstId),
             `institution:${targetInstId}`
           );
 
@@ -237,6 +237,8 @@ export const useAuth = () => {
                       status: found.status,
                       is_active: found.is_active,
                       subscription_end: found.subscription_end || null,
+                      institute_code: found.institute_code || undefined,
+                      custom_subscription_fee: found.custom_subscription_fee ?? null,
                       balance: found.balance,
                       sms_balance: found.sms_balance,
                       voice_sender_id: found.voice_sender_id,
@@ -262,7 +264,7 @@ export const useAuth = () => {
               localStorage.removeItem('active_branch_id');
               const { data: fallbackData } = await requestManager.cachedFetch(
                 'institutions',
-                (q) => q.select('id, name, address, phone, contact_email, logo_url, institution_type, config_json, theme, status, is_active, is_super_admin, created_at, email, balance, sms_balance, subscription_end, voice_sender_id, sms_rate, voice_rate').eq('id', finalProfile.institution_id),
+                (q) => q.select('id, name, address, phone, contact_email, logo_url, institution_type, institute_code, custom_subscription_fee, config_json, theme, status, is_active, is_super_admin, created_at, email, balance, sms_balance, subscription_end, voice_sender_id, sms_rate, voice_rate').eq('id', finalProfile.institution_id),
                 `institution:${finalProfile.institution_id}`
               );
               singleInstitution = Array.isArray(fallbackData) ? fallbackData[0] : fallbackData;
@@ -288,7 +290,7 @@ export const useAuth = () => {
               try {
                 const { data: parentInst } = await supabase
                   .from('institutions')
-                  .select('sms_balance, balance, logo_url, config_json, is_active, status, subscription_end')
+                  .select('sms_balance, balance, logo_url, config_json, is_active, status, subscription_end, custom_subscription_fee')
                   .eq('id', parentInstId)
                   .maybeSingle();
                 if (parentInst) {
@@ -300,6 +302,9 @@ export const useAuth = () => {
                   }
                   if (!singleInstitution.logo_url && parentInst.logo_url) {
                     singleInstitution.logo_url = parentInst.logo_url;
+                  }
+                  if (!(Number(singleInstitution.custom_subscription_fee || 0) > 0) && Number(parentInst.custom_subscription_fee || 0) > 0) {
+                    singleInstitution.custom_subscription_fee = parentInst.custom_subscription_fee;
                   }
                   let parentCfg: any = parentInst.config_json;
                   if (typeof parentCfg === 'string') {

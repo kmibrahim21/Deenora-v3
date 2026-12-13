@@ -293,13 +293,11 @@ export function calculateRenewalFee(
   const effectiveRate =
     custom > 0
       ? custom
-      : students > 200
-        ? students * 1
-        : pkgRate > 0
-          ? pkgRate
-          : students > 0
-            ? students * 1
-            : 0;
+      : pkgRate > 0
+        ? pkgRate
+        : students > 0
+          ? students * 1
+          : 0;
 
   return Math.max(0, Math.round(effectiveRate * Math.max(1, monthCount)));
 }

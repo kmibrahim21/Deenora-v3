@@ -92,6 +92,9 @@ const SubscriptionExpiryBanner: React.FC<SubscriptionExpiryBannerProps> = ({
   const [loadingCheckoutMeta, setLoadingCheckoutMeta] = useState(false);
   const [selectedMonthCount, setSelectedMonthCount] = useState<number>(1);
   const [resolvedStudentCount, setResolvedStudentCount] = useState<number>(studentCount);
+  const [resolvedCustomFee, setResolvedCustomFee] = useState<number | null>(
+    madrasah?.custom_subscription_fee ?? null
+  );
   const [resolvedPackageName, setResolvedPackageName] = useState<string>(bannerInfo.packageName);
   const [resolvedPackageRate, setResolvedPackageRate] = useState<number>(bannerInfo.packageRate);
   const [onlinePaymentEnabled, setOnlinePaymentEnabled] = useState<boolean>(true);
@@ -102,6 +105,10 @@ const SubscriptionExpiryBanner: React.FC<SubscriptionExpiryBannerProps> = ({
       setResolvedStudentCount(studentCount);
     }
   }, [studentCount]);
+
+  useEffect(() => {
+    setResolvedCustomFee(madrasah?.custom_subscription_fee ?? null);
+  }, [madrasah?.custom_subscription_fee]);
 
   useEffect(() => {
     setResolvedPackageName(bannerInfo.packageName);
@@ -122,11 +129,11 @@ const SubscriptionExpiryBanner: React.FC<SubscriptionExpiryBannerProps> = ({
     () =>
       calculateRenewalFee(
         resolvedStudentCount,
-        madrasah?.custom_subscription_fee,
+        resolvedCustomFee,
         resolvedPackageRate,
         billingMonths.length || 1
       ),
-    [resolvedStudentCount, madrasah?.custom_subscription_fee, resolvedPackageRate, billingMonths.length]
+    [resolvedStudentCount, resolvedCustomFee, resolvedPackageRate, billingMonths.length]
   );
 
   if (!bannerInfo.shouldShow) {
@@ -141,36 +148,58 @@ const SubscriptionExpiryBanner: React.FC<SubscriptionExpiryBannerProps> = ({
     setShowCheckoutModal(true);
     setLoadingCheckoutMeta(true);
     try {
-      const promises: Promise<any>[] = [
-        Promise.resolve(
-          supabase
-            .from('system_settings')
-            .select('support_number, sms_provider_config')
-            .eq('id', '00000000-0000-0000-0000-000000000001')
-            .maybeSingle()
-        ),
-        Promise.resolve(
-          supabase
-            .from('subscription_packages')
-            .select('name, rate, sort_order')
-            .order('sort_order', { ascending: true })
-        ),
-      ];
-
-      if (resolvedStudentCount <= 0 && madrasah?.id) {
-        promises.push(
-          Promise.resolve(
-            supabase
-              .from('students')
-              .select('id', { count: 'exact', head: true })
-              .eq('institution_id', madrasah.id)
-              .eq('is_active', true)
-              .not('class_id', 'is', null)
-          )
-        );
+      let currentCfg: Record<string, any> = {};
+      if (typeof madrasah?.config_json === 'string') {
+        try {
+          currentCfg = JSON.parse(madrasah.config_json) || {};
+        } catch {
+          currentCfg = {};
+        }
+      } else if (madrasah?.config_json && typeof madrasah.config_json === 'object') {
+        currentCfg = madrasah.config_json as Record<string, any>;
       }
+      const billingInstId = currentCfg?.parent_institution_id || madrasah?.id;
 
-      const [sysRes, pkgRes, stdRes] = await Promise.all(promises);
+      const sysPromise = Promise.resolve(
+        supabase
+          .from('system_settings')
+          .select('support_number, sms_provider_config')
+          .eq('id', '00000000-0000-0000-0000-000000000001')
+          .maybeSingle()
+      );
+      const pkgPromise = Promise.resolve(
+        supabase
+          .from('subscription_packages')
+          .select('name, rate, sort_order')
+          .order('sort_order', { ascending: true })
+      );
+      const instPromise = billingInstId
+        ? Promise.resolve(
+            supabase
+              .from('institutions')
+              .select('custom_subscription_fee, config_json')
+              .eq('id', billingInstId)
+              .maybeSingle()
+          )
+        : Promise.resolve(null);
+      const stdPromise =
+        resolvedStudentCount <= 0 && madrasah?.id
+          ? Promise.resolve(
+              supabase
+                .from('students')
+                .select('id', { count: 'exact', head: true })
+                .eq('institution_id', madrasah.id)
+                .eq('is_active', true)
+                .not('class_id', 'is', null)
+            )
+          : Promise.resolve(null);
+
+      const [sysRes, pkgRes, instRes, stdRes] = await Promise.all([
+        sysPromise,
+        pkgPromise,
+        instPromise,
+        stdPromise,
+      ]);
 
       if (sysRes?.data) {
         if (sysRes.data.support_number) setSupportNumber(String(sysRes.data.support_number));
@@ -189,15 +218,48 @@ const SubscriptionExpiryBanner: React.FC<SubscriptionExpiryBannerProps> = ({
         setOnlinePaymentEnabled(manualOn || epsOn);
       }
 
+      let freshPkgName = '';
+      let freshPkgRate = 0;
+      if (instRes?.data) {
+        const freshCustom = instRes.data.custom_subscription_fee;
+        setResolvedCustomFee(
+          freshCustom !== undefined && freshCustom !== null ? Number(freshCustom) : null
+        );
+        let freshCfg: Record<string, any> = {};
+        if (typeof instRes.data.config_json === 'string') {
+          try {
+            freshCfg = JSON.parse(instRes.data.config_json) || {};
+          } catch {
+            freshCfg = {};
+          }
+        } else if (instRes.data.config_json && typeof instRes.data.config_json === 'object') {
+          freshCfg = instRes.data.config_json as Record<string, any>;
+        }
+        const freshSubCfg =
+          freshCfg.subscription && typeof freshCfg.subscription === 'object'
+            ? freshCfg.subscription
+            : {};
+        freshPkgName = String(freshCfg.package_name || freshSubCfg.package_name || '').trim();
+        freshPkgRate = Number(freshCfg.package_rate || freshSubCfg.package_rate || 0);
+        if (freshPkgName) {
+          setResolvedPackageName(freshPkgName);
+        }
+        if (freshPkgRate > 0) {
+          setResolvedPackageRate(freshPkgRate);
+        }
+      }
+
+      const effectivePkgName = freshPkgName || bannerInfo.packageName;
+      const effectivePkgRate = freshPkgRate > 0 ? freshPkgRate : bannerInfo.packageRate;
       const pkgList = Array.isArray(pkgRes?.data) ? pkgRes.data : [];
       if (pkgList.length > 0) {
-        const matched = pkgList.find((p: any) => p.name === bannerInfo.packageName) || pkgList[0];
+        const matched = pkgList.find((p: any) => p.name === effectivePkgName) || pkgList[0];
         if (matched) {
-          if (!bannerInfo.packageRate || bannerInfo.packageRate <= 0) {
+          if (!effectivePkgRate || effectivePkgRate <= 0) {
             setResolvedPackageRate(Number(matched.rate) || 0);
           }
-          if (!bannerInfo.packageName || bannerInfo.packageName === 'Standard') {
-            setResolvedPackageName(String(matched.name || bannerInfo.packageName));
+          if (!effectivePkgName || effectivePkgName === 'Standard') {
+            setResolvedPackageName(String(matched.name || effectivePkgName));
           }
         }
       }

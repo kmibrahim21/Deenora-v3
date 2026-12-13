@@ -385,8 +385,17 @@ const Account: React.FC<AccountProps> = ({
         madrasah.custom_subscription_fee;
 
       const duration = selectedMonthsForPayment.length;
-      const effectiveRate = customFeeForBilling || (effectiveStudentsForRate > 0 && effectiveStudentsForRate <= 200 ? selectedPackage.rate : effectiveStudentsForRate * 1);
-      const amount = effectiveRate * duration;
+      const customFeeNum = Number(customFeeForBilling || 0);
+      const pkgRateNum = Number(selectedPackage?.rate || 0);
+      const effectiveRate =
+        customFeeNum > 0
+          ? customFeeNum
+          : pkgRateNum > 0
+            ? pkgRateNum
+            : effectiveStudentsForRate > 0
+              ? effectiveStudentsForRate * 1
+              : 0;
+      const amount = Math.round(effectiveRate * Math.max(1, duration));
 
       const { data, error } = await supabase.from('transactions').insert({
         institution_id: billingInstitutionId,
@@ -1232,11 +1241,18 @@ const Account: React.FC<AccountProps> = ({
     const effectiveBillingStudentCount =
       isChildBranchAccount && billingStudentCount !== null ? billingStudentCount : stats.students;
 
-    const currentRate = selectedPackage ? selectedPackage.rate : (Number((madrasah?.config_json as any)?.package_rate) || 0);
-    const effectiveCustomFee = billingInstitution?.custom_subscription_fee ?? madrasah.custom_subscription_fee;
-    const effectiveRate = effectiveCustomFee || (effectiveBillingStudentCount > 0 && effectiveBillingStudentCount <= 200 ? currentRate : effectiveBillingStudentCount * 1);
+    const currentRate = Number(selectedPackage ? selectedPackage.rate : ((madrasah?.config_json as any)?.package_rate || 0));
+    const effectiveCustomFee = Number((billingInstitution?.custom_subscription_fee ?? madrasah.custom_subscription_fee) || 0);
+    const effectiveRate =
+      effectiveCustomFee > 0
+        ? effectiveCustomFee
+        : currentRate > 0
+          ? currentRate
+          : effectiveBillingStudentCount > 0
+            ? effectiveBillingStudentCount * 1
+            : 0;
     const durationMonths = selectedMonths.length > 0 ? selectedMonths.length : (subscriptionType === 'monthly' ? 1 : subscriptionType === 'quarterly' ? 3 : 12);
-    const calculatedFee = effectiveRate * durationMonths;
+    const calculatedFee = Math.round(effectiveRate * Math.max(1, durationMonths));
 
     const paidMonths = (madrasah?.config_json as any)?.paid_months || [];
     const currentYear = new Date().getFullYear();
@@ -1657,7 +1673,7 @@ const Account: React.FC<AccountProps> = ({
                   </h3>
                   <div className="mt-2 px-4 py-1 bg-blue-500/10 rounded-full">
                     <p className="text-sm font-black text-blue-600">
-                      {showPackageDetails.rate.toFixed(2)} ৳ {stats.students <= 200 ? `(${lang === 'bn' ? 'ফিক্সড' : 'Flat'})` : `/ ${lang === 'bn' ? 'ছাত্র' : 'Student'}`}
+                      {showPackageDetails.rate.toFixed(2)} ৳ / {lang === 'bn' ? 'মাস' : 'Month'}
                     </p>
                   </div>
                 </div>
@@ -2540,7 +2556,20 @@ const Account: React.FC<AccountProps> = ({
                       <div className="space-y-0.5">
                         <p className="text-[9px] sm:text-[10px] font-bold text-blue-500 uppercase tracking-wider">Total Cost</p>
                         <p className={`text-xl sm:text-2xl font-black text-blue-600`}>
-                          {((stats.students > 0 && stats.students <= 200 ? (Number((madrasah?.config_json as any)?.package_rate) || 0) : stats.students * 1) * (subscriptionType === 'monthly' ? 1 : subscriptionType === 'quarterly' ? 3 : 12)).toLocaleString()} ৳
+                          {(() => {
+                            const customFeeNum = Number((rootBillingInst?.custom_subscription_fee ?? madrasah?.custom_subscription_fee) || 0);
+                            const pkgRateNum = Number((madrasah?.config_json as any)?.package_rate || 0);
+                            const monthlyRate =
+                              customFeeNum > 0
+                                ? customFeeNum
+                                : pkgRateNum > 0
+                                  ? pkgRateNum
+                                  : stats.students > 0
+                                    ? stats.students * 1
+                                    : 0;
+                            const cycleMonths = subscriptionType === 'monthly' ? 1 : subscriptionType === 'quarterly' ? 3 : 12;
+                            return Math.round(monthlyRate * cycleMonths).toLocaleString();
+                          })()} ৳
                         </p>
                       </div>
                     </div>
@@ -2571,7 +2600,7 @@ const Account: React.FC<AccountProps> = ({
                           )}
                           <div className="mb-3">
                             <h4 className={`text-xs sm:text-sm font-black font-noto ${isCurrent ? 'text-blue-600' : (madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E3A8A]')}`}>{lang === 'bn' ? pkg.name : getEnglishPkgName(pkg.name)}</h4>
-                            <p className={`text-[9px] sm:text-[10px] font-bold mt-1 ${isCurrent ? 'text-blue-500/80' : 'text-slate-400'}`}>{pkg.rate.toFixed(2)} ৳ {stats.students <= 200 ? '(Flat)' : '/ Student'}</p>
+                            <p className={`text-[9px] sm:text-[10px] font-bold mt-1 ${isCurrent ? 'text-blue-500/80' : 'text-slate-400'}`}>{pkg.rate.toFixed(2)} ৳ / {lang === 'bn' ? 'মাস' : 'Month'}</p>
                           </div>
                           <div className="space-y-1.5 mt-auto pt-2 border-t border-slate-100/10">
                             {pkg.features?.map((f: string, i: number) => (
