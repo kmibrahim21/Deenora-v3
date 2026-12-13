@@ -8,6 +8,7 @@ import {
   Building2,
   Camera,
   CheckCircle2,
+  ChevronLeft,
   ChevronRight,
   Clock,
   Download,
@@ -766,6 +767,8 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
 
   // Modals
   const [activeNotice, setActiveNotice] = useState<PublicNotice | null>(null);
+  const [showWelcomeNoticePopup, setShowWelcomeNoticePopup] = useState<boolean>(false);
+  const [welcomeNoticeIdx, setWelcomeNoticeIdx] = useState<number>(0);
   const [lightboxImage, setLightboxImage] = useState<string | null>(null);
 
   // Quick Result Checker state
@@ -860,6 +863,25 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
   useEffect(() => {
     fetchSite();
   }, [fetchSite]);
+
+  // Show Welcome Notice Popup once per session per institution (re-shows if a newer notice is published)
+  useEffect(() => {
+    if (!siteData?.institution?.id || !Array.isArray(siteData?.notices) || siteData.notices.length === 0) return;
+    const latestNoticeId = siteData.notices[0]?.id;
+    if (!latestNoticeId) return;
+    const storageKey = `deenora_notice_popup_seen_${siteData.institution.id}`;
+    try {
+      const seenId = sessionStorage.getItem(storageKey);
+      if (seenId !== latestNoticeId) {
+        setWelcomeNoticeIdx(0);
+        setShowWelcomeNoticePopup(true);
+        sessionStorage.setItem(storageKey, latestNoticeId);
+      }
+    } catch {
+      setWelcomeNoticeIdx(0);
+      setShowWelcomeNoticePopup(true);
+    }
+  }, [siteData?.institution?.id, siteData?.notices]);
 
   const allBranches = useMemo(() => {
     return Array.isArray(siteData?.branches) ? siteData.branches : [];
@@ -3427,6 +3449,140 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
           </div>
         </div>
       </footer>
+
+      {/* Welcome Notice Popup Modal (Auto-shown once per session when notices exist) */}
+      {showWelcomeNoticePopup && notices.length > 0 && (() => {
+        const popupNotices = notices.slice(0, 3);
+        const safeIdx = Math.min(welcomeNoticeIdx, popupNotices.length - 1);
+        const popupNotice = popupNotices[safeIdx];
+        if (!popupNotice) return null;
+
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200"
+            onClick={() => setShowWelcomeNoticePopup(false)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-lg bg-white rounded-3xl border border-slate-200 shadow-2xl overflow-hidden animate-in zoom-in-95 duration-200"
+            >
+              {/* Top Gradient Header Bar */}
+              <div className={`bg-gradient-to-r ${tokens.admissionBanner} text-white px-5 py-4 flex items-center justify-between gap-3`}>
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0 overflow-hidden">
+                    {hasSafeLogo ? (
+                      <img
+                        src={institution.logo_url}
+                        alt={institution.name}
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <Building2 size={20} className="text-white" />
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/20 backdrop-blur-xs text-[10px] font-black tracking-wide uppercase mb-1">
+                      <span className="w-2 h-2 rounded-full bg-amber-300 animate-pulse" />
+                      <span>জরুরি নোটিশ</span>
+                    </div>
+                    <p className="text-xs sm:text-sm font-black truncate text-white/95">
+                      {institution.name}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowWelcomeNoticePopup(false)}
+                  aria-label="বন্ধ করুন"
+                  className="w-9 h-9 rounded-xl bg-white/15 hover:bg-white/25 text-white flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              {/* Notice Content */}
+              <div className="p-5 sm:p-6 space-y-3">
+                <div>
+                  <h3 className={`text-base sm:text-lg font-black leading-snug ${tokens.headingColor}`}>
+                    {popupNotice.title}
+                  </h3>
+                  <div className={`flex items-center gap-1.5 text-xs font-bold mt-1.5 tabular-nums ${tokens.secondaryAccentText}`}>
+                    <Clock size={13} />
+                    <span>{formatBnDate(popupNotice.created_at)}</span>
+                  </div>
+                </div>
+
+                <div className="max-h-[42vh] overflow-y-auto pr-1 rounded-2xl bg-slate-50 border border-slate-100 p-4">
+                  <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-wrap">
+                    {popupNotice.message}
+                  </p>
+                </div>
+
+                {/* Prev / Dots / Next controls for up to 3 latest notices */}
+                {popupNotices.length > 1 && (
+                  <div className="flex items-center justify-between pt-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setWelcomeNoticeIdx((prev) => (prev - 1 + popupNotices.length) % popupNotices.length)
+                      }
+                      className="h-8 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-black text-slate-700 inline-flex items-center gap-1 cursor-pointer transition-colors"
+                    >
+                      <ChevronLeft size={14} />
+                      <span>পূর্ববর্তী</span>
+                    </button>
+
+                    <div className="flex items-center gap-1.5">
+                      {popupNotices.map((n, idx) => (
+                        <button
+                          key={n.id || idx}
+                          type="button"
+                          onClick={() => setWelcomeNoticeIdx(idx)}
+                          aria-label={`নোটিশ ${idx + 1}`}
+                          className={`h-2 rounded-full transition-all cursor-pointer ${
+                            idx === safeIdx ? `w-6 ${tokens.headerCta.split(' ')[0]}` : 'w-2 bg-slate-300 hover:bg-slate-400'
+                          }`}
+                        />
+                      ))}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setWelcomeNoticeIdx((prev) => (prev + 1) % popupNotices.length)}
+                      className="h-8 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-black text-slate-700 inline-flex items-center gap-1 cursor-pointer transition-colors"
+                    >
+                      <span>পরবর্তী</span>
+                      <ChevronRight size={14} />
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Footer Actions */}
+              <div className="px-5 sm:px-6 py-3.5 border-t border-slate-100 bg-slate-50 flex flex-wrap items-center justify-between gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowWelcomeNoticePopup(false);
+                    setTimeout(() => scrollToSection('notices'), 60);
+                  }}
+                  className={`h-10 px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-xs font-black inline-flex items-center gap-1.5 cursor-pointer transition-colors ${tokens.accentText}`}
+                >
+                  <Megaphone size={14} />
+                  <span>সব নোটিশ দেখুন</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowWelcomeNoticePopup(false)}
+                  className={`h-10 px-5 rounded-xl text-xs font-black cursor-pointer transition-all ${tokens.headerCta}`}
+                >
+                  বন্ধ করুন
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Notice Reader Modal */}
       {activeNotice && (

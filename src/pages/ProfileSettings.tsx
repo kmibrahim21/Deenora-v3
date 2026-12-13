@@ -48,6 +48,11 @@ import { requestManager } from '../services/RequestManager';
 import { NotificationService, DEFAULT_NOTIFICATION_SETTINGS } from '../services/NotificationService';
 import { packStudentNotesWithExtra } from '../utils/studentExtraFields';
 import {
+  parseRegPattern,
+  formatAutoRegPattern,
+  saveInstitutionAutoRegConfig,
+} from '../utils/autoRegHelper';
+import {
   hasInternetVoicePermission,
   getInternetVoiceFeatureConfig,
   uploadInternetVoiceTemplate,
@@ -84,6 +89,7 @@ const ProfileSettings: React.FC<Props> = ({ madrasah, lang, onBack, onProfileUpd
   const [featureStudentAttSms, setFeatureStudentAttSms] = useState((madrasah?.config_json as any)?.features?.student_attendance_sms ?? false);
   const [featureFeeSms, setFeatureFeeSms] = useState((madrasah?.config_json as any)?.features?.fee_collection_sms ?? false);
   const [featureTeacherSalarySms, setFeatureTeacherSalarySms] = useState((madrasah?.config_json as any)?.features?.teacher_salary_sms ?? false);
+  const [featureAdmissionSms, setFeatureAdmissionSms] = useState((madrasah?.config_json as any)?.admission_sms_enabled ?? false);
   const [featureTeacherDeduction, setFeatureTeacherDeduction] = useState((madrasah?.config_json as any)?.features?.teacher_attendance_deduction ?? false);
   const [receiptPrintMode, setReceiptPrintMode] = useState((madrasah?.config_json as any)?.features?.receipt_print_mode ?? false);
   const [printerPaperSize, setPrinterPaperSize] = useState((madrasah?.config_json as any)?.features?.printer_paper_size ?? 'A4');
@@ -134,6 +140,10 @@ const ProfileSettings: React.FC<Props> = ({ madrasah, lang, onBack, onProfileUpd
   const [regTargetScope, setRegTargetScope] = useState<string>('all');
   const [regOverwriteMode, setRegOverwriteMode] = useState<'unassigned' | 'all'>('unassigned');
   const [isGeneratingRegNo, setIsGeneratingRegNo] = useState(false);
+  const [isSavingAutoRegConfig, setIsSavingAutoRegConfig] = useState(false);
+  const [autoAssignNewStudentReg, setAutoAssignNewStudentReg] = useState<boolean>(() =>
+    Boolean((madrasah?.config_json as any)?.auto_reg_config?.enabled)
+  );
   const [isDeletingRegNo, setIsDeletingRegNo] = useState(false);
   const [showDeleteRegConfirm, setShowDeleteRegConfirm] = useState(false);
   const [classesList, setClassesList] = useState<any[]>([]);
@@ -493,16 +503,7 @@ const ProfileSettings: React.FC<Props> = ({ madrasah, lang, onBack, onProfileUpd
       return samples;
     }
 
-    const example = regExamplePattern.trim() || 'Abc001';
-    const match = example.match(/^(.*?)(0*(\d+))$/);
-    let prefix = example;
-    let paddingLength = 3;
-    let startingNum = 1;
-    if (match) {
-      prefix = match[1];
-      paddingLength = match[2].length;
-      startingNum = parseInt(match[3], 10) || 1;
-    }
+    const { prefix, paddingLength, startNumber: startingNum } = parseRegPattern(regExamplePattern.trim() || 'Abc001');
 
     const samples: { className: string; sampleReg: string }[] = [];
     const displayClasses = classesList.length > 0 ? classesList.slice(0, 3) : [
@@ -530,6 +531,39 @@ const ProfileSettings: React.FC<Props> = ({ madrasah, lang, onBack, onProfileUpd
     return samples;
   };
 
+  const handleSaveAutoRegConfigOnly = async (nextEnabled?: boolean) => {
+    if (!madrasah?.id) return;
+    const enabledVal = nextEnabled !== undefined ? nextEnabled : autoAssignNewStudentReg;
+    const parsed = parseRegPattern(regExamplePattern.trim() || 'Abc001');
+    setIsSavingAutoRegConfig(true);
+    try {
+      await saveInstitutionAutoRegConfig(madrasah.id, madrasah.config_json, {
+        enabled: enabledVal,
+        prefix: parsed.prefix,
+        startNumber: parsed.startNumber,
+        paddingLength: parsed.paddingLength,
+      });
+      if (onProfileUpdate) onProfileUpdate();
+      setStatusModal({
+        show: true,
+        type: 'success',
+        title: lang === 'bn' ? 'সেটিংস সংরক্ষিত' : 'Settings Saved',
+        message: lang === 'bn'
+          ? `নতুন শিক্ষার্থীর জন্য অটো রেজিস্ট্রেশন নম্বর ${enabledVal ? 'চালু' : 'বন্ধ'} করা হয়েছে (প্যাটার্ন: ${formatAutoRegPattern(parsed)})।`
+          : `Auto registration numbering ${enabledVal ? 'enabled' : 'disabled'} (${formatAutoRegPattern(parsed)}).`,
+      });
+    } catch (err: any) {
+      setStatusModal({
+        show: true,
+        type: 'error',
+        title: lang === 'bn' ? 'ব্যর্থ!' : 'Failed!',
+        message: err?.message || 'Failed to save auto registration settings.',
+      });
+    } finally {
+      setIsSavingAutoRegConfig(false);
+    }
+  };
+
   const handleGenerateRegNumbers = async () => {
     if (!madrasah?.id) return;
     setIsGeneratingRegNo(true);
@@ -538,15 +572,15 @@ const ProfileSettings: React.FC<Props> = ({ madrasah, lang, onBack, onProfileUpd
       const rawBio = String(bioStartingNum || '').replace(/[০-৯]/g, d => String(bn.indexOf(d))).replace(/[^0-9]/g, '');
       const bioStart = parseInt(rawBio, 10) || 101;
 
-      const example = regExamplePattern.trim() || 'Abc001';
-      const match = example.match(/^(.*?)(0*(\d+))$/);
-      let prefix = example;
-      let paddingLength = 3;
-      let startingNum = 1;
-      if (match) {
-        prefix = match[1];
-        paddingLength = match[2].length;
-        startingNum = parseInt(match[3], 10) || 1;
+      const { prefix, paddingLength, startNumber: startingNum } = parseRegPattern(regExamplePattern.trim() || 'Abc001');
+
+      if (genTargetField === 'reg_no') {
+        await saveInstitutionAutoRegConfig(madrasah.id, madrasah.config_json, {
+          enabled: autoAssignNewStudentReg,
+          prefix,
+          startNumber: startingNum,
+          paddingLength,
+        });
       }
 
       const { data: fetchedClasses, error: clsErr } = await supabase
@@ -852,9 +886,18 @@ const ProfileSettings: React.FC<Props> = ({ madrasah, lang, onBack, onProfileUpd
     setFeatureStudentAttSms(feats.student_attendance_sms ?? false);
     setFeatureFeeSms(feats.fee_collection_sms ?? false);
     setFeatureTeacherSalarySms(feats.teacher_salary_sms ?? false);
+    setFeatureAdmissionSms(parsedConfig.admission_sms_enabled ?? false);
     setFeatureTeacherDeduction(feats.teacher_attendance_deduction ?? false);
     setReceiptPrintMode(feats.receipt_print_mode ?? false);
     setPrinterPaperSize(feats.printer_paper_size ?? 'A4');
+
+    const autoRegCfg = parsedConfig.auto_reg_config;
+    if (autoRegCfg && typeof autoRegCfg === 'object') {
+      setAutoAssignNewStudentReg(Boolean(autoRegCfg.enabled));
+      if (autoRegCfg.startNumber !== undefined || autoRegCfg.prefix !== undefined) {
+        setRegExamplePattern(formatAutoRegPattern(autoRegCfg));
+      }
+    }
 
     setFeatureDeleteClass(feats.delete_class ?? false);
     setFeatureDeleteAccounting(feats.delete_accounting ?? false);
@@ -917,6 +960,7 @@ const ProfileSettings: React.FC<Props> = ({ madrasah, lang, onBack, onProfileUpd
       const updatedConfig = isAutomationMode
         ? {
             ...currentConfigObj,
+            admission_sms_enabled: featureAdmissionSms,
             features: {
               ...existingFeatures,
               student_attendance_sms: featureStudentAttSms,
@@ -1657,6 +1701,7 @@ const ProfileSettings: React.FC<Props> = ({ madrasah, lang, onBack, onProfileUpd
                 {[
                   { label: lang === 'bn' ? 'হাজিরা SMS' : 'Attendance SMS', description: lang === 'bn' ? 'শিক্ষার্থীদের হাজিরার পর SMS যাবে' : 'Auto SMS on attendance', checked: featureStudentAttSms, setter: setFeatureStudentAttSms },
                   { label: lang === 'bn' ? 'বেতন আদায় SMS' : 'Fee SMS', description: lang === 'bn' ? 'বেতন আদায়ের পর SMS যাবে' : 'Auto SMS on fee collection', checked: featureFeeSms, setter: setFeatureFeeSms },
+                  { label: lang === 'bn' ? 'ভর্তি SMS' : 'Admission SMS', description: lang === 'bn' ? 'নতুন শিক্ষার্থী ভর্তির সাথে সাথে অভিভাবকের কাছে SMS যাবে' : 'Auto SMS to guardian on new student admission', checked: featureAdmissionSms, setter: setFeatureAdmissionSms },
                   { label: lang === 'bn' ? 'শিক্ষক বেতন SMS' : 'Teacher Salary SMS', description: lang === 'bn' ? 'শিক্ষক বেতন প্রদানের পর SMS যাবে' : 'Auto SMS on teacher salary', checked: featureTeacherSalarySms, setter: setFeatureTeacherSalarySms },
                   { label: lang === 'bn' ? 'শিক্ষক বেতন কর্তন' : 'Teacher Deduction', description: lang === 'bn' ? 'হাজিরার উপর ভিত্তি করে বেতন কর্তন' : 'Auto-deduct by attendance', checked: featureTeacherDeduction, setter: setFeatureTeacherDeduction },
                 ].map((feature, idx) => (
@@ -2526,6 +2571,53 @@ const ProfileSettings: React.FC<Props> = ({ madrasah, lang, onBack, onProfileUpd
                   </select>
                 </div>
               </div>
+
+              {/* Auto-Assign New Students Toggle (Registration No only) */}
+              {genTargetField === 'reg_no' && (() => {
+                const parsedAutoPreview = parseRegPattern(regExamplePattern.trim() || 'Abc001');
+                return (
+                  <div className={`p-4 rounded-2xl border space-y-3 ${autoAssignNewStudentReg ? (isDark ? 'bg-indigo-500/10 border-indigo-500/40' : 'bg-indigo-50/70 border-indigo-200') : (isDark ? 'bg-slate-800/40 border-slate-700/60' : 'bg-slate-50 border-slate-200')}`}>
+                    <label className="flex items-start gap-3 cursor-pointer">
+                      <div className="relative inline-flex items-center mt-0.5 shrink-0">
+                        <input
+                          type="checkbox"
+                          className="peer sr-only"
+                          checked={autoAssignNewStudentReg}
+                          onChange={(e) => setAutoAssignNewStudentReg(e.target.checked)}
+                        />
+                        <div className={`w-11 h-6 rounded-full transition-all duration-300 relative ${isDark ? 'bg-slate-700' : 'bg-slate-300'} peer-checked:bg-indigo-600 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:after:translate-x-full shadow-inner`}></div>
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <p className={`text-xs font-black font-noto ${autoAssignNewStudentReg ? (isDark ? 'text-indigo-300' : 'text-indigo-800') : (isDark ? 'text-slate-200' : 'text-slate-800')}`}>
+                          {lang === 'bn'
+                            ? 'নতুন শিক্ষার্থীর জন্য অটো রেজিস্ট্রেশন নম্বর চালু রাখুন'
+                            : 'Auto-assign next Registration No. for new students'}
+                        </p>
+                        <p className="text-[10px] font-bold text-slate-400 mt-0.5 leading-relaxed">
+                          {lang === 'bn'
+                            ? `নতুন শিক্ষার্থী ভর্তির সময় উপরের প্যাটার্ন (${formatAutoRegPattern(parsedAutoPreview)}) অনুসরণ করে পরবর্তী রেজিঃ নম্বর অটো বসবে।`
+                            : `New admissions will auto-fill the next sequential Registration No. starting from ${formatAutoRegPattern(parsedAutoPreview)}.`}
+                        </p>
+                      </div>
+                    </label>
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => handleSaveAutoRegConfigOnly()}
+                        disabled={isSavingAutoRegConfig || isGeneratingRegNo}
+                        className={`px-3.5 py-2 rounded-xl text-[11px] font-black font-noto flex items-center gap-1.5 border transition-all active:scale-95 cursor-pointer disabled:opacity-50 ${
+                          isDark
+                            ? 'bg-slate-900 border-slate-700 text-indigo-400 hover:bg-slate-800'
+                            : 'bg-white border-indigo-200 text-indigo-700 hover:bg-indigo-50 shadow-xs'
+                        }`}
+                      >
+                        {isSavingAutoRegConfig ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} strokeWidth={3} />}
+                        <span>{lang === 'bn' ? 'অটো-সেটিংস সেভ করুন' : 'Save Auto Setting'}</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Live Preview Box */}
               <div className={`p-4 rounded-2xl border ${isDark ? 'bg-slate-800/40 border-slate-700/60' : 'bg-indigo-50/50 border-indigo-100'}`}>

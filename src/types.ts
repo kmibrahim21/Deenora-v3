@@ -239,6 +239,13 @@ export interface Institution {
       teacher_attendance_deduction?: boolean;
       teacher_salary_sms?: boolean;
     };
+    auto_reg_config?: {
+      enabled: boolean;
+      prefix: string;
+      startNumber: number;
+      paddingLength: number;
+    };
+    admission_sms_enabled?: boolean;
     payroll_settings?: PayrollSettings;
     payroll_adjustments?: Record<string, Record<string, TeacherPayrollAdjustment>>;
     teacher_attendance?: Record<string, Record<string, any>>;

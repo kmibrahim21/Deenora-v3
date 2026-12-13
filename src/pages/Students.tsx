@@ -14,6 +14,7 @@ import { filterAndRankStudents } from 'utils/studentSearch';
 import { isValidUUID } from 'utils/validation';
 import { useVoiceCall } from '../context/CallContext';
 import { BranchStudentTransferModal, TransferBranchOption } from '../components/branch/BranchStudentTransferModal';
+import { parseRegPattern, formatAutoRegPattern, saveInstitutionAutoRegConfig } from '../utils/autoRegHelper';
 
 interface StudentsProps {
   selectedClass: Class;
@@ -150,22 +151,32 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
   const [regOverwriteMode, setRegOverwriteMode] = useState<'unassigned' | 'all'>('unassigned');
   const [regFormatMode, setRegFormatMode] = useState<'class_serial' | 'sequential'>('class_serial');
   const [isProcessingRegNo, setIsProcessingRegNo] = useState(false);
+  const [isSavingAutoRegConfig, setIsSavingAutoRegConfig] = useState(false);
+  const [autoAssignNewStudentReg, setAutoAssignNewStudentReg] = useState<boolean>(() =>
+    Boolean(parsedMadrasahConfig?.auto_reg_config?.enabled)
+  );
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [classListForReg, setClassListForReg] = useState<any[]>([]);
 
-  // Parse pattern for Registration No (e.g. Abc001 -> prefix: Abc, digits: 001, paddingLength: 3)
-  const parsedRegPattern = useMemo(() => {
-    const raw = regPatternInput.trim();
-    if (!raw) return { prefix: 'Abc', digits: '001', paddingLength: 3 };
-    const match = raw.match(/^(.*?)([0-9]+)$/);
-    if (match) {
-      return {
-        prefix: match[1],
-        digits: match[2],
-        paddingLength: Math.max(1, match[2].length)
-      };
+  useEffect(() => {
+    const cfg = parsedMadrasahConfig?.auto_reg_config;
+    if (cfg && typeof cfg === 'object') {
+      setAutoAssignNewStudentReg(Boolean(cfg.enabled));
+      if (cfg.startNumber !== undefined || cfg.prefix !== undefined) {
+        setRegPatternInput(formatAutoRegPattern(cfg));
+      }
     }
-    return { prefix: raw, digits: '001', paddingLength: 3 };
+  }, [parsedMadrasahConfig?.auto_reg_config]);
+
+  // Parse pattern for Registration No (e.g. DN-5001 -> prefix: DN-, startNumber: 5001, paddingLength: 4)
+  const parsedRegPattern = useMemo(() => {
+    const parsed = parseRegPattern(regPatternInput);
+    return {
+      prefix: parsed.prefix,
+      startNumber: parsed.startNumber,
+      digits: String(parsed.startNumber).padStart(parsed.paddingLength, '0'),
+      paddingLength: parsed.paddingLength
+    };
   }, [regPatternInput]);
 
   // Parse pattern for Biometric ID (strictly numeric e.g. 101 -> startNum: 101, paddingLength: 2 for roll)
@@ -216,7 +227,7 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
           ];
 
     const previewItems: Array<{ class_name: string; roll: number; reg_no: string }> = [];
-    let globalSeq = genTargetField === 'biometric_id' ? parsedBioPattern.startNum : 1;
+    let globalSeq = genTargetField === 'biometric_id' ? parsedBioPattern.startNum : parsedRegPattern.startNumber;
 
     sampleClasses.slice(0, 4).forEach((cls) => {
       [1, 2].forEach((roll) => {
@@ -246,6 +257,39 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
 
     return previewItems;
   }, [regScope, selectedClass, classListForReg, regFormatMode, parsedRegPattern, genTargetField, parsedBioPattern]);
+
+  // Save only Auto-Increment Reg No settings to institutions.config_json
+  const handleSaveAutoRegConfigOnly = async (nextEnabled?: boolean) => {
+    if (!effectiveInstitutionId) return;
+    const enabledVal = nextEnabled !== undefined ? nextEnabled : autoAssignNewStudentReg;
+    setIsSavingAutoRegConfig(true);
+    try {
+      await saveInstitutionAutoRegConfig(effectiveInstitutionId, madrasah?.config_json, {
+        enabled: enabledVal,
+        prefix: parsedRegPattern.prefix,
+        startNumber: parsedRegPattern.startNumber,
+        paddingLength: parsedRegPattern.paddingLength,
+      });
+      triggerRefresh();
+      setStatusModal({
+        show: true,
+        type: 'success',
+        title: lang === 'bn' ? 'সেটিংস সংরক্ষিত' : 'Settings Saved',
+        message: lang === 'bn'
+          ? `নতুন শিক্ষার্থীর জন্য অটো রেজিস্ট্রেশন নম্বর ${enabledVal ? 'চালু' : 'বন্ধ'} করা হয়েছে (প্যাটার্ন: ${formatAutoRegPattern(parsedRegPattern)})।`
+          : `Auto registration numbering ${enabledVal ? 'enabled' : 'disabled'} (${formatAutoRegPattern(parsedRegPattern)}).`
+      });
+    } catch (err: any) {
+      setStatusModal({
+        show: true,
+        type: 'error',
+        title: lang === 'bn' ? 'ব্যর্থ!' : 'Failed!',
+        message: err?.message || 'Failed to save auto registration config.'
+      });
+    } finally {
+      setIsSavingAutoRegConfig(false);
+    }
+  };
 
   // Bulk Generate Execution (Registration No or Numeric Biometric ID)
   const handleBulkGenerateRegNo = async () => {
@@ -302,7 +346,7 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
       });
 
       const updates: Array<{ id: string; payload: Record<string, any> }> = [];
-      let globalSeqCounter = genTargetField === 'biometric_id' ? parsedBioPattern.startNum : 1;
+      let globalSeqCounter = genTargetField === 'biometric_id' ? parsedBioPattern.startNum : parsedRegPattern.startNumber;
 
       targetClasses.forEach(cls => {
         const cSerial = classSerialMap.get(cls.id) || 1;
@@ -354,14 +398,31 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
         });
       });
 
+      if (genTargetField === 'reg_no') {
+        await saveInstitutionAutoRegConfig(effectiveInstitutionId, madrasah?.config_json, {
+          enabled: autoAssignNewStudentReg,
+          prefix: parsedRegPattern.prefix,
+          startNumber: parsedRegPattern.startNumber,
+          paddingLength: parsedRegPattern.paddingLength,
+        });
+      }
+
       if (updates.length === 0) {
+        if (genTargetField === 'reg_no') {
+          triggerRefresh();
+          setShowRegNoModal(false);
+        }
         setStatusModal({
           show: true,
           type: 'success',
-          title: lang === 'bn' ? 'তথ্য অপরিবর্তিত' : 'No Changes',
+          title: lang === 'bn' ? (genTargetField === 'reg_no' ? 'সেটিংস সংরক্ষিত' : 'তথ্য অপরিবর্তিত') : (genTargetField === 'reg_no' ? 'Settings Saved' : 'No Changes'),
           message: lang === 'bn'
-            ? 'সকল শিক্ষার্থীর ইতিমধ্যেই আইডি নির্ধারিত রয়েছে (Unassigned অন ছিল)।'
-            : 'All selected students already have an ID assigned.'
+            ? (genTargetField === 'reg_no'
+                ? 'সকল শিক্ষার্থীর ইতিমধ্যেই আইডি নির্ধারিত রয়েছে; তবে অটো-রেজিস্ট্রেশন সেটিংস সফলভাবে সংরক্ষণ করা হয়েছে।'
+                : 'সকল শিক্ষার্থীর ইতিমধ্যেই আইডি নির্ধারিত রয়েছে (Unassigned অন ছিল)।')
+            : (genTargetField === 'reg_no'
+                ? 'All selected students already have an ID assigned. Auto-registration settings were saved.'
+                : 'All selected students already have an ID assigned.')
         });
         setIsProcessingRegNo(false);
         return;
@@ -1430,12 +1491,56 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
                         <p className="text-[10px] text-slate-400 font-bold mt-0.5">
                           {genTargetField === 'biometric_id'
                             ? (lang === 'bn' ? `যেমন: ${parsedBioPattern.startNum}, ${parsedBioPattern.startNum + 1}, ${parsedBioPattern.startNum + 2}...` : `e.g. ${parsedBioPattern.startNum}, ${parsedBioPattern.startNum + 1}...`)
-                            : (<>{lang === 'bn' ? 'যেমন: ' : 'e.g. '}<span className="font-mono text-blue-500 font-black">{parsedRegPattern.prefix}{String(1).padStart(parsedRegPattern.paddingLength, '0')}</span>, <span className="font-mono text-blue-500 font-black">{parsedRegPattern.prefix}{String(2).padStart(parsedRegPattern.paddingLength, '0')}</span>...</>)}
+                            : (<>{lang === 'bn' ? 'যেমন: ' : 'e.g. '}<span className="font-mono text-blue-500 font-black">{parsedRegPattern.prefix}{String(parsedRegPattern.startNumber).padStart(parsedRegPattern.paddingLength, '0')}</span>, <span className="font-mono text-blue-500 font-black">{parsedRegPattern.prefix}{String(parsedRegPattern.startNumber + 1).padStart(parsedRegPattern.paddingLength, '0')}</span>...</>)}
                         </p>
                       </div>
                     </label>
                   </div>
                 </div>
+
+                {/* Auto-Assign for New Students Toggle (only for Registration No) */}
+                {genTargetField === 'reg_no' && (
+                  <div className={`p-4 rounded-2xl border-2 space-y-3 ${autoAssignNewStudentReg ? (isDark ? 'bg-blue-600/10 border-blue-500/40' : 'bg-blue-50/70 border-blue-200') : (isDark ? 'bg-slate-800/50 border-slate-700' : 'bg-slate-50 border-slate-200')}`}>
+                    <label className="flex items-start gap-3 cursor-pointer">
+                      <div className="relative inline-flex items-center mt-0.5 shrink-0">
+                        <input
+                          type="checkbox"
+                          className="peer sr-only"
+                          checked={autoAssignNewStudentReg}
+                          onChange={(e) => setAutoAssignNewStudentReg(e.target.checked)}
+                        />
+                        <div className={`w-11 h-6 rounded-full transition-all duration-300 relative ${isDark ? 'bg-slate-700' : 'bg-slate-300'} peer-checked:bg-[#2563EB] after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:after:translate-x-full shadow-inner`}></div>
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <p className={`text-xs font-black font-noto ${autoAssignNewStudentReg ? (isDark ? 'text-blue-300' : 'text-blue-800') : (isDark ? 'text-slate-200' : 'text-slate-800')}`}>
+                          {lang === 'bn'
+                            ? 'নতুন শিক্ষার্থীর জন্য অটো রেজিস্ট্রেশন নম্বর চালু রাখুন'
+                            : 'Auto-assign next Registration No. for new students'}
+                        </p>
+                        <p className="text-[10px] font-bold text-slate-400 mt-0.5 leading-relaxed">
+                          {lang === 'bn'
+                            ? `নতুন ভর্তি ফরমে উপরের প্যাটার্ন অনুযায়ী (${parsedRegPattern.prefix || 'কোনো প্রিফিক্স ছাড়া'} + পরবর্তী সংখ্যা, শুরু: ${parsedRegPattern.startNumber}) অটো রেজিঃ নম্বর বসবে।`
+                            : `New admissions will automatically receive the next sequential Registration No. (Start: ${formatAutoRegPattern(parsedRegPattern)}).`}
+                        </p>
+                      </div>
+                    </label>
+                    <div className="flex items-center justify-end">
+                      <button
+                        type="button"
+                        onClick={() => handleSaveAutoRegConfigOnly()}
+                        disabled={isSavingAutoRegConfig || isProcessingRegNo}
+                        className={`px-3.5 py-2 rounded-xl text-[11px] font-black font-noto flex items-center gap-1.5 border transition-all active:scale-95 cursor-pointer disabled:opacity-50 ${
+                          isDark
+                            ? 'bg-slate-900 border-slate-700 text-blue-400 hover:bg-slate-800'
+                            : 'bg-white border-blue-200 text-blue-700 hover:bg-blue-50 shadow-xs'
+                        }`}
+                      >
+                        {isSavingAutoRegConfig ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} strokeWidth={3} />}
+                        <span>{lang === 'bn' ? 'শুধু অটো-সেটিংস সেভ করুন' : 'Save Auto Setting'}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {/* Sample Live Preview Box */}
                 <div className={`p-4 rounded-2xl border-2 space-y-2 ${isDark ? 'bg-slate-800/60 border-slate-700' : 'bg-slate-50 border-slate-100'}`}>

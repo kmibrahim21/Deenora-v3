@@ -1,12 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { supabase } from 'supabase';
 import { Institution, Class } from 'types';
-import { Loader2, Plus, X, DollarSign, Tag, CheckCircle2, Download, ChevronDown, RefreshCw, AlertCircle, Info, Users, HandHeart, Bell, Edit3, Trash2, Calendar, Phone, Check, Printer, Layers, Sparkles } from 'lucide-react';
+import { Loader2, Plus, X, DollarSign, Tag, CheckCircle2, Download, ChevronDown, RefreshCw, AlertCircle, Info, Users, HandHeart, Bell, Edit3, Trash2, Calendar, Phone, Check, Printer, Layers, Sparkles, Hash } from 'lucide-react';
 import { sortMadrasahClasses } from 'pages/Classes';
 import { generateClassFeeReportPDF, generateFeeReceiptPDF, generateFeeReceiptPDF_Universal } from '../../utils/pdfGenerator';
 import { requestManager, CACHE_TTLS } from '../../services/RequestManager';
 import { OfflineService } from '../../services/OfflineService';
 import { ThermalReceiptPreviewModal } from './ThermalReceiptPreviewModal';
+import { appendVoucherTag } from '../../utils/voucherHelper';
 import { FeeCategory } from 'types';
 import {
   getInstitutionFeeCategories,
@@ -101,6 +102,7 @@ export const QawmiFeeEngine: React.FC<QawmiFeeEngineProps> = ({ activeTab, madra
   const [selectedStudent, setSelectedStudent] = useState<any>(null);
   const [collectAmount, setCollectAmount] = useState('');
   const [discount, setDiscount] = useState('');
+  const [voucherNo, setVoucherNo] = useState('');
   const [collectError, setCollectError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [availableFeeItems, setAvailableFeeItems] = useState<any[]>([]);
@@ -123,12 +125,14 @@ export const QawmiFeeEngine: React.FC<QawmiFeeEngineProps> = ({ activeTab, madra
     student: any;
     month: string;
     receiptId?: string;
+    voucherNo?: string;
     paymentDetails?: any;
   } | null>(null);
   const [recentCollectedReceipt, setRecentCollectedReceipt] = useState<{
     student: any;
     month: string;
     receiptTitle?: string;
+    voucherNo?: string;
     isAdmission: boolean;
     paidAmount: number;
     discount: number;
@@ -483,6 +487,7 @@ export const QawmiFeeEngine: React.FC<QawmiFeeEngineProps> = ({ activeTab, madra
 
   const initializeFeeCollection = async (student: any) => {
     setDiscount('');
+    setVoucherNo('');
     setCollectError(null);
     
     // 1. Fetch structures
@@ -667,11 +672,14 @@ export const QawmiFeeEngine: React.FC<QawmiFeeEngineProps> = ({ activeTab, madra
       if (feeIdToSave) {
           finalDescription += ` || FEE_ID: ${feeIdToSave}`;
       }
+      finalDescription = appendVoucherTag(finalDescription, voucherNo);
+      const cleanVoucherNo = voucherNo.replace(/[\[\]]/g, '').trim() || undefined;
 
       // Close modal and reset fields immediately for instant UI feedback
       setShowFeeCollection(false);
       setCollectAmount('');
       setDiscount('');
+      setVoucherNo('');
       setSelectedStudent(null);
 
       const previousDue = Math.max(0, Number(currentStudent.balance_due || 0));
@@ -705,12 +713,14 @@ export const QawmiFeeEngine: React.FC<QawmiFeeEngineProps> = ({ activeTab, madra
         fee_items: collectedFeeItems,
         receipt_title: receiptTitle,
         is_admission_receipt: isAdmissionOnly,
+        voucher_no: cleanVoucherNo,
       };
 
       setRecentCollectedReceipt({
         student: receiptStudentPayload,
         month: receiptPeriodLabel,
         receiptTitle,
+        voucherNo: cleanVoucherNo,
         isAdmission: hasAdmissionItem,
         paidAmount: totalAmt,
         discount: totalDiscount,
@@ -722,6 +732,8 @@ export const QawmiFeeEngine: React.FC<QawmiFeeEngineProps> = ({ activeTab, madra
         setThermalReceiptData({
           student: receiptStudentPayload,
           month: receiptPeriodLabel,
+          receiptId: cleanVoucherNo ? `#${cleanVoucherNo}` : undefined,
+          voucherNo: cleanVoucherNo,
           paymentDetails: {
             paidAmount: totalAmt,
             discount: totalDiscount,
@@ -928,7 +940,8 @@ export const QawmiFeeEngine: React.FC<QawmiFeeEngineProps> = ({ activeTab, madra
         lang,
         (p) => setDownloadProgress(p),
         false,
-        recentCollectedReceipt.receiptTitle
+        recentCollectedReceipt.receiptTitle,
+        recentCollectedReceipt.voucherNo
       );
     } catch (error) {
       console.error("Recent Receipt Download Error:", error);
@@ -1320,7 +1333,7 @@ export const QawmiFeeEngine: React.FC<QawmiFeeEngineProps> = ({ activeTab, madra
                     <div className="p-6 sm:p-8 space-y-6 overflow-y-auto max-h-[80vh]">
                     <div className="flex items-center justify-between">
                         <h3 className={`text-xl font-black font-noto ${madrasah.theme === 'dark' ? 'text-white' : 'text-[#1E3A8A]'}`}>কওমি ফি / অনুদান</h3>
-                        <button onClick={() => setShowFeeCollection(false)} className={`w-9 h-9 rounded-xl flex items-center justify-center ${madrasah.theme === 'dark' ? 'bg-slate-800 text-slate-500' : 'bg-slate-50 text-slate-300'}`}><X size={20} /></button>
+                        <button onClick={() => { setShowFeeCollection(false); setVoucherNo(''); }} className={`w-9 h-9 rounded-xl flex items-center justify-center ${madrasah.theme === 'dark' ? 'bg-slate-800 text-slate-500' : 'bg-slate-50 text-slate-300'}`}><X size={20} /></button>
                     </div>
                     <div className={`p-6 rounded-3xl border text-center ${madrasah.theme === 'dark' ? 'bg-slate-800/50 border-slate-700' : 'bg-slate-50 border-slate-100'}`}>
                         <p className="text-[10px] font-black text-slate-400 uppercase mb-1">শিক্ষার্থীর নাম</p>
@@ -1463,6 +1476,21 @@ export const QawmiFeeEngine: React.FC<QawmiFeeEngineProps> = ({ activeTab, madra
                               <Tag className={`absolute left-4 top-4 ${madrasah.theme === 'dark' ? 'text-orange-400' : 'text-orange-500'}`} size={20}/>
                             </div>
                         </div>
+                        <div className="space-y-1.5">
+                            <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">
+                              {lang === 'bn' ? 'ভাউচার / সিরিয়াল নাম্বার (ঐচ্ছিক)' : 'Voucher / Serial No. (Optional)'}
+                            </label>
+                            <div className="relative">
+                              <input 
+                                type="text" 
+                                className={`w-full h-12 rounded-2xl px-12 font-bold text-sm outline-none border-2 border-transparent transition-all ${madrasah.theme === 'dark' ? 'bg-slate-800 text-slate-100 placeholder:text-slate-500 focus:border-indigo-500/30' : 'bg-slate-50 text-[#1E293B] placeholder:text-slate-400 focus:border-indigo-500/20'}`} 
+                                placeholder={lang === 'bn' ? 'যেমন: V-101 বা 0045 (না দিলেও চলবে)' : 'e.g., V-101 or 0045 (optional)'} 
+                                value={voucherNo} 
+                                onChange={(e) => setVoucherNo(e.target.value)} 
+                              />
+                              <Hash className={`absolute left-4 top-3.5 ${madrasah.theme === 'dark' ? 'text-indigo-400' : 'text-indigo-500'}`} size={18}/>
+                            </div>
+                        </div>
                         {collectError && (
                             <div className="p-4 rounded-2xl bg-red-500/10 border border-red-500/20 text-red-500 text-xs font-bold text-center">
                                 {collectError}
@@ -1603,6 +1631,11 @@ export const QawmiFeeEngine: React.FC<QawmiFeeEngineProps> = ({ activeTab, madra
                       <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 font-noto truncate">
                         {recentCollectedReceipt.feeItems.map(i => i.name).join(', ')}
                       </p>
+                      {recentCollectedReceipt.voucherNo && (
+                        <span className={`inline-block mt-1 px-2 py-0.5 rounded-md text-[10px] font-black tracking-wider ${madrasah.theme === 'dark' ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/30' : 'bg-indigo-50 text-indigo-700 border border-indigo-200'}`}>
+                          {lang === 'bn' ? `ভাউচার/সিরিয়াল: #${recentCollectedReceipt.voucherNo}` : `Voucher/SL: #${recentCollectedReceipt.voucherNo}`}
+                        </span>
+                      )}
                     </div>
                     <button
                       type="button"
@@ -1647,6 +1680,7 @@ export const QawmiFeeEngine: React.FC<QawmiFeeEngineProps> = ({ activeTab, madra
               madrasah={madrasah}
               lang={lang}
               receiptId={thermalReceiptData.receiptId}
+              voucherNo={thermalReceiptData.voucherNo}
               paymentDetails={thermalReceiptData.paymentDetails}
             />
          )}

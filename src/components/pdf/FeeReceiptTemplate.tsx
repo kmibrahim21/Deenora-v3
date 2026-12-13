@@ -7,12 +7,17 @@ interface FeeReceiptProps {
   lang: 'en' | 'bn';
   receiptId?: string;
   receiptTitle?: string;
+  voucherNo?: string | null;
 }
 
-export const FeeReceiptTemplate: React.FC<FeeReceiptProps> = ({ student, month, madrasah, lang, receiptId: propReceiptId, receiptTitle }) => {
+export const FeeReceiptTemplate: React.FC<FeeReceiptProps> = ({ student, month, madrasah, lang, receiptId: propReceiptId, receiptTitle, voucherNo }) => {
   const isBangla = lang === 'bn';
   const config = madrasah?.config_json || {};
-  const receiptId = React.useMemo(() => propReceiptId || `#REC-${Date.now().toString().slice(-6)}`, [propReceiptId]);
+  const cleanVoucherNo = (voucherNo || student?.voucher_no || '').trim();
+  const receiptId = React.useMemo(
+    () => propReceiptId || (cleanVoucherNo ? `#${cleanVoucherNo}` : `#REC-${Date.now().toString().slice(-6)}`),
+    [propReceiptId, cleanVoucherNo]
+  );
 
   const rawFeeItems: Array<{ name?: string; category_name?: string }> = Array.isArray(student?.fee_items) ? student.fee_items : [];
   const hasAdmissionInItems = rawFeeItems.some(item => /ভর্তি|admission/i.test(`${item?.name || ''} ${item?.category_name || ''}`));
@@ -35,7 +40,9 @@ export const FeeReceiptTemplate: React.FC<FeeReceiptProps> = ({ student, month, 
 
   const t = {
     title: resolvedTitle,
-    receiptNo: isBangla ? 'রিসিট নং' : 'Receipt No',
+    receiptNo: cleanVoucherNo
+      ? (isBangla ? 'ভাউচার / রিসিট নং' : 'Voucher / Receipt No')
+      : (isBangla ? 'রিসিট নং' : 'Receipt No'),
     date: isBangla ? 'তারিখ' : 'Date',
     studentDetails: isBangla ? 'শিক্ষার্থীর বিবরণ:' : 'Student Details:',
     name: isBangla ? 'নাম' : 'Name',

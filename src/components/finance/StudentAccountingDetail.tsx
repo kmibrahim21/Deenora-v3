@@ -2,7 +2,7 @@
 import React, { useState, useEffect } from 'react';
 import { supabase } from 'supabase';
 import { Institution, Language, Class, LedgerEntry, Fee } from 'types';
-import { X, ArrowLeft, Download, Calendar, DollarSign, ArrowUpCircle, FileText, Loader2, TrendingUp, TrendingDown, Clock, Trash2, User, ChevronRight, Check, Printer, Tag } from 'lucide-react';
+import { X, ArrowLeft, Download, Calendar, DollarSign, ArrowUpCircle, FileText, Loader2, TrendingUp, TrendingDown, Clock, Trash2, User, ChevronRight, Check, Printer, Tag, Hash } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { CacheService } from '../../services/cacheService';
 import { requestManager, CACHE_TTLS } from '../../services/RequestManager';
@@ -10,6 +10,7 @@ import { clearGlobalSchoolFeeCache } from './SchoolFeeEngine';
 import { clearGlobalQawmiFeeCache } from './QawmiFeeEngine';
 import { generateFeeReceiptPDF_Universal } from '../../utils/pdfGenerator';
 import { ThermalReceiptPreviewModal } from './ThermalReceiptPreviewModal';
+import { extractVoucherNo, stripVoucherTag, appendVoucherTag } from '../../utils/voucherHelper';
 import {
   getInstitutionFeeCategories,
   getCategoryForStructure,
@@ -111,6 +112,7 @@ const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ stude
   const [selectedMonthsToPay, setSelectedMonthsToPay] = useState<string[]>([]);
   const [multiPaidAmount, setMultiPaidAmount] = useState<string>('');
   const [multiDiscount, setMultiDiscount] = useState<string>('');
+  const [voucherNo, setVoucherNo] = useState<string>('');
   const [isSavingMulti, setIsSavingMulti] = useState(false);
   const [errorMulti, setErrorMulti] = useState<string>('');
 
@@ -276,8 +278,10 @@ const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ stude
         if (createdFeeIds.length > 0) {
             finalDescription += createdFeeIds.map(id => ` || FEE_ID: ${id}`).join('');
         }
+        finalDescription = appendVoucherTag(finalDescription, voucherNo);
 
         setShowMultiCollect(false);
+        setVoucherNo('');
 
         const ledgerPromise = bgInsertLedger(madrasah.id, totalPaid, finalDescription, activeYearId);
         const sId = student?.student_id;
@@ -389,6 +393,7 @@ const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ stude
     student: any;
     month: string;
     receiptId?: string;
+    voucherNo?: string;
     paymentDetails?: any;
   } | null>(null);
 
@@ -445,6 +450,7 @@ const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ stude
 
   const handleOpenThermalReceipt = (entry: LedgerEntry) => {
     const { categories, monthText, receiptTitle, isAdmissionOnly, discount } = resolveReceiptMeta(entry);
+    const entryVoucherNo = extractVoucherNo(entry.description);
 
     const receiptStudent = {
       ...student,
@@ -454,6 +460,7 @@ const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ stude
       discount: discount,
       receipt_title: receiptTitle,
       is_admission_receipt: isAdmissionOnly,
+      voucher_no: entryVoucherNo || undefined,
       fee_items: [
          { name: categories, amount: entry.amount + discount }
       ]
@@ -462,7 +469,8 @@ const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ stude
     setThermalReceiptData({
       student: receiptStudent,
       month: monthText,
-      receiptId: entry.id ? `#REC-${entry.id.slice(0, 6)}` : undefined,
+      receiptId: entryVoucherNo ? `#${entryVoucherNo}` : (entry.id ? `#REC-${entry.id.slice(0, 6)}` : undefined),
+      voucherNo: entryVoucherNo || undefined,
       paymentDetails: {
         paidAmount: entry.amount,
         discount: discount,
@@ -479,6 +487,7 @@ const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ stude
     setIsDownloading(true);
     try {
       const { categories, monthText, receiptTitle, isAdmissionOnly, discount } = resolveReceiptMeta(entry);
+      const entryVoucherNo = extractVoucherNo(entry.description);
 
       const rawCategories = categories.split(',').map(s => s.trim()).filter(Boolean);
       const totalAmountWithDiscount = entry.amount + discount;
@@ -499,6 +508,7 @@ const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ stude
         discount: discount,
         receipt_title: receiptTitle,
         is_admission_receipt: isAdmissionOnly,
+        voucher_no: entryVoucherNo || undefined,
         fee_items: feeItems
       };
       
@@ -509,7 +519,8 @@ const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ stude
          lang,
          undefined,
          mode === 'print',
-         receiptTitle
+         receiptTitle,
+         entryVoucherNo
       );
     } catch (err) {
       console.error(err);
@@ -807,7 +818,7 @@ const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ stude
           <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
             {/* Pay Multi Month Button */}
             <button 
-                onClick={() => setShowMultiCollect(true)}
+                onClick={() => { setVoucherNo(''); setShowMultiCollect(true); }}
                 className="h-12 px-5 rounded-2xl flex items-center justify-center gap-2.5 text-[10px] font-black uppercase tracking-widest transition-all shadow-lg active:scale-95 bg-blue-600 hover:bg-blue-700 text-white shadow-blue-500/20 shrink-0 group"
             >
                 <DollarSign size={16} className="transition-transform group-hover:scale-110 group-hover:rotate-12" />
@@ -1207,7 +1218,10 @@ const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ stude
 
               <div className="relative space-y-6 before:absolute before:left-[11px] before:top-2 before:bottom-2 before:w-0.5 before:bg-slate-100 dark:before:bg-slate-800">
                 {ledgerEntries.length > 0 ? (
-                  ledgerEntries.map((entry, idx) => (
+                  ledgerEntries.map((entry, idx) => {
+                    const entryVoucherNo = extractVoucherNo(entry.description);
+                    const cleanDesc = stripVoucherTag((entry.description || '').split(' || FEE_ID: ')[0]);
+                    return (
                     <div key={entry.id} className="relative pl-9 group">
                       <div className={`absolute left-0 top-1 w-6 h-6 rounded-full border-4 flex items-center justify-center transition-all group-hover:scale-110 shadow-lg ${isDark ? 'bg-emerald-500 border-slate-900 shadow-emerald-500/20' : 'bg-emerald-500 border-white shadow-emerald-500/20'}`}>
                         <div className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
@@ -1215,7 +1229,14 @@ const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ stude
                       <div className="space-y-3">
                         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                           <div>
-                            <p className={`text-lg font-black leading-none ${isDark ? 'text-emerald-400' : 'text-emerald-600'}`}>+ ৳{(Number(entry?.amount) || 0).toLocaleString()}</p>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <p className={`text-lg font-black leading-none ${isDark ? 'text-emerald-400' : 'text-emerald-600'}`}>+ ৳{(Number(entry?.amount) || 0).toLocaleString()}</p>
+                              {entryVoucherNo && (
+                                <span className={`px-2 py-0.5 rounded-md text-[10px] font-black tracking-wider ${isDark ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/30' : 'bg-indigo-50 text-indigo-700 border border-indigo-200'}`}>
+                                  {lang === 'bn' ? `সিরিয়াল/ভাউচার নং: #${entryVoucherNo}` : `Serial/Voucher No: #${entryVoucherNo}`}
+                                </span>
+                              )}
+                            </div>
                             <div className="flex items-center gap-2 mt-2">
                                <Clock size={10} className="text-slate-400" />
                                <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest">
@@ -1225,7 +1246,7 @@ const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ stude
                           </div>
                         </div>
                         <div className={`p-4 rounded-2xl border text-[11px] font-bold leading-relaxed whitespace-pre-wrap font-noto ${isDark ? 'bg-slate-800/50 border-slate-700/50 text-slate-400' : 'bg-slate-50/50 border-slate-100 text-slate-600'}`}>
-                          {(entry.description || '').split(' || FEE_ID: ')[0]}
+                          {cleanDesc}
                         </div>
                         <div className="flex justify-between items-center pt-2 gap-2">
                            <div className="flex gap-2">
@@ -1266,7 +1287,8 @@ const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ stude
                         </div>
                       </div>
                     </div>
-                  ))
+                    );
+                  })
                 ) : (
                   <div className="text-center py-20 flex flex-col items-center justify-center gap-4">
                     <div className={`w-16 h-16 rounded-[2rem] flex items-center justify-center ${isDark ? 'bg-slate-800 text-slate-600' : 'bg-slate-50 text-slate-200 shadow-inner'}`}>
@@ -1289,7 +1311,7 @@ const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ stude
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
                 className="absolute inset-0 bg-slate-900/60 backdrop-blur-md" 
-                onClick={() => setShowMultiCollect(false)} 
+                onClick={() => { setShowMultiCollect(false); setVoucherNo(''); }} 
               />
               <motion.div 
                 initial={{ opacity: 0, scale: 0.9, y: 20 }}
@@ -1312,7 +1334,7 @@ const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ stude
                           </p>
                         </div>
                       </div>
-                      <button onClick={() => setShowMultiCollect(false)} className={`w-10 h-10 rounded-xl flex items-center justify-center transition-all active:scale-90 ${isDark ? 'bg-slate-800 text-slate-400 hover:bg-slate-700 hover:text-white' : 'bg-slate-100 text-slate-500 hover:bg-slate-200'}`}>
+                      <button onClick={() => { setShowMultiCollect(false); setVoucherNo(''); }} className={`w-10 h-10 rounded-xl flex items-center justify-center transition-all active:scale-90 ${isDark ? 'bg-slate-800 text-slate-400 hover:bg-slate-700 hover:text-white' : 'bg-slate-100 text-slate-500 hover:bg-slate-200'}`}>
                           <X size={20} />
                       </button>
                   </div>
@@ -1413,6 +1435,22 @@ const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ stude
                           </div>
                       </div>
 
+                      <div className="space-y-1.5">
+                          <label className={`text-[9px] font-black uppercase tracking-widest px-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                              {lang === 'bn' ? 'ভাউচার / সিরিয়াল নাম্বার (ঐচ্ছিক)' : 'Voucher / Serial No. (Optional)'}
+                          </label>
+                          <div className={`relative flex items-center group transition-all ${isDark ? 'bg-slate-800/50' : 'bg-slate-50'} rounded-xl border-2 ${isDark ? 'border-slate-700 focus-within:border-indigo-500' : 'border-slate-100 focus-within:border-indigo-400'}`}>
+                              <Hash size={16} className="ml-3 text-indigo-500" />
+                              <input
+                                  type="text"
+                                  value={voucherNo}
+                                  onChange={(e) => setVoucherNo(e.target.value)}
+                                  placeholder={lang === 'bn' ? 'যেমন: V-101 বা 0045 (না দিলেও চলবে)' : 'e.g., V-101 or 0045 (optional)'}
+                                  className={`w-full bg-transparent p-3 outline-none font-bold text-sm ${isDark ? 'text-white placeholder:text-slate-500' : 'text-slate-800 placeholder:text-slate-400'}`}
+                              />
+                          </div>
+                      </div>
+
                       {errorMulti && (
                           <motion.div 
                             initial={{ opacity: 0, x: -10 }}
@@ -1508,6 +1546,7 @@ const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ stude
           madrasah={madrasah}
           lang={lang}
           receiptId={thermalReceiptData.receiptId}
+          voucherNo={thermalReceiptData.voucherNo}
           paymentDetails={thermalReceiptData.paymentDetails}
         />
       )}

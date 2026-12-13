@@ -2,7 +2,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { supabase } from 'supabase';
 import { Institution, LedgerEntry, Language, UserRole, Class, Profile, AcademicYear } from 'types';
-import { Calculator, Plus, ArrowUpCircle, ArrowDownCircle, Loader2, Save, X, DollarSign, Tag, FileText, RefreshCw, Bell, Heart, Users, BarChart3, AlertCircle, Trash2, Filter, ChevronDown, Check, Database, CheckCircle2, Clock, Calendar, Settings, Edit2 } from 'lucide-react';
+import { Calculator, Plus, ArrowUpCircle, ArrowDownCircle, Loader2, Save, X, DollarSign, Tag, FileText, RefreshCw, Bell, Heart, Users, BarChart3, AlertCircle, Trash2, Filter, ChevronDown, Check, Database, CheckCircle2, Clock, Calendar, Settings, Edit2, Download, Hash } from 'lucide-react';
 import SmartFeeAnalytics from 'components/SmartFeeAnalytics';
 import { SchoolFeeEngine, clearGlobalSchoolFeeCache } from 'components/finance/SchoolFeeEngine';
 import { QawmiFeeEngine, clearGlobalQawmiFeeCache } from 'components/finance/QawmiFeeEngine';
@@ -16,6 +16,8 @@ import { requestManager, CACHE_TTLS } from 'services/RequestManager';
 import { SmartDatePicker } from 'components/common/SmartDatePicker';
 import Donations from 'pages/Donations';
 import { TeacherPayrollManager } from 'components/finance/TeacherPayrollManager';
+import { extractVoucherNo, stripVoucherTag, appendVoucherTag } from '../utils/voucherHelper';
+import { generateVoucherPDF_Universal } from '../utils/pdfGenerator';
 
 type AccountingTab = 'overview' | 'ledger' | 'automation' | 'fees' | 'donations' | 'payroll' | 'sms' | 'summary' | 'structures' | 'add-ledger';
 
@@ -226,6 +228,8 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
   const [showCategoryDropdown, setShowCategoryDropdown] = useState(false);
   const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
   const [draftEntries, setDraftEntries] = useState<Record<string, DraftEntryValue>>({});
+  const [voucherNo, setVoucherNo] = useState('');
+  const [downloadingVoucherId, setDownloadingVoucherId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ show: boolean; message: string; type: 'success' | 'error' }>({
     show: false,
     message: '',
@@ -1175,13 +1179,14 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
       const val = draftEntries[`${type}::${catName}`];
       const amountNum = parseFloat(normalizeLedgerAmount(val?.amount || ''));
       if (!isNaN(amountNum) && amountNum > 0 && catName.trim()) {
+        const baseDesc = val?.note?.trim() || catName.trim();
         rowsToInsert.push({
           institution_id: madrasah.id,
           academic_year_id: activeYearId || null,
           type,
           amount: Math.round(amountNum * 100) / 100,
           category: catName.trim(),
-          description: val?.note?.trim() || catName.trim(),
+          description: appendVoucherTag(baseDesc, voucherNo),
           transaction_date: txDate
         });
       }
@@ -1221,6 +1226,7 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
       });
       setSelectedCategories([]);
       setShowCategoryDropdown(false);
+      setVoucherNo('');
 
       requestManager.invalidatePattern('fetch:ledger:');
       requestManager.invalidatePattern('fetch_all:ledger:');
@@ -1249,6 +1255,36 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
       }
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  const handleDownloadVoucherPDF = async (entry: LedgerEntry) => {
+    if (!madrasah || downloadingVoucherId) return;
+    setDownloadingVoucherId(entry.id);
+    try {
+      const entryVoucherNo = extractVoucherNo(entry.description);
+      await generateVoucherPDF_Universal(
+        madrasah,
+        {
+          id: entry.id,
+          type: entry.type,
+          category: entry.category,
+          amount: Number(entry.amount) || 0,
+          description: entry.description,
+          transaction_date: entry.transaction_date,
+          created_at: entry.created_at,
+        },
+        entryVoucherNo,
+        lang
+      );
+    } catch (err: any) {
+      console.error('Voucher PDF error:', err);
+      showToast(
+        lang === 'bn' ? 'ভাউচার PDF ডাউনলোড করতে সমস্যা হয়েছে।' : 'Failed to download voucher PDF.',
+        'error'
+      );
+    } finally {
+      setDownloadingVoucherId(null);
     }
   };
 
@@ -1736,8 +1772,9 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
                 let displayName = entry.category;
                 let details = '';
                 let feeType = '';
-                const rawDescription = (entry.description || '').split(' || FEE_ID: ')[0];
-                const cleanDescription = rawDescription.split(' {')[0];
+                const entryVoucherNo = extractVoucherNo(entry.description);
+                const rawDescription = stripVoucherTag((entry.description || '').split(' || FEE_ID: ')[0]);
+                const cleanDescription = stripVoucherTag(rawDescription.split(' {')[0]);
 
                 const isStudentDisplay = 
                   (entry.category === 'Student Fee' || 
@@ -1843,6 +1880,11 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
                                 {entry.category}
                               </span>
                             )}
+                            {entryVoucherNo && (
+                              <span className={`px-2 py-0.5 rounded-md text-[9px] font-black tracking-wider ${isDark ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/30' : 'bg-indigo-50 text-indigo-700 border border-indigo-200/80'}`}>
+                                {lang === 'bn' ? `ভাউচার/সিরিয়াল: #${entryVoucherNo}` : `Voucher/SL: #${entryVoucherNo}`}
+                              </span>
+                            )}
                           </div>
 
                           {cleanDescription && cleanDescription !== entry.category && entry.category !== 'Student Fee' && entry.category !== 'donation' && entry.category !== 'donations' && (
@@ -1854,8 +1896,8 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
                       </div>
                     </div>
 
-                    <div className={`flex items-center justify-between pt-4 border-t ${isDark ? 'border-slate-800' : 'border-slate-50'}`}>
-                      <div className="flex flex-col">
+                    <div className={`flex items-center justify-between gap-2 pt-4 border-t ${isDark ? 'border-slate-800' : 'border-slate-50'}`}>
+                      <div className="flex flex-col min-w-0">
                         <div className="flex items-center gap-1.5 text-[10px] text-slate-400 font-black uppercase tracking-widest">
                           <Clock size={12} className="text-slate-300" />
                           {formatDate(entry.transaction_date)}
@@ -1865,14 +1907,32 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
                         </p>
                       </div>
                       
-                      {canDeleteAccounting && (
-                        <button 
-                           onClick={() => setDeleteConfirm({show: true, ids: [entry.id]})}
-                          className={`px-6 py-2.5 rounded-xl text-[11px] font-black uppercase tracking-wider transition-all flex items-center justify-center shadow-sm active:scale-95 ${isDark ? 'bg-red-500/10 text-red-400 hover:bg-red-500/20' : 'bg-red-50 text-red-600 hover:bg-red-100 border border-red-100'}`}
-                        >
-                          {lang === 'bn' ? 'মুছুন' : 'Delete'}
-                        </button>
-                      )}
+                      <div className="flex items-center gap-2 shrink-0">
+                        {!isStudentDisplay && (
+                          <button
+                            type="button"
+                            onClick={() => handleDownloadVoucherPDF(entry)}
+                            disabled={downloadingVoucherId === entry.id}
+                            className={`px-3.5 py-2.5 rounded-xl text-[11px] font-black tracking-wider transition-all flex items-center justify-center gap-1.5 shadow-sm active:scale-95 disabled:opacity-60 ${isDark ? 'bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20 border border-emerald-500/20' : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200/80'}`}
+                            title={lang === 'bn' ? 'ভাউচার PDF ডাউনলোড করুন' : 'Download Voucher PDF'}
+                          >
+                            {downloadingVoucherId === entry.id ? (
+                              <Loader2 size={14} className="animate-spin" />
+                            ) : (
+                              <Download size={14} />
+                            )}
+                            <span>{lang === 'bn' ? 'ভাউচার PDF' : 'Voucher PDF'}</span>
+                          </button>
+                        )}
+                        {canDeleteAccounting && (
+                          <button 
+                             onClick={() => setDeleteConfirm({show: true, ids: [entry.id]})}
+                            className={`px-5 py-2.5 rounded-xl text-[11px] font-black uppercase tracking-wider transition-all flex items-center justify-center shadow-sm active:scale-95 ${isDark ? 'bg-red-500/10 text-red-400 hover:bg-red-500/20' : 'bg-red-50 text-red-600 hover:bg-red-100 border border-red-100'}`}
+                          >
+                            {lang === 'bn' ? 'মুছুন' : 'Delete'}
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
                 )
@@ -1959,6 +2019,26 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
                 lang={lang}
                 isDark={isDark}
               />
+
+              <div>
+                <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1.5 block font-noto">
+                  {lang === 'bn' ? 'ভাউচার নাম্বার (ঐচ্ছিক)' : 'Voucher No. (Optional)'}
+                </label>
+                <div className="relative">
+                  <Hash size={15} className={`absolute left-3.5 top-1/2 -translate-y-1/2 ${isDark ? 'text-indigo-400' : 'text-indigo-500'}`} />
+                  <input
+                    type="text"
+                    value={voucherNo}
+                    onChange={(e) => setVoucherNo(e.target.value)}
+                    placeholder={lang === 'bn' ? 'যেমন: V-101 বা 0045 (না দিলেও চলবে)' : 'e.g., V-101 or 0045 (optional)'}
+                    className={`w-full h-12 pl-9 pr-4 rounded-2xl border font-bold font-noto text-xs sm:text-sm outline-none transition-all ${
+                      isDark
+                        ? 'bg-slate-800/80 border-slate-700 text-slate-100 placeholder:text-slate-500 focus:border-blue-500'
+                        : 'bg-slate-50 border-slate-200 text-slate-700 placeholder:text-slate-400 focus:border-blue-400 focus:bg-white'
+                    }`}
+                  />
+                </div>
+              </div>
             </div>
 
             {/* 2. Multi-Select Category Dropdown */}

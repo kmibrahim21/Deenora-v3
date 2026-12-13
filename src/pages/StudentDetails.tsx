@@ -1,6 +1,6 @@
 
 import React, { useState, useEffect, useRef } from 'react';
-import { ArrowLeft, Edit3, User as UserIcon, Smartphone, PhoneCall, UserCheck, MessageCircle, BookOpen, Phone, Trash2, AlertTriangle, Loader2, X, Zap, Calendar, Banknote, FileText, Check, Save, Camera, MapPin, School, ShieldCheck, Mic, TrendingUp, ChevronDown, ChevronUp } from 'lucide-react';
+import { ArrowLeft, Edit3, User as UserIcon, Smartphone, PhoneCall, UserCheck, MessageCircle, BookOpen, Phone, Trash2, AlertTriangle, Loader2, X, Zap, Calendar, Banknote, FileText, Check, Save, Camera, MapPin, School, ShieldCheck, Mic, TrendingUp, ChevronDown, ChevronUp, Image as ImageIcon } from 'lucide-react';
 import { Student, Language, Institution } from 'types';
 import { supabase } from 'supabase';
 import { SupabaseWrapper } from 'services/supabaseWrapper';
@@ -9,6 +9,7 @@ import { CacheService } from 'services/cacheService';
 import { t } from 'translations';
 import { extractStudentExtraFields, packStudentNotesWithExtra, getDisplayNotes } from 'utils/studentExtraFields';
 import { useVoiceCall } from '../context/CallContext';
+import { LiveCameraCaptureModal } from '../components/common/LiveCameraCaptureModal';
 import {
   StudentProgressCharts,
   buildLastSixMonthsAttendanceSeries,
@@ -107,6 +108,9 @@ const StudentDetails: React.FC<StudentDetailsProps> = ({ student, madrasah, onEd
   const [isActive, setIsActive] = useState(student.is_active !== false);
   const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const nativeCameraInputRef = useRef<HTMLInputElement>(null);
+  const [showPhotoSourcePicker, setShowPhotoSourcePicker] = useState(false);
+  const [showLiveCameraModal, setShowLiveCameraModal] = useState(false);
   const [showPhotoDeleteConfirm, setShowPhotoDeleteConfirm] = useState(false);
   const [photoAlert, setPhotoAlert] = useState<{ show: boolean; type: 'success' | 'error'; message: string } | null>(null);
   const [subClassName, setSubClassName] = useState<string>('');
@@ -420,15 +424,14 @@ const StudentDetails: React.FC<StudentDetailsProps> = ({ student, madrasah, onEd
     }
   };
 
-  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+  const uploadStudentPhotoFile = async (file: File) => {
     if (!file || !student.id) return;
-    
+
     setIsUploadingImage(true);
     try {
       const compressedBlob = await compressAndResizeImage(file, 450, 450);
       const fileName = `student_photo_${student.id}_${Date.now()}.webp`;
-      
+
       try {
         await supabase.storage.createBucket('madrasah-assets', { public: true });
       } catch (bucketError) {}
@@ -485,7 +488,7 @@ const StudentDetails: React.FC<StudentDetailsProps> = ({ student, madrasah, onEd
       }
 
       requestManager.invalidatePattern('fetch:students:');
-      
+
       if (effectiveInstitutionId) {
         const cached = await CacheService.getCachedData('students', effectiveInstitutionId);
         if (Array.isArray(cached)) {
@@ -495,7 +498,7 @@ const StudentDetails: React.FC<StudentDetailsProps> = ({ student, madrasah, onEd
       }
 
       if (triggerRefresh) triggerRefresh();
-      
+
       setPhotoAlert({
         show: true,
         type: 'success',
@@ -511,7 +514,14 @@ const StudentDetails: React.FC<StudentDetailsProps> = ({ student, madrasah, onEd
     } finally {
       setIsUploadingImage(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
+      if (nativeCameraInputRef.current) nativeCameraInputRef.current.value = '';
     }
+  };
+
+  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    await uploadStudentPhotoFile(file);
   };
 
   const handleDeletePhoto = () => {
@@ -714,10 +724,18 @@ const StudentDetails: React.FC<StudentDetailsProps> = ({ student, madrasah, onEd
               accept="image/*" 
               className="hidden" 
             />
+            <input 
+              type="file" 
+              ref={nativeCameraInputRef} 
+              onChange={handleImageUpload} 
+              accept="image/*" 
+              capture="environment"
+              className="hidden" 
+            />
 
             <div 
               onClick={() => {
-                if (canUploadPhoto && !isUploadingImage) fileInputRef.current?.click();
+                if (canUploadPhoto && !isUploadingImage) setShowPhotoSourcePicker((prev) => !prev);
               }}
               className={`relative w-24 h-24 rounded-[1rem] flex items-center justify-center text-[#2563EB] border-[2px] shadow-xl overflow-hidden transform group-hover:scale-105 transition-all duration-500 ${isDark ? 'bg-gradient-to-br from-slate-800 to-slate-900 border-slate-800' : 'bg-gradient-to-br from-blue-50 to-white border-white'} ${canUploadPhoto ? 'cursor-pointer hover:border-[#2563EB]' : ''}`}
             >
@@ -748,6 +766,35 @@ const StudentDetails: React.FC<StudentDetailsProps> = ({ student, madrasah, onEd
               )}
             </div>
           </div>
+
+          {canUploadPhoto && !isUploadingImage && showPhotoSourcePicker && (
+            <div className="flex flex-wrap items-center justify-center gap-2 mb-2.5 animate-in fade-in duration-150">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowPhotoSourcePicker(false);
+                  fileInputRef.current?.click();
+                }}
+                className={`h-8 px-3 rounded-xl border text-[11px] font-black font-noto inline-flex items-center gap-1.5 cursor-pointer transition-all active:scale-95 ${
+                  isDark ? 'bg-slate-800 border-slate-700 text-slate-200 hover:border-blue-500' : 'bg-white border-slate-200 text-slate-700 hover:border-blue-400 shadow-xs'
+                }`}
+              >
+                <ImageIcon size={13} className="text-[#2563EB]" />
+                <span>{lang === 'bn' ? 'গ্যালারি থেকে নিন' : 'Gallery'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowPhotoSourcePicker(false);
+                  setShowLiveCameraModal(true);
+                }}
+                className="h-8 px-3 rounded-xl bg-[#2563EB] hover:bg-blue-500 text-white text-[11px] font-black font-noto inline-flex items-center gap-1.5 cursor-pointer shadow-xs transition-all active:scale-95"
+              >
+                <Camera size={13} />
+                <span>{lang === 'bn' ? 'লাইভ ক্যামেরা' : 'Live Camera'}</span>
+              </button>
+            </div>
+          )}
           
           {currentPhotoUrl && canUploadPhoto && (
             <button 
@@ -1312,6 +1359,33 @@ const StudentDetails: React.FC<StudentDetailsProps> = ({ student, madrasah, onEd
           </div>
         </div>
       )}
+      <LiveCameraCaptureModal
+        isOpen={showLiveCameraModal}
+        onClose={() => setShowLiveCameraModal(false)}
+        onCapture={(file, previewUrl) => {
+          if (previewUrl.startsWith('blob:')) {
+            try { URL.revokeObjectURL(previewUrl); } catch {}
+          }
+          void uploadStudentPhotoFile(file);
+        }}
+        onFallbackToNativeCamera={(reason) => {
+          setShowLiveCameraModal(false);
+          setPhotoAlert({
+            show: true,
+            type: 'error',
+            message:
+              reason ||
+              (lang === 'bn'
+                ? 'লাইভ ক্যামেরা ব্যবহার করা যায়নি, ডিভাইস ক্যামেরা চালু হচ্ছে।'
+                : 'Live camera unavailable, opening device camera.'),
+          });
+          setTimeout(() => {
+            nativeCameraInputRef.current?.click();
+          }, 120);
+        }}
+        lang={lang}
+        isDark={isDark}
+      />
     </div>
   );
 };

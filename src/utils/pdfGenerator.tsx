@@ -22,6 +22,7 @@ import { SubscriptionMatrixTemplate } from '../components/pdf/SubscriptionMatrix
 import { NoticePDFTemplate } from '../components/pdf/NoticePDFTemplate';
 import { SyllabusPDFTemplate } from '../components/pdf/SyllabusPDFTemplate';
 import { DiaryPDFTemplate } from '../components/pdf/DiaryPDFTemplate';
+import { VoucherTemplate, VoucherEntryInput } from '../components/pdf/VoucherTemplate';
 import {
     MonthlyPayrollSheetPageTemplate,
     TeacherPayslipTemplate,
@@ -1538,9 +1539,10 @@ export const generateFeeReceiptPDF = async (
     lang: 'en' | 'bn' = 'en',
     onProgress?: (progress: number) => void,
     isPrintMode: boolean = false,
-    receiptTitle?: string
+    receiptTitle?: string,
+    voucherNo?: string | null
 ) => {
-    return generateFeeReceiptPDF_Universal(student, month, madrasah, lang, onProgress, isPrintMode, receiptTitle);
+    return generateFeeReceiptPDF_Universal(student, month, madrasah, lang, onProgress, isPrintMode, receiptTitle, voucherNo);
 };
 
 export const generateFeeReceiptPDF_Universal = async (
@@ -1550,7 +1552,8 @@ export const generateFeeReceiptPDF_Universal = async (
     lang: 'en' | 'bn' = 'en',
     onProgress?: (progress: number) => void,
     isPrintMode: boolean = false,
-    receiptTitle?: string
+    receiptTitle?: string,
+    voucherNo?: string | null
 ) => {
     onProgress?.(10);
     const container = document.createElement('div');
@@ -1558,7 +1561,8 @@ export const generateFeeReceiptPDF_Universal = async (
     container.style.left = '-9999px';
     document.body.appendChild(container);
     const root = createRoot(container);
-    const receiptId = `#REC-${Date.now().toString().slice(-6)}`;
+    const resolvedVoucherNo = (voucherNo || student?.voucher_no || '').trim();
+    const receiptId = resolvedVoucherNo ? `#${resolvedVoucherNo}` : `#REC-${Date.now().toString().slice(-6)}`;
     
     // Paper size from config
     const paperSize = (madrasah?.config_json as any)?.features?.printer_paper_size || 'A4';
@@ -1601,6 +1605,7 @@ export const generateFeeReceiptPDF_Universal = async (
                 lang={lang}
                 receiptId={receiptId}
                 receiptTitle={resolvedReceiptTitle}
+                voucherNo={resolvedVoucherNo || undefined}
             />
         );
         setTimeout(resolve, 500);
@@ -1742,6 +1747,116 @@ export const generateFeeReceiptPDF_Universal = async (
     root.unmount();
     document.body.removeChild(container);
     onProgress?.(100);
+};
+
+// --- INCOME / EXPENSE VOUCHER PDF GENERATOR ---
+export const generateVoucherPDF_Universal = async (
+    madrasah: any,
+    entry: VoucherEntryInput,
+    voucherNo?: string | null,
+    lang: 'bn' | 'en' = 'bn',
+    onProgress?: (progress: number) => void
+) => {
+    onProgress?.(10);
+    const preparedMadrasah = await prepareMarksheetMadrasah(madrasah);
+    const resolvedVoucher = (voucherNo || '').trim() || (entry?.id ? entry.id.slice(0, 8).toUpperCase() : 'VOUCHER');
+    const safeVoucherFile = resolvedVoucher.replace(/[^a-zA-Z0-9_\u0980-\u09FF-]/g, '_');
+    const safeDateFile = (entry?.transaction_date || new Date().toISOString().split('T')[0]).replace(/[^0-9-]/g, '');
+    const voucherFileName = `Voucher_${safeVoucherFile}_${safeDateFile}.pdf`;
+
+    const container = document.createElement('div');
+    container.style.position = 'fixed';
+    container.style.left = '-9999px';
+    container.style.top = '0';
+    container.style.background = '#ffffff';
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    try {
+        await new Promise<void>((resolve) => {
+            root.render(
+                <div id="voucher-pdf-wrapper">
+                    <VoucherTemplate
+                        madrasah={preparedMadrasah}
+                        entry={entry}
+                        voucherNo={resolvedVoucher}
+                        lang={lang}
+                    />
+                </div>
+            );
+            setTimeout(resolve, 400);
+        });
+        await waitForElementReady(container, 350);
+        onProgress?.(35);
+
+        const wrapper = container.querySelector('#voucher-pdf-wrapper');
+        if (wrapper) {
+            try {
+                const fullHtml = wrapHtmlForPdf(wrapper.innerHTML, voucherFileName, 'portrait');
+                const serverSuccess = await downloadServerPdf({
+                    html: fullHtml,
+                    format: 'a4',
+                    orientation: 'portrait',
+                    entity_type: 'accounting_voucher',
+                    entity_id: `voucher_${(entry?.id || 'entry').replace(/[^a-zA-Z0-9_-]/g, '_')}`,
+                    filename: voucherFileName
+                });
+                if (serverSuccess) {
+                    onProgress?.(100);
+                    return;
+                }
+            } catch (serverErr) {
+                console.warn('Server voucher PDF failed, using client fallback:', serverErr);
+            }
+        }
+
+        const voucherEl = (wrapper?.firstElementChild || container.firstElementChild) as HTMLElement;
+        if (!voucherEl) {
+            throw new Error('Voucher template element not found.');
+        }
+
+        const naturalHeight = Math.max(580, voucherEl.scrollHeight || 580);
+        let imgData: string;
+        let imageFormat: 'PNG' | 'JPEG' = 'PNG';
+        try {
+            imgData = await toPng(voucherEl, {
+                pixelRatio: 2.5,
+                backgroundColor: '#ffffff',
+                width: 794,
+                height: naturalHeight,
+                skipFonts: true,
+                fontEmbedCSS: solaimanLipiFontEmbedCSS,
+            });
+        } catch {
+            imageFormat = 'JPEG';
+            imgData = await toJpeg(voucherEl, {
+                pixelRatio: 2,
+                quality: 0.94,
+                backgroundColor: '#ffffff',
+                width: 794,
+                height: naturalHeight,
+                skipFonts: true,
+                fontEmbedCSS: solaimanLipiFontEmbedCSS,
+            });
+        }
+
+        onProgress?.(80);
+        const doc = new jsPDF('p', 'mm', 'a4');
+        const pageWidth = doc.internal.pageSize.getWidth();
+        const pageHeight = doc.internal.pageSize.getHeight();
+        const drawHeight = Math.min(pageHeight, (naturalHeight * pageWidth) / 794);
+        doc.addImage(imgData, imageFormat, 0, 0, pageWidth, drawHeight, undefined, 'FAST');
+
+        await saveJsPdf(doc, voucherFileName);
+        onProgress?.(100);
+    } finally {
+        try {
+            root.unmount();
+        } catch {}
+        if (document.body.contains(container)) {
+            document.body.removeChild(container);
+        }
+    }
 };
 
 // --- FINAL RESULT GENERATOR ---

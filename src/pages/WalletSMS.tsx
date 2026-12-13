@@ -1692,6 +1692,7 @@ const WalletSMS: React.FC<WalletSMSProps> = ({ lang, madrasah, triggerRefresh, d
                       <option value="attendance_absent">{lang === 'bn' ? 'অনুপস্থিত SMS' : 'Attendance Absent SMS'}</option>
                       <option value="attendance_late">{lang === 'bn' ? 'বিলম্ব SMS' : 'Attendance Late SMS'}</option>
                       <option value="fee_collection">{lang === 'bn' ? 'বেতন আদায় SMS' : 'Fee Collection SMS'}</option>
+                      <option value="admission">{lang === 'bn' ? 'নতুন ভর্তি SMS' : 'Admission SMS'}</option>
                       <option value="donation_collection">{lang === 'bn' ? 'দান আদায় SMS' : 'Donation Collection SMS'}</option>
                       <option value="teacher_salary">{lang === 'bn' ? 'শিক্ষক বেতন SMS' : 'Teacher Salary SMS'}</option>
                     </select>

@@ -170,10 +170,11 @@ export const ExamRoutinePDFTemplate: React.FC<ExamRoutinePDFTemplateProps> = ({
     
     const yearBn = getBanglaNumber(examYear || '২০২৬');
     const yearEn = examYear ? examYear.replace(/[^0-9]/g, '') || '2026' : '2026';
+    const yearBnWithIng = yearBn.includes('ইং') ? yearBn : `${yearBn} ইং`;
 
     const cleanSubTitle = examName 
       ? examName
-          .replace(/\s*(২০২৬|2026)\s*/g, '')
+          .replace(/\s*(?:[০-৯]{4}|20\d{2})(?:\s*ইং)?\s*/g, ' ')
           .replace(/সময়সূচি|সময়সূচী|Schedule|ইং/gi, '')
           .replace(/^[-:\s]+|[-:\s]+$/g, '')
           .trim()
@@ -184,16 +185,19 @@ export const ExamRoutinePDFTemplate: React.FC<ExamRoutinePDFTemplateProps> = ({
     const formattedRoutineBadgeTitle = (() => {
       const trimmed = (examName || '').trim();
       if (!trimmed || trimmed === 'বেফাক পরীক্ষা' || trimmed === 'বার্ষিক পরীক্ষা' || trimmed === 'পরীক্ষার রুটিন' || trimmed === 'বেফাক পরীক্ষার রুটিন') {
-        return isBn ? `পরীক্ষা সময়সূচী ${yearBn}` : `Exam Schedule ${yearEn}`;
+        return isBn ? `পরীক্ষা সময়সূচী ${yearBnWithIng}` : `Exam Schedule ${yearEn}`;
       }
       if (trimmed.includes('সময়সূচী') || trimmed.includes('সময়সূচি') || trimmed.toLowerCase().includes('schedule')) {
         if (!trimmed.includes(yearBn) && !trimmed.includes(yearEn)) {
-          return `${trimmed} ${isBn ? yearBn : yearEn}`;
+          return `${trimmed} ${isBn ? yearBnWithIng : yearEn}`;
+        }
+        if (isBn && !trimmed.includes('ইং')) {
+          return `${trimmed} ইং`;
         }
         return trimmed;
       }
-      const cleanVal = trimmed.replace(/\s*(২০২৬|2026)\s*/g, '').trim();
-      return isBn ? `${cleanVal} সময়সূচী ${yearBn}` : `${cleanVal} Schedule ${yearEn}`;
+      const cleanVal = trimmed.replace(/\s*(?:[০-৯]{4}|20\d{2})(?:\s*ইং)?\s*/g, ' ').replace(/\s*ইং\s*$/g, '').trim();
+      return isBn ? `${cleanVal} সময়সূচী ${yearBnWithIng}` : `${cleanVal} Schedule ${yearEn}`;
     })();
 
     const getDynamicExamNameFontSize = () => {
@@ -460,7 +464,7 @@ export const ExamRoutinePDFTemplate: React.FC<ExamRoutinePDFTemplateProps> = ({
                   </p>
                 )}
                 <p className={`${calendarTextClass3} font-bold text-white/80 block font-solaiman`}>
-                  {isBn ? getBanglaNumber(examYear) : examYear} {isBn ? 'ইং' : ''}
+                  {isBn ? yearBnWithIng : yearEn}
                 </p>
               </div>
             </div>

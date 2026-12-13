@@ -28,6 +28,7 @@ interface ThermalReceiptPreviewModalProps {
   madrasah: any;
   lang?: 'en' | 'bn';
   receiptId?: string;
+  voucherNo?: string | null;
   paymentDetails?: {
     paidAmount?: number;
     discount?: number;
@@ -48,6 +49,7 @@ export const ThermalReceiptPreviewModal: React.FC<ThermalReceiptPreviewModalProp
   madrasah,
   lang = 'bn',
   receiptId: initialReceiptId,
+  voucherNo,
   paymentDetails
 }) => {
   const isBangla = lang === 'bn';
@@ -71,9 +73,12 @@ export const ThermalReceiptPreviewModal: React.FC<ThermalReceiptPreviewModalProp
   const [isDownloading, setIsDownloading] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
 
+  const resolvedVoucherNo = (voucherNo || student?.voucher_no || '').trim();
+
   const receiptId = React.useMemo(() => {
+    if (resolvedVoucherNo) return `#${resolvedVoucherNo}`;
     return initialReceiptId || `#REC-${Date.now().toString().slice(-6)}`;
-  }, [initialReceiptId]);
+  }, [initialReceiptId, resolvedVoucherNo]);
 
   // Merge payment details into student object safely
   const mergedStudent = React.useMemo(() => {
@@ -236,7 +241,9 @@ export const ThermalReceiptPreviewModal: React.FC<ThermalReceiptPreviewModalProp
           },
           lang,
           undefined,
-          true // isPrintMode = true
+          true, // isPrintMode = true
+          mergedStudent?.receipt_title,
+          resolvedVoucherNo || undefined
         );
 
         setStatusMessage({
@@ -273,7 +280,9 @@ export const ThermalReceiptPreviewModal: React.FC<ThermalReceiptPreviewModalProp
         },
         lang,
         undefined,
-        false // isPrintMode = false (download PDF)
+        false, // isPrintMode = false (download PDF)
+        mergedStudent?.receipt_title,
+        resolvedVoucherNo || undefined
       );
     } catch (e: any) {
       console.error(e);
@@ -389,7 +398,7 @@ export const ThermalReceiptPreviewModal: React.FC<ThermalReceiptPreviewModalProp
                   {/* 3. Meta Details */}
                   <div className="text-[11px] font-bold leading-relaxed pb-2 border-b border-dashed border-black space-y-0.5">
                     <div className="flex justify-between">
-                      <span>{isBangla ? 'রসিদ নং:' : 'Receipt No:'} {receiptId}</span>
+                      <span>{resolvedVoucherNo ? (isBangla ? 'ভাউচার নং:' : 'Voucher No:') : (isBangla ? 'রসিদ নং:' : 'Receipt No:')} {receiptId}</span>
                       <span>
                         {new Date().toLocaleDateString(isBangla ? 'bn-BD' : 'en-US', {
                           day: 'numeric',

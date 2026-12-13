@@ -1,8 +1,8 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowLeft, Save, User as UserIcon, Phone, List, Hash, Loader2, ChevronDown, Camera, X, Check, UserCheck, AlertCircle, BookOpen, Calendar, Home } from 'lucide-react';
-import { supabase, offlineApi } from 'supabase';
+import { ArrowLeft, Save, User as UserIcon, Phone, List, Hash, Loader2, ChevronDown, Camera, X, Check, UserCheck, AlertCircle, BookOpen, Calendar, Home, Image as ImageIcon, Trash2, Sparkles } from 'lucide-react';
+import { supabase, offlineApi, smsApi } from 'supabase';
 import { OfflineService } from 'services/OfflineService';
 import { CacheService } from 'services/cacheService';
 import { requestManager } from 'services/RequestManager';
@@ -11,8 +11,71 @@ import { t } from 'translations';
 import { sortMadrasahClasses } from 'pages/Classes';
 import { extractStudentExtraFields, packStudentNotesWithExtra } from 'utils/studentExtraFields';
 import { normalizeHostelResidentialType } from 'utils/hostelFeeHelper';
+import { fetchNextAutoRegNumberForInstitution, parseConfigJsonObject } from 'utils/autoRegHelper';
 import { DobPicker } from '../components/common/DobPicker';
+import { LiveCameraCaptureModal } from '../components/common/LiveCameraCaptureModal';
 import { checkStudentLimit } from '../utils/studentLimitChecker';
+
+const compressStudentPhotoBlob = (file: File, maxWidth = 450, maxHeight = 450): Promise<{ blob: Blob; contentType: string; ext: string }> => {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.readAsDataURL(file);
+    reader.onload = (event) => {
+      const img = new Image();
+      img.src = event.target?.result as string;
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        let width = img.width;
+        let height = img.height;
+
+        if (width > height) {
+          if (width > maxWidth) {
+            height = Math.round((height * maxWidth) / width);
+            width = maxWidth;
+          }
+        } else if (height > maxHeight) {
+          width = Math.round((width * maxHeight) / height);
+          height = maxHeight;
+        }
+
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Could not get 2D context'));
+          return;
+        }
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(img, 0, 0, width, height);
+
+        canvas.toBlob(
+          (webpBlob) => {
+            if (webpBlob) {
+              resolve({ blob: webpBlob, contentType: 'image/webp', ext: 'webp' });
+            } else {
+              canvas.toBlob(
+                (jpegBlob) => {
+                  if (jpegBlob) {
+                    resolve({ blob: jpegBlob, contentType: 'image/jpeg', ext: 'jpg' });
+                  } else {
+                    reject(new Error('Canvas compression failed'));
+                  }
+                },
+                'image/jpeg',
+                0.82
+              );
+            }
+          },
+          'image/webp',
+          0.72
+        );
+      };
+      img.onerror = (err) => reject(err);
+    };
+    reader.onerror = (err) => reject(err);
+  });
+};
 
 const residentialTypeToNoteLabel = (type: HostelResidentialType): string => {
   if (type === 'residential') return 'আবাসিক (Residential)';
@@ -72,6 +135,24 @@ const StudentForm: React.FC<StudentFormProps> = ({ student, madrasah, defaultCla
   );
 
   const [hasManualBioId, setHasManualBioId] = useState(Boolean(student?.biometric_id || initialExtra?.biometric_id));
+  const [hasManualRegNo, setHasManualRegNo] = useState(Boolean(student?.registration_number));
+  const [isAutoRegAssigned, setIsAutoRegAssigned] = useState(false);
+  const [autoRegLoading, setAutoRegLoading] = useState(false);
+  const [autoRegEnabled, setAutoRegEnabled] = useState<boolean>(() =>
+    Boolean(parseConfigJsonObject(madrasah?.config_json)?.auto_reg_config?.enabled)
+  );
+  const liveConfigRef = useRef<Record<string, any>>(parseConfigJsonObject(madrasah?.config_json));
+
+  // Student Photo (Gallery + Live Camera) states
+  const [photoPreviewUrl, setPhotoPreviewUrl] = useState<string>(student?.photo_url || '');
+  const [pendingPhotoFile, setPendingPhotoFile] = useState<File | null>(null);
+  const [photoRemoved, setPhotoRemoved] = useState<boolean>(false);
+  const [showPhotoSourceMenu, setShowPhotoSourceMenu] = useState<boolean>(false);
+  const [showLiveCameraModal, setShowLiveCameraModal] = useState<boolean>(false);
+  const [cameraToast, setCameraToast] = useState<string>('');
+  const galleryPhotoInputRef = useRef<HTMLInputElement | null>(null);
+  const fallbackCameraInputRef = useRef<HTMLInputElement | null>(null);
+
   const [errorModal, setErrorModal] = useState<{show: boolean, message: string}>({show: false, message: ''});
 
   const isDark = madrasah?.theme === 'dark';
@@ -156,6 +237,76 @@ const StudentForm: React.FC<StudentFormProps> = ({ student, madrasah, defaultCla
     fetchClasses();
     fetchAcademicYears();
   }, [madrasah?.id]);
+
+  // Auto-assign next Registration Number for new students when auto_reg_config is enabled
+  const loadNextAutoRegNumber = async (force = false) => {
+    if (isEditing || !madrasah?.id) return;
+    setAutoRegLoading(true);
+    try {
+      const result = await fetchNextAutoRegNumberForInstitution(madrasah.id, madrasah.config_json);
+      liveConfigRef.current = result.liveConfig;
+      const enabled = Boolean(result.autoRegConfig?.enabled);
+      setAutoRegEnabled(enabled);
+      if (enabled && result.nextRegNo && (force || !hasManualRegNo)) {
+        setRegistrationNumber(result.nextRegNo);
+        setIsAutoRegAssigned(true);
+        if (force) setHasManualRegNo(false);
+      }
+    } catch (err) {
+      console.warn('Auto registration lookup skipped:', err);
+    } finally {
+      setAutoRegLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!isEditing && madrasah?.id) {
+      loadNextAutoRegNumber(false);
+    }
+  }, [isEditing, madrasah?.id]);
+
+  // Revoke any created blob preview URL on unmount or when preview changes
+  useEffect(() => {
+    return () => {
+      if (photoPreviewUrl && photoPreviewUrl.startsWith('blob:')) {
+        try {
+          URL.revokeObjectURL(photoPreviewUrl);
+        } catch {
+          // Ignore
+        }
+      }
+    };
+  }, [photoPreviewUrl]);
+
+  useEffect(() => {
+    if (!cameraToast) return;
+    const timer = setTimeout(() => setCameraToast(''), 4000);
+    return () => clearTimeout(timer);
+  }, [cameraToast]);
+
+  const handlePhotoFileChosen = (file: File | null | undefined, customPreviewUrl?: string) => {
+    if (!file) return;
+    const nextUrl = customPreviewUrl || URL.createObjectURL(file);
+    setPendingPhotoFile(file);
+    setPhotoRemoved(false);
+    setPhotoPreviewUrl(nextUrl);
+    setShowPhotoSourceMenu(false);
+  };
+
+  const handleGalleryInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      handlePhotoFileChosen(file);
+    }
+    e.target.value = '';
+  };
+
+  const handleRemovePhotoSelection = () => {
+    setPendingPhotoFile(null);
+    setPhotoPreviewUrl('');
+    setPhotoRemoved(true);
+    setShowPhotoSourceMenu(false);
+  };
 
   // Ensure Sub-Class is never identical to Main Class
   useEffect(() => {
@@ -275,7 +426,7 @@ const StudentForm: React.FC<StudentFormProps> = ({ student, madrasah, defaultCla
         }
       }
 
-      const studentFormParsedConfig = typeof madrasah.config_json === 'string' ? JSON.parse(madrasah.config_json) : (madrasah.config_json || {});
+      const studentFormParsedConfig = parseConfigJsonObject(madrasah.config_json);
       let activeYearId = activeYear?.id || studentFormParsedConfig?.active_academic_year_id;
 
       if (!activeYearId && madrasah?.id) {
@@ -284,6 +435,37 @@ const StudentForm: React.FC<StudentFormProps> = ({ student, madrasah, defaultCla
           if (dbYear?.id) activeYearId = dbYear.id;
         } catch (e) {
           console.warn('Could not fetch active year in StudentForm:', e);
+        }
+      }
+
+      // If new student and registration number is left empty while auto_reg_config is enabled, compute sequentially before insert
+      let finalRegNoToSave = registrationNumber.trim();
+      let latestLiveConfig = liveConfigRef.current || studentFormParsedConfig;
+      if (!isEditing && madrasah?.id) {
+        if (!finalRegNoToSave && (autoRegEnabled || latestLiveConfig?.auto_reg_config?.enabled)) {
+          try {
+            const autoRes = await fetchNextAutoRegNumberForInstitution(madrasah.id, madrasah.config_json);
+            latestLiveConfig = autoRes.liveConfig;
+            if (autoRes.autoRegConfig?.enabled && autoRes.nextRegNo) {
+              finalRegNoToSave = autoRes.nextRegNo;
+            }
+          } catch {
+            // Continue gracefully
+          }
+        } else if (navigator.onLine) {
+          // Ensure we also have fresh config for admission_sms_enabled
+          try {
+            const { data: freshInst } = await supabase
+              .from('institutions')
+              .select('config_json')
+              .eq('id', madrasah.id)
+              .maybeSingle();
+            if (freshInst?.config_json) {
+              latestLiveConfig = parseConfigJsonObject(freshInst.config_json);
+            }
+          } catch {
+            // Keep existing config
+          }
         }
       }
 
@@ -322,7 +504,7 @@ const StudentForm: React.FC<StudentFormProps> = ({ student, madrasah, defaultCla
       const payload: any = {
         student_name: name.trim(),
         name_en: nameEn.trim() || null,
-        registration_number: registrationNumber.trim() || null,
+        registration_number: finalRegNoToSave || null,
         biometric_id: biometricId.trim() || null,
         guardian_name: guardianName.trim() || fatherName.trim() || '',
         mother_name: motherName.trim() || null,
@@ -398,6 +580,75 @@ const StudentForm: React.FC<StudentFormProps> = ({ student, madrasah, defaultCla
         notes: packedNotes || mergedStudent.notes || null,
         id: mergedStudent.id || student?.id || payload.id || '',
       };
+
+      // Upload or remove student photo if changed and online
+      if (navigator.onLine && enrichedStudent.id && madrasah?.id) {
+        if (pendingPhotoFile) {
+          try {
+            const { blob, contentType, ext } = await compressStudentPhotoBlob(pendingPhotoFile, 450, 450);
+            const fileName = `student_photo_${enrichedStudent.id}_${Date.now()}.${ext}`;
+
+            try {
+              await supabase.storage.createBucket('madrasah-assets', { public: true });
+            } catch {}
+
+            const oldPhotoUrl = student?.photo_url;
+            if (oldPhotoUrl) {
+              try {
+                const urlWithoutQuery = oldPhotoUrl.split('?')[0];
+                const marker = 'student_photos/';
+                const markerIndex = urlWithoutQuery.indexOf(marker);
+                if (markerIndex !== -1) {
+                  await supabase.storage.from('madrasah-assets').remove([urlWithoutQuery.substring(markerIndex)]);
+                }
+              } catch {}
+            }
+
+            const { error: uploadErr } = await supabase.storage
+              .from('madrasah-assets')
+              .upload(`student_photos/${fileName}`, blob, {
+                cacheControl: '2592000',
+                contentType,
+                upsert: true,
+              });
+
+            if (!uploadErr) {
+              const { data: pubData } = supabase.storage
+                .from('madrasah-assets')
+                .getPublicUrl(`student_photos/${fileName}`);
+              if (pubData?.publicUrl) {
+                const { error: photoUpdateErr } = await supabase
+                  .from('students')
+                  .update({ photo_url: pubData.publicUrl })
+                  .eq('id', enrichedStudent.id);
+                if (!photoUpdateErr) {
+                  enrichedStudent.photo_url = `${pubData.publicUrl}?t=${Date.now()}`;
+                }
+              }
+            }
+          } catch (photoErr) {
+            console.warn('Student photo upload skipped:', photoErr);
+          }
+        } else if (photoRemoved && isEditing && student?.photo_url) {
+          try {
+            const { error: clearErr } = await supabase
+              .from('students')
+              .update({ photo_url: null })
+              .eq('id', enrichedStudent.id);
+            if (!clearErr) {
+              const urlWithoutQuery = student.photo_url.split('?')[0];
+              const marker = 'student_photos/';
+              const markerIndex = urlWithoutQuery.indexOf(marker);
+              if (markerIndex !== -1) {
+                await supabase.storage.from('madrasah-assets').remove([urlWithoutQuery.substring(markerIndex)]).catch(() => {});
+              }
+              enrichedStudent.photo_url = undefined;
+            }
+          } catch (photoDelErr) {
+            console.warn('Student photo removal skipped:', photoDelErr);
+          }
+        }
+      }
 
       // Auto-sync Hostel Management allocation when hostel_management module is active
       if (isHostelEnabled && navigator.onLine && madrasah?.id && enrichedStudent.id) {
@@ -483,6 +734,48 @@ const StudentForm: React.FC<StudentFormProps> = ({ student, madrasah, defaultCla
           }
         }
       }
+
+      // Non-blocking Auto Admission SMS when creating a NEW student and admission_sms_enabled is active
+      if (!isEditing && enrichedStudent.id && madrasah?.id && navigator.onLine) {
+        const cleanPhone = phone.trim();
+        if (latestLiveConfig?.admission_sms_enabled === true && cleanPhone.length >= 10) {
+          const className = classes.find((c) => c.id === classId)?.class_name || '';
+          const regNoVal = enrichedStudent.registration_number || finalRegNoToSave || '';
+          const customTemplate = String(
+            latestLiveConfig?.features?.sms_templates?.admission ||
+            latestLiveConfig?.sms_templates?.admission ||
+            ''
+          ).trim();
+
+          let smsMessage = '';
+          if (customTemplate) {
+            smsMessage = customTemplate
+              .replace(/\{student_name\}/gi, name.trim())
+              .replace(/\{name\}/gi, name.trim())
+              .replace(/\{class_name\}/gi, className)
+              .replace(/\{class\}/gi, className)
+              .replace(/\{roll\}/gi, englishRoll || '')
+              .replace(/\{registration_number\}/gi, regNoVal)
+              .replace(/\{reg_no\}/gi, regNoVal)
+              .replace(/\{institution_name\}/gi, madrasah.name || '')
+              .replace(/\{guardian_name\}/gi, (guardianName || fatherName || '').trim())
+              .replace(/\{phone\}/gi, cleanPhone)
+              .trim();
+          }
+
+          if (!smsMessage) {
+            const rollPart = englishRoll ? `, রোল: ${englishRoll}` : '';
+            const regPart = regNoVal ? `, রেজি: ${regNoVal}` : '';
+            smsMessage = `${madrasah.name}\nঅভিনন্দন! ${name.trim()} (${className}${rollPart}${regPart}) এর ভর্তি সফলভাবে সম্পন্ন হয়েছে।`;
+          }
+
+          void smsApi
+            .sendBulk(madrasah.id, [enrichedStudent], smsMessage)
+            .catch((smsErr) => {
+              console.warn('Auto admission SMS skipped:', smsErr);
+            });
+        }
+      }
       
       onSuccess(enrichedStudent);
     } catch (err: any) { 
@@ -535,6 +828,115 @@ const StudentForm: React.FC<StudentFormProps> = ({ student, madrasah, defaultCla
             <div className="flex items-center gap-3 px-2">
               <div className="w-1.5 h-5 bg-[#2563EB] rounded-full" />
               <h3 className={`text-[11px] font-black ${isDark ? 'text-blue-400' : 'text-[#1E3A8A]'} uppercase tracking-widest`}>{lang === 'bn' ? 'প্রাথমিক তথ্য' : 'Basic Information'}</h3>
+            </div>
+
+            {/* Section: Student Photo (Gallery + Live Camera) */}
+            <div className={`p-4 rounded-2xl border-2 flex flex-col sm:flex-row sm:items-center gap-4 ${isDark ? 'bg-slate-900/70 border-slate-700/80' : 'bg-slate-50/80 border-slate-100'}`}>
+              <input
+                ref={galleryPhotoInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handleGalleryInputChange}
+                className="hidden"
+              />
+              <input
+                ref={fallbackCameraInputRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                onChange={handleGalleryInputChange}
+                className="hidden"
+              />
+
+              <button
+                type="button"
+                onClick={() => setShowPhotoSourceMenu((prev) => !prev)}
+                className={`relative w-20 h-20 rounded-2xl border-2 flex items-center justify-center shrink-0 overflow-hidden transition-all active:scale-95 cursor-pointer self-center sm:self-auto ${
+                  isDark ? 'bg-slate-800 border-slate-700 hover:border-blue-500 text-blue-400' : 'bg-white border-slate-200 hover:border-[#2563EB] text-[#2563EB]'
+                }`}
+                title={lang === 'bn' ? 'ছবি যোগ করুন' : 'Add Photo'}
+              >
+                {photoPreviewUrl ? (
+                  <img src={photoPreviewUrl} alt={name || 'Student'} className="w-full h-full object-cover" />
+                ) : (
+                  <div className="flex flex-col items-center justify-center gap-1">
+                    <Camera size={22} />
+                    <span className="text-[9px] font-black font-noto">
+                      {lang === 'bn' ? 'ছবি যোগ' : 'Add Photo'}
+                    </span>
+                  </div>
+                )}
+              </button>
+
+              <div className="flex-1 min-w-0 space-y-2 text-center sm:text-left">
+                <div>
+                  <p className={`text-xs font-black font-noto ${isDark ? 'text-white' : 'text-slate-800'}`}>
+                    {lang === 'bn' ? 'শিক্ষার্থীর ছবি (ঐচ্ছিক)' : 'Student Photo (Optional)'}
+                  </p>
+                  <p className="text-[10px] font-bold text-slate-400 font-noto mt-0.5">
+                    {lang === 'bn'
+                      ? 'গ্যালারি থেকে বাছাই করুন অথবা সরাসরি লাইভ ক্যামেরা দিয়ে ছবি তুলুন।'
+                      : 'Choose a photo from gallery or capture directly with live camera.'}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowPhotoSourceMenu(false);
+                      galleryPhotoInputRef.current?.click();
+                    }}
+                    className={`h-9 px-3.5 rounded-xl border text-xs font-black font-noto inline-flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer ${
+                      isDark
+                        ? 'bg-slate-800 border-slate-700 text-slate-200 hover:border-blue-500'
+                        : 'bg-white border-slate-200 text-slate-700 hover:border-[#2563EB] shadow-xs'
+                    }`}
+                  >
+                    <ImageIcon size={14} className="text-[#2563EB]" />
+                    <span>{lang === 'bn' ? 'গ্যালারি থেকে নিন' : 'Choose from Gallery'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowPhotoSourceMenu(false);
+                      setShowLiveCameraModal(true);
+                    }}
+                    className="h-9 px-3.5 rounded-xl bg-[#2563EB] hover:bg-blue-500 text-white text-xs font-black font-noto inline-flex items-center gap-1.5 shadow-sm shadow-blue-600/20 transition-all active:scale-95 cursor-pointer"
+                  >
+                    <Camera size={14} />
+                    <span>{lang === 'bn' ? 'লাইভ ক্যামেরা' : 'Live Camera'}</span>
+                  </button>
+
+                  {photoPreviewUrl && (
+                    <button
+                      type="button"
+                      onClick={handleRemovePhotoSelection}
+                      className={`h-9 px-3 rounded-xl border text-xs font-black font-noto inline-flex items-center gap-1 transition-all active:scale-95 cursor-pointer ${
+                        isDark
+                          ? 'bg-red-500/10 border-red-500/30 text-red-400 hover:bg-red-500/20'
+                          : 'bg-red-50 border-red-200 text-red-600 hover:bg-red-100'
+                      }`}
+                    >
+                      <Trash2 size={13} />
+                      <span>{lang === 'bn' ? 'মুছুন' : 'Remove'}</span>
+                    </button>
+                  )}
+                </div>
+
+                {showPhotoSourceMenu && (
+                  <p className="text-[10px] font-bold text-blue-500 font-noto">
+                    {lang === 'bn' ? 'উপরের "গ্যালারি থেকে নিন" অথবা "লাইভ ক্যামেরা" বাটনে ক্লিক করুন।' : 'Click "Choose from Gallery" or "Live Camera" above.'}
+                  </p>
+                )}
+
+                {cameraToast && (
+                  <p className="text-[11px] font-bold text-amber-600 dark:text-amber-400 font-noto">
+                    {cameraToast}
+                  </p>
+                )}
+              </div>
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
@@ -610,16 +1012,42 @@ const StudentForm: React.FC<StudentFormProps> = ({ student, madrasah, defaultCla
               </div>
 
               <div className="space-y-2">
-                <label className={`flex items-center gap-2 text-[9px] font-black ${isDark ? 'text-blue-400' : 'text-[#1E40AF]'} uppercase tracking-wider px-2`}>
-                  <Hash size={11} className="text-[#2563EB]" /> 
-                  {lang === 'bn' ? 'রেজি: নম্বর' : 'Registration No.'}
-                </label>
+                <div className="flex items-center justify-between px-2">
+                  <label className={`flex items-center gap-2 text-[9px] font-black ${isDark ? 'text-blue-400' : 'text-[#1E40AF]'} uppercase tracking-wider`}>
+                    <Hash size={11} className="text-[#2563EB]" /> 
+                    {lang === 'bn' ? 'রেজি: নম্বর' : 'Registration No.'}
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    {isAutoRegAssigned && (
+                      <span className="px-2 py-0.5 rounded-full text-[9px] font-black bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25 inline-flex items-center gap-1">
+                        <Sparkles size={9} />
+                        {lang === 'bn' ? 'অটো' : 'Auto'}
+                      </span>
+                    )}
+                    {!isEditing && autoRegEnabled && (
+                      <button
+                        type="button"
+                        onClick={() => loadNextAutoRegNumber(true)}
+                        disabled={autoRegLoading}
+                        className="text-[10px] font-black text-blue-600 hover:text-blue-700 dark:text-blue-400 flex items-center gap-1 active:scale-95 transition-all cursor-pointer disabled:opacity-50"
+                      >
+                        {autoRegLoading ? <Loader2 size={10} className="animate-spin" /> : '⚡'}
+                        <span>{lang === 'bn' ? 'পরবর্তী নম্বর' : 'Next Auto'}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
                 <input 
                   type="text" 
-                  placeholder="Registration ID"
+                  placeholder={autoRegLoading ? (lang === 'bn' ? 'অটো নম্বর লোড হচ্ছে...' : 'Loading auto ID...') : 'Registration ID'}
                   className={`w-full h-[54px] px-5 ${isDark ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500 focus:border-blue-500' : 'bg-slate-50 border-slate-100 text-[#1E293B] focus:border-[#2563EB]'} border-2 rounded-[1.2rem] outline-none font-black text-sm focus:bg-transparent focus:ring-4 focus:ring-[#2563EB]/5 transition-all shadow-sm`} 
                   value={registrationNumber} 
-                  onChange={(e) => setRegistrationNumber(e.target.value)} 
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setRegistrationNumber(nextVal);
+                    setHasManualRegNo(Boolean(nextVal.trim()));
+                    setIsAutoRegAssigned(false);
+                  }} 
                 />
               </div>
 
@@ -1132,6 +1560,25 @@ const StudentForm: React.FC<StudentFormProps> = ({ student, madrasah, defaultCla
          </div>,
          document.body
       )}
+      <LiveCameraCaptureModal
+        isOpen={showLiveCameraModal}
+        onClose={() => setShowLiveCameraModal(false)}
+        onCapture={(file, previewUrl) => handlePhotoFileChosen(file, previewUrl)}
+        onFallbackToNativeCamera={(reason) => {
+          setShowLiveCameraModal(false);
+          setCameraToast(
+            reason ||
+              (lang === 'bn'
+                ? 'লাইভ ক্যামেরা ব্যবহার করা যায়নি, ডিভাইস ক্যামেরা চালু হচ্ছে।'
+                : 'Live camera unavailable, opening device camera.')
+          );
+          setTimeout(() => {
+            fallbackCameraInputRef.current?.click();
+          }, 120);
+        }}
+        lang={lang}
+        isDark={isDark}
+      />
     </div>
   );
 };

@@ -1,4 +1,5 @@
 import React from 'react';
+import { stripVoucherTag } from '../../utils/voucherHelper';
 
 interface AccountingReportProps {
   madrasah: any;
@@ -150,7 +151,7 @@ export const AccountingReportTemplate: React.FC<AccountingReportProps> = ({ madr
                   ? (isBangla ? 'দান ও অনুদান' : 'Donation')
                   : entry.category;
                 const cleanDescription = entry.description
-                  ? String(entry.description).split(' {')[0].replace(/\s*\{[\s\S]*$/, '').trim()
+                  ? stripVoucherTag(String(entry.description).split(' {')[0].replace(/\s*\{[\s\S]*$/, ''))
                   : '';
 
                 return (

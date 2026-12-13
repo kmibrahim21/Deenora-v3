@@ -680,35 +680,42 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
 
   const formatExamRoutineTitle = (customTitle?: string, fallbackExamName?: string) => {
     const isBn = lang === 'bn';
-    const yearBn = '২০২৬';
-    const yearEn = '2026';
+    const yearBn = currentYearBn || '২০২৬';
+    const yearEn = currentYear || '2026';
+    const yearBnWithIng = yearBn.includes('ইং') ? yearBn : `${yearBn} ইং`;
     const userVal = (customTitle || '').trim();
 
     if (userVal) {
       if (userVal.includes('সময়সূচী') || userVal.includes('সময়সূচি') || userVal.toLowerCase().includes('schedule')) {
         if (!userVal.includes(yearBn) && !userVal.includes(yearEn)) {
-          return `${userVal} ${isBn ? yearBn : yearEn}`;
+          return `${userVal} ${isBn ? yearBnWithIng : yearEn}`;
+        }
+        if (isBn && !userVal.includes('ইং')) {
+          return `${userVal} ইং`;
         }
         return userVal;
       }
-      const cleanVal = userVal.replace(/\s*(২০২৬|2026)\s*/g, '').trim();
-      return isBn ? `${cleanVal} সময়সূচী ${yearBn}` : `${cleanVal} Schedule ${yearEn}`;
+      const cleanVal = userVal.replace(/\s*(?:[০-৯]{4}|20\d{2})(?:\s*ইং)?\s*/g, ' ').replace(/\s*ইং\s*$/g, '').trim();
+      return isBn ? `${cleanVal} সময়সূচী ${yearBnWithIng}` : `${cleanVal} Schedule ${yearEn}`;
     }
 
     const base = (fallbackExamName || '').trim();
     if (base && base !== 'বেফাক পরীক্ষা' && base !== 'বার্ষিক পরীক্ষা' && base !== 'Annual Exam' && base !== 'Befaq Exam' && base !== 'পরীক্ষার রুটিন' && base !== 'বেফাক পরীক্ষার রুটিন') {
       if (base.includes('সময়সূচী') || base.includes('সময়সূচি') || base.toLowerCase().includes('schedule')) {
         if (!base.includes(yearBn) && !base.includes(yearEn)) {
-          return `${base} ${isBn ? yearBn : yearEn}`;
+          return `${base} ${isBn ? yearBnWithIng : yearEn}`;
+        }
+        if (isBn && !base.includes('ইং')) {
+          return `${base} ইং`;
         }
         return base;
       }
-      const cleanBase = base.replace(/\s*(২০২৬|2026)\s*/g, '').trim();
-      return isBn ? `${cleanBase} সময়সূচী ${yearBn}` : `${cleanBase} Schedule ${yearEn}`;
+      const cleanBase = base.replace(/\s*(?:[০-৯]{4}|20\d{2})(?:\s*ইং)?\s*/g, ' ').replace(/\s*ইং\s*$/g, '').trim();
+      return isBn ? `${cleanBase} সময়সূচী ${yearBnWithIng}` : `${cleanBase} Schedule ${yearEn}`;
     }
 
-    // Default requested by user: "পরীক্ষা সময়সূচী ২০২৬"
-    return isBn ? `পরীক্ষা সময়সূচী ${yearBn}` : `Exam Schedule ${yearEn}`;
+    // Default: "পরীক্ষা সময়সূচী ২০২৬ ইং"
+    return isBn ? `পরীক্ষা সময়সূচী ${yearBnWithIng}` : `Exam Schedule ${yearEn}`;
   };
 
   const handleDownloadCustomExamRoutine = async () => {
@@ -3007,7 +3014,7 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
                                 <div className="text-center leading-normal">
                                   {(() => {
                                     const cleanSubTitle = (customRoutineTitle || activeExamName || '')
-                                      .replace(/\s*(২০২৬|2026)\s*/g, '')
+                                      .replace(/\s*(?:[০-৯]{4}|20\d{2})(?:\s*ইং)?\s*/g, ' ')
                                       .replace(/সময়সূচি|সময়সূচী|Schedule|ইং/gi, '')
                                       .replace(/^[-:\s]+|[-:\s]+$/g, '')
                                       .trim();
@@ -3027,7 +3034,7 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
                                     );
                                   })()}
                                   <p className={`${previewCalendarTextClass3} font-semibold text-white/70 block font-solaiman`}>
-                                    {currentYearBn}ইং
+                                    {currentYearBn} ইং
                                   </p>
                                 </div>
                               </div>
