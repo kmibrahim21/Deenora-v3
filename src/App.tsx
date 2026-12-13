@@ -22,6 +22,7 @@ import {
 import { useGlobalUpdate } from "hooks/useGlobalUpdate";
 import { useGlobalNotifications } from "hooks/useGlobalNotifications";
 import { requestManager } from "services/RequestManager";
+import { supabase } from "lib/supabase";
 import { useVoiceCall } from "context/CallContext";
 import { registerNativePushToken } from "./lib/notifyParents";
 import { NotificationPermissionBanner } from "components/NotificationPermissionBanner";
@@ -334,6 +335,72 @@ const AuthenticatedApp: React.FC = () => {
     }
     return config || {};
   }, [madrasah?.config_json]);
+
+  // Self-heal missing config_json.active_academic_year_id when an active row exists in academic_years
+  const healedAcademicYearRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!madrasah?.id || !activeYear?.id) return;
+    if (parsedConfig?.active_academic_year_id) return;
+    if (healedAcademicYearRef.current.has(madrasah.id)) return;
+    if (
+      profile?.role === "super_admin" ||
+      profile?.role === "manager" ||
+      profile?.role === "parent" ||
+      profile?.role === "marketer"
+    ) {
+      return;
+    }
+
+    healedAcademicYearRef.current.add(madrasah.id);
+    const targetInstId = madrasah.id;
+    const targetYearId = activeYear.id;
+    const targetStartDate = activeYear.start_date;
+
+    (async () => {
+      try {
+        const { data: latestInst, error: fetchErr } = await supabase
+          .from("institutions")
+          .select("config_json")
+          .eq("id", targetInstId)
+          .maybeSingle();
+
+        if (fetchErr) return;
+
+        let latestCfg: Record<string, any> = {};
+        if (typeof latestInst?.config_json === "string") {
+          try {
+            latestCfg = JSON.parse(latestInst.config_json) || {};
+          } catch {
+            latestCfg = {};
+          }
+        } else if (latestInst?.config_json && typeof latestInst.config_json === "object") {
+          latestCfg = { ...latestInst.config_json };
+        } else {
+          latestCfg = { ...parsedConfig };
+        }
+
+        if (latestCfg.active_academic_year_id) return;
+
+        const healedConfig = {
+          ...latestCfg,
+          active_academic_year_id: targetYearId,
+          academic_year_start: latestCfg.academic_year_start || targetStartDate,
+        };
+
+        const { error: updateErr } = await supabase
+          .from("institutions")
+          .update({ config_json: healedConfig })
+          .eq("id", targetInstId);
+
+        if (!updateErr) {
+          requestManager.invalidatePattern(`institution:${targetInstId}`);
+          await refreshMadrasah();
+        }
+      } catch (err) {
+        console.warn("[App] Self-heal active_academic_year_id skipped:", err);
+      }
+    })();
+  }, [madrasah?.id, activeYear?.id, activeYear?.start_date, parsedConfig, profile?.role, refreshMadrasah]);
 
   const isTrialExpired = React.useMemo(() => {
     if (madrasah && !madrasah.is_super_admin && madrasah.status === 'trial' && madrasah.created_at) {
@@ -886,8 +953,8 @@ const AuthenticatedApp: React.FC = () => {
   const renderView = () => {
     const role = profile?.role || "accountant";
     
-    // parsedConfig is now at top level
-    const activeYearId = parsedConfig?.active_academic_year_id;
+    // parsedConfig is now at top level; fall back to activeYear?.id so institutions with an active academic_years row are never locked out
+    const activeYearId = parsedConfig?.active_academic_year_id || activeYear?.id;
     
     const isAdmin = role === "madrasah_admin" || role === "super_admin" || role === "manager";
 
@@ -1835,7 +1902,7 @@ const AuthenticatedApp: React.FC = () => {
       {/* Status Modal - PORTALED */}
       {statusModal.show &&
         createPortal(
-          <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-2xl animate-in fade-in duration-300 z-[100] flex items-center justify-center p-4">
+          <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-2xl animate-in fade-in duration-300 z-[10050] flex items-center justify-center p-4">
             <div
               className={`${madrasah?.theme === "dark" ? "bg-slate-900/95 border-slate-800 shadow-[0_20px_60px_-15px_rgba(0,0,0,0.5)]" : "bg-white/95 border-white shadow-[0_20px_60px_-15px_rgba(37,99,235,0.15)]"} w-full max-w-sm rounded-[2.5rem] p-8 text-center border backdrop-blur-3xl animate-in zoom-in-95 slide-in-from-bottom-4 duration-500 relative overflow-hidden`}
             >

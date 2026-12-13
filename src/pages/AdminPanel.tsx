@@ -1383,6 +1383,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
   const [newInstMarketerId, setNewInstMarketerId] = useState<string>('');
   const [newInstMarketerCommissionRate, setNewInstMarketerCommissionRate] = useState<number | ''>('');
   const [isCreatingInst, setIsCreatingInst] = useState(false);
+  const [createInstError, setCreateInstError] = useState<string | null>(null);
 
   const fetchMarketersList = async () => {
     try {
@@ -1429,7 +1430,10 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
 
   useEffect(() => {
     if (showCreateModal) {
+      setCreateInstError(null);
       fetchMarketersList();
+    } else {
+      setCreateInstError(null);
     }
   }, [showCreateModal]);
 
@@ -3253,8 +3257,11 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
   };
 
   const handleCreateInstitution = async () => {
+    setCreateInstError(null);
     if (!newInstName.trim() || !newInstPhone.trim() || !newInstEmail.trim() || !newInstPassword.trim()) {
-      setStatusModal({ show: true, type: 'error', title: 'ত্রুটি', message: 'নাম, ফোন, ইমেইল এবং পাসওয়ার্ড আবশ্যক' });
+      const msg = 'নাম, ফোন, ইমেইল এবং পাসওয়ার্ড আবশ্যক';
+      setCreateInstError(msg);
+      setStatusModal({ show: true, type: 'error', title: 'ত্রুটি', message: msg });
       return;
     }
     
@@ -3283,12 +3290,18 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
         })
       });
 
-      const result = await response.json();
+      const result = await response.json().catch(() => ({}));
 
       if (!response.ok) {
-        throw new Error(result.error || 'Failed to create institution');
+        const errMsg =
+          result?.error ||
+          (response.status === 409
+            ? 'এই ইমেইল বা ফোন নম্বর দিয়ে ইতিমধ্যেই একটি প্রতিষ্ঠান রয়েছে। নতুন অ্যাকাউন্ট তৈরি করা যাবে না।'
+            : 'প্রতিষ্ঠান তৈরি করা যায়নি।');
+        throw new Error(errMsg);
       }
       
+      setCreateInstError(null);
       setStatusModal({ show: true, type: 'success', title: 'সফল', message: 'নতুন প্রতিষ্ঠান এবং ইউজার তৈরি করা হয়েছে।' });
       setShowCreateModal(false);
       setNewInstName('');
@@ -3300,7 +3313,9 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
       initData(true, true);
     } catch (err: any) {
       console.error("Create Error:", err);
-      setStatusModal({ show: true, type: 'error', title: 'ব্যর্থ', message: err.message });
+      const errMsg = err?.message || 'প্রতিষ্ঠান তৈরি করা যায়নি।';
+      setCreateInstError(errMsg);
+      setStatusModal({ show: true, type: 'error', title: 'ব্যর্থ', message: errMsg });
     } finally {
       setIsCreatingInst(false);
     }
@@ -6455,13 +6470,20 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
       {/* Create Institution Modal - PORTALED */}
       {showCreateModal && createPortal(
         <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-xl z-[9999] flex items-center justify-center p-4 animate-in fade-in duration-300">
-          <div className="bg-white w-full max-w-sm rounded-[2.5rem] p-8 shadow-2xl border border-slate-100 animate-in zoom-in-95 duration-200">
+          <div className="bg-white w-full max-w-sm max-h-[90vh] overflow-y-auto rounded-[2.5rem] p-8 shadow-2xl border border-slate-100 animate-in zoom-in-95 duration-200">
             <div className="flex items-center justify-between mb-6">
               <h3 className="text-xl font-black text-[#1E3A8A] font-noto">নতুন প্রতিষ্ঠান</h3>
               <button onClick={() => setShowCreateModal(false)} className="w-10 h-10 bg-slate-50 rounded-full flex items-center justify-center text-slate-400 hover:bg-slate-100 transition-colors">
                 <X size={20} />
               </button>
             </div>
+
+            {createInstError && (
+              <div className="mb-4 p-3.5 rounded-2xl bg-red-50 border border-red-200 flex items-start gap-2.5 text-red-700">
+                <AlertCircle size={18} className="shrink-0 mt-0.5 text-red-500" />
+                <p className="text-xs font-bold font-noto leading-relaxed">{createInstError}</p>
+              </div>
+            )}
             
             <div className="space-y-4">
               <div className="space-y-2">
@@ -6470,7 +6492,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                   type="text" 
                   className="w-full h-14 bg-slate-50 border border-slate-100 rounded-2xl px-6 font-black text-[#1E3A8A] outline-none focus:border-[#2563EB]/20" 
                   value={newInstName} 
-                  onChange={(e) => setNewInstName(e.target.value)} 
+                  onChange={(e) => { setNewInstName(e.target.value); if (createInstError) setCreateInstError(null); }} 
                   placeholder="Example Madrasah"
                 />
               </div>
@@ -6481,7 +6503,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                   type="tel" 
                   className="w-full h-14 bg-slate-50 border border-slate-100 rounded-2xl px-6 font-black text-[#1E3A8A] outline-none focus:border-[#2563EB]/20" 
                   value={newInstPhone} 
-                  onChange={(e) => setNewInstPhone(e.target.value)} 
+                  onChange={(e) => { setNewInstPhone(e.target.value); if (createInstError) setCreateInstError(null); }} 
                   placeholder="017..."
                 />
               </div>
@@ -6492,7 +6514,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                   type="email" 
                   className="w-full h-14 bg-slate-50 border border-slate-100 rounded-2xl px-6 font-black text-[#1E3A8A] outline-none focus:border-[#2563EB]/20" 
                   value={newInstEmail} 
-                  onChange={(e) => setNewInstEmail(e.target.value)} 
+                  onChange={(e) => { setNewInstEmail(e.target.value); if (createInstError) setCreateInstError(null); }} 
                   placeholder="admin@madrasah.com"
                 />
               </div>
@@ -6504,7 +6526,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                     type={showNewInstPassword ? "text" : "password"} 
                     className="w-full h-14 bg-slate-50 border border-slate-100 rounded-2xl pl-6 pr-14 font-black text-[#1E3A8A] outline-none focus:border-[#2563EB]/20" 
                     value={newInstPassword} 
-                    onChange={(e) => setNewInstPassword(e.target.value)} 
+                    onChange={(e) => { setNewInstPassword(e.target.value); if (createInstError) setCreateInstError(null); }} 
                     placeholder="******"
                   />
                   <button

@@ -1589,6 +1589,22 @@ export async function executeAgentTool(
           return { error: 'অনুমতি নেই: নতুন প্রতিষ্ঠান অ্যাকাউন্ট তৈরি করার অধিকার শুধুমাত্র প্ল্যাটফর্মের সুপার এডমিন বা ম্যানেজারের রয়েছে।' };
         }
 
+        const normalizeBdPhone = (raw: unknown): string => {
+          if (raw === null || raw === undefined) return '';
+          const bnDigits = '০১২৩৪৫৬৭৮৯';
+          const ascii = String(raw).replace(/[০-৯]/g, (d) => String(bnDigits.indexOf(d)));
+          let digits = ascii.replace(/\D/g, '');
+          if (digits.startsWith('8801') && digits.length === 13) {
+            digits = digits.slice(2);
+          } else if (digits.startsWith('88001') && digits.length === 14) {
+            digits = digits.slice(3);
+          } else if (digits.length === 10 && digits.startsWith('1')) {
+            digits = `0${digits}`;
+          }
+          if (!digits || digits === '00000000000') return '';
+          return digits;
+        };
+
         const name = (args.name || '').trim();
         const phone = (args.phone || '').trim();
         const email = (args.email || '').trim().toLowerCase();
@@ -1604,43 +1620,83 @@ export async function executeAgentTool(
           return { error: 'প্রতিষ্ঠানের নাম, ফোন নম্বর এবং ইমেইল প্রদান করতে হবে।' };
         }
 
+        const normalizedPhone = normalizeBdPhone(phone);
+
+        // 1. Pre-check institutions table for duplicate email (case-insensitive) or normalized phone
+        const existingInsts: any[] = [];
+        let pageFrom = 0;
+        const pageSize = 1000;
+        while (true) {
+          const { data: rows, error: listErr } = await supabase
+            .from('institutions')
+            .select('id, name, email, phone, institute_code, config_json')
+            .range(pageFrom, pageFrom + pageSize - 1);
+          if (listErr) throw listErr;
+          if (!rows || rows.length === 0) break;
+          existingInsts.push(...rows);
+          if (rows.length < pageSize) break;
+          pageFrom += pageSize;
+        }
+
+        const duplicateInst = existingInsts.find((inst: any) => {
+          const instEmail = (inst.email || '').trim().toLowerCase();
+          if (instEmail && instEmail === email) return true;
+          if (normalizedPhone) {
+            const instPhone = normalizeBdPhone(inst.phone);
+            if (instPhone && instPhone === normalizedPhone) return true;
+          }
+          return false;
+        });
+
+        if (duplicateInst) {
+          const cfg = typeof duplicateInst.config_json === 'string'
+            ? (() => { try { return JSON.parse(duplicateInst.config_json); } catch { return {}; } })()
+            : (duplicateInst.config_json || {});
+          const existingCode = duplicateInst.institute_code || cfg?.institute_code || '';
+          return {
+            error: `এই ইমেইল বা ফোন নম্বর দিয়ে ইতিমধ্যেই একটি প্রতিষ্ঠান রয়েছে (${duplicateInst.name}${existingCode ? ' - ' + existingCode : ''})। নতুন অ্যাকাউন্ট তৈরি করা যাবে না।`
+          };
+        }
+
         // Auto-generate institution code e.g. M-1024 or M-4829
         const instCode = args.institution_code || `M-${Math.floor(1000 + Math.random() * 9000)}`;
 
-        let userId: string | null = null;
-        try {
-          const { data: listData } = await supabase.auth.admin.listUsers();
-          const existing = listData?.users?.find(u => u.email?.toLowerCase() === email);
-          if (existing) {
-            userId = existing.id;
+        // 2. Always create a brand-new Auth user — NEVER reuse an existing user ID
+        const { data: authData, error: authError } = await supabase.auth.admin.createUser({
+          email,
+          password,
+          email_confirm: true,
+          user_metadata: { name, madrasah_name: name, role: 'madrasah_admin' }
+        });
+
+        if (authError) {
+          const errMsg = String(authError.message || '');
+          const isDuplicateAuth =
+            /already.*(registered|exists)|duplicate|email.*exists/i.test(errMsg) ||
+            (authError as any).status === 422;
+          if (isDuplicateAuth) {
+            return {
+              error: 'এই ইমেইল দিয়ে ইতিমধ্যেই একটি অ্যাকাউন্ট নিবন্ধিত রয়েছে। অন্য ইমেইল ব্যবহার করুন।'
+            };
           }
-        } catch (e) {
-          console.warn('listUsers check warning:', e);
+          return { error: errMsg || 'অ্যাকাউন্ট তৈরি করতে সমস্যা হয়েছে।' };
         }
 
-        if (!userId) {
-          const { data: authData, error: authError } = await supabase.auth.admin.createUser({
-            email,
-            password,
-            email_confirm: true,
-            user_metadata: { name, madrasah_name: name, role: 'madrasah_admin' }
-          });
-
-          if (authError) {
-            if (authError.message.includes('already registered')) {
-              const { data: listData } = await supabase.auth.admin.listUsers();
-              const found = listData?.users?.find(u => u.email?.toLowerCase() === email);
-              if (found) userId = found.id;
-              else throw authError;
-            } else {
-              throw authError;
-            }
-          } else {
-            userId = authData.user.id;
-          }
-        }
-
+        const userId = authData?.user?.id;
         if (!userId) return { error: 'অ্যাকাউন্ট তৈরি করতে সমস্যা হয়েছে' };
+
+        // 3. Double-check no existing institution row has this userId
+        const { data: existingById, error: byIdErr } = await supabase
+          .from('institutions')
+          .select('id, name')
+          .eq('id', userId)
+          .maybeSingle();
+        if (byIdErr) throw byIdErr;
+        if (existingById) {
+          return {
+            error: `এই অ্যাকাউন্টের সাথে ইতিমধ্যেই একটি প্রতিষ্ঠান যুক্ত রয়েছে (${existingById.name})। নতুন অ্যাকাউন্ট তৈরি করা যাবে না।`
+          };
+        }
 
         const instPayload: any = {
           id: userId,
@@ -1684,12 +1740,25 @@ export async function executeAgentTool(
           instPayload.institute_code = instCode;
         } catch {}
 
-        let { data: inst, error: instErr } = await supabase.from('institutions').upsert(instPayload).select().single();
+        // 4. Insert (never upsert) to prevent overwriting any existing institution
+        let { data: inst, error: instErr } = await supabase.from('institutions').insert(instPayload).select().single();
 
         if (instErr) {
+          if (instErr.code === '23505') {
+            return {
+              error: 'এই ইমেইল বা আইডি দিয়ে ইতিমধ্যেই একটি প্রতিষ্ঠান রয়েছে। নতুন অ্যাকাউন্ট তৈরি করা যাবে না।'
+            };
+          }
           delete instPayload.institute_code;
-          const retryRes = await supabase.from('institutions').upsert(instPayload).select().single();
-          if (retryRes.error) throw new Error(retryRes.error.message);
+          const retryRes = await supabase.from('institutions').insert(instPayload).select().single();
+          if (retryRes.error) {
+            if (retryRes.error.code === '23505') {
+              return {
+                error: 'এই ইমেইল বা আইডি দিয়ে ইতিমধ্যেই একটি প্রতিষ্ঠান রয়েছে। নতুন অ্যাকাউন্ট তৈরি করা যাবে না।'
+              };
+            }
+            throw new Error(retryRes.error.message);
+          }
           inst = retryRes.data;
         }
 

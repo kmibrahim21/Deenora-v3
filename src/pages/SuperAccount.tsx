@@ -1381,8 +1381,8 @@ const SuperAccount: React.FC<SuperAccountProps> = ({ lang, setLang, setView, onL
           role: newStaff.role
         })
       });
-      const result = await res.json();
-      if (!res.ok || result.error) throw new Error(result.error || 'Failed to create staff');
+      const result = await res.json().catch(() => ({}));
+      if (!res.ok || result.error) throw new Error(result.error || 'স্টাফ তৈরি করা যায়নি।');
 
       setShowStaffForm(false);
       setNewStaff({ name: '', email: '', password: '', role: 'manager' });
@@ -1627,8 +1627,8 @@ const SuperAccount: React.FC<SuperAccountProps> = ({ lang, setLang, setView, onL
           }
         })
       });
-      const result = await res.json();
-      if (!res.ok || result.error) throw new Error(result.error || 'Failed to create marketer');
+      const result = await res.json().catch(() => ({}));
+      if (!res.ok || result.error) throw new Error(result.error || 'মার্কেটার তৈরি করা যায়নি।');
 
       setShowMarketerForm(false);
       setNewMarketer({ name: '', mobile: '', email: '', password: '', commission_rate: '30', base_deduction: '100' });
