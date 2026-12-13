@@ -15,9 +15,51 @@ interface CertificateTemplateProps {
   type: string;
   issueDate?: string;
   certLang?: 'bn' | 'en';
+  institutionNameFontSize?: number | null;
 }
 
-export const CertificateTemplate: React.FC<CertificateTemplateProps> = ({ madrasah, student, type, issueDate, certLang = 'bn' }) => {
+export const computeAutoInstitutionNameSize = (name: string, isBn: boolean): number => {
+  const clean = (name || '').trim();
+  if (!clean) return 44;
+
+  let units = 0;
+  for (const ch of clean) {
+    if (ch === ' ') {
+      units += 0.32;
+    } else if (/[\u09BC\u09CD\u200C\u200D]/.test(ch)) {
+      // nukta, virama/hasanta, ZWNJ/ZWJ
+      units += 0.0;
+    } else if (/[\u09BE-\u09CC\u09D7\u0981-\u0983]/.test(ch)) {
+      // Bengali vowel signs / kar / anusvara / visarga / chandrabindu
+      units += 0.22;
+    } else if (/[\u0985-\u09B9\u09DC-\u09DF]/.test(ch)) {
+      // Bengali vowels & consonants
+      units += 0.62;
+    } else if (/[MW@&#%]/.test(ch)) {
+      units += 0.85;
+    } else if (/[A-Z]/.test(ch)) {
+      units += 0.68;
+    } else if (/[ilI1.,;:'"|!]/.test(ch)) {
+      units += 0.30;
+    } else {
+      units += 0.56;
+    }
+  }
+
+  // Safe inner width between left & right gold borders with generous breathing room
+  const maxSafeWidthPx = isBn ? 820 : 850;
+  const fittedSize = Math.floor(maxSafeWidthPx / Math.max(1, units));
+  return Math.max(20, Math.min(44, fittedSize));
+};
+
+export const CertificateTemplate: React.FC<CertificateTemplateProps> = ({
+  madrasah,
+  student,
+  type,
+  issueDate,
+  certLang = 'bn',
+  institutionNameFontSize = null
+}) => {
   const isBn = certLang === 'bn';
 
   let title = isBn ? 'সনদপত্র' : 'Certificate';
@@ -53,6 +95,15 @@ export const CertificateTemplate: React.FC<CertificateTemplateProps> = ({ madras
     }
   }
   const safeConfig = (configObj || {}) as any;
+
+  const institutionDisplayName = isBn
+    ? (madrasah?.name || 'প্রতিষ্ঠানের নাম')
+    : (safeConfig?.name_english || madrasah?.name || 'Institution Name');
+
+  const resolvedInstitutionFontSize =
+    typeof institutionNameFontSize === 'number' && !Number.isNaN(institutionNameFontSize)
+      ? Math.max(16, Math.min(60, institutionNameFontSize))
+      : computeAutoInstitutionNameSize(institutionDisplayName, isBn);
 
   const addressParts = (student.address || '').split(',').map(s => s.trim());
   const villageOrArea = addressParts[0] || '';
@@ -158,12 +209,22 @@ export const CertificateTemplate: React.FC<CertificateTemplateProps> = ({ madras
         </div>
 
         {/* Institution Info */}
-        <div className="flex flex-col items-center mb-4 relative z-30">
+        <div className="flex flex-col items-center mb-4 relative z-30 w-full">
           {madrasah?.logo_url && (
             <img src={madrasah.logo_url} className="w-[85px] h-[85px] object-contain drop-shadow-sm pb-2 mix-blend-multiply" alt="Logo" />
           )}
-          <h1 className="text-[44px] font-bold text-[#0f2c59] tracking-tight drop-shadow-sm text-center leading-tight whitespace-nowrap mt-1" style={{ fontFamily: isBn ? "'SolaimanLipi', 'Noto Serif Bengali', 'Tiro Bangla', serif" : "'Playfair Display', 'SolaimanLipi', 'Noto Serif Bengali', serif" }}>
-            {isBn ? (madrasah?.name || 'প্রতিষ্ঠানের নাম') : (madrasah?.config_json as any)?.name_english || madrasah?.name || 'Institution Name'}
+          <h1
+            className={`font-bold text-[#0f2c59] tracking-tight drop-shadow-sm text-center leading-tight w-full max-w-[940px] px-2 ${madrasah?.logo_url ? 'mt-1' : 'mt-7'}`}
+            style={{
+              fontFamily: isBn
+                ? "'SolaimanLipi', 'Noto Serif Bengali', 'Tiro Bangla', serif"
+                : "'Playfair Display', 'SolaimanLipi', 'Noto Serif Bengali', serif",
+              fontSize: `${resolvedInstitutionFontSize}px`,
+              overflowWrap: 'break-word',
+              wordBreak: 'break-word'
+            }}
+          >
+            {institutionDisplayName}
           </h1>
           <h2 className="text-[16px] font-semibold text-[#8b1414] tracking-widest uppercase mt-1 text-center max-w-3xl" style={{ fontFamily: isBn ? "'SolaimanLipi', 'Noto Sans Bengali', sans-serif" : "'Inter', 'SolaimanLipi', 'Noto Sans Bengali', sans-serif" }}>
             {madrasah?.address || (isBn ? 'ঠিকানা' : 'Address')}

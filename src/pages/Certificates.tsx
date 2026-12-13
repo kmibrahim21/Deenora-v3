@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { ChevronLeft, FileText, Download, UserCheck, Loader2, Eye } from 'lucide-react';
+import { ChevronLeft, FileText, Download, UserCheck, Loader2, Eye, Minus, Plus, RotateCcw, Type } from 'lucide-react';
 import { Institution, Profile, Class, Student, Language } from '../types';
 import { supabase } from '../supabase';
 import { t } from '../translations';
@@ -8,7 +8,7 @@ import { renderToString } from 'react-dom/server';
 import jsPDF from 'jspdf';
 import { saveJsPdf } from '../utils/fileDownloader';
 import { toJpeg, toPng } from 'html-to-image';
-import { CertificateTemplate } from '../components/pdf/CertificateTemplate';
+import { CertificateTemplate, computeAutoInstitutionNameSize } from '../components/pdf/CertificateTemplate';
 import { solaimanLipiBase64 } from '../utils/fonts';
 
 import { requestManager } from 'services/RequestManager';
@@ -43,6 +43,7 @@ const Certificates: React.FC<CertificatesProps> = ({ lang, madrasah, onBack, pro
   const [selectedType, setSelectedType] = useState<string>('testimonial');
   const [issueDate, setIssueDate] = useState<string>(new Date().toISOString().split('T')[0]);
   const [gpa, setGpa] = useState<string>('');
+  const [institutionNameFontSize, setInstitutionNameFontSize] = useState<number | null>(null);
   
   const [loadingConfig, setLoadingConfig] = useState(true);
   const [loadingStudents, setLoadingStudents] = useState(false);
@@ -51,6 +52,47 @@ const Certificates: React.FC<CertificatesProps> = ({ lang, madrasah, onBack, pro
   // For responsive preview
   const [previewScale, setPreviewScale] = useState(1);
   const previewContainerRef = useRef<HTMLDivElement>(null);
+
+  const safeMadrasahConfig = (() => {
+    const cfg = madrasah?.config_json as any;
+    if (typeof cfg === 'string') {
+      try { return JSON.parse(cfg) || {}; } catch { return {}; }
+    }
+    return cfg || {};
+  })();
+
+  const currentInstDisplayName = certLang === 'bn'
+    ? (madrasah?.name || 'প্রতিষ্ঠানের নাম')
+    : (safeMadrasahConfig?.name_english || madrasah?.name || 'Institution Name');
+  const autoInstFontSize = computeAutoInstitutionNameSize(currentInstDisplayName, certLang === 'bn');
+  const effectiveInstFontSize = institutionNameFontSize ?? autoInstFontSize;
+
+  useEffect(() => {
+    if (!madrasah?.id) return;
+    try {
+      const saved = localStorage.getItem(`cert_inst_name_size_${madrasah.id}`);
+      if (saved && saved !== 'auto') {
+        const parsed = Number(saved);
+        if (!Number.isNaN(parsed) && parsed >= 18 && parsed <= 56) {
+          setInstitutionNameFontSize(parsed);
+          return;
+        }
+      }
+      setInstitutionNameFontSize(null);
+    } catch {
+      setInstitutionNameFontSize(null);
+    }
+  }, [madrasah?.id]);
+
+  const updateInstitutionNameSize = (nextSize: number | null) => {
+    const clamped = nextSize === null ? null : Math.max(18, Math.min(56, Math.round(nextSize)));
+    setInstitutionNameFontSize(clamped);
+    if (madrasah?.id) {
+      try {
+        localStorage.setItem(`cert_inst_name_size_${madrasah.id}`, clamped === null ? 'auto' : String(clamped));
+      } catch {}
+    }
+  };
 
   useEffect(() => {
     fetchClasses();
@@ -279,6 +321,7 @@ const Certificates: React.FC<CertificatesProps> = ({ lang, madrasah, onBack, pro
           type={selectedType}
           issueDate={formatIssueDate()}
           certLang={certLang}
+          institutionNameFontSize={institutionNameFontSize}
         />
       );
 
@@ -403,6 +446,7 @@ const Certificates: React.FC<CertificatesProps> = ({ lang, madrasah, onBack, pro
               type={selectedType}
               issueDate={formatIssueDate()}
               certLang={certLang}
+              institutionNameFontSize={institutionNameFontSize}
             />
           );
           setTimeout(resolve, 800);
@@ -595,8 +639,75 @@ const Certificates: React.FC<CertificatesProps> = ({ lang, madrasah, onBack, pro
               />
             </div>
             
+            {/* Institution Name Font Size Control */}
+            <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-black text-slate-500 uppercase tracking-wider flex items-center gap-1.5">
+                  <Type size={14} className="text-amber-600" />
+                  {lang === 'bn' ? 'প্রতিষ্ঠানের নামের সাইজ' : 'Institution Name Size'}
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs font-black text-slate-700 bg-white border border-slate-200 px-2.5 py-1 rounded-lg">
+                    {institutionNameFontSize === null
+                      ? (lang === 'bn' ? `অটো (${autoInstFontSize}px)` : `Auto (${autoInstFontSize}px)`)
+                      : `${effectiveInstFontSize}px`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => updateInstitutionNameSize(null)}
+                    disabled={institutionNameFontSize === null}
+                    title={lang === 'bn' ? 'অটো সাইজে ফিরুন' : 'Reset to Auto Fit'}
+                    className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all ${
+                      institutionNameFontSize === null
+                        ? 'bg-amber-500 text-white shadow-sm'
+                        : 'bg-white border border-slate-200 text-slate-600 hover:border-amber-400 hover:text-amber-700'
+                    }`}
+                  >
+                    <RotateCcw size={12} />
+                    <span>{lang === 'bn' ? 'অটো' : 'Auto'}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => updateInstitutionNameSize(effectiveInstFontSize - 2)}
+                  disabled={effectiveInstFontSize <= 18}
+                  aria-label={lang === 'bn' ? 'ছোট করুন' : 'Decrease size'}
+                  className="w-9 h-9 rounded-xl bg-white border border-slate-200 flex items-center justify-center text-slate-700 hover:border-amber-400 hover:text-amber-700 active:scale-95 disabled:opacity-40 transition-all shrink-0"
+                >
+                  <Minus size={16} />
+                </button>
+                <input
+                  type="range"
+                  min={18}
+                  max={56}
+                  step={1}
+                  value={effectiveInstFontSize}
+                  onChange={(e) => updateInstitutionNameSize(Number(e.target.value))}
+                  className="flex-1 accent-amber-500 cursor-pointer h-2 bg-slate-200 rounded-lg"
+                />
+                <button
+                  type="button"
+                  onClick={() => updateInstitutionNameSize(effectiveInstFontSize + 2)}
+                  disabled={effectiveInstFontSize >= 56}
+                  aria-label={lang === 'bn' ? 'বড় করুন' : 'Increase size'}
+                  className="w-9 h-9 rounded-xl bg-white border border-slate-200 flex items-center justify-center text-slate-700 hover:border-amber-400 hover:text-amber-700 active:scale-95 disabled:opacity-40 transition-all shrink-0"
+                >
+                  <Plus size={16} />
+                </button>
+              </div>
+
+              <p className="text-[11px] font-semibold text-slate-400 leading-relaxed">
+                {lang === 'bn'
+                  ? 'বড় নাম হলে অটোমেটিক ছোট হয়ে বর্ডারের ভেতরে ফিট হবে; চাইলে স্লাইডার বা (-/+) দিয়ে নিজের মতো ছোট-বড় করতে পারবেন।'
+                  : 'Long names auto-shrink to fit inside borders; use the slider or (-/+) to adjust manually anytime.'}
+              </p>
+            </div>
+            
             {/* Download Button */}
-            <div className="pt-4">
+            <div className="pt-2">
               <button
                 onClick={generatePDF}
                 disabled={!selectedStudentId || downloading}
@@ -621,12 +732,48 @@ const Certificates: React.FC<CertificatesProps> = ({ lang, madrasah, onBack, pro
 
       {/* Live Preview Section */}
       {activeStudent && (
-        <div className="bg-slate-100 rounded-3xl p-6 border border-slate-200 flex flex-col items-center shadow-inner overflow-hidden">
-           <div className="flex items-center gap-2 mb-6">
-              <Eye className="text-slate-400" size={20} />
-              <h3 className="text-sm font-black text-slate-500 uppercase tracking-widest">
-                {lang === 'bn' ? 'সার্টিফিকেট প্রিভিউ' : 'Certificate Preview'}
-              </h3>
+        <div className="bg-slate-100 rounded-3xl p-4 sm:p-6 border border-slate-200 flex flex-col items-center shadow-inner overflow-hidden">
+           <div className="w-full flex flex-wrap items-center justify-between gap-3 mb-5">
+              <div className="flex items-center gap-2">
+                <Eye className="text-slate-400" size={20} />
+                <h3 className="text-sm font-black text-slate-500 uppercase tracking-widest">
+                  {lang === 'bn' ? 'সার্টিফিকেট প্রিভিউ' : 'Certificate Preview'}
+                </h3>
+              </div>
+
+              <div className="flex items-center gap-1.5 bg-white px-2.5 py-1.5 rounded-xl border border-slate-200 shadow-xs">
+                <span className="text-[11px] font-bold text-slate-500 pr-1">
+                  {lang === 'bn' ? 'নামের সাইজ:' : 'Title:'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => updateInstitutionNameSize(effectiveInstFontSize - 2)}
+                  disabled={effectiveInstFontSize <= 18}
+                  className="w-7 h-7 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-center text-slate-700 hover:border-amber-400 active:scale-95 disabled:opacity-40"
+                >
+                  <Minus size={14} />
+                </button>
+                <span className="text-xs font-black text-slate-700 min-w-[42px] text-center">
+                  {effectiveInstFontSize}px
+                </span>
+                <button
+                  type="button"
+                  onClick={() => updateInstitutionNameSize(effectiveInstFontSize + 2)}
+                  disabled={effectiveInstFontSize >= 56}
+                  className="w-7 h-7 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-center text-slate-700 hover:border-amber-400 active:scale-95 disabled:opacity-40"
+                >
+                  <Plus size={14} />
+                </button>
+                {institutionNameFontSize !== null && (
+                  <button
+                    type="button"
+                    onClick={() => updateInstitutionNameSize(null)}
+                    className="ml-1 px-2 py-1 rounded-lg bg-amber-50 text-amber-700 border border-amber-200 text-[11px] font-bold hover:bg-amber-100"
+                  >
+                    {lang === 'bn' ? 'অটো' : 'Auto'}
+                  </button>
+                )}
+              </div>
            </div>
            
            <div 
@@ -650,6 +797,7 @@ const Certificates: React.FC<CertificatesProps> = ({ lang, madrasah, onBack, pro
                     type={selectedType}
                     issueDate={formatIssueDate()}
                     certLang={certLang}
+                    institutionNameFontSize={institutionNameFontSize}
                  />
               </div>
            </div>

@@ -2,6 +2,7 @@ import type { VercelRequest, VercelResponse } from '@vercel/node';
 import crypto from 'node:crypto';
 import { Buffer } from 'node:buffer';
 import { getSupabaseAdmin } from '../lib/supabase-admin.js';
+import { notifySuperAdminEpsPayment } from '../lib/super-admin-push.js';
 
 const SYSTEM_SETTINGS_ID = '00000000-0000-0000-0000-000000000001';
 const EPS_LIVE_BASE_URL = 'https://pgapi.eps.com.bd';
@@ -585,6 +586,22 @@ async function approveDeenoraTransaction(
     } catch (cancelErr) {
       console.warn('[EPS] Non-fatal error cancelling duplicate pending transactions:', cancelErr);
     }
+  }
+
+  // Notify Super Admin & payment-permitted Managers in real time (only after fresh atomic approval + credit)
+  try {
+    const instConfig = parseConfigJson(institution?.config_json);
+    await notifySuperAdminEpsPayment({
+      institutionId: instId,
+      institutionName: institution?.name || null,
+      instituteCode: institution?.institute_code || instConfig?.institute_code || null,
+      module: trxModule,
+      amount: amountNum,
+      smsCount: trxModule === 'sms' ? smsToCredit : undefined,
+      transactionId: String(epsTrxId || latestTrx.transaction_id || latestTrx.id),
+    });
+  } catch (pushErr) {
+    console.warn('[EPS] Super admin push notification skipped:', pushErr);
   }
 
   return { alreadyApproved: false, transaction: approvedTrx, message: resultMessage };
