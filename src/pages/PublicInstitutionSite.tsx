@@ -1218,7 +1218,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
     ? ps.principal_photo_url!.trim()
     : '';
   const galleryUrls = Array.isArray(ps.gallery_urls)
-    ? ps.gallery_urls.filter((u) => isSafeImageSrc(u)).slice(0, 4)
+    ? ps.gallery_urls.filter((u) => isSafeImageSrc(u)).slice(0, 12)
     : [];
 
   const facebookUrl = getSafeExternalUrl(ps.facebook_url);
@@ -2674,7 +2674,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
             </div>
 
             {galleryUrls.length > 0 ? (
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4">
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3 sm:gap-4">
                 {galleryUrls.map((imgUrl, idx) => (
                   <button
                     key={idx}
@@ -3631,32 +3631,67 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
       )}
 
       {/* Gallery Lightbox Modal */}
-      {lightboxImage && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150"
-          onClick={() => setLightboxImage(null)}
-        >
+      {lightboxImage && (() => {
+        const currentLightboxIdx = galleryUrls.indexOf(lightboxImage);
+        const canCycleGallery = currentLightboxIdx !== -1 && galleryUrls.length > 1;
+        return (
           <div
-            onClick={(e) => e.stopPropagation()}
-            className="relative max-w-3xl w-full rounded-3xl overflow-hidden bg-slate-900 border border-slate-700 shadow-2xl"
+            className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150"
+            onClick={() => setLightboxImage(null)}
           >
-            <button
-              type="button"
-              onClick={() => setLightboxImage(null)}
-              aria-label="বন্ধ করুন"
-              className="absolute top-3 right-3 z-10 w-10 h-10 rounded-full bg-slate-950/75 hover:bg-slate-950 text-white flex items-center justify-center cursor-pointer"
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="relative max-w-3xl w-full rounded-3xl overflow-hidden bg-slate-900 border border-slate-700 shadow-2xl"
             >
-              <X size={20} />
-            </button>
-            <img
-              src={lightboxImage}
-              alt={institution.name}
-              referrerPolicy="no-referrer"
-              className="w-full max-h-[82vh] object-contain bg-slate-950"
-            />
+              <button
+                type="button"
+                onClick={() => setLightboxImage(null)}
+                aria-label="বন্ধ করুন"
+                className="absolute top-3 right-3 z-10 w-10 h-10 rounded-full bg-slate-950/75 hover:bg-slate-950 text-white flex items-center justify-center cursor-pointer"
+              >
+                <X size={20} />
+              </button>
+              {canCycleGallery && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLightboxImage(
+                        galleryUrls[(currentLightboxIdx - 1 + galleryUrls.length) % galleryUrls.length]
+                      )
+                    }
+                    aria-label="পূর্ববর্তী ছবি"
+                    className="absolute left-3 top-1/2 -translate-y-1/2 z-10 w-10 h-10 rounded-full bg-slate-950/75 hover:bg-slate-950 text-white flex items-center justify-center cursor-pointer"
+                  >
+                    <ChevronLeft size={20} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLightboxImage(
+                        galleryUrls[(currentLightboxIdx + 1) % galleryUrls.length]
+                      )
+                    }
+                    aria-label="পরবর্তী ছবি"
+                    className="absolute right-3 top-1/2 -translate-y-1/2 z-10 w-10 h-10 rounded-full bg-slate-950/75 hover:bg-slate-950 text-white flex items-center justify-center cursor-pointer"
+                  >
+                    <ChevronRight size={20} />
+                  </button>
+                  <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 px-3 py-1 rounded-full bg-slate-950/75 text-white text-xs font-black tabular-nums">
+                    {toBnDigit(currentLightboxIdx + 1)} / {toBnDigit(galleryUrls.length)}
+                  </div>
+                </>
+              )}
+              <img
+                src={lightboxImage}
+                alt={institution.name}
+                referrerPolicy="no-referrer"
+                className="w-full max-h-[82vh] object-contain bg-slate-950"
+              />
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Official Academic Transcript (Marksheet) Modal & Hidden A4 PDF Export */}
       <PublicMarksheetModal

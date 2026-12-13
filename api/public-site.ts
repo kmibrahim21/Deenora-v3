@@ -530,7 +530,7 @@ function buildPublicInstitution(inst: any) {
           safePublicSite.gallery_urls = rawPublicSite.gallery_urls
             .filter((item: any) => typeof item === 'string' && item.trim() && isSafePhotoUrl(item.trim()))
             .map((item: string) => item.trim())
-            .slice(0, 4);
+            .slice(0, 12);
         }
       } else {
         safePublicSite[key] = rawPublicSite[key];

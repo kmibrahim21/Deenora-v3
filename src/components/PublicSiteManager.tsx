@@ -75,6 +75,8 @@ interface PublicSiteFormState {
   map_url: string;
 }
 
+const MAX_GALLERY_PHOTOS = 12;
+
 function getDefaultThemePreset(institutionType?: string): PublicSiteThemePreset {
   return institutionType === 'madrasah' || !institutionType ? 'madrasah_classic' : 'academic_modern';
 }
@@ -129,7 +131,7 @@ function extractPublicSiteForm(rawConfig: any, institutionType?: string): Public
     ? ps.gallery_urls
         .filter((u: any) => typeof u === 'string' && u.trim())
         .map((u: string) => u.trim())
-        .slice(0, 4)
+        .slice(0, MAX_GALLERY_PHOTOS)
     : [];
   return {
     theme_preset: resolveThemePreset(ps.theme_preset, institutionType),
@@ -197,8 +199,8 @@ function getEditorCopy(institutionType?: string, isBn = true) {
         ? 'কোচিং সেন্টারের লক্ষ্য, ব্যাচ পদ্ধতি, লেকচার ও মডেল টেস্ট ব্যবস্থা সম্পর্কে লিখুন...'
         : 'Write about your batches, mentorship & test system...',
       galleryHint: isBn
-        ? 'ক্লাসরুম, সেমিনার বা সফল শিক্ষার্থীদের সর্বোচ্চ ৪টি ছবি আপলোড করতে পারেন।'
-        : 'Upload up to 4 classroom or seminar photos.',
+        ? 'ক্লাসরুম, সেমিনার বা সফল শিক্ষার্থীদের সর্বোচ্চ ১২টি ছবি আপলোড করতে পারেন।'
+        : 'Upload up to 12 classroom or seminar photos.',
       tickerPlaceholder: isBn
         ? 'যেমন: নতুন ব্যাচে ভর্তি চলছে — ঘরে বসেই অনলাইন আবেদন করুন!'
         : 'Announcement shown in the top notice bar',
@@ -238,8 +240,8 @@ function getEditorCopy(institutionType?: string, isBn = true) {
         ? 'প্রতিষ্ঠানের লক্ষ্য, শিক্ষা ব্যবস্থা, বিজ্ঞান ল্যাব ও সহ-শিক্ষা কার্যক্রম সম্পর্কে লিখুন...'
         : 'Write a short introduction about your school...',
       galleryHint: isBn
-        ? 'ক্লাসরুম, ক্যাম্পাস ভবন বা শিক্ষা কার্যক্রমের সর্বোচ্চ ৪টি ছবি আপলোড করতে পারেন।'
-        : 'Upload up to 4 campus or activity photos.',
+        ? 'ক্লাসরুম, ক্যাম্পাস ভবন বা শিক্ষা কার্যক্রমের সর্বোচ্চ ১২টি ছবি আপলোড করতে পারেন।'
+        : 'Upload up to 12 campus or activity photos.',
       tickerPlaceholder: isBn
         ? 'যেমন: ২০২৬ শিক্ষাবর্ষের সকল শ্রেণিতে অনলাইন ভর্তি আবেদন চলছে!'
         : 'Announcement shown in the top notice bar',
@@ -264,8 +266,8 @@ function getEditorCopy(institutionType?: string, isBn = true) {
       ? 'প্রতিষ্ঠানের লক্ষ্য, শিক্ষা ব্যবস্থা ও আবাসিক সুযোগ-সুবিধা সম্পর্কে লিখুন...'
       : 'Write a short introduction about your institution...',
     galleryHint: isBn
-      ? 'ক্লাসরুম, মাদরাসা ভবন বা অনুষ্ঠানের সর্বোচ্চ ৪টি ছবি আপলোড করতে পারেন।'
-      : 'Upload up to 4 campus or event photos.',
+      ? 'ক্লাসরুম, মাদরাসা ভবন বা অনুষ্ঠানের সর্বোচ্চ ১২টি ছবি আপলোড করতে পারেন।'
+      : 'Upload up to 12 campus or event photos.',
     tickerPlaceholder: isBn
       ? 'যেমন: ২০২৬ শিক্ষাবর্ষের সকল বিভাগে অনলাইন ভর্তি আবেদন চলছে!'
       : 'Announcement shown in the top notice bar',
@@ -896,7 +898,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
         principal_photo_url: nextFields.principal_photo_url.trim(),
         gallery_urls: (nextFields.gallery_urls || [])
           .filter((u) => typeof u === 'string' && u.trim())
-          .slice(0, 4),
+          .slice(0, MAX_GALLERY_PHOTOS),
         facebook_url: fbCheck.valid ? fbCheck.cleaned : '',
         youtube_url: ytCheck.valid ? ytCheck.cleaned : '',
         map_url: mapCheck.valid ? mapCheck.cleaned : '',
@@ -1280,9 +1282,14 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
     e.target.value = '';
     if (files.length === 0) return;
 
-    const remainingSlots = Math.max(0, 4 - siteForm.gallery_urls.length);
+    const remainingSlots = Math.max(0, MAX_GALLERY_PHOTOS - siteForm.gallery_urls.length);
     if (remainingSlots <= 0) {
-      showNotice(isBn ? 'সর্বোচ্চ ৪টি গ্যালারি ছবি যোগ করা যাবে।' : 'Maximum 4 gallery photos allowed.', 'error');
+      showNotice(
+        isBn
+          ? `সর্বোচ্চ ${toBnDigit(MAX_GALLERY_PHOTOS)}টি গ্যালারি ছবি যোগ করা যাবে।`
+          : `Maximum ${MAX_GALLERY_PHOTOS} gallery photos allowed.`,
+        'error'
+      );
       return;
     }
 
@@ -1299,7 +1306,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
       }
       setSiteForm((prev) => ({
         ...prev,
-        gallery_urls: [...prev.gallery_urls, ...compressed].slice(0, 4),
+        gallery_urls: [...prev.gallery_urls, ...compressed].slice(0, MAX_GALLERY_PHOTOS),
       }));
       showNotice(
         isBn
@@ -2454,11 +2461,11 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                       <ImageIcon size={16} className="text-[#059669] shrink-0" />
                       <h3 className={`text-sm sm:text-base font-black ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>
                         {isBn
-                          ? `ক্যাম্পাস ফটো গ্যালারি (${toBnDigit(siteForm.gallery_urls.length)}/৪)`
-                          : `Campus Photo Gallery (${siteForm.gallery_urls.length}/4)`}
+                          ? `ক্যাম্পাস ফটো গ্যালারি (${toBnDigit(siteForm.gallery_urls.length)}/${toBnDigit(MAX_GALLERY_PHOTOS)})`
+                          : `Campus Photo Gallery (${siteForm.gallery_urls.length}/${MAX_GALLERY_PHOTOS})`}
                       </h3>
                     </div>
-                    {siteForm.gallery_urls.length < 4 && (
+                    {siteForm.gallery_urls.length < MAX_GALLERY_PHOTOS && (
                       <>
                         <input
                           type="file"
