@@ -320,11 +320,11 @@ export const SMSService = {
             provider_error: 'Invalid phone number'
           });
         } else {
-          validMsgs.push(m);
+          validMsgs.push({ ...m, phone: normPhone });
           validLogIndices.push(logs.length);
           logs.push({
             institution_id: institutionId,
-            recipient: m.phone,
+            recipient: normPhone,
             message: m.text,
             parts: m.parts,
             status: 'sent',
@@ -422,11 +422,11 @@ export const SMSService = {
             provider_error: 'Invalid phone number'
           });
         } else {
-          validMsgs.push(s);
+          validMsgs.push({ ...s, guardian_phone: normPhone });
           validLogIndices.push(logs.length);
           logs.push({
             institution_id: institutionId,
-            recipient: s.guardian_phone,
+            recipient: normPhone,
             message: message,
             parts: parts,
             status: 'sent',

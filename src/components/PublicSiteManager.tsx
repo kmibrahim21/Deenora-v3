@@ -40,6 +40,7 @@ import { Institution, Language } from 'types';
 import { packStudentNotesWithExtra } from 'utils/studentExtraFields';
 import { isValidUUID } from 'utils/validation';
 import { toBnDigit } from 'utils/calendarUtils';
+import { sendAutoAdmissionSms } from 'utils/admissionSms';
 import { requestManager } from 'services/RequestManager';
 
 export type PublicSiteThemePreset =
@@ -1399,12 +1400,18 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
 
       let attemptPayload = { ...basePayload };
       let insertSuccess = false;
+      let insertedStudentId = '';
       let lastError: any = null;
 
       for (let attempt = 0; attempt < 6; attempt++) {
-        const { error: insErr } = await supabase.from('students').insert(attemptPayload);
+        const { data: insertedRow, error: insErr } = await supabase
+          .from('students')
+          .insert(attemptPayload)
+          .select('id')
+          .maybeSingle();
         if (!insErr) {
           insertSuccess = true;
+          insertedStudentId = insertedRow?.id || '';
           break;
         }
         lastError = insErr;
@@ -1480,6 +1487,26 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
 
       const clsLabel = classesMap[app.class_id] || '';
       const sessionName = validYearId ? yearsMap[validYearId]?.year_name || '' : '';
+
+      // Non-blocking Auto Admission SMS when online admission is approved
+      void sendAutoAdmissionSms({
+        madrasah,
+        student: {
+          id: insertedStudentId,
+          institution_id: madrasah.id,
+          class_id: app.class_id,
+          student_name: attemptPayload.student_name,
+          guardian_name: attemptPayload.guardian_name,
+          guardian_phone: attemptPayload.guardian_phone,
+          roll: attemptPayload.roll ?? nextRoll,
+        },
+        studentName: attemptPayload.student_name,
+        phone: attemptPayload.guardian_phone,
+        className: clsLabel,
+        roll: attemptPayload.roll ?? nextRoll,
+        guardianName: attemptPayload.guardian_name,
+      });
+
       showNotice(
         isBn
           ? `${app.student_name}-কে ${sessionName ? `${sessionName} সেশনে ` : ''}${clsLabel ? `${clsLabel} শ্রেণিতে ` : ''}রোল ${toBnDigit(attemptPayload.roll ?? nextRoll)} হিসেবে ভর্তি করা হয়েছে!`

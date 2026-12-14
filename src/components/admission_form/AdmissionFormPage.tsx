@@ -33,6 +33,7 @@ import { requestManager } from '../../services/RequestManager';
 import { extractStudentExtraFields, packStudentNotesWithExtra } from '../../utils/studentExtraFields';
 import { checkStudentLimit } from '../../utils/studentLimitChecker';
 import { exportAdmissionFormHeadless } from '../../utils/admissionFormPdf';
+import { sendAutoAdmissionSms } from '../../utils/admissionSms';
 import { PublicSiteManager } from '../PublicSiteManager';
 
 interface Props {
@@ -734,6 +735,23 @@ const AdmissionFormPage: React.FC<Props> = ({ madrasah, onBack, lang: appLang, a
       setSelectedClassId(targetClassId);
       await fetchStudentsByClass(targetClassId);
       setSelectedStudent(enrichedStudent);
+
+      // Non-blocking Auto Admission SMS when completing a NEW admission from Admission Form
+      if (!effectiveIsEditing && enrichedStudent.id && madrasah?.id) {
+        void sendAutoAdmissionSms({
+          madrasah,
+          student: enrichedStudent,
+          studentName,
+          phone: guardianPhone,
+          className: matchedClass?.class_name || '',
+          roll: mergedStudent.roll ?? currentPayload.roll ?? englishRoll,
+          registrationNumber:
+            enrichedStudent.registration_number ||
+            (customFormData as any).registrationNumber ||
+            '',
+          guardianName,
+        });
+      }
 
       showToast(
         effectiveIsEditing

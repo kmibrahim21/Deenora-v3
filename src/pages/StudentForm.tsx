@@ -2,7 +2,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowLeft, Save, User as UserIcon, Phone, List, Hash, Loader2, ChevronDown, Camera, X, Check, UserCheck, AlertCircle, BookOpen, Calendar, Home, Image as ImageIcon, Trash2, Sparkles } from 'lucide-react';
-import { supabase, offlineApi, smsApi } from 'supabase';
+import { supabase, offlineApi } from 'supabase';
 import { OfflineService } from 'services/OfflineService';
 import { CacheService } from 'services/cacheService';
 import { requestManager } from 'services/RequestManager';
@@ -12,6 +12,7 @@ import { sortMadrasahClasses } from 'pages/Classes';
 import { extractStudentExtraFields, packStudentNotesWithExtra } from 'utils/studentExtraFields';
 import { normalizeHostelResidentialType } from 'utils/hostelFeeHelper';
 import { fetchNextAutoRegNumberForInstitution, parseConfigJsonObject } from 'utils/autoRegHelper';
+import { sendAutoAdmissionSms } from 'utils/admissionSms';
 import { DobPicker } from '../components/common/DobPicker';
 import { LiveCameraCaptureModal } from '../components/common/LiveCameraCaptureModal';
 import { checkStudentLimit } from '../utils/studentLimitChecker';
@@ -736,45 +737,20 @@ const StudentForm: React.FC<StudentFormProps> = ({ student, madrasah, defaultCla
       }
 
       // Non-blocking Auto Admission SMS when creating a NEW student and admission_sms_enabled is active
-      if (!isEditing && enrichedStudent.id && madrasah?.id && navigator.onLine) {
-        const cleanPhone = phone.trim();
-        if (latestLiveConfig?.admission_sms_enabled === true && cleanPhone.length >= 10) {
-          const className = classes.find((c) => c.id === classId)?.class_name || '';
-          const regNoVal = enrichedStudent.registration_number || finalRegNoToSave || '';
-          const customTemplate = String(
-            latestLiveConfig?.features?.sms_templates?.admission ||
-            latestLiveConfig?.sms_templates?.admission ||
-            ''
-          ).trim();
-
-          let smsMessage = '';
-          if (customTemplate) {
-            smsMessage = customTemplate
-              .replace(/\{student_name\}/gi, name.trim())
-              .replace(/\{name\}/gi, name.trim())
-              .replace(/\{class_name\}/gi, className)
-              .replace(/\{class\}/gi, className)
-              .replace(/\{roll\}/gi, englishRoll || '')
-              .replace(/\{registration_number\}/gi, regNoVal)
-              .replace(/\{reg_no\}/gi, regNoVal)
-              .replace(/\{institution_name\}/gi, madrasah.name || '')
-              .replace(/\{guardian_name\}/gi, (guardianName || fatherName || '').trim())
-              .replace(/\{phone\}/gi, cleanPhone)
-              .trim();
-          }
-
-          if (!smsMessage) {
-            const rollPart = englishRoll ? `, রোল: ${englishRoll}` : '';
-            const regPart = regNoVal ? `, রেজি: ${regNoVal}` : '';
-            smsMessage = `${madrasah.name}\nঅভিনন্দন! ${name.trim()} (${className}${rollPart}${regPart}) এর ভর্তি সফলভাবে সম্পন্ন হয়েছে।`;
-          }
-
-          void smsApi
-            .sendBulk(madrasah.id, [enrichedStudent], smsMessage)
-            .catch((smsErr) => {
-              console.warn('Auto admission SMS skipped:', smsErr);
-            });
-        }
+      if (!isEditing && enrichedStudent.id && madrasah?.id) {
+        const className = classes.find((c) => c.id === classId)?.class_name || '';
+        const regNoVal = enrichedStudent.registration_number || finalRegNoToSave || '';
+        void sendAutoAdmissionSms({
+          madrasah,
+          student: enrichedStudent,
+          studentName: name.trim(),
+          phone,
+          className,
+          roll: englishRoll || enrichedStudent.roll,
+          registrationNumber: regNoVal,
+          guardianName: (guardianName || fatherName || '').trim(),
+          liveConfig: latestLiveConfig,
+        });
       }
       
       onSuccess(enrichedStudent);
