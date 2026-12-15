@@ -9,6 +9,7 @@ import { Institution, Language, View, SubscriptionPackage, SmsProviderConfig, Pa
 import { t } from 'translations';
 import { globalAudioPlayer } from '../utils/audioPlayer';
 import SubscriptionReminderControlModal from '../components/SubscriptionReminderControlModal';
+import GatewayBalancesCard from '../components/GatewayBalancesCard';
 
 interface SuperAccountProps {
   lang: Language;
@@ -1792,6 +1793,12 @@ const SuperAccount: React.FC<SuperAccountProps> = ({ lang, setLang, setView, onL
           </div>
         </div>
       </div>
+
+      {(isSuperAdmin || isManager) && (
+        <div className="mx-1">
+          <GatewayBalancesCard theme={madrasah?.theme} lang={lang} />
+        </div>
+      )}
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mx-1">
         <button 

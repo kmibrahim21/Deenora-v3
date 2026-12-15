@@ -216,6 +216,210 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       });
     }
 
+    // 0.00 Live Master Gateway Balances (REVE SMS + Automas) — Strictly Super Admin / Manager
+    if (action === 'get_gateway_balances') {
+      const supabase = getSupabaseAdmin();
+      if (!supabase) {
+        return res.status(500).json({ success: false, error: 'Supabase admin not available' });
+      }
+
+      const auth = await verifySmsBearerAccess(req, supabase, null, true);
+      if (!auth.ok) {
+        return res.status(auth.status).json({ success: false, error: auth.error });
+      }
+
+      const { data: sysData, error: sysErr } = await supabase
+        .from('system_settings')
+        .select('reve_client_id, automas_api_key')
+        .eq('id', '00000000-0000-0000-0000-000000000001')
+        .maybeSingle();
+
+      if (sysErr) {
+        console.warn('Error fetching system_settings for gateway balances:', sysErr.message);
+      }
+
+      const reveClientId = String(sysData?.reve_client_id || process.env.REVE_CLIENT_ID || '').trim();
+      const automasApiKey = String(sysData?.automas_api_key || process.env.AUTOMAS_API_KEY || '').trim();
+
+      const stripHtmlAndTrim = (raw: string): string =>
+        String(raw || '')
+          .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+          .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+          .replace(/<[^>]*>/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+
+      const parseNumericCandidate = (value: unknown): number | null => {
+        if (typeof value === 'number') {
+          return Number.isFinite(value) ? value : null;
+        }
+        if (typeof value !== 'string') return null;
+        const cleaned = value.trim();
+        if (!cleaned) return null;
+        // Direct numeric string (optionally with currency prefix/suffix like BDT, TK, ৳)
+        const directMatch = cleaned.match(/^(?:(?:BDT|TK|TAKA|৳)\s*)?(-?\d+(?:,\d+)*(?:\.\d+)?)(?:\s*(?:BDT|TK|TAKA|৳))?$/i);
+        if (directMatch) {
+          const parsed = parseFloat(directMatch[1].replace(/,/g, ''));
+          return Number.isFinite(parsed) ? parsed : null;
+        }
+        // Explicit "Balance: 1234.50" or "Current Balance is 1234.50" pattern
+        const labeledMatch = cleaned.match(/balance\s*(?:is\s*)?[:=\-]?\s*(?:(?:BDT|TK|TAKA|৳)\s*)?(-?\d+(?:,\d+)*(?:\.\d+)?)/i);
+        if (labeledMatch) {
+          const parsed = parseFloat(labeledMatch[1].replace(/,/g, ''));
+          return Number.isFinite(parsed) ? parsed : null;
+        }
+        return null;
+      };
+
+      const parseBalanceFromBody = (rawText: string, provider: 'automas' | 'reve'): { balance: number | null; cleanRaw: string; errorHint?: string } => {
+        const trimmed = String(rawText || '').trim();
+        const cleanRaw = stripHtmlAndTrim(trimmed).slice(0, 120);
+        if (!trimmed) {
+          return { balance: null, cleanRaw, errorHint: 'Empty gateway response' };
+        }
+
+        try {
+          const parsedJson = JSON.parse(trimmed);
+          if (parsedJson && typeof parsedJson === 'object') {
+            if (parsedJson.error && typeof parsedJson.error === 'string') {
+              return { balance: null, cleanRaw, errorHint: parsedJson.error.slice(0, 100) };
+            }
+            const candidates = provider === 'automas'
+              ? [parsedJson.response, parsedJson.balance, parsedJson.Balance, parsedJson.data?.balance, parsedJson.data, parsedJson.credit]
+              : [parsedJson.Balance, parsedJson.balance, parsedJson.currentBalance, parsedJson.data?.balance, parsedJson.response, parsedJson.data];
+
+            for (const cand of candidates) {
+              const num = parseNumericCandidate(cand);
+              if (num !== null) {
+                return { balance: num, cleanRaw: String(cand).trim().slice(0, 120) };
+              }
+            }
+            const fallbackMsg = parsedJson.message || parsedJson.Text || parsedJson.response || parsedJson.status;
+            if (fallbackMsg) {
+              return { balance: null, cleanRaw, errorHint: String(fallbackMsg).slice(0, 100) };
+            }
+          } else {
+            const num = parseNumericCandidate(parsedJson);
+            if (num !== null) {
+              return { balance: num, cleanRaw: String(parsedJson).trim().slice(0, 120) };
+            }
+          }
+        } catch {
+          // Not JSON — fall through to plain text / HTML extraction
+        }
+
+        const directOrLabeled = parseNumericCandidate(cleanRaw);
+        if (directOrLabeled !== null) {
+          return { balance: directOrLabeled, cleanRaw };
+        }
+
+        // Reject common error pages before trying loose numeric extraction
+        const lower = cleanRaw.toLowerCase();
+        if (/(invalid|unauthoriz|forbidden|not found|error|exception|failed|bad gateway|service unavailable|denied)/i.test(lower)) {
+          return { balance: null, cleanRaw, errorHint: cleanRaw.slice(0, 90) || 'Gateway returned an error' };
+        }
+
+        return { balance: null, cleanRaw, errorHint: 'Unable to parse balance response' };
+      };
+
+      const fetchAutomasBalance = async (): Promise<{ ok: boolean; balance: number | null; raw?: string; error: string | null }> => {
+        if (!automasApiKey) {
+          return { ok: false, balance: null, error: 'Automas API key not configured' };
+        }
+        try {
+          const url = `https://api.automas.com.bd/getbalancev3?apikey=${encodeURIComponent(automasApiKey)}`;
+          const response = await fetch(url, {
+            method: 'GET',
+            signal: AbortSignal.timeout(8000)
+          });
+          const bodyText = await response.text();
+          if (!response.ok) {
+            return { ok: false, balance: null, error: `Automas HTTP ${response.status}` };
+          }
+          const parsed = parseBalanceFromBody(bodyText, 'automas');
+          if (parsed.balance === null) {
+            return { ok: false, balance: null, raw: parsed.cleanRaw, error: parsed.errorHint || 'Invalid Automas balance response' };
+          }
+          return { ok: true, balance: parsed.balance, raw: parsed.cleanRaw, error: null };
+        } catch (err: any) {
+          const isTimeout = err?.name === 'TimeoutError' || err?.name === 'AbortError';
+          return { ok: false, balance: null, error: isTimeout ? 'Automas request timed out' : 'Automas gateway unreachable' };
+        }
+      };
+
+      const fetchReveBalance = async (): Promise<{ ok: boolean; balance: number | null; raw?: string; error: string | null }> => {
+        if (!reveClientId) {
+          return { ok: false, balance: null, error: 'REVE Client ID not configured' };
+        }
+
+        const encodedClient = encodeURIComponent(reveClientId);
+        const endpoints = [
+          `https://smpp.revesms.com/sms/smsConfiguration/smsClientBalance.jsp?client=${encodedClient}`,
+          `http://smpp.revesms.com/sms/smsConfiguration/smsClientBalance.jsp?client=${encodedClient}`,
+          `http://103.177.125.106/portal/sms/smsConfiguration/smsClientBalance.jsp?client=${encodedClient}`
+        ];
+
+        let lastError = 'REVE gateway unreachable';
+
+        for (const endpoint of endpoints) {
+          try {
+            const response = await fetch(endpoint, {
+              method: 'GET',
+              signal: AbortSignal.timeout(8000)
+            });
+            const bodyText = await response.text();
+            if (response.ok) {
+              const parsed = parseBalanceFromBody(bodyText, 'reve');
+              if (parsed.balance !== null) {
+                return { ok: true, balance: parsed.balance, raw: parsed.cleanRaw, error: null };
+              }
+              lastError = parsed.errorHint || 'Invalid REVE balance response';
+            } else {
+              lastError = `REVE HTTP ${response.status}`;
+            }
+          } catch (err: any) {
+            const errCode = String(err?.cause?.code || err?.code || '');
+            const errMsg = String(err?.cause?.message || err?.message || '');
+            const isTlsCertErr =
+              endpoint.startsWith('https://') &&
+              /(CERT|TLS|SSL|SELF_SIGNED|UNABLE_TO_VERIFY|HOSTNAME|DEPTH_ZERO|ALPN)/i.test(`${errCode} ${errMsg}`);
+
+            if (isTlsCertErr) {
+              // Retry official HTTPS endpoint with relaxed TLS agent only when the provider's HTTPS certificate fails verification
+              const tlsFallbackAgent = new https.Agent({ rejectUnauthorized: false });
+              const fallbackRes = await httpsGet(endpoint, tlsFallbackAgent, 8000);
+              if (fallbackRes.ok) {
+                const parsed = parseBalanceFromBody(fallbackRes.text, 'reve');
+                if (parsed.balance !== null) {
+                  return { ok: true, balance: parsed.balance, raw: parsed.cleanRaw, error: null };
+                }
+                lastError = parsed.errorHint || 'Invalid REVE balance response';
+              } else {
+                lastError = fallbackRes.text === 'Gateway Timeout' ? 'REVE request timed out' : 'REVE HTTPS fallback failed';
+              }
+            } else {
+              const isTimeout = err?.name === 'TimeoutError' || err?.name === 'AbortError';
+              lastError = isTimeout ? 'REVE request timed out' : 'REVE gateway unreachable';
+            }
+          }
+        }
+
+        return { ok: false, balance: null, error: lastError };
+      };
+
+      const [reveResult, automasResult] = await Promise.all([
+        fetchReveBalance(),
+        fetchAutomasBalance()
+      ]);
+
+      return res.status(200).json({
+        success: true,
+        reve: reveResult,
+        automas: automasResult,
+        checked_at: new Date().toISOString()
+      });
+    }
+
     // 0.01 Persist SMS logs via service-role so Branch accounts & Teachers never fail client RLS
     if (action === 'save_sms_logs') {
       const targetInstId = String(institutionId || '').trim();

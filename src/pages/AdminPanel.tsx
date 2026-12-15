@@ -20,6 +20,7 @@ import { elementToImageDataUrl } from '../utils/admissionFormPdf';
 import { globalAudioPlayer } from '../utils/audioPlayer';
 import GlobalSmsTemplatesManager from '../components/sms/GlobalSmsTemplatesManager';
 import AdminInstitutionSupportTools from '../components/admin/AdminInstitutionSupportTools';
+import GatewayBalancesCard from '../components/GatewayBalancesCard';
 import { extractPlainSmsBody } from '../constants/defaultSmsTemplates';
 
 interface InstitutionWithStats extends Institution {
@@ -3469,6 +3470,11 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                    </div>
                 </div>
               </div>
+
+              {/* Live Master Gateway Balances (REVE SMS, Automas, Awaj Digital) */}
+              {(isSuperAdmin || isManager) && (
+                <GatewayBalancesCard theme={madrasah?.theme} lang={lang} />
+              )}
 
               {/* Bento Grid layout for Revenue and Approvals */}
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
