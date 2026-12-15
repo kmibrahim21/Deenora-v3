@@ -1,7 +1,7 @@
 import React from "react";
 import { solaimanLipiBase64 } from "../../utils/fonts";
 import { extractStudentExtraFields } from "../../utils/studentExtraFields";
-import { getComponentPassMark, resolvePassMark, hasHighSchoolComponentFailure } from "../../utils/resultCalculations";
+import { getComponentPassMark, resolvePassMark, hasHighSchoolComponentFailure, getHighSchoolComponentFailureDetails, getCombinedComponentFailureDetails } from "../../utils/resultCalculations";
 
 interface ResultSheetProps {
   student: any;
@@ -442,11 +442,17 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
                     const rowFull = Number(m.full_marks ?? m.total_marks ?? 100) || 100;
                     const rowPass = resolvePassMark(m.pass_marks ?? m.passing_marks, rowFull);
                     const hasRowMark = m.marks_obtained !== undefined && m.marks_obtained !== null && m.marks_obtained !== '';
-                    const rowComponentFailed = isHighSchool && !isParent && !isChild && hasRowMark && hasHighSchoolComponentFailure(m, {
-                      cq: m.cq_marks,
-                      mcq: m.mcq_marks,
-                      practical: m.practical_marks
-                    });
+                    const rowCompFail = isHighSchool && !isParent && !isChild && hasRowMark
+                      ? getHighSchoolComponentFailureDetails(m, {
+                          cq: m.cq_marks,
+                          mcq: m.mcq_marks,
+                          practical: m.practical_marks
+                        })
+                      : { cqFailed: false, mcqFailed: false, practicalFailed: false, anyFailed: false };
+                    const cqFailed = Boolean(m.cq_failed) || rowCompFail.cqFailed;
+                    const mcqFailed = Boolean(m.mcq_failed) || rowCompFail.mcqFailed;
+                    const prFailed = Boolean(m.practical_failed) || rowCompFail.practicalFailed;
+                    const rowComponentFailed = cqFailed || mcqFailed || prFailed;
 
                     rows.push({
                       sl: rowCount++,
@@ -455,6 +461,9 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
                       cq: m.cq_marks,
                       mcq: m.mcq_marks,
                       pr: m.practical_marks,
+                      cqFailed,
+                      mcqFailed,
+                      prFailed,
                       full: rowFull,
                       pass: rowPass,
                       highest: m.class_highest || '-',
@@ -471,11 +480,6 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
                       let cPR = Number(m.practical_marks || 0);
                       let cFull = Number(m.full_marks || 100);
                       let cObtained = Number(m.marks_obtained || 0);
-                      let cFailed = hasHighSchoolComponentFailure(m, {
-                        cq: m.cq_marks,
-                        mcq: m.mcq_marks,
-                        practical: m.practical_marks
-                      });
 
                       children.forEach(child => {
                           cCQ += Number(child.cq_marks || 0);
@@ -483,18 +487,18 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
                           cPR += Number(child.practical_marks || 0);
                           cFull += Number(child.full_marks || 100);
                           cObtained += Number(child.marks_obtained || 0);
-                          
-                          if (hasHighSchoolComponentFailure(child, {
-                            cq: child.cq_marks,
-                            mcq: child.mcq_marks,
-                            practical: child.practical_marks
-                          })) {
-                            cFailed = true;
-                          }
                       });
 
+                      const combinedCompFail = getCombinedComponentFailureDetails(
+                        [m, ...children],
+                        [
+                          { cq: m.cq_marks, mcq: m.mcq_marks, practical: m.practical_marks },
+                          ...children.map(child => ({ cq: child.cq_marks, mcq: child.mcq_marks, practical: child.practical_marks }))
+                        ]
+                      );
+
                       const combinedPassMark = getComponentPassMark(cFull);
-                      if (cObtained < combinedPassMark) cFailed = true;
+                      const cFailed = combinedCompFail.anyFailed || cObtained < combinedPassMark;
 
                       const pct = cFull > 0 ? (cObtained / cFull) * 100 : 0;
                       let cGrade = 'F';
@@ -515,6 +519,9 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
                         cq: cCQ,
                         mcq: cMCQ,
                         pr: cPR,
+                        cqFailed: combinedCompFail.cqFailed,
+                        mcqFailed: combinedCompFail.mcqFailed,
+                        prFailed: combinedCompFail.practicalFailed,
                         full: cFull,
                         pass: combinedPassMark,
                         highest: '-',
@@ -541,9 +548,9 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
                       <td className="border border-slate-300 py-1 px-1 text-center font-bold text-slate-950 text-[14.5px]">{toBnNum(row.highest)}</td>
                       {isHighSchool && (
                         <>
-                          <td className="border border-slate-300 py-1 px-1 text-center font-bold text-slate-950 text-[14.5px]">{toBnNum(row.cq ?? '-')}</td>
-                          <td className="border border-slate-300 py-1 px-1 text-center font-bold text-slate-950 text-[14.5px]">{toBnNum(row.mcq ?? '-')}</td>
-                          <td className="border border-slate-300 py-1 px-1 text-center font-bold text-slate-950 text-[14.5px]">{toBnNum(row.pr ?? '-')}</td>
+                          <td className={`border border-slate-300 py-1 px-1 text-center text-[14.5px] ${row.cqFailed ? 'text-red-700 bg-red-50/80 font-black' : 'font-bold text-slate-950'}`}>{toBnNum(row.cq ?? '-')}</td>
+                          <td className={`border border-slate-300 py-1 px-1 text-center text-[14.5px] ${row.mcqFailed ? 'text-red-700 bg-red-50/80 font-black' : 'font-bold text-slate-950'}`}>{toBnNum(row.mcq ?? '-')}</td>
+                          <td className={`border border-slate-300 py-1 px-1 text-center text-[14.5px] ${row.prFailed ? 'text-red-700 bg-red-50/80 font-black' : 'font-bold text-slate-950'}`}>{toBnNum(row.pr ?? '-')}</td>
                         </>
                       )}
                       <td className="border border-slate-300 py-1 px-1 text-center font-black text-slate-950 bg-blue-50/40 text-[16px]">{row.obtained !== '' && row.obtained !== undefined && row.obtained !== null ? toBnNum(row.obtained) : ''}</td>

@@ -58,6 +58,7 @@ interface PublicInstitution {
   public_site: {
     slug?: string;
     theme_preset?: ThemePreset;
+    english_name?: string;
     tagline?: string;
     about?: string;
     ticker_text?: string;
@@ -76,6 +77,9 @@ interface PublicInstitution {
     youtube_url?: string;
     website_url?: string;
     map_url?: string;
+    show_student_count?: boolean;
+    show_teachers?: boolean;
+    result_search_mode?: 'roll' | 'reg_no' | 'reg_or_phone';
   };
 }
 
@@ -130,6 +134,11 @@ interface PublicBranch {
 
 interface PublicSitePayload {
   institution: PublicInstitution;
+  privacy?: {
+    show_student_count: boolean;
+    show_teachers: boolean;
+    result_search_mode: 'roll' | 'reg_no' | 'reg_or_phone';
+  };
   classes: PublicClass[];
   academic_years?: PublicAcademicYear[];
   branches?: PublicBranch[];
@@ -137,8 +146,8 @@ interface PublicSitePayload {
   exams: PublicExam[];
   teachers?: PublicTeacher[];
   stats: {
-    student_count: number;
-    teacher_count: number;
+    student_count: number | null;
+    teacher_count: number | null;
   };
 }
 
@@ -837,7 +846,8 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
       }
       setSiteData(json);
       if (json?.institution?.name) {
-        document.title = `${json.institution.name} | অফিসিয়াল ওয়েবসাইট`;
+        const fetchedEn = String(json?.institution?.public_site?.english_name || '').trim();
+        document.title = `${json.institution.name}${fetchedEn ? ` | ${fetchedEn}` : ''}`;
       }
       if (json?.institution?.id) {
         setSelectedAdmissionBranchId((prev) =>
@@ -945,6 +955,13 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
     }
   }, [filteredExams, selectedExamId]);
 
+  useEffect(() => {
+    const instName = String(siteData?.institution?.name || '').trim();
+    if (!instName) return;
+    const enName = String(siteData?.institution?.public_site?.english_name || '').trim();
+    document.title = `${instName}${enName ? ` | ${enName}` : ''}`;
+  }, [siteData?.institution?.name, siteData?.institution?.public_site?.english_name]);
+
   const scrollToSection = useCallback((id: string) => {
     setMobileMenuOpen(false);
     setActiveNav(id);
@@ -954,14 +971,30 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
     }
   }, []);
 
+  const activeResultSearchMode: 'roll' | 'reg_no' | 'reg_or_phone' =
+    siteData?.privacy?.result_search_mode === 'reg_no' ||
+    siteData?.privacy?.result_search_mode === 'reg_or_phone'
+      ? siteData.privacy.result_search_mode
+      : siteData?.institution?.public_site?.result_search_mode === 'reg_no' ||
+          siteData?.institution?.public_site?.result_search_mode === 'reg_or_phone'
+        ? siteData.institution.public_site.result_search_mode
+        : 'roll';
+
   const handleCheckResult = async (e: React.FormEvent) => {
     e.preventDefault();
     setResultError(null);
     setResultData(null);
     setShowMarksheetModal(false);
 
-    if (!selectedExamId || !selectedResultClassId || !rollInput.trim()) {
-      setResultError('পরীক্ষা, শ্রেণি এবং রোল নম্বর প্রদান করুন।');
+    const trimmedInput = rollInput.trim();
+    if (!selectedExamId || !selectedResultClassId || !trimmedInput) {
+      if (activeResultSearchMode === 'reg_no') {
+        setResultError('পরীক্ষা, শ্রেণি এবং সঠিক রেজিস্ট্রেশন নম্বর প্রদান করুন।');
+      } else if (activeResultSearchMode === 'reg_or_phone') {
+        setResultError('পরীক্ষা, শ্রেণি এবং রেজিস্ট্রেশন বা মোবাইল নম্বর প্রদান করুন।');
+      } else {
+        setResultError('পরীক্ষা, শ্রেণি এবং রোল নম্বর প্রদান করুন।');
+      }
       return;
     }
 
@@ -972,8 +1005,16 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
         code,
         examId: selectedExamId,
         classId: selectedResultClassId,
-        roll: rollInput.trim(),
       });
+      if (activeResultSearchMode === 'reg_no') {
+        qs.set('reg_no', trimmedInput);
+      } else if (activeResultSearchMode === 'reg_or_phone') {
+        qs.set('reg_no', trimmedInput);
+        qs.set('phone', trimmedInput);
+        qs.set('query', trimmedInput);
+      } else {
+        qs.set('roll', trimmedInput);
+      }
       const res = await fetch(`/api/public-site?${qs.toString()}`, { cache: 'no-store' });
       const json = await res.json();
       if (!res.ok) {
@@ -1174,6 +1215,24 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
     stats,
   } = siteData;
   const ps = institution.public_site || {};
+  const showStudentCount =
+    siteData.privacy?.show_student_count !== false &&
+    ps.show_student_count !== false &&
+    stats?.student_count !== null &&
+    stats?.student_count !== undefined;
+  const showTeachers =
+    siteData.privacy?.show_teachers !== false && ps.show_teachers !== false;
+  const visibleTeachers = showTeachers ? teachers : [];
+  const visibleStatCount = (showStudentCount ? 1 : 0) + (showTeachers ? 1 : 0) + 1;
+  const statsGridColsClass =
+    visibleStatCount === 3 ? 'grid-cols-3' : visibleStatCount === 2 ? 'grid-cols-2' : 'grid-cols-1';
+  const vibrantStatsGridClass =
+    visibleStatCount === 3
+      ? 'grid-cols-3 lg:grid-cols-1'
+      : visibleStatCount === 2
+        ? 'grid-cols-2 lg:grid-cols-1'
+        : 'grid-cols-1';
+
   const instType = institution.institution_type || 'madrasah';
   const activeTheme: ThemePreset =
     instType === 'madrasah'
@@ -1191,7 +1250,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
     { id: 'home', label: 'হোম' },
     { id: 'about', label: 'পরিচিতি' },
     { id: 'departments', label: copy.classesNavLabel },
-    ...(teachers.length > 0 ? [{ id: 'teachers', label: 'শিক্ষকমণ্ডলী' }] : []),
+    ...(showTeachers && visibleTeachers.length > 0 ? [{ id: 'teachers', label: 'শিক্ষকমণ্ডলী' }] : []),
     { id: 'gallery', label: 'গ্যালারি' },
     { id: 'contact', label: 'যোগাযোগ' },
   ];
@@ -1201,6 +1260,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
   const isAdmissionOpen = hasMultipleBranches ? anyBranchAdmissionOpen : ps.admission_open !== false;
   const admissionNote = (ps.admission_note || '').trim();
   const aboutText = (ps.about || '').trim();
+  const englishName = (ps.english_name || '').trim();
   const establishedYear = (ps.established_year || '').trim();
   const officeHours = (ps.office_hours || '').trim();
   const tickerText =
@@ -1277,7 +1337,13 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
               <h2 className={`text-sm sm:text-base font-black ${tokens.headingColor}`}>
                 অনলাইন রেজাল্ট চেকার
               </h2>
-              <p className="text-[11px] text-slate-500 font-medium">{copy.resultSubtitle}</p>
+              <p className="text-[11px] text-slate-500 font-medium">
+                {activeResultSearchMode === 'reg_no'
+                  ? 'শ্রেণি, পরীক্ষা ও রেজিস্ট্রেশন নম্বর দিয়ে নিরাপদ ফলাফল'
+                  : activeResultSearchMode === 'reg_or_phone'
+                    ? 'শ্রেণি, পরীক্ষা ও রেজিঃ/মোবাইল নম্বর দিয়ে নিরাপদ ফলাফল'
+                    : copy.resultSubtitle}
+              </p>
             </div>
           </div>
         </div>
@@ -1342,23 +1408,38 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
             </select>
           </div>
 
-          <div className={layout === 'wide' ? 'md:col-span-4 flex gap-2' : 'flex gap-2'}>
-            <input
-              type="text"
-              inputMode="numeric"
-              value={rollInput}
-              onChange={(e) => setRollInput(e.target.value)}
-              placeholder="রোল নম্বর (যেমন: ১)"
-              className={`flex-1 min-w-0 h-10 px-3.5 rounded-xl border border-slate-200 bg-slate-50 text-xs sm:text-sm font-bold text-slate-800 outline-none focus:ring-2 ${tokens.focusRing} focus:bg-white tabular-nums transition-all`}
-            />
-            <button
-              type="submit"
-              disabled={checkingResult || exams.length === 0}
-              className={`h-10 px-4 rounded-xl text-xs sm:text-sm font-black inline-flex items-center gap-1.5 shadow-sm active:scale-[0.98] transition-all disabled:opacity-50 cursor-pointer shrink-0 whitespace-nowrap ${btnClass}`}
-            >
-              {checkingResult ? <Loader2 size={15} className="animate-spin" /> : <Search size={15} />}
-              <span>রেজাল্ট</span>
-            </button>
+          <div className={layout === 'wide' ? 'md:col-span-4' : ''}>
+            <label className="text-[11px] font-bold text-slate-600 block mb-1">
+              {activeResultSearchMode === 'reg_no'
+                ? 'রেজিস্ট্রেশন নম্বর'
+                : activeResultSearchMode === 'reg_or_phone'
+                  ? 'রেজিস্ট্রেশন নম্বর বা মোবাইল নম্বর'
+                  : 'রোল নম্বর'}
+            </label>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                inputMode={activeResultSearchMode === 'roll' ? 'numeric' : 'text'}
+                value={rollInput}
+                onChange={(e) => setRollInput(e.target.value)}
+                placeholder={
+                  activeResultSearchMode === 'reg_no'
+                    ? 'যেমন: 5001 বা রেজিঃ নম্বর লিখুন'
+                    : activeResultSearchMode === 'reg_or_phone'
+                      ? 'রেজিঃ নম্বর অথবা অভিভাবকের মোবাইল নম্বর লিখুন'
+                      : 'রোল নম্বর (যেমন: ১)'
+                }
+                className={`flex-1 min-w-0 h-10 px-3.5 rounded-xl border border-slate-200 bg-slate-50 text-xs sm:text-sm font-bold text-slate-800 outline-none focus:ring-2 ${tokens.focusRing} focus:bg-white tabular-nums transition-all`}
+              />
+              <button
+                type="submit"
+                disabled={checkingResult || exams.length === 0}
+                className={`h-10 px-4 rounded-xl text-xs sm:text-sm font-black inline-flex items-center gap-1.5 shadow-sm active:scale-[0.98] transition-all disabled:opacity-50 cursor-pointer shrink-0 whitespace-nowrap ${btnClass}`}
+              >
+                {checkingResult ? <Loader2 size={15} className="animate-spin" /> : <Search size={15} />}
+                <span>রেজাল্ট</span>
+              </button>
+            </div>
           </div>
         </form>
 
@@ -1667,6 +1748,12 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                   {institution.name}
                 </h1>
 
+                {englishName && (
+                  <p className="text-center lg:text-left text-sm sm:text-base font-bold text-[#1E3A8A]/80 tracking-wide -mt-2">
+                    {englishName}
+                  </p>
+                )}
+
                 <p className="text-center lg:text-left mx-auto lg:mx-0 text-sm sm:text-base lg:text-lg text-slate-600 leading-relaxed max-w-2xl font-medium">
                   {ps.tagline || copy.defaultTagline}
                 </p>
@@ -1690,30 +1777,34 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                   </button>
                 </div>
 
-                {/* 3 Compact Stats */}
-                <div className="pt-2 grid grid-cols-3 gap-2.5 sm:gap-4 max-w-xl mx-auto lg:mx-0">
-                  <div className="rounded-2xl bg-white border border-slate-200/80 p-3 sm:p-4 shadow-xs text-center sm:text-left">
-                    <div className="flex items-center justify-center sm:justify-between gap-2">
-                      <span className="text-lg sm:text-2xl font-black tabular-nums leading-none text-[#1E3A8A]">
-                        {toBnDigit(stats.student_count)}+
-                      </span>
-                      <Users size={17} className="hidden sm:block text-[#2563EB] shrink-0" />
+                {/* Compact Stats */}
+                <div className={`pt-2 grid ${statsGridColsClass} gap-2.5 sm:gap-4 max-w-xl mx-auto lg:mx-0`}>
+                  {showStudentCount && (
+                    <div className="rounded-2xl bg-white border border-slate-200/80 p-3 sm:p-4 shadow-xs text-center sm:text-left">
+                      <div className="flex items-center justify-center sm:justify-between gap-2">
+                        <span className="text-lg sm:text-2xl font-black tabular-nums leading-none text-[#1E3A8A]">
+                          {toBnDigit(stats.student_count ?? 0)}+
+                        </span>
+                        <Users size={17} className="hidden sm:block text-[#2563EB] shrink-0" />
+                      </div>
+                      <div className="text-[11px] sm:text-xs font-bold text-slate-500 mt-1.5">
+                        মোট শিক্ষার্থী
+                      </div>
                     </div>
-                    <div className="text-[11px] sm:text-xs font-bold text-slate-500 mt-1.5">
-                      মোট শিক্ষার্থী
+                  )}
+                  {showTeachers && (
+                    <div className="rounded-2xl bg-white border border-slate-200/80 p-3 sm:p-4 shadow-xs text-center sm:text-left">
+                      <div className="flex items-center justify-center sm:justify-between gap-2">
+                        <span className="text-lg sm:text-2xl font-black tabular-nums leading-none text-[#059669]">
+                          {toBnDigit(stats.teacher_count ?? 0)}+
+                        </span>
+                        <GraduationCap size={17} className="hidden sm:block text-[#10B981] shrink-0" />
+                      </div>
+                      <div className="text-[11px] sm:text-xs font-bold text-slate-500 mt-1.5">
+                        অভিজ্ঞ শিক্ষক
+                      </div>
                     </div>
-                  </div>
-                  <div className="rounded-2xl bg-white border border-slate-200/80 p-3 sm:p-4 shadow-xs text-center sm:text-left">
-                    <div className="flex items-center justify-center sm:justify-between gap-2">
-                      <span className="text-lg sm:text-2xl font-black tabular-nums leading-none text-[#059669]">
-                        {toBnDigit(stats.teacher_count)}+
-                      </span>
-                      <GraduationCap size={17} className="hidden sm:block text-[#10B981] shrink-0" />
-                    </div>
-                    <div className="text-[11px] sm:text-xs font-bold text-slate-500 mt-1.5">
-                      অভিজ্ঞ শিক্ষক
-                    </div>
-                  </div>
+                  )}
                   <div className="rounded-2xl bg-white border border-slate-200/80 p-3 sm:p-4 shadow-xs text-center sm:text-left">
                     <div className="flex items-center justify-center sm:justify-between gap-2">
                       <span className="text-lg sm:text-2xl font-black tabular-nums leading-none text-[#4F46E5]">
@@ -1893,6 +1984,12 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                 {institution.name}
               </h1>
 
+              {englishName && (
+                <p className="text-sm sm:text-base font-bold text-amber-200/95 tracking-wide mx-auto max-w-2xl -mt-1.5">
+                  {englishName}
+                </p>
+              )}
+
               <p className="text-sm sm:text-base lg:text-lg text-emerald-50/90 leading-relaxed max-w-2xl mx-auto font-medium">
                 {ps.tagline || copy.defaultTagline}
               </p>
@@ -1929,23 +2026,27 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
 
           {/* Overlapping Floating Glass 3-Stat Strip + Sleek Wide Result Checker */}
           <div className="relative z-20 max-w-5xl mx-auto px-4 sm:px-6 -mt-12 space-y-5">
-            <div className="grid grid-cols-3 gap-2.5 sm:gap-4 p-3 sm:p-4 rounded-3xl bg-white/95 backdrop-blur-md border border-amber-200/80 shadow-xl shadow-emerald-950/10">
-              <div className="p-2.5 sm:p-4 rounded-2xl bg-[#FAFAF7] border border-emerald-100 text-center">
-                <div className="text-xl sm:text-3xl font-black text-[#064E3B] tabular-nums leading-none">
-                  {toBnDigit(stats.student_count)}+
+            <div className={`grid ${statsGridColsClass} gap-2.5 sm:gap-4 p-3 sm:p-4 rounded-3xl bg-white/95 backdrop-blur-md border border-amber-200/80 shadow-xl shadow-emerald-950/10`}>
+              {showStudentCount && (
+                <div className="p-2.5 sm:p-4 rounded-2xl bg-[#FAFAF7] border border-emerald-100 text-center">
+                  <div className="text-xl sm:text-3xl font-black text-[#064E3B] tabular-nums leading-none">
+                    {toBnDigit(stats.student_count ?? 0)}+
+                  </div>
+                  <div className="text-[11px] sm:text-xs font-bold text-slate-600 mt-1.5">
+                    মোট শিক্ষার্থী
+                  </div>
                 </div>
-                <div className="text-[11px] sm:text-xs font-bold text-slate-600 mt-1.5">
-                  মোট শিক্ষার্থী
+              )}
+              {showTeachers && (
+                <div className="p-2.5 sm:p-4 rounded-2xl bg-[#FFFBEB]/80 border border-amber-200/70 text-center">
+                  <div className="text-xl sm:text-3xl font-black text-[#B45309] tabular-nums leading-none">
+                    {toBnDigit(stats.teacher_count ?? 0)}+
+                  </div>
+                  <div className="text-[11px] sm:text-xs font-bold text-slate-600 mt-1.5">
+                    অভিজ্ঞ শিক্ষক
+                  </div>
                 </div>
-              </div>
-              <div className="p-2.5 sm:p-4 rounded-2xl bg-[#FFFBEB]/80 border border-amber-200/70 text-center">
-                <div className="text-xl sm:text-3xl font-black text-[#B45309] tabular-nums leading-none">
-                  {toBnDigit(stats.teacher_count)}+
-                </div>
-                <div className="text-[11px] sm:text-xs font-bold text-slate-600 mt-1.5">
-                  অভিজ্ঞ শিক্ষক
-                </div>
-              </div>
+              )}
               <div className="p-2.5 sm:p-4 rounded-2xl bg-[#FAFAF7] border border-emerald-100 text-center">
                 <div className="text-xl sm:text-3xl font-black text-[#047857] tabular-nums leading-none">
                   {toBnDigit(classes.length)}
@@ -2003,6 +2104,12 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                   {institution.name}
                 </h1>
 
+                {englishName && (
+                  <p className="text-center lg:text-left text-sm sm:text-base font-bold text-[#0284C7] tracking-wide -mt-2">
+                    {englishName}
+                  </p>
+                )}
+
                 <p className="text-center lg:text-left mx-auto lg:mx-0 text-sm sm:text-base lg:text-lg text-slate-600 leading-relaxed max-w-2xl font-medium">
                   {ps.tagline || copy.defaultTagline}
                 </p>
@@ -2027,23 +2134,27 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                 </div>
 
                 {/* Structured Horizontal KPI Bar */}
-                <div className="pt-2 grid grid-cols-3 divide-x divide-slate-200 rounded-2xl bg-white border border-slate-200/90 shadow-xs max-w-xl mx-auto lg:mx-0 overflow-hidden">
-                  <div className="p-3.5 sm:p-4 text-center sm:text-left">
-                    <div className="text-lg sm:text-2xl font-black tabular-nums leading-none text-[#0F172A]">
-                      {toBnDigit(stats.student_count)}+
+                <div className={`pt-2 grid ${statsGridColsClass} divide-x divide-slate-200 rounded-2xl bg-white border border-slate-200/90 shadow-xs max-w-xl mx-auto lg:mx-0 overflow-hidden`}>
+                  {showStudentCount && (
+                    <div className="p-3.5 sm:p-4 text-center sm:text-left">
+                      <div className="text-lg sm:text-2xl font-black tabular-nums leading-none text-[#0F172A]">
+                        {toBnDigit(stats.student_count ?? 0)}+
+                      </div>
+                      <div className="text-[11px] sm:text-xs font-bold text-slate-500 mt-1.5">
+                        মোট শিক্ষার্থী
+                      </div>
                     </div>
-                    <div className="text-[11px] sm:text-xs font-bold text-slate-500 mt-1.5">
-                      মোট শিক্ষার্থী
+                  )}
+                  {showTeachers && (
+                    <div className="p-3.5 sm:p-4 text-center sm:text-left">
+                      <div className="text-lg sm:text-2xl font-black tabular-nums leading-none text-[#0284C7]">
+                        {toBnDigit(stats.teacher_count ?? 0)}+
+                      </div>
+                      <div className="text-[11px] sm:text-xs font-bold text-slate-500 mt-1.5">
+                        অভিজ্ঞ শিক্ষক
+                      </div>
                     </div>
-                  </div>
-                  <div className="p-3.5 sm:p-4 text-center sm:text-left">
-                    <div className="text-lg sm:text-2xl font-black tabular-nums leading-none text-[#0284C7]">
-                      {toBnDigit(stats.teacher_count)}+
-                    </div>
-                    <div className="text-[11px] sm:text-xs font-bold text-slate-500 mt-1.5">
-                      অভিজ্ঞ শিক্ষক
-                    </div>
-                  </div>
+                  )}
                   <div className="p-3.5 sm:p-4 text-center sm:text-left">
                     <div className="text-lg sm:text-2xl font-black tabular-nums leading-none text-[#2563EB]">
                       {toBnDigit(classes.length)}
@@ -2201,6 +2312,12 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                 {institution.name}
               </h1>
 
+              {englishName && (
+                <p className="text-sm sm:text-base font-bold text-amber-200/95 tracking-wide mx-auto max-w-2xl -mt-1.5">
+                  {englishName}
+                </p>
+              )}
+
               <p className="text-sm sm:text-base lg:text-lg text-sky-50/95 leading-relaxed max-w-2xl mx-auto font-medium">
                 {ps.tagline || copy.defaultTagline}
               </p>
@@ -2238,29 +2355,33 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
           {/* Overlapping Elevated Floating Quick-Stats + Instant Result Checker Bridge */}
           <div className="relative z-20 max-w-6xl mx-auto px-4 sm:px-6 -mt-12">
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-              <div className="lg:col-span-4 grid grid-cols-3 lg:grid-cols-1 gap-2.5 sm:gap-3 bg-white rounded-3xl border border-indigo-200/80 shadow-xl shadow-indigo-950/10 p-3.5 sm:p-5">
-                <div className="flex flex-col lg:flex-row items-center lg:justify-between p-2.5 sm:p-3 rounded-2xl bg-indigo-50/80 text-center lg:text-left">
-                  <div>
-                    <div className="text-lg sm:text-2xl font-black text-[#312E81] tabular-nums leading-none">
-                      {toBnDigit(stats.student_count)}+
+              <div className={`lg:col-span-4 grid ${vibrantStatsGridClass} gap-2.5 sm:gap-3 bg-white rounded-3xl border border-indigo-200/80 shadow-xl shadow-indigo-950/10 p-3.5 sm:p-5`}>
+                {showStudentCount && (
+                  <div className="flex flex-col lg:flex-row items-center lg:justify-between p-2.5 sm:p-3 rounded-2xl bg-indigo-50/80 text-center lg:text-left">
+                    <div>
+                      <div className="text-lg sm:text-2xl font-black text-[#312E81] tabular-nums leading-none">
+                        {toBnDigit(stats.student_count ?? 0)}+
+                      </div>
+                      <div className="text-[11px] sm:text-xs font-bold text-slate-600 mt-1">
+                        মোট শিক্ষার্থী
+                      </div>
                     </div>
-                    <div className="text-[11px] sm:text-xs font-bold text-slate-600 mt-1">
-                      মোট শিক্ষার্থী
-                    </div>
+                    <Users size={20} className="hidden lg:block text-[#4338CA]" />
                   </div>
-                  <Users size={20} className="hidden lg:block text-[#4338CA]" />
-                </div>
-                <div className="flex flex-col lg:flex-row items-center lg:justify-between p-2.5 sm:p-3 rounded-2xl bg-sky-50/80 text-center lg:text-left">
-                  <div>
-                    <div className="text-lg sm:text-2xl font-black text-[#0284C7] tabular-nums leading-none">
-                      {toBnDigit(stats.teacher_count)}+
+                )}
+                {showTeachers && (
+                  <div className="flex flex-col lg:flex-row items-center lg:justify-between p-2.5 sm:p-3 rounded-2xl bg-sky-50/80 text-center lg:text-left">
+                    <div>
+                      <div className="text-lg sm:text-2xl font-black text-[#0284C7] tabular-nums leading-none">
+                        {toBnDigit(stats.teacher_count ?? 0)}+
+                      </div>
+                      <div className="text-[11px] sm:text-xs font-bold text-slate-600 mt-1">
+                        অভিজ্ঞ শিক্ষক
+                      </div>
                     </div>
-                    <div className="text-[11px] sm:text-xs font-bold text-slate-600 mt-1">
-                      অভিজ্ঞ শিক্ষক
-                    </div>
+                    <GraduationCap size={20} className="hidden lg:block text-[#0284C7]" />
                   </div>
-                  <GraduationCap size={20} className="hidden lg:block text-[#0284C7]" />
-                </div>
+                )}
                 <div className="flex flex-col lg:flex-row items-center lg:justify-between p-2.5 sm:p-3 rounded-2xl bg-amber-50/80 text-center lg:text-left">
                   <div>
                     <div className="text-lg sm:text-2xl font-black text-[#D97706] tabular-nums leading-none">
@@ -2579,7 +2700,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
       <section className="w-full bg-white border-b border-slate-200/70 py-14 sm:py-16">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 space-y-12 sm:space-y-14">
           {/* Teachers Row (#teachers) */}
-          {teachers.length > 0 && (
+          {showTeachers && visibleTeachers.length > 0 && (
             <div id="teachers" className="scroll-mt-20">
               <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 mb-7">
                 <div>
@@ -2590,13 +2711,15 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                     {copy.teachersSubtitle}
                   </p>
                 </div>
-                <span className="text-xs sm:text-sm font-bold text-slate-500 tabular-nums shrink-0">
-                  মোট {toBnDigit(stats.teacher_count)} জন শিক্ষক
-                </span>
+                {stats.teacher_count !== null && stats.teacher_count !== undefined && (
+                  <span className="text-xs sm:text-sm font-bold text-slate-500 tabular-nums shrink-0">
+                    মোট {toBnDigit(stats.teacher_count)} জন শিক্ষক
+                  </span>
+                )}
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3.5 sm:gap-5">
-                {teachers.map((teacher) => {
+                {visibleTeachers.map((teacher) => {
                   const assignedClasses = Array.isArray(teacher.assigned_classes)
                     ? teacher.assigned_classes.filter(Boolean)
                     : [];

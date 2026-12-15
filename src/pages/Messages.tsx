@@ -38,7 +38,8 @@ import {
   PlusCircle,
   Save,
   Info,
-  Lock
+  Lock,
+  ClipboardCheck
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Institution, Language } from '../types';
@@ -49,6 +50,7 @@ import { generateMessagePDF } from '../utils/pdfGenerator';
 
 import { requestManager } from 'services/RequestManager';
 import { DeenoraDatePicker } from '../components/common/DeenoraDatePicker';
+import HomeworkCheckTab from '../components/messages/HomeworkCheckTab';
 
 // Sub-components
 const SyllabusItem = ({ item, onDelete, onEdit, onDownload, isDownloading }: { item: any, onDelete: (id: string) => void, onEdit: (item: any) => void, onDownload: (item: any) => void, isDownloading: boolean }) => {
@@ -114,15 +116,20 @@ export default function Messages({
   onBack?: () => void;
 }) {
   const [messages, setMessages] = useState<any[]>([]);
+  const [feedbackRows, setFeedbackRows] = useState<any[]>([]);
+  const [feedbackLoaded, setFeedbackLoaded] = useState(false);
+  const [isFeedbackLoading, setIsFeedbackLoading] = useState(false);
   const [classes, setClasses] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [editingItem, setEditingItem] = useState<any>(null);
+  const messagesCountRef = React.useRef(0);
+  messagesCountRef.current = messages.length;
   
   const userRole = String(profile?.role || '').toLowerCase();
   const canManageFeedback = userRole === 'madrasah_admin' || userRole === 'super_admin' || userRole === 'manager';
 
   // Tabs
-  const [activeTab, setActiveTab] = useState<'messages' | 'notices' | 'syllabus' | 'suggestion' | 'feedback'>('messages');
+  const [activeTab, setActiveTab] = useState<'messages' | 'homework_check' | 'notices' | 'syllabus' | 'suggestion' | 'feedback'>('messages');
   const [feedbackFilter, setFeedbackFilter] = useState<'all' | 'pending' | 'in_review' | 'resolved'>('all');
   const [feedbackReplies, setFeedbackReplies] = useState<Record<string, string>>({});
   const [feedbackSavingId, setFeedbackSavingId] = useState<string | null>(null);
@@ -472,37 +479,78 @@ export default function Messages({
 
 
 
-  useEffect(() => {
-    if (madrasah?.id) {
-      fetchData();
-    }
-  }, [madrasah?.id]);
+  const MESSAGE_COLUMNS = 'id, institution_id, title, message, class_name, target_class, created_at';
+  const MESSAGES_CACHE_TTL_MS = 3 * 60 * 1000; // 3 minutes SWR cache
 
-  const fetchData = async () => {
-    if (!madrasah?.id) return;
-    setIsLoading(true);
+  const filterVisibleMessages = (rows: any[] | null | undefined) => {
+    const list = Array.isArray(rows) ? rows : [];
+    return list.filter((row: any) => {
+      if (canManageFeedback) return true;
+      return (
+        String(row?.class_name || '').trim() !== '__PARENT_FEEDBACK__' &&
+        String(row?.target_class || '').trim() !== '__PARENT_FEEDBACK__'
+      );
+    });
+  };
+
+  const fetchFeedbackData = async (forceRefresh = false) => {
+    if (!madrasah?.id || !canManageFeedback) return;
+    if (!feedbackLoaded) setIsFeedbackLoading(true);
     try {
-      // Use Promise.all for parallel fetching
-      const [clsResult, historyResult, feedbackResult] = await Promise.all([
+      if (forceRefresh) {
+        await requestManager.invalidatePattern(`messages:${madrasah.id}:feedback`);
+      }
+      const res = await requestManager.cachedFetch(
+        'messages',
+        (q) =>
+          q
+            .select(MESSAGE_COLUMNS)
+            .eq('institution_id', madrasah.id)
+            .eq('class_name', '__PARENT_FEEDBACK__')
+            .order('created_at', { ascending: false })
+            .limit(60),
+        `messages:${madrasah.id}:feedback`,
+        MESSAGES_CACHE_TTL_MS
+      );
+      if (Array.isArray(res?.data)) {
+        setFeedbackRows(res.data);
+      }
+      setFeedbackLoaded(true);
+    } catch (err) {
+      console.error('Feedback fetch error:', err);
+    } finally {
+      setIsFeedbackLoading(false);
+    }
+  };
+
+  const fetchData = async (forceRefresh = false) => {
+    if (!madrasah?.id) return;
+    if (messagesCountRef.current === 0) {
+      setIsLoading(true);
+    }
+    try {
+      if (forceRefresh) {
+        await requestManager.invalidatePattern(`messages:${madrasah.id}`);
+      }
+
+      const [clsResult, historyResult] = await Promise.all([
         requestManager.cachedFetch(
           'classes',
           (q) => q.select('id, class_name, sort_order').eq('institution_id', madrasah.id).order('sort_order', { ascending: true }),
           `classes:${madrasah.id}`,
           30 * 60 * 1000 // 30 mins
         ),
-        supabase.from('messages')
-          .select('*')
-          .eq('institution_id', madrasah.id)
-          .order('created_at', { ascending: false })
-          .limit(300),
-        canManageFeedback
-          ? supabase.from('messages')
-              .select('*')
+        requestManager.cachedFetch(
+          'messages',
+          (q) =>
+            q
+              .select(MESSAGE_COLUMNS)
               .eq('institution_id', madrasah.id)
-              .eq('class_name', '__PARENT_FEEDBACK__')
               .order('created_at', { ascending: false })
-              .limit(200)
-          : Promise.resolve({ data: [], error: null })
+              .limit(120),
+          `messages:${madrasah.id}`,
+          MESSAGES_CACHE_TTL_MS
+        )
       ]);
 
       if (clsResult.data) {
@@ -517,24 +565,54 @@ export default function Messages({
           return sorted[0]?.class_name || '';
         });
       }
-      const mergedMap = new Map<string, any>();
-      (historyResult.data || []).forEach((row: any) => mergedMap.set(row.id, row));
-      if (canManageFeedback && Array.isArray(feedbackResult.data)) {
-        feedbackResult.data.forEach((row: any) => mergedMap.set(row.id, row));
-      }
-      const mergedList = Array.from(mergedMap.values()).filter((row: any) => {
-        if (canManageFeedback) return true;
-        return String(row?.class_name || '').trim() !== '__PARENT_FEEDBACK__' &&
-               String(row?.target_class || '').trim() !== '__PARENT_FEEDBACK__';
-      });
-      setMessages(mergedList);
 
+      setMessages(filterVisibleMessages(historyResult.data));
+
+      if (forceRefresh && canManageFeedback && (activeTab === 'feedback' || feedbackLoaded)) {
+        fetchFeedbackData(true);
+      }
     } catch (err: any) {
       console.error('Fetch error:', err);
     } finally {
       setIsLoading(false);
     }
   };
+
+  useEffect(() => {
+    if (!madrasah?.id) return;
+    fetchData(false);
+
+    // Subscribe to background SWR revalidation updates for messages
+    const unsubMessages = requestManager.subscribe(`fetch:messages:messages:${madrasah.id}`, (result) => {
+      if (Array.isArray(result?.data)) {
+        setMessages(filterVisibleMessages(result.data));
+      }
+    });
+    const unsubFeedback = requestManager.subscribe(`fetch:messages:messages:${madrasah.id}:feedback`, (result) => {
+      if (Array.isArray(result?.data)) {
+        setFeedbackRows(result.data);
+        setFeedbackLoaded(true);
+      }
+    });
+
+    return () => {
+      unsubMessages();
+      unsubFeedback();
+    };
+  }, [madrasah?.id]);
+
+  // Lazy-load parent feedback only when opening Feedback tab (or silently after initial render for badge)
+  useEffect(() => {
+    if (!madrasah?.id || !canManageFeedback) return;
+    if (activeTab === 'feedback') {
+      fetchFeedbackData(false);
+    } else if (!feedbackLoaded) {
+      const timer = setTimeout(() => {
+        fetchFeedbackData(false);
+      }, 900);
+      return () => clearTimeout(timer);
+    }
+  }, [activeTab, madrasah?.id, canManageFeedback]);
 
   const startEdit = (item: any) => {
     setEditingItem(item);
@@ -600,7 +678,7 @@ export default function Messages({
     try {
       const { error } = await supabase.from('messages').delete().eq('id', deletingId);
       if (error) throw error;
-      await fetchData();
+      await fetchData(true);
       setShowDeleteModal(false);
       setDeletingId(null);
     } catch (err) {
@@ -619,7 +697,7 @@ export default function Messages({
       await OfflineService.safeUpdate('messages', msg.id, {
         message: JSON.stringify(newPayload)
       });
-      fetchData();
+      fetchData(true);
     } catch (err) {
       console.error(err);
     }
@@ -826,7 +904,7 @@ export default function Messages({
       setDiarySubView('overview');
       setEditingItem(null);
       resetDiaryForm();
-      await fetchData();
+      await fetchData(true);
       if (isNewDiary) {
         alert('বিষয়টির ডায়েরি সংরক্ষিত হয়েছে! সকল বিষয়ের ডায়েরি লেখা শেষে তালিকার উপরের "ডায়েরি প্রকাশ করুন" বাটনে চাপুন।');
       } else {
@@ -886,7 +964,7 @@ export default function Messages({
       } catch {}
 
       sessionStorage.removeItem(`messages_cache_${madrasah?.id}`);
-      await fetchData();
+      await fetchData(true);
       alert(`সফলভাবে ${getDisplayClassName(targetClass)} শ্রেণির মোট ${dayDiaries.length}টি বিষয়ের ডায়েরি সকল অভিভাবকের কাছে প্রকাশ করা হয়েছে!`);
     } catch (err: any) {
       console.error('Publish diary error:', err);
@@ -1056,7 +1134,7 @@ export default function Messages({
       setEditingItem(null);
       setSyllabusSubjectDetails('');
       setSyllabusSubjectNote('');
-      await fetchData();
+      await fetchData(true);
       alert('সিলেবাস সফলভাবে সংরক্ষিত হয়েছে!');
     } catch (err: any) {
       console.error(err);
@@ -1185,7 +1263,7 @@ export default function Messages({
       setEditingItem(null);
       setSuggestionSubjectDetails('');
       setSuggestionSubjectNote('');
-      await fetchData();
+      await fetchData(true);
       alert('সাজেশন সফলভাবে সংরক্ষিত হয়েছে!');
     } catch (err: any) {
       console.error(err);
@@ -1249,7 +1327,7 @@ export default function Messages({
       setShowNoticeModal(false);
       setEditingItem(null);
       setNoticeTitle(''); setNoticeDate(''); setNoticeDesc('');
-      await fetchData();
+      await fetchData(true);
     } finally { setIsSubmitting(false); }
   };
 
@@ -1271,7 +1349,7 @@ export default function Messages({
         sender_name: profile?.name || 'Admin'
       });
       setShowRoutineModal(false);
-      fetchData();
+      fetchData(true);
     } finally { setIsSubmitting(false); }
   };
 
@@ -1326,7 +1404,7 @@ export default function Messages({
       sessionStorage.removeItem(`messages_cache_${madrasah?.id}`);
       setShowSuggestionModal(false);
       setEditingItem(null);
-      await fetchData();
+      await fetchData(true);
     } finally { setIsSubmitting(false); }
   };
 
@@ -1382,13 +1460,13 @@ export default function Messages({
       sessionStorage.removeItem(`messages_cache_${madrasah?.id}`);
       setShowSyllabusModal(false);
       setEditingItem(null);
-      await fetchData();
+      await fetchData(true);
     } finally { setIsSubmitting(false); }
   };
 
   const handleDuplicateDiary = async (msg: any) => {
     if (!madrasah?.id) return;
-    setIsLoading(true);
+    setIsSubmitting(true);
     try {
       const { error } = await supabase.from('messages').insert({
         institution_id: madrasah.id,
@@ -1402,13 +1480,13 @@ export default function Messages({
       if (error) throw error;
       
       sessionStorage.removeItem(`messages_cache_${madrasah.id}`);
-      await fetchData();
+      await fetchData(true);
       alert('ডায়েরিটি সফলভাবে কপি করা হয়েছে।');
     } catch (err) {
       console.error(err);
       alert('কপি করতে সমস্যা হয়েছে।');
     } finally {
-      setIsLoading(false);
+      setIsSubmitting(false);
     }
   };
   const handleUpdateFeedback = async (item: any, nextStatusOverride?: 'pending' | 'in_review' | 'resolved') => {
@@ -1440,7 +1518,7 @@ export default function Messages({
       }
 
       const updatedRow = Array.isArray(result.data) ? result.data[0] : result.data;
-      setMessages(prev =>
+      const applyUpdatedFeedback = (prev: any[]) =>
         prev.map(m =>
           m.id === item.id
             ? (updatedRow || {
@@ -1453,10 +1531,12 @@ export default function Messages({
                 })
               })
             : m
-        )
-      );
+        );
+      setMessages(applyUpdatedFeedback);
+      setFeedbackRows(applyUpdatedFeedback);
       if (madrasah?.id) {
         sessionStorage.removeItem(`messages_cache_${madrasah.id}`);
+        requestManager.invalidatePattern(`messages:${madrasah.id}`);
       }
       setFeedbackToast({
         type: 'success',
@@ -1474,7 +1554,16 @@ export default function Messages({
     }
   };
 
-  const parsedMessages = messages.map(msg => {
+  const combinedMessagesForParsing = React.useMemo(() => {
+    const mergedMap = new Map<string, any>();
+    messages.forEach((row: any) => mergedMap.set(row.id, row));
+    if (canManageFeedback) {
+      feedbackRows.forEach((row: any) => mergedMap.set(row.id, row));
+    }
+    return Array.from(mergedMap.values());
+  }, [messages, feedbackRows, canManageFeedback]);
+
+  const parsedMessages = React.useMemo(() => combinedMessagesForParsing.map(msg => {
     let parsedMessage: any = {};
     try {
       let currentMsg = msg.message;
@@ -1498,7 +1587,7 @@ export default function Messages({
       parsedMessage = { desc: msg.message }; 
     }
     return { ...msg, parsedMessage };
-  });
+  }), [combinedMessagesForParsing]);
 
   const isFeedbackMessage = (m: any) =>
     String(m?.class_name || '').trim() === '__PARENT_FEEDBACK__' ||
@@ -1967,6 +2056,9 @@ export default function Messages({
             <button onClick={() => setActiveTab('messages')} className={`flex-1 min-w-[120px] px-4 py-3 rounded-xl font-bold flex items-center justify-center gap-2 transition-all cursor-pointer ${activeTab === 'messages' ? 'bg-blue-50 text-blue-600 border border-blue-100 dark:bg-blue-950/60 dark:text-blue-400 dark:border-blue-900 shadow-xs' : 'text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-700/50'}`}>
               <BookOpen size={18} /><span>{lang === 'bn' ? 'ডায়েরি' : 'Diary'}</span>
             </button>
+            <button onClick={() => setActiveTab('homework_check')} className={`flex-1 min-w-[140px] px-4 py-3 rounded-xl font-bold flex items-center justify-center gap-2 transition-all cursor-pointer ${activeTab === 'homework_check' ? 'bg-teal-50 text-teal-700 border border-teal-200 dark:bg-teal-950/60 dark:text-teal-300 dark:border-teal-900 shadow-xs' : 'text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-700/50'}`}>
+              <ClipboardCheck size={18} /><span>{lang === 'bn' ? 'হোমওয়ার্ক চেক' : 'Homework Check'}</span>
+            </button>
             <button onClick={() => setActiveTab('notices')} className={`flex-1 min-w-[120px] px-4 py-3 rounded-xl font-bold flex items-center justify-center gap-2 transition-all cursor-pointer ${activeTab === 'notices' ? 'bg-amber-50 text-amber-600 border border-amber-100 dark:bg-amber-950/60 dark:text-amber-400 dark:border-amber-900 shadow-xs' : 'text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-700/50'}`}>
               <Bell size={18} /><span>{lang === 'bn' ? 'নোটিশ' : 'Notice'}</span>
             </button>
@@ -2001,7 +2093,7 @@ export default function Messages({
       {/* Main Content Area */}
       <div className="space-y-4 min-h-[400px]">
          
-         {isLoading ? (
+         {isLoading && messages.length === 0 && activeTab !== 'homework_check' ? (
             <div className="py-20 text-center animate-pulse flex flex-col items-center justify-center">
               <div className="w-16 h-16 bg-blue-100 rounded-full mb-4 flex items-center justify-center">
                 <MessageSquare className="text-blue-400" size={24} />
@@ -2010,6 +2102,16 @@ export default function Messages({
             </div>
          ) : (
            <>
+              {/* === TAB 1.5: HOMEWORK CHECK === */}
+              {activeTab === 'homework_check' && (
+                <HomeworkCheckTab
+                  lang={lang}
+                  madrasah={madrasah}
+                  profile={profile}
+                  classes={classes}
+                />
+              )}
+
               {/* === TAB 1: MESSAGES === */}
               {activeTab === 'messages' && (
                 <div className="space-y-6 pb-20">
@@ -3967,10 +4069,11 @@ export default function Messages({
                       </div>
                       <button
                         type="button"
-                        onClick={() => fetchData()}
-                        className="self-start sm:self-auto inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-600 border border-slate-200 text-xs font-bold transition-all cursor-pointer"
+                        onClick={() => fetchFeedbackData(true)}
+                        disabled={isFeedbackLoading}
+                        className="self-start sm:self-auto inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-600 border border-slate-200 text-xs font-bold transition-all cursor-pointer disabled:opacity-50"
                       >
-                        <RefreshCw size={14} />
+                        <RefreshCw size={14} className={isFeedbackLoading ? 'animate-spin' : ''} />
                         <span>রিফ্রেশ</span>
                       </button>
                     </div>

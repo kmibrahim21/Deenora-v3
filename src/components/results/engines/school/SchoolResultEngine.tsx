@@ -10,7 +10,7 @@ import SmartResultAnalytics from '../../../../components/SmartResultAnalytics';
 import FinalResults from './FinalResults';
 import { generateSeatPlanPDF, generateResultPDF, generateClassResultPDF, generateExamRoutinePDF, generateMassMarksheetPDF } from '../../../../utils/pdfGenerator';
 import { generateAdmitCardPDF } from '../../../../utils/admitCardGenerator';
-import { getComponentPassMark, resolvePassMark, hasHighSchoolComponentFailure, getSubjectGradeAndPoint } from '../../../../utils/resultCalculations';
+import { getComponentPassMark, resolvePassMark, hasHighSchoolComponentFailure, getHighSchoolComponentFailureDetails, getCombinedComponentFailureDetails, getSubjectGradeAndPoint } from '../../../../utils/resultCalculations';
 
 import ExamSettingsModal from '../../ExamSettingsModal';
 import { SmartDatePicker } from '../../../../components/common/SmartDatePicker';
@@ -1018,6 +1018,9 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
   const [cqFullMarks, setCqFullMarks] = useState('');
   const [mcqFullMarks, setMcqFullMarks] = useState('');
   const [practicalFullMarks, setPracticalFullMarks] = useState('');
+  const [cqPassMarks, setCqPassMarks] = useState('');
+  const [mcqPassMarks, setMcqPassMarks] = useState('');
+  const [practicalPassMarks, setPracticalPassMarks] = useState('');
   const [pairWithId, setPairWithId] = useState<string>('');
   const [sortOrder, setSortOrder] = useState('0');
   const [isOptional, setIsOptional] = useState(false);
@@ -1440,29 +1443,23 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
             let combinedFull = sub.full_marks || 100;
             let combinedFailed = false;
 
-            // Breakdown check for parent
-            if (resultSystem === 'high_school' && hasHighSchoolComponentFailure(sub, {
-              cq: studentMarksObjLocal[`${sub.id}_cq`],
-              mcq: studentMarksObjLocal[`${sub.id}_mcq`],
-              practical: studentMarksObjLocal[`${sub.id}_practical`]
-            })) {
-              combinedFailed = true;
-            }
+            const pairedSubjects = [sub, ...children];
+            const pairedMarks = pairedSubjects.map(pSub => ({
+              cq: studentMarksObjLocal[`${pSub.id}_cq`],
+              mcq: studentMarksObjLocal[`${pSub.id}_mcq`],
+              practical: studentMarksObjLocal[`${pSub.id}_practical`]
+            }));
 
             children.forEach(child => {
               const childObtained = parseFloat(studentMarksObjLocal[child.id] || '0');
               combinedObtained += childObtained;
               combinedFull += (child.full_marks || 100);
-
-              if (resultSystem === 'high_school' && hasHighSchoolComponentFailure(child, {
-                cq: studentMarksObjLocal[`${child.id}_cq`],
-                mcq: studentMarksObjLocal[`${child.id}_mcq`],
-                practical: studentMarksObjLocal[`${child.id}_practical`]
-              })) {
-                combinedFailed = true;
-              }
               processedSubjectIds.add(child.id);
             });
+
+            if (resultSystem === 'high_school' && getCombinedComponentFailureDetails(pairedSubjects, pairedMarks).anyFailed) {
+              combinedFailed = true;
+            }
 
             if (combinedObtained < getComponentPassMark(combinedFull)) combinedFailed = true;
 
@@ -1724,30 +1721,22 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
         let combinedFull = s.full_marks || 100;
         let combinedFailed = false;
 
-        // Check breakdown for parent
-        if (resultSystem === 'high_school' && hasHighSchoolComponentFailure(s, {
-          cq: studentMarksObj[`${s.id}_cq`],
-          mcq: studentMarksObj[`${s.id}_mcq`],
-          practical: studentMarksObj[`${s.id}_practical`]
-        })) {
-          combinedFailed = true;
-        }
+        const pairedSubjects = [s, ...children];
+        const pairedMarks = pairedSubjects.map(pSub => ({
+          cq: studentMarksObj[`${pSub.id}_cq`],
+          mcq: studentMarksObj[`${pSub.id}_mcq`],
+          practical: studentMarksObj[`${pSub.id}_practical`]
+        }));
 
         for (const child of children) {
           const childObtained = parseFloat(studentMarksObj[child.id] || '0');
           combinedObtained += childObtained;
           combinedFull += (child.full_marks || 100);
-          
-          // Check breakdown for child
-          if (resultSystem === 'high_school' && hasHighSchoolComponentFailure(child, {
-            cq: studentMarksObj[`${child.id}_cq`],
-            mcq: studentMarksObj[`${child.id}_mcq`],
-            practical: studentMarksObj[`${child.id}_practical`]
-          })) {
-            combinedFailed = true;
-          }
-          
           processedSubjectIds.add(child.id);
+        }
+
+        if (resultSystem === 'high_school' && getCombinedComponentFailureDetails(pairedSubjects, pairedMarks).anyFailed) {
+          combinedFailed = true;
         }
 
         // Combined pass check (33% of total)
@@ -2122,6 +2111,13 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
     const parsedPass = parseInt(passMarks, 10);
     const effectivePass = !isNaN(parsedPass) && parsedPass >= 0 && parsedPass <= effectiveFull ? parsedPass : getComponentPassMark(effectiveFull);
 
+    const parseOptionalPositiveInt = (raw: string): number | null => {
+      const trimmed = String(raw ?? '').trim();
+      if (!trimmed) return null;
+      const num = parseInt(trimmed, 10);
+      return !isNaN(num) && num > 0 ? num : null;
+    };
+
     const subjectData = {
       exam_id: selectedExam.id,
       subject_name: subName,
@@ -2130,6 +2126,9 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
       cq_full_marks: cqFullMarks ? parseInt(cqFullMarks) : null,
       mcq_full_marks: mcqFullMarks ? parseInt(mcqFullMarks) : null,
       practical_full_marks: practicalFullMarks ? parseInt(practicalFullMarks) : null,
+      cq_pass_marks: parseOptionalPositiveInt(cqPassMarks),
+      mcq_pass_marks: parseOptionalPositiveInt(mcqPassMarks),
+      practical_pass_marks: parseOptionalPositiveInt(practicalPassMarks),
       pair_with_id: pairWithId || null,
       sort_order: parseInt(sortOrder) || 0,
       is_optional: isOptional
@@ -2162,6 +2161,9 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
       setCqFullMarks('');
       setMcqFullMarks('');
       setPracticalFullMarks('');
+      setCqPassMarks('');
+      setMcqPassMarks('');
+      setPracticalPassMarks('');
       setPairWithId('');
       setSortOrder('0');
       setIsOptional(false);
@@ -2181,6 +2183,9 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
     setCqFullMarks(subject.cq_full_marks?.toString() || '');
     setMcqFullMarks(subject.mcq_full_marks?.toString() || '');
     setPracticalFullMarks(subject.practical_full_marks?.toString() || '');
+    setCqPassMarks(subject.cq_pass_marks !== null && subject.cq_pass_marks !== undefined ? String(subject.cq_pass_marks) : '');
+    setMcqPassMarks(subject.mcq_pass_marks !== null && subject.mcq_pass_marks !== undefined ? String(subject.mcq_pass_marks) : '');
+    setPracticalPassMarks(subject.practical_pass_marks !== null && subject.practical_pass_marks !== undefined ? String(subject.practical_pass_marks) : '');
     setPairWithId(subject.pair_with_id || '');
     setSortOrder(subject.sort_order !== null && subject.sort_order !== undefined ? String(subject.sort_order) : '0');
     setIsOptional(subject.is_optional || false);
@@ -2241,9 +2246,12 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
         subject_name: s.subject_name,
         full_marks: s.full_marks,
         pass_marks: s.pass_marks,
-        cq_full_marks: s.cq_full_marks,
-        mcq_full_marks: s.mcq_full_marks,
-        practical_full_marks: s.practical_full_marks,
+        cq_full_marks: s.cq_full_marks ?? null,
+        mcq_full_marks: s.mcq_full_marks ?? null,
+        practical_full_marks: s.practical_full_marks ?? null,
+        cq_pass_marks: s.cq_pass_marks ?? null,
+        mcq_pass_marks: s.mcq_pass_marks ?? null,
+        practical_pass_marks: s.practical_pass_marks ?? null,
         pair_with_id: null, // Reset pair as the ID would be different
         sort_order: s.sort_order || 0,
         is_optional: s.is_optional || false
@@ -2500,11 +2508,15 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
       const pct = full > 0 ? (obtained / full) * 100 : 0;
       let hasFailedSub = obtained < pass;
 
-      if (resultSystem === 'high_school' && hasHighSchoolComponentFailure(s, {
-        cq: studentMarks[`${s.id}_cq`],
-        mcq: studentMarks[`${s.id}_mcq`],
-        practical: studentMarks[`${s.id}_practical`]
-      })) {
+      const compFailure = resultSystem === 'high_school'
+        ? getHighSchoolComponentFailureDetails(s, {
+            cq: studentMarks[`${s.id}_cq`],
+            mcq: studentMarks[`${s.id}_mcq`],
+            practical: studentMarks[`${s.id}_practical`]
+          })
+        : { cqFailed: false, mcqFailed: false, practicalFailed: false, anyFailed: false };
+
+      if (compFailure.anyFailed) {
         hasFailedSub = true;
       }
 
@@ -2525,13 +2537,19 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
         pass_marks: pass,
         class_highest: classHighest,
         is_optional: getIsSubjectOptionalForStudent(studentId, s.id, examId, examClassId, s.is_optional),
-        cq_marks: studentMarks[`${s.id}_cq`] || null,
-        mcq_marks: studentMarks[`${s.id}_mcq`] || null,
-        practical_marks: studentMarks[`${s.id}_practical`] || null,
-        cq_full_marks: s.cq_full_marks,
-        mcq_full_marks: s.mcq_full_marks,
-        practical_full_marks: s.practical_full_marks,
-        pair_with_id: s.pair_with_id
+        cq_marks: studentMarks[`${s.id}_cq`] ?? null,
+        mcq_marks: studentMarks[`${s.id}_mcq`] ?? null,
+        practical_marks: studentMarks[`${s.id}_practical`] ?? null,
+        cq_full_marks: s.cq_full_marks ?? null,
+        mcq_full_marks: s.mcq_full_marks ?? null,
+        practical_full_marks: s.practical_full_marks ?? null,
+        cq_pass_marks: s.cq_pass_marks ?? null,
+        mcq_pass_marks: s.mcq_pass_marks ?? null,
+        practical_pass_marks: s.practical_pass_marks ?? null,
+        cq_failed: compFailure.cqFailed,
+        mcq_failed: compFailure.mcqFailed,
+        practical_failed: compFailure.practicalFailed,
+        pair_with_id: s.pair_with_id ?? null
       };
     });
   };
@@ -4377,6 +4395,15 @@ const previewLogoSize = isClassMode ? 'w-[68px] h-[68px]' : 'w-[88px] h-[88px]';
                          <p className="text-[9px] font-black text-slate-400 uppercase">পূর্ণমান: {s.full_marks}</p>
                          <p className="text-[9px] font-black text-red-400 uppercase">পাস: {s.pass_marks}</p>
                       </div>
+                      {resultSystem === 'high_school' && (Number(s.cq_pass_marks || 0) > 0 || Number(s.mcq_pass_marks || 0) > 0 || Number(s.practical_pass_marks || 0) > 0) && (
+                        <div className="px-2 py-0.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200/80 dark:border-rose-800/70 text-[9px] font-black text-rose-600 dark:text-rose-300">
+                          {[
+                            Number(s.cq_pass_marks || 0) > 0 ? `CQ পাস: ${lang === 'bn' ? String(s.cq_pass_marks).replace(/\d/g, d => '০১২৩৪৫৬৭৮৯'[Number(d)]) : s.cq_pass_marks}` : '',
+                            Number(s.mcq_pass_marks || 0) > 0 ? `MCQ পাস: ${lang === 'bn' ? String(s.mcq_pass_marks).replace(/\d/g, d => '০১২৩৪৫৬৭৮৯'[Number(d)]) : s.mcq_pass_marks}` : '',
+                            Number(s.practical_pass_marks || 0) > 0 ? `PR পাস: ${lang === 'bn' ? String(s.practical_pass_marks).replace(/\d/g, d => '০১২৩৪৫৬৭৮৯'[Number(d)]) : s.practical_pass_marks}` : ''
+                          ].filter(Boolean).join(' | ')}
+                        </div>
+                      )}
                       {role === 'madrasah_admin' && (
                          <div className="flex gap-2">
                            <button 
@@ -4581,7 +4608,26 @@ const previewLogoSize = isClassMode ? 'w-[68px] h-[68px]' : 'w-[88px] h-[88px]';
                                             )}
                                         </div>
                                     </td>
-                                    {subjects.map((sub, idx) => (
+                                    {subjects.map((sub, idx) => {
+                                        const rawTotalStr = marksData[std.id]?.[sub.id];
+                                        const hasEnteredAny =
+                                          (rawTotalStr !== undefined && rawTotalStr !== '' && rawTotalStr !== null) ||
+                                          (marksData[std.id]?.[`${sub.id}_cq`] !== undefined && marksData[std.id]?.[`${sub.id}_cq`] !== '') ||
+                                          (marksData[std.id]?.[`${sub.id}_mcq`] !== undefined && marksData[std.id]?.[`${sub.id}_mcq`] !== '') ||
+                                          (marksData[std.id]?.[`${sub.id}_practical`] !== undefined && marksData[std.id]?.[`${sub.id}_practical`] !== '');
+                                        const isPairedChildOrParent = Boolean(sub.pair_with_id) || subjects.some(c => c.pair_with_id === sub.id);
+                                        const compFail = resultSystem === 'high_school' && hasEnteredAny && !isPairedChildOrParent
+                                          ? getHighSchoolComponentFailureDetails(sub, {
+                                              cq: marksData[std.id]?.[`${sub.id}_cq`],
+                                              mcq: marksData[std.id]?.[`${sub.id}_mcq`],
+                                              practical: marksData[std.id]?.[`${sub.id}_practical`]
+                                            })
+                                          : { cqFailed: false, mcqFailed: false, practicalFailed: false, anyFailed: false };
+                                        const totalFailed = hasEnteredAny && !isPairedChildOrParent && (parseFloat(rawTotalStr || '0') < resolvePassMark(sub.pass_marks, sub.full_marks || 100) || compFail.anyFailed);
+                                        const baseInputStyle = madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-50 border-slate-100 text-slate-900';
+                                        const failInputStyle = madrasah?.theme === 'dark' ? 'bg-red-950/60 border-red-500 text-red-300' : 'bg-red-50 border-red-400 text-red-700';
+
+                                        return (
                                         <td key={sub.id} className={`py-4 px-2 ${idx === 0 ? 'pl-4' : ''}`}>
                                             {resultSystem === 'high_school' ? (
                                                 <div className="flex flex-col gap-1.5 min-w-[120px]">
@@ -4601,7 +4647,8 @@ const previewLogoSize = isClassMode ? 'w-[68px] h-[68px]' : 'w-[88px] h-[88px]';
                                                             max={sub.cq_full_marks || sub.full_marks}
                                                             tabIndex={getTabIndex(`${sub.id}_cq`)}
                                                             placeholder="CQ"
-                                                            className={`w-full h-8 ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-50 border-slate-100 text-slate-900'} rounded-md text-center font-black text-[10px] outline-none transition-all`}
+                                                            title={Number(sub.cq_pass_marks || 0) > 0 ? `CQ পাস: ${sub.cq_pass_marks}` : 'CQ'}
+                                                            className={`w-full h-8 border ${compFail.cqFailed ? failInputStyle : baseInputStyle} rounded-md text-center font-black text-[10px] outline-none transition-all`}
                                                             value={marksData[std.id]?.[`${sub.id}_cq`] || ''}
                                                             onFocus={(e) => e.target.select()}
                                                             onKeyDown={(e) => handleKeyDown(e, `${sub.id}_cq`)}
@@ -4640,7 +4687,8 @@ const previewLogoSize = isClassMode ? 'w-[68px] h-[68px]' : 'w-[88px] h-[88px]';
                                                             max={sub.mcq_full_marks || sub.full_marks}
                                                             tabIndex={getTabIndex(`${sub.id}_mcq`)}
                                                             placeholder="MCQ"
-                                                            className={`w-full h-8 ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-50 border-slate-100 text-slate-900'} rounded-md text-center font-black text-[10px] outline-none transition-all`}
+                                                            title={Number(sub.mcq_pass_marks || 0) > 0 ? `MCQ পাস: ${sub.mcq_pass_marks}` : 'MCQ'}
+                                                            className={`w-full h-8 border ${compFail.mcqFailed ? failInputStyle : baseInputStyle} rounded-md text-center font-black text-[10px] outline-none transition-all`}
                                                             value={marksData[std.id]?.[`${sub.id}_mcq`] || ''}
                                                             onFocus={(e) => e.target.select()}
                                                             onKeyDown={(e) => handleKeyDown(e, `${sub.id}_mcq`)}
@@ -4679,7 +4727,8 @@ const previewLogoSize = isClassMode ? 'w-[68px] h-[68px]' : 'w-[88px] h-[88px]';
                                                             max={sub.practical_full_marks || sub.full_marks}
                                                             tabIndex={getTabIndex(`${sub.id}_practical`)}
                                                             placeholder="PR"
-                                                            className={`w-full h-8 ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-50 border-slate-100 text-slate-900'} rounded-md text-center font-black text-[10px] outline-none transition-all`}
+                                                            title={Number(sub.practical_pass_marks || 0) > 0 ? `PR পাস: ${sub.practical_pass_marks}` : 'PR'}
+                                                            className={`w-full h-8 border ${compFail.practicalFailed ? failInputStyle : baseInputStyle} rounded-md text-center font-black text-[10px] outline-none transition-all`}
                                                             value={marksData[std.id]?.[`${sub.id}_practical`] || ''}
                                                             onFocus={(e) => e.target.select()}
                                                             onKeyDown={(e) => handleKeyDown(e, `${sub.id}_practical`)}
@@ -4709,8 +4758,13 @@ const previewLogoSize = isClassMode ? 'w-[68px] h-[68px]' : 'w-[88px] h-[88px]';
                                                             }}
                                                         />
                                                     </div>
-                                                    <div className={`text-[9px] text-center font-bold ${madrasah?.theme === 'dark' ? 'text-blue-400' : 'text-blue-600'}`}>
-                                                        Total: {marksData[std.id]?.[sub.id] || '0'}
+                                                    <div className={`text-[9px] text-center font-bold flex items-center justify-center gap-1 ${totalFailed ? 'text-red-600 dark:text-red-400' : (madrasah?.theme === 'dark' ? 'text-blue-400' : 'text-blue-600')}`}>
+                                                        <span>Total: {marksData[std.id]?.[sub.id] || '0'}</span>
+                                                        {totalFailed && (
+                                                          <span className="px-1 py-0.2 bg-red-100 dark:bg-red-950 text-red-700 dark:text-red-300 rounded font-black text-[8px]">
+                                                            F (0.00)
+                                                          </span>
+                                                        )}
                                                     </div>
                                                 </div>
                                             ) : (
@@ -4750,7 +4804,8 @@ const previewLogoSize = isClassMode ? 'w-[68px] h-[68px]' : 'w-[88px] h-[88px]';
                                                 />
                                             )}
                                         </td>
-                                    ))}
+                                        );
+                                    })}
                                     <td className="py-4 px-2">
                                         <input 
                                             id={`school-mark-attendance-${sIndex}`}
@@ -5246,9 +5301,9 @@ const previewLogoSize = isClassMode ? 'w-[68px] h-[68px]' : 'w-[88px] h-[88px]';
           <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border border-slate-800' : 'bg-white'} w-full max-w-sm rounded-[3rem] p-8 space-y-6 animate-in zoom-in-95`}>
              <div className="flex items-center justify-between">
                <h3 className={`text-xl font-black ${madrasah?.theme === 'dark' ? 'text-blue-400' : 'text-[#1E3A8A]'}`}>{editingSubject ? 'বিষয় এডিট করুন' : 'বিষয় যোগ করুন'}</h3>
-               <button onClick={() => { setShowAddSubject(false); setEditingSubject(null); setSubName(''); setSortOrder('0'); setIsOptional(false); }} className={`w-9 h-9 ${madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-500' : 'bg-slate-50 text-slate-400'} rounded-xl flex items-center justify-center`}><X size={18} /></button>
+               <button onClick={() => { setShowAddSubject(false); setEditingSubject(null); setSubName(''); setCqFullMarks(''); setMcqFullMarks(''); setPracticalFullMarks(''); setCqPassMarks(''); setMcqPassMarks(''); setPracticalPassMarks(''); setPairWithId(''); setSortOrder('0'); setIsOptional(false); }} className={`w-9 h-9 ${madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-500' : 'bg-slate-50 text-slate-400'} rounded-xl flex items-center justify-center`}><X size={18} /></button>
              </div>
-             <div className="space-y-4">
+             <div className="space-y-4 max-h-[75vh] overflow-y-auto pr-1">
                 <div className="relative"><input type="text" className={`w-full h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 text-white' : 'bg-slate-50 text-[#1E293B]'} rounded-2xl px-12 font-black text-sm outline-none border-2 border-transparent focus:border-[#2563EB]/20 transition-all`} placeholder="বিষয়ের নাম (যেমন: কুরআন)" value={subName} onChange={(e) => setSubName(e.target.value)} /><BookOpen size={20} className="absolute left-4 top-4 text-slate-300 dark:text-slate-600" /></div>
                 {(resultSystem === 'grading_optional' || resultSystem === 'high_school') && (
                   <div className="flex items-center gap-2 p-3 rounded-2xl border border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/50">
@@ -5273,18 +5328,34 @@ const previewLogoSize = isClassMode ? 'w-[68px] h-[68px]' : 'w-[88px] h-[88px]';
                     <div className="relative"><input type="number" className={`w-full h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 text-white' : 'bg-slate-50 text-[#1E293B]'} rounded-2xl px-12 font-black text-sm outline-none border-2 border-transparent focus:border-[#2563EB]/20 transition-all`} placeholder="পাস" value={passMarks} onChange={(e) => setPassMarks(e.target.value)} /><AlertCircle className="absolute left-4 top-4 text-slate-300 dark:text-slate-600" size={20}/></div>
                 </div>
                 {resultSystem === 'high_school' && (
-                  <div className="grid grid-cols-3 gap-2">
-                    <div className="space-y-1">
-                      <label className="text-[10px] font-black text-slate-400 uppercase px-1">CQ</label>
-                      <input type="number" className={`w-full h-12 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 text-white' : 'bg-slate-50 text-[#1E293B]'} rounded-xl px-4 font-black text-xs outline-none border-2 border-transparent focus:border-[#2563EB]/20 transition-all`} placeholder="CQ" value={cqFullMarks} onChange={(e) => setCqFullMarks(e.target.value)} />
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-3 gap-2">
+                      <div className="space-y-1">
+                        <label className="text-[10px] font-black text-slate-400 uppercase px-1">CQ পূর্ণমান</label>
+                        <input type="number" min="0" className={`w-full h-12 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 text-white' : 'bg-slate-50 text-[#1E293B]'} rounded-xl px-3 font-black text-xs outline-none border-2 border-transparent focus:border-[#2563EB]/20 transition-all`} placeholder="CQ" value={cqFullMarks} onChange={(e) => setCqFullMarks(e.target.value)} />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[10px] font-black text-slate-400 uppercase px-1">MCQ পূর্ণমান</label>
+                        <input type="number" min="0" className={`w-full h-12 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 text-white' : 'bg-slate-50 text-[#1E293B]'} rounded-xl px-3 font-black text-xs outline-none border-2 border-transparent focus:border-[#2563EB]/20 transition-all`} placeholder="MCQ" value={mcqFullMarks} onChange={(e) => setMcqFullMarks(e.target.value)} />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[10px] font-black text-slate-400 uppercase px-1">PR পূর্ণমান</label>
+                        <input type="number" min="0" className={`w-full h-12 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 text-white' : 'bg-slate-50 text-[#1E293B]'} rounded-xl px-3 font-black text-xs outline-none border-2 border-transparent focus:border-[#2563EB]/20 transition-all`} placeholder="Prac" value={practicalFullMarks} onChange={(e) => setPracticalFullMarks(e.target.value)} />
+                      </div>
                     </div>
-                    <div className="space-y-1">
-                      <label className="text-[10px] font-black text-slate-400 uppercase px-1">MCQ</label>
-                      <input type="number" className={`w-full h-12 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 text-white' : 'bg-slate-50 text-[#1E293B]'} rounded-xl px-4 font-black text-xs outline-none border-2 border-transparent focus:border-[#2563EB]/20 transition-all`} placeholder="MCQ" value={mcqFullMarks} onChange={(e) => setMcqFullMarks(e.target.value)} />
-                    </div>
-                    <div className="space-y-1">
-                      <label className="text-[10px] font-black text-slate-400 uppercase px-1">PR</label>
-                      <input type="number" className={`w-full h-12 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 text-white' : 'bg-slate-50 text-[#1E293B]'} rounded-xl px-4 font-black text-xs outline-none border-2 border-transparent focus:border-[#2563EB]/20 transition-all`} placeholder="Prac" value={practicalFullMarks} onChange={(e) => setPracticalFullMarks(e.target.value)} />
+                    <div className="grid grid-cols-3 gap-2">
+                      <div className="space-y-1">
+                        <label className="text-[9.5px] font-black text-rose-500/90 dark:text-rose-400 px-1 leading-tight block">CQ পাস মার্ক (ঐচ্ছিক)</label>
+                        <input type="number" min="0" className={`w-full h-11 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 text-white border-slate-700' : 'bg-rose-50/40 text-[#1E293B] border-rose-100'} rounded-xl px-3 font-black text-xs outline-none border focus:border-rose-400 transition-all`} placeholder="যেমন: 23" value={cqPassMarks} onChange={(e) => setCqPassMarks(e.target.value)} />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[9.5px] font-black text-rose-500/90 dark:text-rose-400 px-1 leading-tight block">MCQ পাস মার্ক (ঐচ্ছিক)</label>
+                        <input type="number" min="0" className={`w-full h-11 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 text-white border-slate-700' : 'bg-rose-50/40 text-[#1E293B] border-rose-100'} rounded-xl px-3 font-black text-xs outline-none border focus:border-rose-400 transition-all`} placeholder="যেমন: 10" value={mcqPassMarks} onChange={(e) => setMcqPassMarks(e.target.value)} />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[9.5px] font-black text-rose-500/90 dark:text-rose-400 px-1 leading-tight block">ব্যবহারিক পাস মার্ক (ঐচ্ছিক)</label>
+                        <input type="number" min="0" className={`w-full h-11 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 text-white border-slate-700' : 'bg-rose-50/40 text-[#1E293B] border-rose-100'} rounded-xl px-3 font-black text-xs outline-none border focus:border-rose-400 transition-all`} placeholder="যেমন: 8" value={practicalPassMarks} onChange={(e) => setPracticalPassMarks(e.target.value)} />
+                      </div>
                     </div>
                   </div>
                 )}

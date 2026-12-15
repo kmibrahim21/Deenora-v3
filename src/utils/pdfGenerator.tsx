@@ -40,7 +40,7 @@ import {
 import { solaimanLipiBase64 } from './fonts';
 import { saveJsPdf } from './fileDownloader';
 import { downloadServerPdf, wrapHtmlForPdf } from './serverPdfHelper';
-import { getComponentPassMark, resolvePassMark, hasHighSchoolComponentFailure, getSubjectGradeAndPoint } from './resultCalculations';
+import { getComponentPassMark, resolvePassMark, hasHighSchoolComponentFailure, getCombinedComponentFailureDetails, getSubjectGradeAndPoint } from './resultCalculations';
 
 export const solaimanLipiFontEmbedCSS = `
   @font-face {
@@ -968,17 +968,6 @@ export const generateClassResultPDF = async (
                 const markValP = mP !== undefined && mP !== null && mP !== '' ? Number(mP) : 0;
                 combinedObtained += markValP;
 
-                // Check Parent Breakdown
-                if (resultSystem === 'high_school') {
-                    if (hasHighSchoolComponentFailure(s, {
-                        cq: studentMarks[`${s.id}_cq`],
-                        mcq: studentMarks[`${s.id}_mcq`],
-                        practical: studentMarks[`${s.id}_practical`]
-                    })) {
-                        combinedFailed = true;
-                    }
-                }
-
                 // Children marks
                 children.forEach(child => {
                     const rawMC = studentMarks[child.id];
@@ -987,19 +976,30 @@ export const generateClassResultPDF = async (
                     combinedObtained += markValC;
                     const rawChildFull = Number(child.full_marks ?? child.total_marks);
                     combinedFull += !isNaN(rawChildFull) && rawChildFull > 0 ? rawChildFull : 100;
-
-                    // Check Child Breakdown
-                    if (resultSystem === 'high_school') {
-                        if (hasHighSchoolComponentFailure(child, {
-                            cq: studentMarks[`${child.id}_cq`],
-                            mcq: studentMarks[`${child.id}_mcq`],
-                            practical: studentMarks[`${child.id}_practical`]
-                        })) {
-                            combinedFailed = true;
-                        }
-                    }
                     processedSubjectIds.add(child.id);
                 });
+
+                // Check Combined CQ/MCQ/Practical pass marks across paired papers (only when configured)
+                if (resultSystem === 'high_school') {
+                    const combinedCompFail = getCombinedComponentFailureDetails(
+                        [s, ...children],
+                        [
+                            {
+                                cq: studentMarks[`${s.id}_cq`],
+                                mcq: studentMarks[`${s.id}_mcq`],
+                                practical: studentMarks[`${s.id}_practical`]
+                            },
+                            ...children.map(child => ({
+                                cq: studentMarks[`${child.id}_cq`],
+                                mcq: studentMarks[`${child.id}_mcq`],
+                                practical: studentMarks[`${child.id}_practical`]
+                            }))
+                        ]
+                    );
+                    if (combinedCompFail.anyFailed) {
+                        combinedFailed = true;
+                    }
+                }
 
                 // Overall combined pass
                 if (combinedObtained < getComponentPassMark(combinedFull)) combinedFailed = true;
@@ -2016,6 +2016,15 @@ const buildFinalMarksheetRows = (
             full_marks: Math.round(fullMarks * 10) / 10,
             pass_marks: Math.round(passMarks * 10) / 10,
             marks_obtained: hasMark ? cleanNum(val) : '',
+            cq_marks: detail?.cq_marks ?? null,
+            mcq_marks: detail?.mcq_marks ?? null,
+            practical_marks: detail?.practical_marks ?? null,
+            cq_pass_marks: detail?.cq_pass_marks ?? null,
+            mcq_pass_marks: detail?.mcq_pass_marks ?? null,
+            practical_pass_marks: detail?.practical_pass_marks ?? null,
+            cq_failed: Boolean(detail?.cq_failed),
+            mcq_failed: Boolean(detail?.mcq_failed),
+            practical_failed: Boolean(detail?.practical_failed),
             grade,
             grade_point: gp,
             is_optional: Boolean(detail?.is_optional),
@@ -3268,5 +3277,284 @@ export const generateConsolidatedBranchReportPDF = async (
         }
     }
 };
+
+export interface HomeworkMonthlyPdfRow {
+    student_id: string;
+    roll: string | number;
+    student_name: string;
+    total_checked: number;
+    done_count: number;
+    not_done_count: number;
+    percentage: number;
+}
+
+export interface HomeworkMonthlyPdfParams {
+    madrasah: Institution | null;
+    className: string;
+    monthLabel: string;
+    subjectLabel: string;
+    rows: HomeworkMonthlyPdfRow[];
+    totals: {
+        totalChecks: number;
+        totalDone: number;
+        totalNotDone: number;
+        overallPct: number;
+    };
+    lang?: 'en' | 'bn';
+}
+
+// --- HOMEWORK MONTHLY REPORT PDF (PORTRAIT A4) ---
+export const generateHomeworkMonthlyPDF = async (params: HomeworkMonthlyPdfParams) => {
+    const { madrasah, className, monthLabel, subjectLabel, rows, totals, lang = 'bn' } = params;
+    const isBn = lang === 'bn';
+    const toBnDigits = (v: string | number) => {
+        if (!isBn) return String(v);
+        const map = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
+        return String(v).replace(/\d/g, (d) => map[Number(d)]);
+    };
+
+    const logoDataUrl = await loadImageSafe(madrasah?.logo_url);
+    const ROWS_FIRST_PAGE = 22;
+    const ROWS_NEXT_PAGE = 28;
+
+    const pages: { rows: HomeworkMonthlyPdfRow[]; startIndex: number }[] = [];
+    if (rows.length === 0) {
+        pages.push({ rows: [], startIndex: 0 });
+    } else {
+        let cursor = 0;
+        while (cursor < rows.length) {
+            const limit = pages.length === 0 ? ROWS_FIRST_PAGE : ROWS_NEXT_PAGE;
+            pages.push({ rows: rows.slice(cursor, cursor + limit), startIndex: cursor });
+            cursor += limit;
+        }
+    }
+
+    const printedDate = new Date().toLocaleDateString(isBn ? 'bn-BD' : 'en-GB', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+    });
+
+    const container = document.createElement('div');
+    container.style.position = 'fixed';
+    container.style.left = '-9999px';
+    container.style.top = '0';
+    container.style.background = '#ffffff';
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    try {
+        await new Promise<void>((resolve) => {
+            root.render(
+                <div id="homework-monthly-pdf-wrapper" className="font-solaiman bg-white text-slate-900">
+                    {pages.map((p, pageIdx) => {
+                        const isFirst = pageIdx === 0;
+                        const isLast = pageIdx === pages.length - 1;
+                        return (
+                            <div
+                                key={pageIdx}
+                                style={{
+                                    width: '794px',
+                                    minHeight: '1123px',
+                                    padding: '32px 34px',
+                                    backgroundColor: '#ffffff',
+                                    boxSizing: 'border-box',
+                                    display: 'flex',
+                                    flexDirection: 'column',
+                                }}
+                            >
+                                {/* Header */}
+                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '2px solid #1e3a8a', paddingBottom: '12px', marginBottom: '14px' }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                                        {logoDataUrl ? (
+                                            <img
+                                                src={logoDataUrl}
+                                                alt="Logo"
+                                                style={{ width: '54px', height: '54px', objectFit: 'contain', borderRadius: '8px' }}
+                                            />
+                                        ) : null}
+                                        <div>
+                                            <div style={{ fontSize: '20px', fontWeight: 800, color: '#1e3a8a', lineHeight: 1.2 }}>
+                                                {madrasah?.name || (isBn ? 'শিক্ষাপ্রতিষ্ঠান' : 'Institution')}
+                                            </div>
+                                            {madrasah?.address ? (
+                                                <div style={{ fontSize: '12px', color: '#475569', marginTop: '2px' }}>
+                                                    {madrasah.address}
+                                                </div>
+                                            ) : null}
+                                        </div>
+                                    </div>
+                                    <div style={{ textAlign: 'right' }}>
+                                        <div style={{ display: 'inline-block', backgroundColor: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe', borderRadius: '8px', padding: '5px 12px', fontSize: '13px', fontWeight: 700 }}>
+                                            {isBn ? 'মাসিক হোমওয়ার্ক রিপোর্ট' : 'Monthly Homework Report'}
+                                        </div>
+                                        <div style={{ fontSize: '11px', color: '#64748b', marginTop: '4px' }}>
+                                            {isBn ? `তারিখ: ${printedDate}` : `Printed: ${printedDate}`}
+                                        </div>
+                                    </div>
+                                </div>
+
+                                {/* Metadata & Summary Strip on First Page */}
+                                {isFirst ? (
+                                    <>
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', gap: '10px', backgroundColor: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '10px', padding: '10px 14px', marginBottom: '12px', fontSize: '13px' }}>
+                                            <div><strong>{isBn ? 'শ্রেণি:' : 'Class:'}</strong> {className}</div>
+                                            <div><strong>{isBn ? 'মাস:' : 'Month:'}</strong> {monthLabel}</div>
+                                            <div><strong>{isBn ? 'বিষয়:' : 'Subject:'}</strong> {subjectLabel}</div>
+                                        </div>
+                                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '10px', marginBottom: '14px' }}>
+                                            <div style={{ backgroundColor: '#f1f5f9', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '8px 10px', textAlign: 'center' }}>
+                                                <div style={{ fontSize: '11px', color: '#475569' }}>{isBn ? 'মোট শিক্ষার্থী' : 'Students'}</div>
+                                                <div style={{ fontSize: '17px', fontWeight: 800, color: '#0f172a' }}>{toBnDigits(rows.length)}</div>
+                                            </div>
+                                            <div style={{ backgroundColor: '#ecfdf5', border: '1px solid #a7f3d0', borderRadius: '8px', padding: '8px 10px', textAlign: 'center' }}>
+                                                <div style={{ fontSize: '11px', color: '#047857' }}>{isBn ? 'মোট করেছে' : 'Total Done'}</div>
+                                                <div style={{ fontSize: '17px', fontWeight: 800, color: '#065f46' }}>{toBnDigits(totals.totalDone)}</div>
+                                            </div>
+                                            <div style={{ backgroundColor: '#fff1f2', border: '1px solid #fecdd3', borderRadius: '8px', padding: '8px 10px', textAlign: 'center' }}>
+                                                <div style={{ fontSize: '11px', color: '#be123c' }}>{isBn ? 'মোট করেনি' : 'Not Done'}</div>
+                                                <div style={{ fontSize: '17px', fontWeight: 800, color: '#9f1239' }}>{toBnDigits(totals.totalNotDone)}</div>
+                                            </div>
+                                            <div style={{ backgroundColor: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '8px', padding: '8px 10px', textAlign: 'center' }}>
+                                                <div style={{ fontSize: '11px', color: '#1d4ed8' }}>{isBn ? 'গড় সম্পন্নের হার' : 'Overall Rate'}</div>
+                                                <div style={{ fontSize: '17px', fontWeight: 800, color: '#1e3a8a' }}>{toBnDigits(totals.overallPct)}%</div>
+                                            </div>
+                                        </div>
+                                    </>
+                                ) : (
+                                    <div style={{ fontSize: '12px', color: '#475569', marginBottom: '10px', display: 'flex', justifyContent: 'space-between' }}>
+                                        <span>{className} • {monthLabel} • {subjectLabel}</span>
+                                        <span>{isBn ? `পৃষ্ঠা ${toBnDigits(pageIdx + 1)} / ${toBnDigits(pages.length)}` : `Page ${pageIdx + 1} / ${pages.length}`}</span>
+                                    </div>
+                                )}
+
+                                {/* Table */}
+                                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
+                                    <thead>
+                                        <tr style={{ backgroundColor: '#1e3a8a', color: '#ffffff' }}>
+                                            <th style={{ border: '1px solid #1e3a8a', padding: '8px 6px', width: '48px', textAlign: 'center' }}>{isBn ? 'ক্রম' : 'SL'}</th>
+                                            <th style={{ border: '1px solid #1e3a8a', padding: '8px 6px', width: '68px', textAlign: 'center' }}>{isBn ? 'রোল' : 'Roll'}</th>
+                                            <th style={{ border: '1px solid #1e3a8a', padding: '8px 10px', textAlign: 'left' }}>{isBn ? 'শিক্ষার্থীর নাম' : 'Student Name'}</th>
+                                            <th style={{ border: '1px solid #1e3a8a', padding: '8px 6px', width: '92px', textAlign: 'center' }}>{isBn ? 'মোট চেক দিন' : 'Checked'}</th>
+                                            <th style={{ border: '1px solid #1e3a8a', padding: '8px 6px', width: '84px', textAlign: 'center' }}>{isBn ? 'করেছে' : 'Done'}</th>
+                                            <th style={{ border: '1px solid #1e3a8a', padding: '8px 6px', width: '84px', textAlign: 'center' }}>{isBn ? 'করেনি' : 'Not Done'}</th>
+                                            <th style={{ border: '1px solid #1e3a8a', padding: '8px 6px', width: '92px', textAlign: 'center' }}>{isBn ? 'শতকরা হার' : 'Rate %'}</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {p.rows.length === 0 ? (
+                                            <tr>
+                                                <td colSpan={7} style={{ border: '1px solid #cbd5e1', padding: '24px', textAlign: 'center', color: '#64748b' }}>
+                                                    {isBn ? 'কোনো তথ্য পাওয়া যায়নি।' : 'No records found.'}
+                                                </td>
+                                            </tr>
+                                        ) : (
+                                            p.rows.map((r, idx) => {
+                                                const rateBg = r.total_checked === 0
+                                                    ? '#f1f5f9'
+                                                    : r.percentage >= 80
+                                                        ? '#dcfce7'
+                                                        : r.percentage >= 50
+                                                            ? '#fef3c7'
+                                                            : '#ffe4e6';
+                                                const rateColor = r.total_checked === 0
+                                                    ? '#475569'
+                                                    : r.percentage >= 80
+                                                        ? '#166534'
+                                                        : r.percentage >= 50
+                                                            ? '#92400e'
+                                                            : '#9f1239';
+                                                return (
+                                                    <tr key={r.student_id || idx} style={{ backgroundColor: idx % 2 === 0 ? '#ffffff' : '#f8fafc' }}>
+                                                        <td style={{ border: '1px solid #cbd5e1', padding: '7px 6px', textAlign: 'center', fontWeight: 600 }}>
+                                                            {toBnDigits(p.startIndex + idx + 1)}
+                                                        </td>
+                                                        <td style={{ border: '1px solid #cbd5e1', padding: '7px 6px', textAlign: 'center', fontWeight: 700 }}>
+                                                            {toBnDigits(r.roll)}
+                                                        </td>
+                                                        <td style={{ border: '1px solid #cbd5e1', padding: '7px 10px', fontWeight: 700, color: '#0f172a' }}>
+                                                            {r.student_name}
+                                                        </td>
+                                                        <td style={{ border: '1px solid #cbd5e1', padding: '7px 6px', textAlign: 'center', fontWeight: 700 }}>
+                                                            {toBnDigits(r.total_checked)}
+                                                        </td>
+                                                        <td style={{ border: '1px solid #cbd5e1', padding: '7px 6px', textAlign: 'center', fontWeight: 700, color: '#047857' }}>
+                                                            {toBnDigits(r.done_count)}
+                                                        </td>
+                                                        <td style={{ border: '1px solid #cbd5e1', padding: '7px 6px', textAlign: 'center', fontWeight: 700, color: '#be123c' }}>
+                                                            {toBnDigits(r.not_done_count)}
+                                                        </td>
+                                                        <td style={{ border: '1px solid #cbd5e1', padding: '7px 6px', textAlign: 'center', fontWeight: 800, backgroundColor: rateBg, color: rateColor }}>
+                                                            {r.total_checked > 0 ? `${toBnDigits(r.percentage)}%` : '-'}
+                                                        </td>
+                                                    </tr>
+                                                );
+                                            })
+                                        )}
+                                    </tbody>
+                                </table>
+
+                                {/* Footer / Signatures */}
+                                <div style={{ marginTop: 'auto', paddingTop: '24px' }}>
+                                    {isLast ? (
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', padding: '16px 24px 8px' }}>
+                                            <div style={{ textAlign: 'center', width: '170px', borderTop: '1px solid #334155', paddingTop: '5px', fontSize: '12px', fontWeight: 700 }}>
+                                                {isBn ? 'শ্রেণি শিক্ষকের স্বাক্ষর' : 'Class Teacher Signature'}
+                                            </div>
+                                            <div style={{ textAlign: 'center', width: '170px', borderTop: '1px solid #334155', paddingTop: '5px', fontSize: '12px', fontWeight: 700 }}>
+                                                {isBn ? 'প্রতিষ্ঠান প্রধানের স্বাক্ষর' : 'Head of Institution'}
+                                            </div>
+                                        </div>
+                                    ) : null}
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px', color: '#64748b', borderTop: '1px solid #e2e8f0', paddingTop: '6px', marginTop: '6px' }}>
+                                        <span>{madrasah?.name || ''}</span>
+                                        <span>{isBn ? `পৃষ্ঠা ${toBnDigits(pageIdx + 1)} / ${toBnDigits(pages.length)}` : `Page ${pageIdx + 1} / ${pages.length}`}</span>
+                                    </div>
+                                </div>
+                            </div>
+                        );
+                    })}
+                </div>
+            );
+            setTimeout(resolve, 450);
+        });
+
+        const doc = new jsPDF('p', 'mm', 'a4');
+        const pageWidth = doc.internal.pageSize.getWidth();
+        const pageHeight = doc.internal.pageSize.getHeight();
+        const wrapper = container.querySelector('#homework-monthly-pdf-wrapper');
+        const pageEls = wrapper ? (Array.from(wrapper.children) as HTMLElement[]) : [];
+
+        for (let i = 0; i < pageEls.length; i++) {
+            const pageEl = pageEls[i];
+            const naturalHeight = Math.max(1123, pageEl.scrollHeight);
+            const imgData = await toJpeg(pageEl, {
+                pixelRatio: 2,
+                quality: 0.92,
+                backgroundColor: '#ffffff',
+                width: 794,
+                height: naturalHeight,
+                skipFonts: true,
+                fontEmbedCSS: solaimanLipiFontEmbedCSS,
+            });
+            if (i > 0) doc.addPage();
+            const renderedHeightMm = (naturalHeight * pageWidth) / 794;
+            const drawHeight = Math.min(pageHeight, renderedHeightMm);
+            doc.addImage(imgData, 'JPEG', 0, 0, pageWidth, drawHeight, undefined, 'FAST');
+        }
+
+        const safeClass = (className || 'Class').replace(/[^a-zA-Z0-9_\u0980-\u09FF-]/g, '_');
+        const safeMonth = (monthLabel || 'Month').replace(/[^a-zA-Z0-9_\u0980-\u09FF-]/g, '_');
+        await saveJsPdf(doc, `Homework_Report_${safeClass}_${safeMonth}.pdf`);
+    } finally {
+        try {
+            root.unmount();
+        } catch {}
+        if (container.parentNode) {
+            document.body.removeChild(container);
+        }
+    }
+};
+
 
 

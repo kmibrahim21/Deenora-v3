@@ -28,11 +28,15 @@ import {
   AlertCircle,
   Calendar,
   Building2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Camera,
   Image as ImageIcon,
   Megaphone,
   Quote,
+  Search,
+  ShieldCheck,
   Upload,
 } from 'lucide-react';
 import { supabase, getAuthHeaders } from 'supabase';
@@ -49,6 +53,8 @@ export type PublicSiteThemePreset =
   | 'academic_modern'
   | 'academic_vibrant';
 
+export type PublicResultSearchMode = 'roll' | 'reg_no' | 'reg_or_phone';
+
 interface PublicSiteNoticeItem {
   id: string;
   title: string;
@@ -62,6 +68,7 @@ interface PublicSiteFormState {
   admission_note: string;
   hero_image_url: string;
   ticker_text: string;
+  english_name: string;
   tagline: string;
   about: string;
   established_year: string;
@@ -74,6 +81,14 @@ interface PublicSiteFormState {
   facebook_url: string;
   youtube_url: string;
   map_url: string;
+  show_student_count: boolean;
+  show_teachers: boolean;
+  result_search_mode: PublicResultSearchMode;
+}
+
+function resolveResultSearchMode(raw: any): PublicResultSearchMode {
+  if (raw === 'reg_no' || raw === 'reg_or_phone') return raw;
+  return 'roll';
 }
 
 const MAX_GALLERY_PHOTOS = 12;
@@ -97,6 +112,7 @@ function createDefaultForm(institutionType?: string): PublicSiteFormState {
     admission_note: '',
     hero_image_url: '',
     ticker_text: '',
+    english_name: '',
     tagline: '',
     about: '',
     established_year: '',
@@ -109,6 +125,9 @@ function createDefaultForm(institutionType?: string): PublicSiteFormState {
     facebook_url: '',
     youtube_url: '',
     map_url: '',
+    show_student_count: true,
+    show_teachers: true,
+    result_search_mode: 'roll',
   };
 }
 
@@ -140,6 +159,7 @@ function extractPublicSiteForm(rawConfig: any, institutionType?: string): Public
     admission_note: typeof ps.admission_note === 'string' ? ps.admission_note : '',
     hero_image_url: typeof ps.hero_image_url === 'string' ? ps.hero_image_url : '',
     ticker_text: typeof ps.ticker_text === 'string' ? ps.ticker_text : '',
+    english_name: typeof ps.english_name === 'string' ? ps.english_name : '',
     tagline: typeof ps.tagline === 'string' ? ps.tagline : '',
     about: typeof ps.about === 'string' ? ps.about : '',
     established_year: typeof ps.established_year === 'string' ? ps.established_year : '',
@@ -152,6 +172,9 @@ function extractPublicSiteForm(rawConfig: any, institutionType?: string): Public
     facebook_url: typeof ps.facebook_url === 'string' ? ps.facebook_url : '',
     youtube_url: typeof ps.youtube_url === 'string' ? ps.youtube_url : '',
     map_url: typeof ps.map_url === 'string' ? ps.map_url : '',
+    show_student_count: ps.show_student_count !== false,
+    show_teachers: ps.show_teachers !== false,
+    result_search_mode: resolveResultSearchMode(ps.result_search_mode),
   };
 }
 
@@ -667,6 +690,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
   const [savingSiteInfo, setSavingSiteInfo] = useState<boolean>(false);
   const [savingThemeId, setSavingThemeId] = useState<PublicSiteThemePreset | null>(null);
   const [confirmResetSite, setConfirmResetSite] = useState<boolean>(false);
+  const [showSeoGuide, setShowSeoGuide] = useState<boolean>(true);
   const [uploadingTarget, setUploadingTarget] = useState<'hero' | 'principal' | 'gallery' | null>(null);
 
   useEffect(() => {
@@ -889,6 +913,7 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
         admission_note: nextFields.admission_note.trim().slice(0, 240),
         hero_image_url: nextFields.hero_image_url.trim(),
         ticker_text: nextFields.ticker_text.trim().slice(0, 220),
+        english_name: nextFields.english_name.trim().slice(0, 140),
         tagline: nextFields.tagline.trim().slice(0, 300),
         about: nextFields.about.trim().slice(0, 2500),
         established_year: nextFields.established_year.trim().slice(0, 30),
@@ -903,6 +928,9 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
         facebook_url: fbCheck.valid ? fbCheck.cleaned : '',
         youtube_url: ytCheck.valid ? ytCheck.cleaned : '',
         map_url: mapCheck.valid ? mapCheck.cleaned : '',
+        show_student_count: Boolean(nextFields.show_student_count),
+        show_teachers: Boolean(nextFields.show_teachers),
+        result_search_mode: resolveResultSearchMode(nextFields.result_search_mode),
       };
 
       const publicSitePatch: Record<string, any> = onlyTheme
@@ -1816,6 +1844,119 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
       {/* TAB 1: DESIGN & CONTENT */}
       {activeTab === 'design' && (
         <div className="space-y-4 sm:space-y-6">
+          {/* Customer Google Search Ranking Tips Card */}
+          <section
+            className={`rounded-2xl sm:rounded-3xl border overflow-hidden transition-all ${
+              isDark
+                ? 'bg-emerald-950/25 border-emerald-800/60'
+                : 'bg-gradient-to-br from-emerald-50/80 via-white to-blue-50/70 border-emerald-200/80 shadow-xs'
+            }`}
+          >
+            <button
+              type="button"
+              onClick={() => setShowSeoGuide((prev) => !prev)}
+              className="w-full px-3.5 sm:px-5 md:px-6 py-3.5 flex items-center justify-between gap-3 text-left cursor-pointer"
+            >
+              <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+                <div
+                  className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                    isDark ? 'bg-emerald-500/20 text-emerald-300' : 'bg-emerald-100 text-emerald-700'
+                  }`}
+                >
+                  <Search size={18} />
+                </div>
+                <div className="min-w-0">
+                  <h2 className={`text-sm sm:text-base font-black leading-snug ${isDark ? 'text-emerald-200' : 'text-emerald-950'}`}>
+                    {isBn
+                      ? 'গুগলে দ্রুত ১ নম্বরে আসার ৪টি সহজ নিয়ম'
+                      : '4 Simple Tips to Rank #1 on Google Search'}
+                  </h2>
+                  <p className={`text-[11px] font-medium mt-0.5 ${isDark ? 'text-emerald-300/80' : 'text-emerald-800/80'}`}>
+                    {isBn
+                      ? 'এই ৪টি ধাপ সম্পন্ন করলে গুগলে আপনার প্রতিষ্ঠানের নাম সার্চ দিলেই ওয়েবসাইট দ্রুত খুঁজে পাওয়া যাবে'
+                      : 'Complete these 4 steps so parents can easily find your website on Google'}
+                  </p>
+                </div>
+              </div>
+              <span
+                className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                  isDark ? 'bg-slate-800 text-emerald-300' : 'bg-white border border-emerald-200 text-emerald-700'
+                }`}
+              >
+                {showSeoGuide ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+              </span>
+            </button>
+
+            {showSeoGuide && (
+              <div className="px-3.5 sm:px-5 md:px-6 pb-4 sm:pb-5 pt-1">
+                <ol className="grid grid-cols-1 md:grid-cols-2 gap-2.5 sm:gap-3">
+                  {[
+                    isBn ? (
+                      <>
+                        বাংলা নামের পাশাপাশি <strong>প্রতিষ্ঠানের ইংরেজি নাম (English Name)</strong> এবং ঠিকানায়{' '}
+                        <strong>থানা/উপজেলা ও জেলার নাম</strong> স্পষ্টভাবে লিখুন।
+                      </>
+                    ) : (
+                      <>
+                        Add your <strong>Institution English Name</strong> alongside the Bengali name and clearly include{' '}
+                        <strong>Upazila/Thana &amp; District</strong> in your address.
+                      </>
+                    ),
+                    isBn ? (
+                      <>
+                        প্রতিষ্ঠানের পরিষ্কার <strong>লোগো</strong> এবং <strong>পরিচিতি (About)</strong> ঘরে ২–৩ লাইনে
+                        বিভাগসমূহ (যেমন: নূরানী, হিফজ, কিতাব বা প্লে–দশম) লিখুন।
+                      </>
+                    ) : (
+                      <>
+                        Upload a clear <strong>Logo</strong> and write 2–3 lines in <strong>About</strong> mentioning your
+                        departments/classes (e.g., Noorani, Hifz, Kitab or Play–Class 10).
+                      </>
+                    ),
+                    isBn ? (
+                      <>
+                        ওয়েবসাইট সেটিংসে আপনার প্রতিষ্ঠানের <strong>Facebook Page লিংক</strong> ও{' '}
+                        <strong>Google Map লিংক</strong> যুক্ত করুন।
+                      </>
+                    ) : (
+                      <>
+                        Add your official <strong>Facebook Page URL</strong> and <strong>Google Maps link</strong> in the
+                        website settings below.
+                      </>
+                    ),
+                    isBn ? (
+                      <>
+                        আপনার এই পাবলিক ওয়েবসাইটের লিংকটি কপি করে আপনাদের{' '}
+                        <strong>Facebook Page-এর About/Website ঘরে</strong> এবং{' '}
+                        <strong>Google Maps (Google Business Profile)</strong>-এ বসিয়ে দিন।
+                      </>
+                    ) : (
+                      <>
+                        Copy your public website link above and paste it into your{' '}
+                        <strong>Facebook Page About/Website section</strong> and{' '}
+                        <strong>Google Maps (Google Business Profile)</strong>.
+                      </>
+                    ),
+                  ].map((stepNode, idx) => (
+                    <li
+                      key={idx}
+                      className={`p-3 rounded-2xl border flex items-start gap-2.5 text-xs leading-relaxed ${
+                        isDark
+                          ? 'bg-slate-900/70 border-emerald-900/60 text-slate-200'
+                          : 'bg-white/90 border-emerald-100 text-slate-700'
+                      }`}
+                    >
+                      <span className="w-6 h-6 rounded-lg bg-emerald-600 text-white text-xs font-black flex items-center justify-center shrink-0 mt-0.5 tabular-nums">
+                        {isBn ? toBnDigit(idx + 1) : idx + 1}
+                      </span>
+                      <span className="font-medium">{stepNode}</span>
+                    </li>
+                  ))}
+                </ol>
+              </div>
+            )}
+          </section>
+
           {/* Visual 2-Design Template Picker */}
           <section
             className={`p-3.5 sm:p-5 md:p-6 rounded-2xl sm:rounded-3xl border space-y-3.5 sm:space-y-4 ${
@@ -2051,6 +2192,38 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                         {isBn ? 'নোটিশ বোর্ডে যান →' : 'Open Notice Board →'}
                       </button>
                     </div>
+                  </div>
+
+                  {/* Institution English Name (SEO) */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-xs font-black text-slate-700 dark:text-slate-300 inline-flex items-center gap-1.5">
+                        <Globe size={13} className="text-[#2563EB] shrink-0" />
+                        <span>
+                          {isBn
+                            ? 'প্রতিষ্ঠানের ইংরেজি নাম (গুগল সার্চের জন্য জরুরি)'
+                            : 'Institution English Name (Important for Google Search)'}
+                        </span>
+                      </label>
+                      {siteForm.english_name && (
+                        <button
+                          type="button"
+                          onClick={() => setSiteForm((prev) => ({ ...prev, english_name: '' }))}
+                          className="text-[11px] font-bold text-rose-500 hover:underline inline-flex items-center gap-0.5 cursor-pointer shrink-0"
+                        >
+                          <X size={12} />
+                          <span>{isBn ? 'মুছুন' : 'Clear'}</span>
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      value={siteForm.english_name}
+                      onChange={(e) => setSiteForm((prev) => ({ ...prev, english_name: e.target.value }))}
+                      placeholder="e.g. Khademul Quran Model Madrasah, Bogura"
+                      maxLength={140}
+                      className={inputBaseClass}
+                    />
                   </div>
 
                   {/* Tagline */}
@@ -2552,6 +2725,196 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
                       {editorCopy.galleryHint}
                     </p>
                   )}
+                </div>
+              </div>
+            </div>
+
+            {/* Privacy & Security Settings (Optional) Card */}
+            <div
+              className={`p-3.5 sm:p-5 md:p-6 rounded-2xl sm:rounded-3xl border space-y-5 ${
+                isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200/90 shadow-xs'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div
+                    className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                      isDark ? 'bg-emerald-950/60 text-emerald-400' : 'bg-emerald-50 text-emerald-600'
+                    }`}
+                  >
+                    <ShieldCheck size={18} />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className={`text-sm sm:text-base font-black ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>
+                      {isBn
+                        ? 'প্রাইভেসি ও সিকিউরিটি সেটিংস (ঐচ্ছিক)'
+                        : 'Privacy & Security Settings (Optional)'}
+                    </h3>
+                    <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mt-0.5">
+                      {isBn
+                        ? 'পাবলিক ওয়েবসাইটে কোন তথ্য দৃশ্যমান থাকবে এবং রেজাল্ট কীভাবে চেক করা যাবে তা নিয়ন্ত্রণ করুন।'
+                        : 'Control what public details are visible and how students look up results.'}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Visibility Toggles */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                {/* 1. Show Student Count */}
+                <label
+                  className={`flex items-start justify-between gap-3 p-3.5 sm:p-4 rounded-2xl border cursor-pointer transition-colors ${
+                    isDark
+                      ? 'bg-slate-950/60 border-slate-800 hover:border-slate-700'
+                      : 'bg-slate-50/70 border-slate-200/80 hover:border-blue-200'
+                  }`}
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className={`text-xs sm:text-sm font-black ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>
+                      {isBn
+                        ? 'ওয়েবসাইটে মোট শিক্ষার্থীর সংখ্যা প্রদর্শন করুন'
+                        : 'Show Total Student Count on Website'}
+                    </div>
+                    <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 leading-relaxed">
+                      {isBn
+                        ? 'বন্ধ করলে পাবলিক ওয়েবসাইটে মোট শিক্ষার্থীর সংখ্যা দেখা যাবে না।'
+                        : 'When turned off, total student count is completely hidden from the public website.'}
+                    </p>
+                  </div>
+                  <div className="relative inline-flex items-center shrink-0 mt-0.5">
+                    <input
+                      type="checkbox"
+                      checked={siteForm.show_student_count}
+                      onChange={(e) =>
+                        setSiteForm((prev) => ({ ...prev, show_student_count: e.target.checked }))
+                      }
+                      className="sr-only peer"
+                    />
+                    <div className="w-11 h-6 bg-slate-300 dark:bg-slate-700 rounded-full peer peer-checked:bg-[#2563EB] after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:after:translate-x-5" />
+                  </div>
+                </label>
+
+                {/* 2. Show Teachers */}
+                <label
+                  className={`flex items-start justify-between gap-3 p-3.5 sm:p-4 rounded-2xl border cursor-pointer transition-colors ${
+                    isDark
+                      ? 'bg-slate-950/60 border-slate-800 hover:border-slate-700'
+                      : 'bg-slate-50/70 border-slate-200/80 hover:border-blue-200'
+                  }`}
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className={`text-xs sm:text-sm font-black ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>
+                      {isBn
+                        ? 'ওয়েবসাইটে শিক্ষকদের তথ্য ও তালিকা প্রদর্শন করুন'
+                        : 'Show Teachers Directory on Website'}
+                    </div>
+                    <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 leading-relaxed">
+                      {isBn
+                        ? 'বন্ধ করলে শিক্ষকদের নাম, ছবি ও তথ্য ওয়েবসাইট থেকে সম্পূর্ণ গোপন থাকবে।'
+                        : 'When turned off, teacher names, photos, and count are completely hidden.'}
+                    </p>
+                  </div>
+                  <div className="relative inline-flex items-center shrink-0 mt-0.5">
+                    <input
+                      type="checkbox"
+                      checked={siteForm.show_teachers}
+                      onChange={(e) =>
+                        setSiteForm((prev) => ({ ...prev, show_teachers: e.target.checked }))
+                      }
+                      className="sr-only peer"
+                    />
+                    <div className="w-11 h-6 bg-slate-300 dark:bg-slate-700 rounded-full peer peer-checked:bg-[#2563EB] after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:after:translate-x-5" />
+                  </div>
+                </label>
+              </div>
+
+              {/* 3. Result Search Security Mode */}
+              <div className="space-y-2.5 pt-1">
+                <div className="space-y-0.5">
+                  <label className={`text-xs sm:text-sm font-black block ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>
+                    {isBn ? 'রেজাল্ট সার্চ সিকিউরিটি' : 'Result Search Security'}
+                  </label>
+                  <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 leading-relaxed">
+                    {isBn
+                      ? 'রোল নম্বরের পরিবর্তে রেজিস্ট্রেশন বা মোবাইল নম্বর চালু করলে এক শিক্ষার্থীর রেজাল্ট ও ছবি অন্য কেউ বের করতে পারবে না।'
+                      : 'Requiring registration or guardian phone number prevents others from looking up a student’s marksheet and photo by guessing roll numbers.'}
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {(
+                    [
+                      {
+                        value: 'roll' as PublicResultSearchMode,
+                        titleBn: 'রোল নম্বর দিয়ে (সাধারণ)',
+                        titleEn: 'By Roll Number (Standard)',
+                        descBn: 'শ্রেণি, পরীক্ষা ও রোল নম্বর দিয়ে রেজাল্ট দেখা যাবে',
+                        descEn: 'Lookup with class, exam & roll number',
+                      },
+                      {
+                        value: 'reg_no' as PublicResultSearchMode,
+                        titleBn: 'শুধু রেজিস্ট্রেশন নম্বর (সুরক্ষিত)',
+                        titleEn: 'Registration Number Only (Secure)',
+                        descBn: 'শুধুমাত্র সঠিক রেজিস্ট্রেশন নম্বরেই রেজাল্ট খুলবে',
+                        descEn: 'Requires exact student registration number',
+                      },
+                      {
+                        value: 'reg_or_phone' as PublicResultSearchMode,
+                        titleBn: 'রেজিঃ নম্বর বা মোবাইল নম্বর (সুরক্ষিত)',
+                        titleEn: 'Reg. No. or Phone Number (Secure)',
+                        descBn: 'রেজিস্ট্রেশন অথবা অভিভাবকের মোবাইল নম্বরে রেজাল্ট খুলবে',
+                        descEn: 'Accepts registration number or guardian phone',
+                      },
+                    ]
+                  ).map((opt) => {
+                    const selected = siteForm.result_search_mode === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() =>
+                          setSiteForm((prev) => ({ ...prev, result_search_mode: opt.value }))
+                        }
+                        className={`text-left p-3.5 rounded-2xl border transition-all cursor-pointer flex items-start gap-2.5 ${
+                          selected
+                            ? isDark
+                              ? 'bg-blue-950/50 border-blue-500 ring-1 ring-blue-500/40'
+                              : 'bg-blue-50/80 border-[#2563EB] ring-1 ring-blue-500/20'
+                            : isDark
+                              ? 'bg-slate-950/60 border-slate-800 hover:border-slate-700'
+                              : 'bg-slate-50/70 border-slate-200 hover:border-slate-300'
+                        }`}
+                      >
+                        <span
+                          className={`mt-0.5 w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                            selected
+                              ? 'border-[#2563EB] bg-[#2563EB]'
+                              : 'border-slate-400 dark:border-slate-600'
+                          }`}
+                        >
+                          {selected && <span className="w-1.5 h-1.5 rounded-full bg-white" />}
+                        </span>
+                        <div className="min-w-0 space-y-0.5">
+                          <div
+                            className={`text-xs font-black leading-snug ${
+                              selected
+                                ? isDark
+                                  ? 'text-blue-200'
+                                  : 'text-[#1E3A8A]'
+                                : isDark
+                                  ? 'text-slate-200'
+                                  : 'text-slate-800'
+                            }`}
+                          >
+                            {isBn ? opt.titleBn : opt.titleEn}
+                          </div>
+                          <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 leading-snug">
+                            {isBn ? opt.descBn : opt.descEn}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             </div>

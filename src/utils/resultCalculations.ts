@@ -16,11 +16,49 @@ export const resolvePassMark = (rawPass: unknown, fullMarks: number): number => 
     : getComponentPassMark(effectiveFull);
 };
 
+export interface ComponentFailureDetail {
+  cqFailed: boolean;
+  mcqFailed: boolean;
+  practicalFailed: boolean;
+  anyFailed: boolean;
+}
+
+export const getHighSchoolComponentFailureDetails = (
+  subject: {
+    cq_pass_marks?: number | string | null;
+    mcq_pass_marks?: number | string | null;
+    practical_pass_marks?: number | string | null;
+  },
+  marks: {
+    cq?: unknown;
+    mcq?: unknown;
+    practical?: unknown;
+  }
+): ComponentFailureDetail => {
+  const cqPass = Number(subject?.cq_pass_marks || 0);
+  const mcqPass = Number(subject?.mcq_pass_marks || 0);
+  const prPass = Number(subject?.practical_pass_marks || 0);
+
+  const cqFailed = cqPass > 0 && (Number(marks?.cq) || 0) < cqPass;
+  const mcqFailed = mcqPass > 0 && (Number(marks?.mcq) || 0) < mcqPass;
+  const practicalFailed = prPass > 0 && (Number(marks?.practical) || 0) < prPass;
+
+  return {
+    cqFailed,
+    mcqFailed,
+    practicalFailed,
+    anyFailed: cqFailed || mcqFailed || practicalFailed,
+  };
+};
+
 export const hasHighSchoolComponentFailure = (
   subject: {
     cq_full_marks?: number | string | null;
     mcq_full_marks?: number | string | null;
     practical_full_marks?: number | string | null;
+    cq_pass_marks?: number | string | null;
+    mcq_pass_marks?: number | string | null;
+    practical_pass_marks?: number | string | null;
   },
   marks: {
     cq?: unknown;
@@ -28,20 +66,52 @@ export const hasHighSchoolComponentFailure = (
     practical?: unknown;
   }
 ): boolean => {
-  const cqFull = Number(subject?.cq_full_marks || 0);
-  const mcqFull = Number(subject?.mcq_full_marks || 0);
-  const prFull = Number(subject?.practical_full_marks || 0);
+  return getHighSchoolComponentFailureDetails(subject, marks).anyFailed;
+};
 
-  if (cqFull > 0 && (Number(marks?.cq) || 0) < getComponentPassMark(cqFull)) {
-    return true;
-  }
-  if (mcqFull > 0 && (Number(marks?.mcq) || 0) < getComponentPassMark(mcqFull)) {
-    return true;
-  }
-  if (prFull > 0 && (Number(marks?.practical) || 0) < getComponentPassMark(prFull)) {
-    return true;
-  }
-  return false;
+export const getCombinedComponentFailureDetails = (
+  subjects: Array<{
+    cq_pass_marks?: number | string | null;
+    mcq_pass_marks?: number | string | null;
+    practical_pass_marks?: number | string | null;
+  }>,
+  marksList: Array<{
+    cq?: unknown;
+    mcq?: unknown;
+    practical?: unknown;
+  }>
+): ComponentFailureDetail => {
+  let combinedCqPass = 0;
+  let combinedMcqPass = 0;
+  let combinedPrPass = 0;
+  let combinedCq = 0;
+  let combinedMcq = 0;
+  let combinedPr = 0;
+
+  subjects.forEach((sub, idx) => {
+    const cqP = Number(sub?.cq_pass_marks || 0);
+    const mcqP = Number(sub?.mcq_pass_marks || 0);
+    const prP = Number(sub?.practical_pass_marks || 0);
+    if (cqP > 0) combinedCqPass += cqP;
+    if (mcqP > 0) combinedMcqPass += mcqP;
+    if (prP > 0) combinedPrPass += prP;
+
+    const mk = marksList[idx];
+    combinedCq += Number(mk?.cq) || 0;
+    combinedMcq += Number(mk?.mcq) || 0;
+    combinedPr += Number(mk?.practical) || 0;
+  });
+
+  const cqFailed = combinedCqPass > 0 && combinedCq < combinedCqPass;
+  const mcqFailed = combinedMcqPass > 0 && combinedMcq < combinedMcqPass;
+  const practicalFailed = combinedPrPass > 0 && combinedPr < combinedPrPass;
+
+  return {
+    cqFailed,
+    mcqFailed,
+    practicalFailed,
+    anyFailed: cqFailed || mcqFailed || practicalFailed,
+  };
 };
 
 export const getSubjectGradeAndPoint = (

@@ -6,6 +6,7 @@ import {
   getComponentPassMark,
   resolvePassMark,
   hasHighSchoolComponentFailure,
+  getCombinedComponentFailureDetails,
   getSubjectGradeAndPoint,
 } from '../src/utils/resultCalculations.js';
 
@@ -143,6 +144,9 @@ type PublicEvaluatableSubjectMark = {
   cq_full_marks: number | null;
   mcq_full_marks: number | null;
   practical_full_marks: number | null;
+  cq_pass_marks?: number | null;
+  mcq_pass_marks?: number | null;
+  practical_pass_marks?: number | null;
   is_optional: boolean;
   pair_with_id: string | null;
 };
@@ -203,45 +207,27 @@ function evaluatePublicStudentMarks(params: {
       let combinedFull = sub.full_marks;
       let combinedFailed = false;
 
-      if (
-        isHighSchool &&
-        hasHighSchoolComponentFailure(
-          {
-            cq_full_marks: sub.cq_full_marks,
-            mcq_full_marks: sub.mcq_full_marks,
-            practical_full_marks: sub.practical_full_marks,
-          },
-          {
-            cq: sub.cq_marks,
-            mcq: sub.mcq_marks,
-            practical: sub.practical_marks,
-          }
-        )
-      ) {
-        combinedFailed = true;
-      }
-
       for (const child of children) {
         combinedObtained += child.marks_obtained;
         combinedFull += child.full_marks;
-        if (
-          isHighSchool &&
-          hasHighSchoolComponentFailure(
-            {
-              cq_full_marks: child.cq_full_marks,
-              mcq_full_marks: child.mcq_full_marks,
-              practical_full_marks: child.practical_full_marks,
-            },
-            {
+        processedIds.add(child.subject_id);
+      }
+
+      if (isHighSchool) {
+        const combinedCompFail = getCombinedComponentFailureDetails(
+          [sub, ...children],
+          [
+            { cq: sub.cq_marks, mcq: sub.mcq_marks, practical: sub.practical_marks },
+            ...children.map((child) => ({
               cq: child.cq_marks,
               mcq: child.mcq_marks,
               practical: child.practical_marks,
-            }
-          )
-        ) {
+            })),
+          ]
+        );
+        if (combinedCompFail.anyFailed) {
           combinedFailed = true;
         }
-        processedIds.add(child.subject_id);
       }
 
       const combinedPassMark = getComponentPassMark(combinedFull);
@@ -291,6 +277,9 @@ function evaluatePublicStudentMarks(params: {
             cq_full_marks: sub.cq_full_marks,
             mcq_full_marks: sub.mcq_full_marks,
             practical_full_marks: sub.practical_full_marks,
+            cq_pass_marks: sub.cq_pass_marks,
+            mcq_pass_marks: sub.mcq_pass_marks,
+            practical_pass_marks: sub.practical_pass_marks,
           },
           {
             cq: sub.cq_marks,
@@ -478,14 +467,37 @@ async function findActiveInstitution(codeOrId: string) {
   return null;
 }
 
+function resolvePublicSitePrivacy(rawPublicSite: any): {
+  show_student_count: boolean;
+  show_teachers: boolean;
+  result_search_mode: 'roll' | 'reg_no' | 'reg_or_phone';
+} {
+  const ps = rawPublicSite && typeof rawPublicSite === 'object' ? rawPublicSite : {};
+  const mode =
+    ps.result_search_mode === 'reg_no' || ps.result_search_mode === 'reg_or_phone'
+      ? ps.result_search_mode
+      : 'roll';
+  return {
+    show_student_count: ps.show_student_count !== false,
+    show_teachers: ps.show_teachers !== false,
+    result_search_mode: mode,
+  };
+}
+
 function buildPublicInstitution(inst: any) {
   const cfg = parseConfigJson(inst.config_json);
   const rawPublicSite = cfg?.public_site && typeof cfg.public_site === 'object' ? cfg.public_site : {};
+  const privacy = resolvePublicSitePrivacy(rawPublicSite);
   // Strip any accidental sensitive keys from public_site
-  const safePublicSite: Record<string, any> = {};
+  const safePublicSite: Record<string, any> = {
+    show_student_count: privacy.show_student_count,
+    show_teachers: privacy.show_teachers,
+    result_search_mode: privacy.result_search_mode,
+  };
   const allowedPublicKeys = [
     'slug',
     'theme_preset',
+    'english_name',
     'tagline',
     'about',
     'ticker_text',
@@ -510,7 +522,12 @@ function buildPublicInstitution(inst: any) {
 
   for (const key of allowedPublicKeys) {
     if (rawPublicSite[key] !== undefined) {
-      if (urlKeys.has(key)) {
+      if (key === 'english_name') {
+        const cleanedEn = sanitizeText(rawPublicSite[key], 140);
+        if (cleanedEn) {
+          safePublicSite[key] = cleanedEn;
+        }
+      } else if (urlKeys.has(key)) {
         const rawUrl = typeof rawPublicSite[key] === 'string' ? rawPublicSite[key].trim() : '';
         if (rawUrl) {
           try {
@@ -628,6 +645,29 @@ function truncateSeoText(text: string, maxLen = 165): string {
   return `${clean.slice(0, maxLen - 1).trim()}…`;
 }
 
+function extractSafeHttpUrls(rawList: unknown[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of rawList) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        const normalized = parsed.toString();
+        if (!seen.has(normalized)) {
+          seen.add(normalized);
+          out.push(normalized);
+        }
+      }
+    } catch {
+      // Ignore invalid URL
+    }
+  }
+  return out;
+}
+
 function resolveCanonicalInstitutionMeta(inst: any) {
   const cfg = parseConfigJson(inst.config_json);
   const ps = cfg?.public_site && typeof cfg.public_site === 'object' ? cfg.public_site : {};
@@ -636,10 +676,16 @@ function resolveCanonicalInstitutionMeta(inst: any) {
   ).trim();
   const prefix: 'm' | 's' = inst.institution_type === 'school' ? 's' : 'm';
   const bnName = sanitizeText(inst.name, 160) || 'শিক্ষা প্রতিষ্ঠান';
-  const enName = sanitizeText(ps.english_name || cfg?.name_english, 160);
+  const enName = sanitizeText(ps.english_name || cfg?.name_english, 140);
   const address = sanitizeText(inst.address, 200);
   const tagline = sanitizeText(ps.tagline, 200);
-  const aboutText = sanitizeText(ps.about_text || ps.about, 600);
+  const aboutText = sanitizeText(ps.about || ps.about_text || ps.tagline, 300);
+  const sameAs = extractSafeHttpUrls([
+    ps.facebook_url,
+    ps.youtube_url,
+    ps.map_url,
+    ps.website_url,
+  ]);
   const phone = sanitizeText(inst.phone, 40);
   const contactEmail = sanitizeText(inst.contact_email, 120);
   const logoHttpUrl = getPublicHttpImageUrl(inst.logo_url);
@@ -656,6 +702,7 @@ function resolveCanonicalInstitutionMeta(inst: any) {
     address,
     tagline,
     aboutText,
+    sameAs,
     phone,
     contactEmail,
     logoHttpUrl,
@@ -832,7 +879,8 @@ function buildInstitutionSeoPayload(inst: any) {
   const pageTitle = titleParts.join(' — ').trim();
 
   const rawDescription =
-    [meta.tagline, meta.aboutText].filter(Boolean).join(' — ') ||
+    meta.aboutText ||
+    meta.tagline ||
     `${meta.bnName}${meta.address ? ` (${meta.address})` : ''} - অফিসিয়াল ওয়েবসাইট, ভর্তি তথ্য, নোটিশ ও পরীক্ষার ফলাফল।`;
   const description = truncateSeoText(rawDescription, 165);
 
@@ -844,8 +892,9 @@ function buildInstitutionSeoPayload(inst: any) {
     logo: meta.logoHttpUrl,
     image: meta.logoHttpUrl,
     description,
+    ...(meta.enName ? { alternateName: meta.enName } : {}),
+    ...(meta.sameAs.length > 0 ? { sameAs: meta.sameAs } : {}),
   };
-  if (meta.enName) schemaObj.alternateName = meta.enName;
   if (meta.address) {
     schemaObj.address = {
       '@type': 'PostalAddress',
@@ -1408,10 +1457,12 @@ export default async function handler(req: any, res: any) {
       const examId = sanitizeText(url.searchParams.get('examId') || req.query?.examId, 60);
       const classId = sanitizeText(url.searchParams.get('classId') || req.query?.classId, 60);
       const rawRoll = sanitizeText(url.searchParams.get('roll') || req.query?.roll, 20);
-      const rollNum = parseInt(toEnDigits(rawRoll).replace(/\D/g, ''), 10);
+      const rawRegNo = sanitizeText(url.searchParams.get('reg_no') || req.query?.reg_no, 60);
+      const rawPhone = sanitizeText(url.searchParams.get('phone') || req.query?.phone, 30);
+      const rawQuery = sanitizeText(url.searchParams.get('query') || req.query?.query, 60);
 
-      if (!UUID_REGEX.test(examId) || !UUID_REGEX.test(classId) || !Number.isFinite(rollNum) || rollNum <= 0) {
-        return res.status(400).json({ error: 'সঠিক পরীক্ষা, শ্রেণি এবং রোল নম্বর দিন।' });
+      if (!UUID_REGEX.test(examId) || !UUID_REGEX.test(classId)) {
+        return res.status(400).json({ error: 'সঠিক পরীক্ষা ও শ্রেণি নির্বাচন করুন।' });
       }
 
       const inst = await findActiveInstitution(code);
@@ -1427,6 +1478,45 @@ export default async function handler(req: any, res: any) {
       }
 
       const cfg = parseConfigJson(inst.config_json);
+      const privacy = resolvePublicSitePrivacy(cfg?.public_site);
+      const resultSearchMode = privacy.result_search_mode;
+
+      let rollNum = NaN;
+      let normalizedRegInput = '';
+      let phoneLast10 = '';
+      let phoneLast11 = '';
+
+      if (resultSearchMode === 'roll') {
+        rollNum = parseInt(toEnDigits(rawRoll).replace(/\D/g, ''), 10);
+        if (!Number.isFinite(rollNum) || rollNum <= 0) {
+          return res.status(400).json({ error: 'সঠিক পরীক্ষা, শ্রেণি এবং রোল নম্বর দিন।' });
+        }
+      } else if (resultSearchMode === 'reg_no') {
+        const candidateReg = rawRegNo || rawQuery;
+        normalizedRegInput = toEnDigits(candidateReg).trim().toLowerCase();
+        if (!normalizedRegInput) {
+          return res.status(400).json({
+            error: 'এই প্রতিষ্ঠানে রেজাল্ট দেখতে সঠিক রেজিস্ট্রেশন নম্বর দিন।',
+          });
+        }
+      } else {
+        // reg_or_phone
+        const candidateInput = rawQuery || rawRegNo || rawPhone;
+        normalizedRegInput = toEnDigits(candidateInput).trim().toLowerCase();
+        const phoneDigits = toEnDigits(rawPhone || candidateInput).replace(/\D/g, '');
+        if (phoneDigits.length >= 10) {
+          phoneLast10 = phoneDigits.slice(-10);
+        }
+        if (phoneDigits.length >= 11) {
+          phoneLast11 = phoneDigits.slice(-11);
+        }
+        if (!normalizedRegInput && !phoneLast10) {
+          return res.status(400).json({
+            error: 'রেজাল্ট দেখতে সঠিক রেজিস্ট্রেশন নম্বর অথবা অভিভাবকের মোবাইল নম্বর দিন।',
+          });
+        }
+      }
+
       const classEngine =
         typeof cfg?.class_result_engines?.[classId] === 'string'
           ? cfg.class_result_engines[classId].trim()
@@ -1516,9 +1606,12 @@ export default async function handler(req: any, res: any) {
         return res.status(403).json({ error: 'এই পরীক্ষার ফলাফল এখনো প্রকাশিত হয়নি।' });
       }
 
-      // 2. Find student scoped strictly to institution_id + class_id + roll
-      // NEVER select guardian_phone, guardian_phone_2, guardian_name, address, or sensitive NIDs
-      const fetchSafeStudent = async () => {
+      // 2. Find student scoped strictly to institution_id + class_id according to resultSearchMode
+      // NEVER expose guardian_phone, guardian_phone_2, guardian_name, address, or sensitive NIDs in response
+      const fetchSafeStudentByFilter = async (
+        filterCol: 'roll' | 'id',
+        filterVal: number | string
+      ) => {
         const r1 = await supabase
           .from('students')
           .select(
@@ -1526,7 +1619,7 @@ export default async function handler(req: any, res: any) {
           )
           .eq('institution_id', inst.id)
           .eq('class_id', classId)
-          .eq('roll', rollNum)
+          .eq(filterCol, filterVal)
           .limit(1)
           .maybeSingle();
         if (!r1.error) return r1.data;
@@ -1539,7 +1632,7 @@ export default async function handler(req: any, res: any) {
           )
           .eq('institution_id', inst.id)
           .eq('class_id', classId)
-          .eq('roll', rollNum)
+          .eq(filterCol, filterVal)
           .limit(1)
           .maybeSingle();
         if (!r2.error) return r2.data;
@@ -1550,15 +1643,91 @@ export default async function handler(req: any, res: any) {
           .select('id, student_name, roll, notes, class_id')
           .eq('institution_id', inst.id)
           .eq('class_id', classId)
-          .eq('roll', rollNum)
+          .eq(filterCol, filterVal)
           .limit(1)
           .maybeSingle();
         return r3.data || null;
       };
 
-      const studentRow: any = await fetchSafeStudent();
-      if (!studentRow) {
-        return res.status(404).json({ error: 'এই শ্রেণি ও রোল নম্বরে কোনো শিক্ষার্থী পাওয়া যায়নি।' });
+      let studentRow: any = null;
+
+      if (resultSearchMode === 'roll') {
+        studentRow = await fetchSafeStudentByFilter('roll', rollNum);
+        if (!studentRow) {
+          return res.status(404).json({ error: 'এই শ্রেণি ও রোল নম্বরে কোনো শিক্ষার্থী পাওয়া যায়নি।' });
+        }
+      } else {
+        // Server-side normalized matching scoped strictly to institution_id + class_id (no raw filter injection)
+        const selectCols =
+          resultSearchMode === 'reg_or_phone'
+            ? 'id, registration_number, guardian_phone'
+            : 'id, registration_number';
+
+        let lookupRes: any = await supabase
+          .from('students')
+          .select(selectCols)
+          .eq('institution_id', inst.id)
+          .eq('class_id', classId)
+          .limit(2000);
+
+        if (lookupRes.error && isMissingColumnError(lookupRes.error) && resultSearchMode === 'reg_or_phone') {
+          lookupRes = await supabase
+            .from('students')
+            .select('id, guardian_phone')
+            .eq('institution_id', inst.id)
+            .eq('class_id', classId)
+            .limit(2000);
+        }
+
+        const candidates: Array<{
+          id: string;
+          registration_number?: string | null;
+          guardian_phone?: string | null;
+        }> = Array.isArray(lookupRes.data) ? lookupRes.data : [];
+
+        let matchedStudentId: string | null = null;
+
+        // First try exact normalized registration_number match
+        if (normalizedRegInput) {
+          const byReg = candidates.find((row) => {
+            const storedReg = toEnDigits(String(row.registration_number || '')).trim().toLowerCase();
+            return storedReg !== '' && storedReg === normalizedRegInput;
+          });
+          if (byReg?.id) matchedStudentId = byReg.id;
+        }
+
+        // In reg_or_phone mode, fallback to normalized last 10/11 digits of guardian_phone
+        if (!matchedStudentId && resultSearchMode === 'reg_or_phone' && phoneLast10) {
+          const byPhone = candidates.find((row) => {
+            const storedDigits = toEnDigits(String(row.guardian_phone || '')).replace(/\D/g, '');
+            if (storedDigits.length < 10) return false;
+            if (phoneLast11 && storedDigits.length >= 11 && storedDigits.slice(-11) === phoneLast11) {
+              return true;
+            }
+            return storedDigits.slice(-10) === phoneLast10;
+          });
+          if (byPhone?.id) matchedStudentId = byPhone.id;
+        }
+
+        if (!matchedStudentId) {
+          return res.status(404).json({
+            error:
+              resultSearchMode === 'reg_no'
+                ? 'এই শ্রেণি ও রেজিস্ট্রেশন নম্বরে কোনো শিক্ষার্থী পাওয়া যায়নি।'
+                : 'এই শ্রেণিতে প্রদত্ত রেজিস্ট্রেশন বা মোবাইল নম্বরে কোনো শিক্ষার্থী পাওয়া যায়নি।',
+          });
+        }
+
+        // Re-fetch strictly safe public student fields by matched ID (guardian_phone never enters studentRow)
+        studentRow = await fetchSafeStudentByFilter('id', matchedStudentId);
+        if (!studentRow) {
+          return res.status(404).json({
+            error:
+              resultSearchMode === 'reg_no'
+                ? 'এই শ্রেণি ও রেজিস্ট্রেশন নম্বরে কোনো শিক্ষার্থী পাওয়া যায়নি।'
+                : 'এই শ্রেণিতে প্রদত্ত রেজিস্ট্রেশন বা মোবাইল নম্বরে কোনো শিক্ষার্থী পাওয়া যায়নি।',
+          });
+        }
       }
 
       // Parse safe public extra fields from [ADM_EXTRA:...] server-side (NEVER return raw notes)
@@ -1702,10 +1871,20 @@ export default async function handler(req: any, res: any) {
         let sMarksRes: any = await supabase
           .from('exam_marks')
           .select(
-            'marks_obtained, cq_marks, mcq_marks, practical_marks, subject_id, exam_subjects(subject_name, full_marks, pass_marks, cq_full_marks, mcq_full_marks, practical_full_marks, is_optional, pair_with_id, sort_order)'
+            'marks_obtained, cq_marks, mcq_marks, practical_marks, subject_id, exam_subjects(subject_name, full_marks, pass_marks, cq_full_marks, mcq_full_marks, practical_full_marks, cq_pass_marks, mcq_pass_marks, practical_pass_marks, is_optional, pair_with_id, sort_order)'
           )
           .eq('exam_id', examId)
           .eq('student_id', studentRow.id);
+
+        if (sMarksRes.error && isMissingColumnError(sMarksRes.error)) {
+          sMarksRes = await supabase
+            .from('exam_marks')
+            .select(
+              'marks_obtained, cq_marks, mcq_marks, practical_marks, subject_id, exam_subjects(subject_name, full_marks, pass_marks, cq_full_marks, mcq_full_marks, practical_full_marks, is_optional, pair_with_id, sort_order)'
+            )
+            .eq('exam_id', examId)
+            .eq('student_id', studentRow.id);
+        }
 
         if (sMarksRes.error && isMissingColumnError(sMarksRes.error)) {
           sMarksRes = await supabase
@@ -1746,6 +1925,9 @@ export default async function handler(req: any, res: any) {
               cq_full_marks: parseNullableNum(sub?.cq_full_marks),
               mcq_full_marks: parseNullableNum(sub?.mcq_full_marks),
               practical_full_marks: parseNullableNum(sub?.practical_full_marks),
+              cq_pass_marks: parseNullableNum(sub?.cq_pass_marks),
+              mcq_pass_marks: parseNullableNum(sub?.mcq_pass_marks),
+              practical_pass_marks: parseNullableNum(sub?.practical_pass_marks),
               is_optional: Boolean(sub?.is_optional),
               pair_with_id: sub?.pair_with_id ? String(sub.pair_with_id) : null,
               sort_order: sortOrder,
@@ -1795,6 +1977,9 @@ export default async function handler(req: any, res: any) {
               cq_full_marks: m.cq_full_marks,
               mcq_full_marks: m.mcq_full_marks,
               practical_full_marks: m.practical_full_marks,
+              cq_pass_marks: m.cq_pass_marks,
+              mcq_pass_marks: m.mcq_pass_marks,
+              practical_pass_marks: m.practical_pass_marks,
             },
             {
               cq: m.cq_marks,
@@ -1877,10 +2062,19 @@ export default async function handler(req: any, res: any) {
             let sAllRes: any = await supabase
               .from('exam_marks')
               .select(
-                'student_id, subject_id, marks_obtained, cq_marks, mcq_marks, practical_marks, exam_subjects(full_marks, pass_marks, cq_full_marks, mcq_full_marks, practical_full_marks, is_optional, pair_with_id)'
+                'student_id, subject_id, marks_obtained, cq_marks, mcq_marks, practical_marks, exam_subjects(full_marks, pass_marks, cq_full_marks, mcq_full_marks, practical_full_marks, cq_pass_marks, mcq_pass_marks, practical_pass_marks, is_optional, pair_with_id)'
               )
               .eq('exam_id', examId)
               .in('student_id', classStudentIds);
+            if (sAllRes.error && isMissingColumnError(sAllRes.error)) {
+              sAllRes = await supabase
+                .from('exam_marks')
+                .select(
+                  'student_id, subject_id, marks_obtained, cq_marks, mcq_marks, practical_marks, exam_subjects(full_marks, pass_marks, cq_full_marks, mcq_full_marks, practical_full_marks, is_optional, pair_with_id)'
+                )
+                .eq('exam_id', examId)
+                .in('student_id', classStudentIds);
+            }
             if (sAllRes.error && isMissingColumnError(sAllRes.error)) {
               sAllRes = await supabase
                 .from('exam_marks')
@@ -1938,6 +2132,9 @@ export default async function handler(req: any, res: any) {
               cq_full_marks: matchedEngine === 'school' ? parseNullableNum(subObj?.cq_full_marks) : null,
               mcq_full_marks: matchedEngine === 'school' ? parseNullableNum(subObj?.mcq_full_marks) : null,
               practical_full_marks: matchedEngine === 'school' ? parseNullableNum(subObj?.practical_full_marks) : null,
+              cq_pass_marks: matchedEngine === 'school' ? parseNullableNum(subObj?.cq_pass_marks) : null,
+              mcq_pass_marks: matchedEngine === 'school' ? parseNullableNum(subObj?.mcq_pass_marks) : null,
+              practical_pass_marks: matchedEngine === 'school' ? parseNullableNum(subObj?.practical_pass_marks) : null,
               is_optional: matchedEngine === 'school' ? Boolean(subObj?.is_optional) : false,
               pair_with_id: matchedEngine === 'school' && subObj?.pair_with_id ? String(subObj.pair_with_id) : null,
             });
@@ -2148,6 +2345,7 @@ export default async function handler(req: any, res: any) {
     }
 
     const groupInstIds = groupInsts.map((b) => b.id);
+    const privacy = resolvePublicSitePrivacy(cfg?.public_site);
 
     const [
       groupClassesRes,
@@ -2185,21 +2383,27 @@ export default async function handler(req: any, res: any) {
             .order('created_at', { ascending: false })
             .limit(50)
         : Promise.resolve({ data: [], error: null }),
-      supabase
-        .from('students')
-        .select('id', { count: 'exact', head: true })
-        .eq('institution_id', inst.id)
-        .neq('is_active', false),
-      supabase
-        .from('teachers')
-        .select('id', { count: 'exact', head: true })
-        .eq('institution_id', inst.id),
-      supabase
-        .from('teachers')
-        .select('id, teacher_name, designation, photo_url, permissions, is_active')
-        .eq('institution_id', inst.id)
-        .neq('is_active', false)
-        .limit(24),
+      privacy.show_student_count
+        ? supabase
+            .from('students')
+            .select('id', { count: 'exact', head: true })
+            .eq('institution_id', inst.id)
+            .neq('is_active', false)
+        : Promise.resolve({ count: null, error: null }),
+      privacy.show_teachers
+        ? supabase
+            .from('teachers')
+            .select('id', { count: 'exact', head: true })
+            .eq('institution_id', inst.id)
+        : Promise.resolve({ count: null, error: null }),
+      privacy.show_teachers
+        ? supabase
+            .from('teachers')
+            .select('id, teacher_name, designation, photo_url, permissions, is_active')
+            .eq('institution_id', inst.id)
+            .neq('is_active', false)
+            .limit(24)
+        : Promise.resolve({ data: [], error: null }),
       supabase
         .from('academic_years')
         .select('id, year_name, status, start_date, end_date, institution_id')
@@ -2352,15 +2556,16 @@ export default async function handler(req: any, res: any) {
 
     return res.status(200).json({
       institution: buildPublicInstitution(inst),
+      privacy,
       classes,
       academic_years: academicYears,
       branches,
       notices,
       exams: publishedExams,
-      teachers: teachersList,
+      teachers: privacy.show_teachers ? teachersList : [],
       stats: {
-        student_count: studentCountRes.count || 0,
-        teacher_count: teacherCountRes.count || 0,
+        student_count: privacy.show_student_count ? (studentCountRes.count || 0) : null,
+        teacher_count: privacy.show_teachers ? (teacherCountRes.count || 0) : null,
       },
     });
   } catch (err: any) {

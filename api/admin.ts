@@ -1428,7 +1428,10 @@ export default async function handler(req, res) {
           const normalizedSlug = String(rawSlug)
             .trim()
             .toLowerCase()
-            .replace(/[^a-z0-9-]/g, '');
+            .replace(/[\s._/]+/g, '-')
+            .replace(/[^a-z0-9-]/g, '')
+            .replace(/-+/g, '-')
+            .replace(/^-+|-+$/g, '');
 
           if (normalizedSlug) {
             const [bySlugRes, byTopCodeRes, byJsonCodeRes] = await Promise.all([

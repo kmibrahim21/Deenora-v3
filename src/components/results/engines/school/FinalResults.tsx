@@ -7,7 +7,7 @@ import { generateFinalResultPDF, generateFinalIndividualResultPDF, generateFinal
 import { sortMadrasahClasses } from 'pages/Classes';
 import { FileText } from 'lucide-react';
 import { fetchAllPaginated } from '../../../../utils/paginatedQuery';
-import { resolvePassMark, getSubjectGradeAndPoint } from '../../../../utils/resultCalculations';
+import { resolvePassMark, getSubjectGradeAndPoint, getHighSchoolComponentFailureDetails } from '../../../../utils/resultCalculations';
 
 interface FinalResultsProps {
   lang: Language;
@@ -306,12 +306,12 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
           fetchAllPaginated(() =>
             supabase
               .from('exam_marks')
-              .select('*, exam_subjects(id, subject_name, full_marks, pass_marks, is_optional)')
+              .select('*, exam_subjects(id, subject_name, full_marks, pass_marks, cq_full_marks, mcq_full_marks, practical_full_marks, cq_pass_marks, mcq_pass_marks, practical_pass_marks, is_optional)')
               .eq('exam_id', config.exam_id)
           ),
           supabase
             .from('exam_subjects')
-            .select('id, subject_name, full_marks, pass_marks, is_optional')
+            .select('id, subject_name, full_marks, pass_marks, cq_full_marks, mcq_full_marks, practical_full_marks, cq_pass_marks, mcq_pass_marks, practical_pass_marks, is_optional')
             .eq('exam_id', config.exam_id)
         ]);
         
@@ -363,6 +363,15 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
           let weightedSum = 0;
           let subjectMaxMarks = 0;
           let subjectPassMarks = 0;
+          let weightedCq = 0;
+          let weightedMcq = 0;
+          let weightedPractical = 0;
+          let weightedCqPass = 0;
+          let weightedMcqPass = 0;
+          let weightedPracticalPass = 0;
+          let hasAnyCq = false;
+          let hasAnyMcq = false;
+          let hasAnyPractical = false;
           let isOptional = false;
           const subTerms: any[] = [];
 
@@ -394,11 +403,16 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
               isOptional = true;
             }
 
-            const maxContribution = fullMarks * (exam.weight / 100);
-            const passContribution = passMarks * (exam.weight / 100);
+            const weightFactor = exam.weight / 100;
+            const maxContribution = fullMarks * weightFactor;
+            const passContribution = passMarks * weightFactor;
             
             subjectMaxMarks += maxContribution;
             subjectPassMarks += passContribution;
+
+            if (Number(subDef.cq_pass_marks || 0) > 0) weightedCqPass += Number(subDef.cq_pass_marks) * weightFactor;
+            if (Number(subDef.mcq_pass_marks || 0) > 0) weightedMcqPass += Number(subDef.mcq_pass_marks) * weightFactor;
+            if (Number(subDef.practical_pass_marks || 0) > 0) weightedPracticalPass += Number(subDef.practical_pass_marks) * weightFactor;
 
             const markEntry = exam.marks.find((m: any) => 
               m.student_id === student.id && 
@@ -409,8 +423,22 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
             if (markEntry && markEntry.marks_obtained !== '' && markEntry.marks_obtained !== null && markEntry.marks_obtained !== undefined) {
                obtained = parseFloat(markEntry.marks_obtained) || 0;
             }
+            if (markEntry) {
+              if (markEntry.cq_marks !== '' && markEntry.cq_marks !== null && markEntry.cq_marks !== undefined) {
+                hasAnyCq = true;
+                weightedCq += (parseFloat(markEntry.cq_marks) || 0) * weightFactor;
+              }
+              if (markEntry.mcq_marks !== '' && markEntry.mcq_marks !== null && markEntry.mcq_marks !== undefined) {
+                hasAnyMcq = true;
+                weightedMcq += (parseFloat(markEntry.mcq_marks) || 0) * weightFactor;
+              }
+              if (markEntry.practical_marks !== '' && markEntry.practical_marks !== null && markEntry.practical_marks !== undefined) {
+                hasAnyPractical = true;
+                weightedPractical += (parseFloat(markEntry.practical_marks) || 0) * weightFactor;
+              }
+            }
             
-            const contribution = obtained * (exam.weight / 100);
+            const contribution = obtained * weightFactor;
             weightedSum += contribution;
 
             subTerms.push({
@@ -425,10 +453,26 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
           const isOptionalEffectively = isOptional && (resultSystem === 'grading_optional' || resultSystem === 'high_school');
           let subGrade = 'F';
           let subGp = '0.00';
+          const compFail = resultSystem === 'high_school'
+            ? getHighSchoolComponentFailureDetails(
+                {
+                  cq_pass_marks: weightedCqPass > 0 ? weightedCqPass : null,
+                  mcq_pass_marks: weightedMcqPass > 0 ? weightedMcqPass : null,
+                  practical_pass_marks: weightedPracticalPass > 0 ? weightedPracticalPass : null
+                },
+                {
+                  cq: weightedCq,
+                  mcq: weightedMcq,
+                  practical: weightedPractical
+                }
+              )
+            : { cqFailed: false, mcqFailed: false, practicalFailed: false, anyFailed: false };
+
+          let failedCombined = false;
 
           if (subjectMaxMarks > 0) {
             const pct = (weightedSum / subjectMaxMarks) * 100;
-            const failedCombined = weightedSum < subjectPassMarks;
+            failedCombined = weightedSum < subjectPassMarks || compFail.anyFailed;
             
             if (!isOptionalEffectively && failedCombined) {
                 hasFailedAny = true;
@@ -458,6 +502,16 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
             full_marks: roundOne(subjectMaxMarks > 0 ? subjectMaxMarks : 100),
             pass_marks: roundOne(subjectMaxMarks > 0 ? subjectPassMarks : 33),
             marks_obtained: cleanWeighted,
+            cq_marks: hasAnyCq || weightedCqPass > 0 ? formatCleanMark(weightedCq) : null,
+            mcq_marks: hasAnyMcq || weightedMcqPass > 0 ? formatCleanMark(weightedMcq) : null,
+            practical_marks: hasAnyPractical || weightedPracticalPass > 0 ? formatCleanMark(weightedPractical) : null,
+            cq_pass_marks: weightedCqPass > 0 ? roundOne(weightedCqPass) : null,
+            mcq_pass_marks: weightedMcqPass > 0 ? roundOne(weightedMcqPass) : null,
+            practical_pass_marks: weightedPracticalPass > 0 ? roundOne(weightedPracticalPass) : null,
+            cq_failed: compFail.cqFailed,
+            mcq_failed: compFail.mcqFailed,
+            practical_failed: compFail.practicalFailed,
+            failed: failedCombined,
             grade: subGrade,
             grade_point: subGp,
             is_optional: isOptionalEffectively
@@ -968,31 +1022,51 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
                           <span className={`font-black ${madrasah?.theme === 'dark' ? 'text-slate-200' : 'text-[#1E3A8A]'} text-xs font-noto truncate max-w-[120px]`}>{student.student_name}</span>
                         </div>
                       </td>
-                      {subjects.map(sub => (
-                        <td key={sub} className="py-3 px-2 text-center align-top">
+                      {subjects.map(sub => {
+                        const det = student.subjectDetails?.[sub];
+                        const isSubFailed = Boolean(det?.failed) || det?.grade === 'F';
+                        const failedParts: string[] = [];
+                        if (det?.cq_failed) failedParts.push('CQ');
+                        if (det?.mcq_failed) failedParts.push('MCQ');
+                        if (det?.practical_failed) failedParts.push('PR');
+                        return (
+                        <td key={sub} className={`py-3 px-2 text-center align-top ${isSubFailed ? 'bg-red-50/60 dark:bg-red-950/20' : ''}`}>
                           {showBreakdown ? (
-                            <div className="space-y-1 text-[11px] bg-slate-50 dark:bg-slate-800/60 p-2 rounded-xl border border-slate-100 dark:border-slate-800 min-w-[110px]">
+                            <div className={`space-y-1 text-[11px] p-2 rounded-xl border min-w-[110px] ${isSubFailed ? 'bg-red-50/70 dark:bg-red-950/30 border-red-200 dark:border-red-800/60' : 'bg-slate-50 dark:bg-slate-800/60 border-slate-100 dark:border-slate-800'}`}>
                               {student.termBreakdown?.[sub]?.map((tb: any, i: number) => (
                                 <div key={i} className="flex justify-between items-center text-[10px] text-slate-500 dark:text-slate-400">
                                   <span className="truncate max-w-[65px]" title={tb.examName}>{tb.examName} ({tb.weight}%):</span>
                                   <span className="font-mono font-bold text-slate-700 dark:text-slate-300">{tb.weightedMark}</span>
                                 </div>
                               ))}
-                              <div className="pt-1 border-t border-slate-200 dark:border-slate-700 flex justify-between font-black text-[#2563EB] text-xs">
+                              <div className={`pt-1 border-t flex justify-between font-black text-xs ${isSubFailed ? 'border-red-200 dark:border-red-800 text-red-600 dark:text-red-400' : 'border-slate-200 dark:border-slate-700 text-[#2563EB]'}`}>
                                 <span>মোট:</span>
-                                <span>{student.marks[sub] || '-'}</span>
+                                <span>{student.marks[sub] || '-'}{isSubFailed ? ' (F)' : ''}</span>
                               </div>
+                              {failedParts.length > 0 && (
+                                <div className="text-[9px] font-black text-red-600 dark:text-red-400 text-right">
+                                  ফেল: {failedParts.join(', ')}
+                                </div>
+                              )}
                             </div>
                           ) : (
-                            <span className={`font-black ${madrasah?.theme === 'dark' ? 'text-slate-300' : 'text-slate-700'} text-xs`}>
-                              {student.marks[sub] || '-'}
-                            </span>
+                            <div className="flex flex-col items-center">
+                              <span className={`font-black text-xs ${isSubFailed ? 'text-red-600 dark:text-red-400' : (madrasah?.theme === 'dark' ? 'text-slate-300' : 'text-slate-700')}`}>
+                                {student.marks[sub] || '-'}
+                              </span>
+                              {isSubFailed && (
+                                <span className="text-[9px] font-black text-red-600 dark:text-red-400 bg-red-100 dark:bg-red-950/70 px-1 rounded mt-0.5">
+                                  {failedParts.length > 0 ? `F (${failedParts.join('/')})` : 'F'}
+                                </span>
+                              )}
+                            </div>
                           )}
                         </td>
-                      ))}
+                        );
+                      })}
                       <td className={`py-4 px-2 text-center font-black ${madrasah?.theme === 'dark' ? 'text-blue-400' : 'text-[#2563EB]'} text-xs`}>{student.total}</td>
-                      <td className="py-4 px-2 text-center font-black text-purple-600 text-xs">{student.gpa}</td>
-                      <td className="py-4 px-2 text-center font-black text-emerald-500 text-xs">{student.grade}</td>
+                      <td className={`py-4 px-2 text-center font-black text-xs ${student.grade === 'F' ? 'text-red-600 dark:text-red-400' : 'text-purple-600'}`}>{student.gpa}</td>
+                      <td className={`py-4 px-2 text-center font-black text-xs ${student.grade === 'F' ? 'text-red-600 dark:text-red-400' : 'text-emerald-500'}`}>{student.grade}</td>
                       <td className="py-4 px-2 text-center">
                         <button 
                           onClick={() => {

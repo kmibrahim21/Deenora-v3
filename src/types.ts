@@ -492,12 +492,15 @@ export interface ExamSubject {
   subject_name: string;
   full_marks: number;
   pass_marks: number;
-  cq_full_marks?: number;
-  mcq_full_marks?: number;
-  practical_full_marks?: number;
+  cq_full_marks?: number | null;
+  mcq_full_marks?: number | null;
+  practical_full_marks?: number | null;
+  cq_pass_marks?: number | null;
+  mcq_pass_marks?: number | null;
+  practical_pass_marks?: number | null;
   sort_order?: number;
   is_optional?: boolean;
-  pair_with_id?: string;
+  pair_with_id?: string | null;
 }
 
 export interface ExamMark {

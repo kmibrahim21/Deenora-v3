@@ -2800,7 +2800,10 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
       const cleanPublicSlug = editPublicSlug
         .trim()
         .toLowerCase()
-        .replace(/[^a-z0-9-]/g, '');
+        .replace(/[\s._/]+/g, '-')
+        .replace(/[^a-z0-9-]/g, '')
+        .replace(/-+/g, '-')
+        .replace(/^-+|-+$/g, '');
 
       if (cleanPublicSlug) {
         const parseSafeCfg = (raw: any) => {
@@ -5672,12 +5675,34 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                                       type="text"
                                       disabled={!canWrite('permissions')}
                                       value={editPublicSlug}
-                                      onChange={(e) => setEditPublicSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''))}
+                                      onChange={(e) =>
+                                        setEditPublicSlug(
+                                          e.target.value
+                                            .toLowerCase()
+                                            .replace(/[\s._/]+/g, '-')
+                                            .replace(/[^a-z0-9-]/g, '')
+                                            .replace(/-+/g, '-')
+                                        )
+                                      }
+                                      onBlur={() =>
+                                        setEditPublicSlug((prev) =>
+                                          prev
+                                            .trim()
+                                            .toLowerCase()
+                                            .replace(/[\s._/]+/g, '-')
+                                            .replace(/[^a-z0-9-]/g, '')
+                                            .replace(/-+/g, '-')
+                                            .replace(/^-+|-+$/g, '')
+                                        )
+                                      }
                                       placeholder={editInstitutionType === 'madrasah' ? 'hamidia' : 'sunrise-school'}
                                       maxLength={60}
                                       className={`w-full px-3.5 py-3 bg-transparent font-mono text-sm font-bold outline-none ${madrasah?.theme === 'dark' ? 'text-white placeholder:text-slate-500' : 'text-slate-900 placeholder:text-slate-400'} ${!canWrite('permissions') ? 'cursor-not-allowed opacity-70' : ''}`}
                                     />
                                   </div>
+                                  <p className={`text-[11px] font-semibold leading-relaxed ${madrasah?.theme === 'dark' ? 'text-emerald-300/90' : 'text-emerald-700'}`}>
+                                    SEO টিপস: প্রতিষ্ঠানের ইংরেজি নাম ও জেলার নাম দিন (যেমন: khademul-quran-madrasah-bogura)। স্পেস বা ডট দিলে অটো হাইফেন (-) বসে যাবে।
+                                  </p>
 
                                   {(() => {
                                     const pathPrefix = editInstitutionType === 'madrasah' ? 'm' : 's';
