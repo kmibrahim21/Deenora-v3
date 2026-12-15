@@ -178,6 +178,34 @@
       "destination": "/api/eps.ts?action=callback&outcome=:outcome&trxId=:trxId"
     },
     {
+      "source": "/robots.txt",
+      "destination": "/api/public-site.ts?action=robots"
+    },
+    {
+      "source": "/sitemap.xml",
+      "destination": "/api/public-site.ts?action=sitemap"
+    },
+    {
+      "source": "/institutions",
+      "destination": "/api/public-site.ts?action=directory"
+    },
+    {
+      "source": "/m/:slug",
+      "destination": "/api/public-site.ts?action=seo_html&prefix=m&slug=:slug"
+    },
+    {
+      "source": "/m/:slug/:subpath*",
+      "destination": "/api/public-site.ts?action=seo_html&prefix=m&slug=:slug"
+    },
+    {
+      "source": "/s/:slug",
+      "destination": "/api/public-site.ts?action=seo_html&prefix=s&slug=:slug"
+    },
+    {
+      "source": "/s/:slug/:subpath*",
+      "destination": "/api/public-site.ts?action=seo_html&prefix=s&slug=:slug"
+    },
+    {
       "source": "/api/(.*)",
       "destination": "/api/$1"
     },

@@ -1,4 +1,6 @@
 import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
 import { getSupabaseAdmin } from '../lib/supabase-admin.js';
 import {
   getComponentPassMark,
@@ -567,6 +569,474 @@ function parseNoticeMessage(rawMessage: any): string {
   return str;
 }
 
+// --- PROGRAMMATIC SEO HELPERS (robots, sitemap, directory, seo_html) ---
+const SEO_SITE_ORIGIN = 'https://deenora.app';
+const SEO_DEFAULT_IMAGE = 'https://deenora.app/Deenora512.png';
+const SEO_EXCLUDED_INSTITUTION_NAMES = new Set([
+  'system_global_internal',
+  'deenora system',
+  'demoaccount',
+  'kmibrahim institution',
+]);
+
+let cachedIndexHtml: { html: string; fetchedAt: number } | null = null;
+const INDEX_HTML_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+
+function escapeHtml(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function escapeXml(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function safeJsonLd(data: unknown): string {
+  return JSON.stringify(data)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026');
+}
+
+function getPublicHttpImageUrl(rawUrl?: string | null): string {
+  if (!rawUrl || typeof rawUrl !== 'string') return SEO_DEFAULT_IMAGE;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.startsWith('data:')) return SEO_DEFAULT_IMAGE;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    // Fall back to default brand image
+  }
+  return SEO_DEFAULT_IMAGE;
+}
+
+function truncateSeoText(text: string, maxLen = 165): string {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  if (clean.length <= maxLen) return clean;
+  return `${clean.slice(0, maxLen - 1).trim()}…`;
+}
+
+function resolveCanonicalInstitutionMeta(inst: any) {
+  const cfg = parseConfigJson(inst.config_json);
+  const ps = cfg?.public_site && typeof cfg.public_site === 'object' ? cfg.public_site : {};
+  const canonicalSlug = String(
+    ps.slug || inst.institute_code || cfg?.institute_code || inst.id || ''
+  ).trim();
+  const prefix: 'm' | 's' = inst.institution_type === 'school' ? 's' : 'm';
+  const bnName = sanitizeText(inst.name, 160) || 'শিক্ষা প্রতিষ্ঠান';
+  const enName = sanitizeText(ps.english_name || cfg?.name_english, 160);
+  const address = sanitizeText(inst.address, 200);
+  const tagline = sanitizeText(ps.tagline, 200);
+  const aboutText = sanitizeText(ps.about_text || ps.about, 600);
+  const phone = sanitizeText(inst.phone, 40);
+  const contactEmail = sanitizeText(inst.contact_email, 120);
+  const logoHttpUrl = getPublicHttpImageUrl(inst.logo_url);
+  const hasCustomHttpLogo = logoHttpUrl !== SEO_DEFAULT_IMAGE;
+  const canonicalUrl = `${SEO_SITE_ORIGIN}/${prefix}/${encodeURIComponent(canonicalSlug)}`;
+
+  return {
+    id: inst.id,
+    canonicalSlug,
+    prefix,
+    institutionType: inst.institution_type === 'school' ? 'school' : 'madrasah',
+    bnName,
+    enName,
+    address,
+    tagline,
+    aboutText,
+    phone,
+    contactEmail,
+    logoHttpUrl,
+    hasCustomHttpLogo,
+    canonicalUrl,
+  };
+}
+
+async function listPublicInstitutionsForSeo() {
+  const colsWithCode =
+    'id, name, address, phone, contact_email, logo_url, institution_type, is_active, config_json, institute_code, updated_at, created_at';
+  const colsWithoutCode =
+    'id, name, address, phone, contact_email, logo_url, institution_type, is_active, config_json, updated_at, created_at';
+  const colsMinimal =
+    'id, name, address, phone, contact_email, logo_url, institution_type, is_active, config_json';
+
+  let rows: any[] = [];
+  const { data, error } = await supabase.from('institutions').select(colsWithCode);
+  if (!error && Array.isArray(data)) {
+    rows = data;
+  } else if (error && isMissingColumnError(error)) {
+    const { data: fallbackData, error: fallbackErr } = await supabase
+      .from('institutions')
+      .select(colsWithoutCode);
+    if (!fallbackErr && Array.isArray(fallbackData)) {
+      rows = fallbackData;
+    } else {
+      const { data: minData } = await supabase.from('institutions').select(colsMinimal);
+      rows = Array.isArray(minData) ? minData : [];
+    }
+  }
+
+  const seenUrls = new Set<string>();
+  const publicList: Array<ReturnType<typeof resolveCanonicalInstitutionMeta> & { lastmod?: string }> = [];
+
+  for (const inst of rows) {
+    if (!inst || inst.is_active === false) continue;
+    if (!isPublicWebsiteEnabled(inst)) continue;
+
+    const normName = String(inst.name || '').trim().toLowerCase();
+    if (!normName || SEO_EXCLUDED_INSTITUTION_NAMES.has(normName)) continue;
+
+    const meta = resolveCanonicalInstitutionMeta(inst);
+    if (!meta.canonicalSlug || meta.canonicalSlug.toLowerCase() === 'demo') continue;
+    if (seenUrls.has(meta.canonicalUrl)) continue;
+    seenUrls.add(meta.canonicalUrl);
+
+    const rawDate = inst.updated_at || inst.created_at;
+    const lastmod =
+      typeof rawDate === 'string' && !Number.isNaN(Date.parse(rawDate))
+        ? new Date(rawDate).toISOString().slice(0, 10)
+        : undefined;
+
+    publicList.push({ ...meta, lastmod });
+  }
+
+  publicList.sort((a, b) => a.bnName.localeCompare(b.bnName, 'bn'));
+  return publicList;
+}
+
+function resolveTrustedOriginForStaticHtml(req: any): string {
+  const rawHost = String(req.headers?.['x-forwarded-host'] || req.headers?.host || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  const hostNoPort = rawHost.split(':')[0];
+  const isAllowedHost =
+    hostNoPort === 'deenora.app' ||
+    hostNoPort === 'www.deenora.app' ||
+    hostNoPort.endsWith('.vercel.app') ||
+    hostNoPort.endsWith('.run.app') ||
+    (process.env.NODE_ENV !== 'production' &&
+      (hostNoPort === 'localhost' || hostNoPort === '127.0.0.1'));
+
+  if (isAllowedHost && rawHost) {
+    const rawProto = String(req.headers?.['x-forwarded-proto'] || 'https')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    const proto = rawProto === 'http' && (hostNoPort === 'localhost' || hostNoPort === '127.0.0.1')
+      ? 'http'
+      : 'https';
+    return `${proto}://${rawHost}`;
+  }
+
+  if (process.env.VERCEL_URL) {
+    return `https://${process.env.VERCEL_URL}`;
+  }
+
+  return SEO_SITE_ORIGIN;
+}
+
+async function loadCompiledIndexHtml(req: any): Promise<string | null> {
+  if (cachedIndexHtml && Date.now() - cachedIndexHtml.fetchedAt < INDEX_HTML_CACHE_TTL_MS) {
+    return cachedIndexHtml.html;
+  }
+
+  // 1. Try reading compiled Vite dist/index.html from filesystem if available
+  const candidatePaths = [
+    path.join(process.cwd(), 'dist', 'index.html'),
+    path.join(process.cwd(), 'public', 'index.html'),
+  ];
+  for (const filePath of candidatePaths) {
+    try {
+      if (fs.existsSync(filePath)) {
+        const content = fs.readFileSync(filePath, 'utf8');
+        if (content && content.includes('/assets/')) {
+          cachedIndexHtml = { html: content, fetchedAt: Date.now() };
+          return content;
+        }
+      }
+    } catch {
+      // Ignore filesystem read error and fall back to static CDN fetch
+    }
+  }
+
+  // 2. Fetch static /index.html directly from trusted origin CDN (does not recurse through seo_html rewrite)
+  const origin = resolveTrustedOriginForStaticHtml(req);
+  try {
+    const response = await fetch(`${origin}/index.html`, {
+      headers: { Accept: 'text/html' },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (response.ok) {
+      const html = await response.text();
+      if (html && html.includes('id="root"')) {
+        cachedIndexHtml = { html, fetchedAt: Date.now() };
+        return html;
+      }
+    }
+  } catch (err) {
+    console.warn('[public-site seo_html] Failed to fetch static /index.html:', err);
+  }
+
+  return cachedIndexHtml?.html || null;
+}
+
+function replaceSeoBlockInHtml(html: string, seoHeadMarkup: string, noscriptMarkup?: string): string {
+  const markerRegex = /<!--\s*DEENORA_SEO_START\s*-->[\s\S]*?<!--\s*DEENORA_SEO_END\s*-->/;
+  let updated = html;
+
+  if (markerRegex.test(updated)) {
+    updated = updated.replace(markerRegex, () => seoHeadMarkup);
+  } else {
+    updated = updated
+      .replace(/<title>[\s\S]*?<\/title>/i, '')
+      .replace(/<meta\s+[^>]*name=["']description["'][^>]*>/gi, '')
+      .replace(/<link\s+[^>]*rel=["']canonical["'][^>]*>/gi, '')
+      .replace(/<meta\s+[^>]*property=["']og:[^"']+["'][^>]*>/gi, '')
+      .replace(/<meta\s+[^>]*name=["']twitter:[^"']+["'][^>]*>/gi, '')
+      .replace(/<script\s+[^>]*id=["']deenora-seo-jsonld["'][^>]*>[\s\S]*?<\/script>/gi, '');
+
+    updated = updated.replace(/<\/head>/i, () => `${seoHeadMarkup}\n  </head>`);
+  }
+
+  if (noscriptMarkup) {
+    const rootDivRegex = /(<div\s+id=["']root["']\s*><\/div>)/i;
+    if (rootDivRegex.test(updated)) {
+      updated = updated.replace(rootDivRegex, (_match, rootDiv) => `${rootDiv}\n    ${noscriptMarkup}`);
+    }
+  }
+
+  return updated;
+}
+
+function buildInstitutionSeoPayload(inst: any) {
+  const meta = resolveCanonicalInstitutionMeta(inst);
+  const canonicalUrl = meta.canonicalUrl;
+
+  const titleParts = [
+    `${meta.bnName}${meta.enName ? ` | ${meta.enName}` : ''}`,
+    meta.address ? meta.address : '',
+  ].filter(Boolean);
+  const pageTitle = titleParts.join(' — ').trim();
+
+  const rawDescription =
+    [meta.tagline, meta.aboutText].filter(Boolean).join(' — ') ||
+    `${meta.bnName}${meta.address ? ` (${meta.address})` : ''} - অফিসিয়াল ওয়েবসাইট, ভর্তি তথ্য, নোটিশ ও পরীক্ষার ফলাফল।`;
+  const description = truncateSeoText(rawDescription, 165);
+
+  const schemaObj: Record<string, any> = {
+    '@context': 'https://schema.org',
+    '@type': meta.institutionType === 'school' ? 'School' : 'EducationalOrganization',
+    name: meta.bnName,
+    url: canonicalUrl,
+    logo: meta.logoHttpUrl,
+    image: meta.logoHttpUrl,
+    description,
+  };
+  if (meta.enName) schemaObj.alternateName = meta.enName;
+  if (meta.address) {
+    schemaObj.address = {
+      '@type': 'PostalAddress',
+      streetAddress: meta.address,
+      addressCountry: 'BD',
+    };
+  }
+  if (meta.phone) schemaObj.telephone = meta.phone;
+  if (meta.contactEmail) schemaObj.email = meta.contactEmail;
+
+  const escTitle = escapeHtml(pageTitle);
+  const escDesc = escapeHtml(description);
+  const escCanonical = escapeHtml(canonicalUrl);
+  const escImg = escapeHtml(meta.logoHttpUrl);
+  const escSiteName = escapeHtml(meta.bnName);
+
+  const seoHeadMarkup = [
+    '<!-- DEENORA_SEO_START -->',
+    `    <title>${escTitle}</title>`,
+    `    <meta name="description" content="${escDesc}" />`,
+    `    <link rel="canonical" href="${escCanonical}" />`,
+    `    <meta property="og:type" content="website" />`,
+    `    <meta property="og:site_name" content="${escSiteName}" />`,
+    `    <meta property="og:title" content="${escTitle}" />`,
+    `    <meta property="og:description" content="${escDesc}" />`,
+    `    <meta property="og:url" content="${escCanonical}" />`,
+    `    <meta property="og:image" content="${escImg}" />`,
+    `    <meta name="twitter:card" content="summary_large_image" />`,
+    `    <meta name="twitter:title" content="${escTitle}" />`,
+    `    <meta name="twitter:description" content="${escDesc}" />`,
+    `    <meta name="twitter:image" content="${escImg}" />`,
+    `    <script type="application/ld+json" id="deenora-seo-jsonld">${safeJsonLd(schemaObj)}</script>`,
+    '    <!-- DEENORA_SEO_END -->',
+  ].join('\n');
+
+  const noscriptMarkup = [
+    '<noscript>',
+    '      <main style="max-width:760px;margin:24px auto;padding:24px;background:#ffffff;color:#0f172a;border-radius:16px;font-family:\'Hind Siliguri\',sans-serif;">',
+    `        <h1 style="margin:0 0 8px;font-size:24px;">${escapeHtml(meta.bnName)}</h1>`,
+    meta.enName ? `        <p style="margin:0 0 8px;font-size:15px;color:#334155;">${escapeHtml(meta.enName)}</p>` : '',
+    meta.address ? `        <p style="margin:0 0 8px;font-size:14px;color:#475569;">ঠিকানা: ${escapeHtml(meta.address)}</p>` : '',
+    meta.aboutText
+      ? `        <p style="margin:0 0 12px;font-size:15px;line-height:1.6;">${escapeHtml(meta.aboutText)}</p>`
+      : `        <p style="margin:0 0 12px;font-size:15px;line-height:1.6;">${escDesc}</p>`,
+    meta.phone ? `        <p style="margin:0 0 12px;font-size:14px;">যোগাযোগ: ${escapeHtml(meta.phone)}</p>` : '',
+    `        <p style="margin:12px 0 0;font-size:13px;"><a href="${SEO_SITE_ORIGIN}/institutions" style="color:#1d4ed8;">সকল নিবন্ধিত শিক্ষাপ্রতিষ্ঠান দেখুন — Deenora Directory</a></p>`,
+    '      </main>',
+    '    </noscript>',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  return { seoHeadMarkup, noscriptMarkup };
+}
+
+function renderDirectoryHtml(
+  institutions: Array<ReturnType<typeof resolveCanonicalInstitutionMeta> & { lastmod?: string }>
+): string {
+  const pageTitle = 'নিবন্ধিত মাদ্রাসা ও শিক্ষাপ্রতিষ্ঠান ডিরেক্টরি | Deenora Institutions';
+  const description =
+    'Deenora প্ল্যাটফর্মে নিবন্ধিত বাংলাদেশের মাদ্রাসা ও শিক্ষাপ্রতিষ্ঠানসমূহের অফিসিয়াল পাবলিক ওয়েবসাইট, অনলাইন ভর্তি, নোটিশ ও পরীক্ষার ফলাফলের তালিকা।';
+  const canonicalUrl = `${SEO_SITE_ORIGIN}/institutions`;
+
+  const itemListSchema = {
+    '@context': 'https://schema.org',
+    '@type': 'ItemList',
+    name: pageTitle,
+    description,
+    url: canonicalUrl,
+    numberOfItems: institutions.length,
+    itemListElement: institutions.map((inst, idx) => ({
+      '@type': 'ListItem',
+      position: idx + 1,
+      name: inst.bnName,
+      url: inst.canonicalUrl,
+    })),
+  };
+
+  const cardsHtml =
+    institutions.length === 0
+      ? `<div class="empty">বর্তমানে কোনো পাবলিক ওয়েবসাইট তালিকাভুক্ত নেই।</div>`
+      : institutions
+          .map((inst) => {
+            const initial = escapeHtml(inst.bnName.slice(0, 1) || 'D');
+            const logoHtml = inst.hasCustomHttpLogo
+              ? `<img src="${escapeHtml(inst.logoHttpUrl)}" alt="${escapeHtml(inst.bnName)}" loading="lazy" width="56" height="56" />`
+              : `<span class="fallback-logo">${initial}</span>`;
+            const badgeText = inst.institutionType === 'school' ? 'স্কুল / কলেজ' : 'মাদ্রাসা';
+
+            return `<article class="card">
+        <div class="card-head">
+          <div class="logo-box">${logoHtml}</div>
+          <div class="card-meta">
+            <span class="badge">${badgeText}</span>
+            <h2><a href="${escapeHtml(inst.canonicalUrl)}">${escapeHtml(inst.bnName)}</a></h2>
+            ${inst.enName ? `<p class="en-name">${escapeHtml(inst.enName)}</p>` : ''}
+          </div>
+        </div>
+        ${inst.address ? `<p class="addr">${escapeHtml(inst.address)}</p>` : ''}
+        <a class="visit-btn" href="${escapeHtml(inst.canonicalUrl)}">ওয়েবসাইট দেখুন &rarr;</a>
+      </article>`;
+          })
+          .join('\n      ');
+
+  return `<!DOCTYPE html>
+<html lang="bn">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtml(pageTitle)}</title>
+  <meta name="description" content="${escapeHtml(description)}" />
+  <link rel="canonical" href="${escapeHtml(canonicalUrl)}" />
+  <link rel="icon" type="image/png" href="${SEO_SITE_ORIGIN}/Deenora192.png" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Deenora" />
+  <meta property="og:title" content="${escapeHtml(pageTitle)}" />
+  <meta property="og:description" content="${escapeHtml(description)}" />
+  <meta property="og:url" content="${escapeHtml(canonicalUrl)}" />
+  <meta property="og:image" content="${SEO_DEFAULT_IMAGE}" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="${escapeHtml(pageTitle)}" />
+  <meta name="twitter:description" content="${escapeHtml(description)}" />
+  <meta name="twitter:image" content="${SEO_DEFAULT_IMAGE}" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&display=swap" />
+  <script type="application/ld+json">${safeJsonLd(itemListSchema)}</script>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: 'Hind Siliguri', system-ui, -apple-system, sans-serif; background: #f8fafc; color: #0f172a; line-height: 1.5; }
+    header { background: #0f172a; color: #ffffff; padding: 20px 16px; border-bottom: 1px solid #1e293b; }
+    .container { max-width: 1120px; margin: 0 auto; padding: 0 16px; }
+    .nav { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .brand { display: inline-flex; align-items: center; gap: 10px; color: #ffffff; text-decoration: none; font-weight: 700; font-size: 20px; }
+    .brand img { width: 34px; height: 34px; border-radius: 8px; }
+    .home-link { color: #cbd5e1; text-decoration: none; font-size: 14px; font-weight: 600; padding: 8px 14px; border-radius: 10px; background: rgba(255,255,255,0.08); }
+    .home-link:hover { background: rgba(255,255,255,0.16); color: #ffffff; }
+    .hero { padding: 36px 0 24px; }
+    .hero h1 { margin: 0 0 8px; font-size: clamp(24px, 4vw, 34px); color: #0f172a; line-height: 1.25; }
+    .hero p { margin: 0; color: #475569; font-size: 15px; max-width: 720px; }
+    .count { margin-top: 12px; display: inline-block; font-size: 13px; font-weight: 600; color: #1d4ed8; background: #eff6ff; border: 1px solid #bfdbfe; padding: 4px 12px; border-radius: 999px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 16px; padding-bottom: 48px; }
+    .card { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; padding: 18px; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 1px 2px rgba(15,23,42,0.04); transition: transform 0.15s ease, box-shadow 0.15s ease; }
+    .card:hover { transform: translateY(-2px); box-shadow: 0 10px 24px rgba(15,23,42,0.08); }
+    .card-head { display: flex; align-items: flex-start; gap: 12px; }
+    .logo-box { width: 56px; height: 56px; border-radius: 12px; background: #f1f5f9; border: 1px solid #e2e8f0; display: flex; align-items: center; justify-content: center; overflow: hidden; flex-shrink: 0; }
+    .logo-box img { width: 100%; height: 100%; object-fit: contain; }
+    .fallback-logo { font-size: 22px; font-weight: 700; color: #1d4ed8; }
+    .card-meta { min-width: 0; flex: 1; }
+    .badge { display: inline-block; font-size: 11px; font-weight: 700; color: #047857; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 2px 8px; border-radius: 999px; margin-bottom: 4px; }
+    .card h2 { margin: 0; font-size: 17px; line-height: 1.35; }
+    .card h2 a { color: #0f172a; text-decoration: none; }
+    .card h2 a:hover { color: #1d4ed8; }
+    .en-name { margin: 2px 0 0; font-size: 13px; color: #64748b; }
+    .addr { margin: 0; font-size: 13.5px; color: #475569; }
+    .visit-btn { margin-top: auto; display: inline-flex; align-items: center; justify-content: center; padding: 10px 14px; border-radius: 10px; background: #1d4ed8; color: #ffffff; text-decoration: none; font-weight: 600; font-size: 14px; }
+    .visit-btn:hover { background: #1e40af; }
+    .empty { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; padding: 36px; text-align: center; color: #64748b; }
+    footer { border-top: 1px solid #e2e8f0; background: #ffffff; padding: 20px 0; text-align: center; font-size: 13px; color: #64748b; }
+    footer a { color: #1d4ed8; text-decoration: none; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="container nav">
+      <a class="brand" href="${SEO_SITE_ORIGIN}/">
+        <img src="${SEO_SITE_ORIGIN}/Deenora192.png" alt="Deenora" />
+        <span>Deenora</span>
+      </a>
+      <a class="home-link" href="${SEO_SITE_ORIGIN}/">মূল ওয়েবসাইটে ফিরে যান</a>
+    </div>
+  </header>
+  <main class="container">
+    <section class="hero">
+      <h1>নিবন্ধিত মাদ্রাসা ও শিক্ষাপ্রতিষ্ঠান ডিরেক্টরি</h1>
+      <p>Deenora-তে যুক্ত বাংলাদেশের মাদ্রাসা ও শিক্ষাপ্রতিষ্ঠানসমূহের অফিসিয়াল ওয়েবসাইট, অনলাইন ভর্তি তথ্য, নোটিশ বোর্ড এবং পরীক্ষার ফলাফল সরাসরি ভিজিট করুন।</p>
+      <span class="count">মোট নিবন্ধিত ওয়েবসাইট: ${institutions.length}টি</span>
+    </section>
+    <section class="grid">
+      ${cardsHtml}
+    </section>
+  </main>
+  <footer>
+    <div class="container">
+      Powered by <a href="${SEO_SITE_ORIGIN}/">Deenora</a> — আধুনিক মাদ্রাসা ও শিক্ষাপ্রতিষ্ঠান ম্যানেজমেন্ট সফটওয়্যার
+    </div>
+  </footer>
+</body>
+</html>`;
+}
+
 export default async function handler(req: any, res: any) {
   try {
     const url = new URL(req.url || '', `http://${req.headers.host || 'localhost'}`);
@@ -834,6 +1304,94 @@ export default async function handler(req: any, res: any) {
 
     if (req.method !== 'GET') {
       return res.status(405).json({ error: 'Method Not Allowed' });
+    }
+
+    // --- PROGRAMMATIC SEO ENDPOINTS (GET) ---
+    if (queryAction === 'robots') {
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, s-maxage=86400, stale-while-revalidate=604800');
+      return res.status(200).send(
+        [
+          'User-agent: *',
+          'Allow: /',
+          'Allow: /m/',
+          'Allow: /s/',
+          'Allow: /institutions',
+          'Disallow: /api/',
+          '',
+          `Sitemap: ${SEO_SITE_ORIGIN}/sitemap.xml`,
+          '',
+        ].join('\n')
+      );
+    }
+
+    if (queryAction === 'sitemap') {
+      const publicInstitutions = await listPublicInstitutionsForSeo();
+      const today = new Date().toISOString().slice(0, 10);
+      const urlEntries: string[] = [
+        `  <url>\n    <loc>${escapeXml(`${SEO_SITE_ORIGIN}/`)}</loc>\n    <lastmod>${today}</lastmod>\n    <changefreq>weekly</changefreq>\n    <priority>1.0</priority>\n  </url>`,
+        `  <url>\n    <loc>${escapeXml(`${SEO_SITE_ORIGIN}/institutions`)}</loc>\n    <lastmod>${today}</lastmod>\n    <changefreq>daily</changefreq>\n    <priority>0.9</priority>\n  </url>`,
+        ...publicInstitutions.map((inst) => {
+          const lastmodTag = inst.lastmod ? `\n    <lastmod>${escapeXml(inst.lastmod)}</lastmod>` : '';
+          return `  <url>\n    <loc>${escapeXml(inst.canonicalUrl)}</loc>${lastmodTag}\n    <changefreq>weekly</changefreq>\n    <priority>0.8</priority>\n  </url>`;
+        }),
+      ];
+
+      const xml = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+        ...urlEntries,
+        '</urlset>',
+      ].join('\n');
+
+      res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, s-maxage=3600, stale-while-revalidate=86400');
+      return res.status(200).send(xml);
+    }
+
+    if (queryAction === 'directory') {
+      const publicInstitutions = await listPublicInstitutionsForSeo();
+      const html = renderDirectoryHtml(publicInstitutions);
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, s-maxage=3600, stale-while-revalidate=86400');
+      return res.status(200).send(html);
+    }
+
+    if (queryAction === 'seo_html') {
+      const slug = sanitizeText(url.searchParams.get('slug') || req.query?.slug, 80);
+      const [baseHtml, inst] = await Promise.all([
+        loadCompiledIndexHtml(req),
+        slug ? findActiveInstitution(slug) : Promise.resolve(null),
+      ]);
+
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+
+      if (!baseHtml) {
+        res.setHeader('Cache-Control', 'no-store');
+        const fallbackTitle = inst && isPublicWebsiteEnabled(inst)
+          ? escapeHtml(resolveCanonicalInstitutionMeta(inst).bnName)
+          : 'Deenora';
+        return res
+          .status(200)
+          .send(`<!DOCTYPE html><html lang="bn"><head><meta charset="UTF-8"/><title>${fallbackTitle}</title><meta http-equiv="refresh" content="0;url=/index.html"/></head><body></body></html>`);
+      }
+
+      if (inst && isPublicWebsiteEnabled(inst)) {
+        const { seoHeadMarkup, noscriptMarkup } = buildInstitutionSeoPayload(inst);
+        const enrichedHtml = replaceSeoBlockInHtml(baseHtml, seoHeadMarkup, noscriptMarkup);
+        res.setHeader('Cache-Control', 'public, s-maxage=1800, stale-while-revalidate=86400');
+        return res.status(200).send(enrichedHtml);
+      }
+
+      const noindexHead = [
+        '<!-- DEENORA_SEO_START -->',
+        '    <title>ওয়েবসাইট পাওয়া যায়নি | Deenora</title>',
+        '    <meta name="robots" content="noindex, nofollow" />',
+        '    <!-- DEENORA_SEO_END -->',
+      ].join('\n');
+      const notFoundHtml = replaceSeoBlockInHtml(baseHtml, noindexHead);
+      res.setHeader('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=600');
+      return res.status(200).send(notFoundHtml);
     }
 
     const code = sanitizeText(url.searchParams.get('code') || req.query?.code, 80);
