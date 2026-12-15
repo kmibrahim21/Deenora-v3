@@ -1394,8 +1394,8 @@ export default async function handler(req: any, res: any) {
 
           total_class_students = entriesByStudent.size;
 
-          if (is_passed && meritRankingMode !== 'off') {
-            const passingStudents = Array.from(entriesByStudent.entries())
+          if (marksList.length > 0) {
+            const rankedStudents = Array.from(entriesByStudent.entries())
               .map(([sid, entries]) => {
                 const ev = evaluatePublicStudentMarks({
                   entries,
@@ -1413,27 +1413,40 @@ export default async function handler(req: any, res: any) {
                   count: entries.length,
                 };
               })
-              .filter((v) => v.passed && v.count > 0)
+              .filter((v) => v.count > 0)
               .sort((a, b) => {
+                if (a.passed && !b.passed) return -1;
+                if (!a.passed && b.passed) return 1;
                 if (meritRankingMode === 'gpa_first') {
                   const gpaDiff = b.gpaNum - a.gpaNum;
                   if (Math.abs(gpaDiff) > 0.001) return gpaDiff;
                 }
                 const marksDiff = b.total - a.total;
                 if (Math.abs(marksDiff) > 0.001) return marksDiff;
-                const gpaDiff = b.gpaNum - a.gpaNum;
-                if (Math.abs(gpaDiff) > 0.001) return gpaDiff;
+                if (meritRankingMode === 'total_marks_first' || meritRankingMode === 'gpa_first') {
+                  const gpaDiff = b.gpaNum - a.gpaNum;
+                  if (Math.abs(gpaDiff) > 0.001) return gpaDiff;
+                }
                 return 0;
               });
 
-            const myEntry = passingStudents.find((p) => p.sid === studentRow.id);
-            if (myEntry) {
-              const firstSameIdx = passingStudents.findIndex(
-                (p) =>
-                  Math.abs(p.total - myEntry.total) <= 0.001 &&
-                  (meritRankingMode !== 'gpa_first' || Math.abs(p.gpaNum - myEntry.gpaNum) <= 0.001)
-              );
-              merit_position = firstSameIdx >= 0 ? firstSameIdx + 1 : null;
+            let currentRank = 1;
+            for (let i = 0; i < rankedStudents.length; i++) {
+              const curr = rankedStudents[i];
+              if (i > 0) {
+                const prev = rankedStudents[i - 1];
+                const isTie =
+                  prev.passed === curr.passed &&
+                  Math.abs(prev.total - curr.total) <= 0.001 &&
+                  (meritRankingMode === 'off' || Math.abs(prev.gpaNum - curr.gpaNum) <= 0.001);
+                if (!isTie) {
+                  currentRank++;
+                }
+              }
+              if (curr.sid === studentRow.id) {
+                merit_position = currentRank;
+                break;
+              }
             }
           }
         }

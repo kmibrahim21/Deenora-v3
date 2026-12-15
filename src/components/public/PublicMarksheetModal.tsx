@@ -195,8 +195,7 @@ const PublicMarksheetModal = forwardRef<PublicMarksheetHandle, PublicMarksheetMo
         classes: { class_name: result.class_name || '' },
         class_name: result.class_name || '',
         attendance: 'N/A',
-        merit_position:
-          result.is_passed && result.merit_position ? result.merit_position : '-',
+        merit_position: result.merit_position ?? '-',
         gpa: isDivisionSystem ? `${result.percentage}%` : result.gpa,
         grade: isDivisionSystem ? result.division : result.overall_grade,
       };

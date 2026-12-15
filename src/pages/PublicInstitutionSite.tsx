@@ -1436,10 +1436,10 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
                   </div>
                   <div className="px-2.5 py-2 rounded-xl bg-white border border-slate-200/80 text-center">
                     <div className="text-[10px] font-bold text-slate-500">
-                      {resultData.is_passed && resultData.merit_position ? 'মেধাক্রম' : 'শতকরা'}
+                      {resultData.merit_position ? 'মেধাক্রম' : 'শতকরা'}
                     </div>
                     <div className="text-xs sm:text-sm font-black text-slate-900 tabular-nums mt-0.5">
-                      {resultData.is_passed && resultData.merit_position
+                      {resultData.merit_position
                         ? `${toBnDigit(resultData.merit_position)} তম`
                         : `${toBnDigit(pctDisplay)}%`}
                     </div>

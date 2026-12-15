@@ -1641,7 +1641,7 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
       let currentRank = 1;
       let rankedValidCount = 0;
       const ranked = sortedRanked.map((item) => {
-        if (!item.has_any_mark || !item.pass_status) {
+        if (!item.has_any_mark) {
           return { ...item, rank: null };
         }
         if (rankedValidCount > 0) {
@@ -4910,7 +4910,7 @@ const previewLogoSize = isClassMode ? 'w-[68px] h-[68px]' : 'w-[88px] h-[88px]';
                                          ? 'bg-amber-500/10 text-amber-300 border-amber-500/20'
                                          : 'bg-amber-50 text-amber-700 border-amber-100'
                                      }`}>
-                                        {lang === 'bn' ? 'মেধাস্থান' : 'Merit'}: {item.pass_status && item.rank ? item.rank : '-'}
+                                        {lang === 'bn' ? 'মেধাস্থান' : 'Merit'}: {item.rank || '-'}
                                      </span>
                                      {(() => {
                                          const info = calculateStudentResult(item.student_id, subjects);

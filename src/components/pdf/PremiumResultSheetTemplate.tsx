@@ -294,14 +294,30 @@ export const PremiumResultSheetTemplate: React.FC<PremiumResultSheetProps> = ({
       });
     }
 
-    // Rank calculation for passed students with marks
-    const passedSorted = rawList.filter(s => s.hasAnyMark && s.isPassed)
-      .sort((a, b) => (Number(b.total) - Number(a.total)) || (Number(b.percentage) - Number(a.percentage)));
+    // Rank calculation for all students with marks (passed first, then failed)
+    const rankedSorted = rawList
+      .filter(s => s.hasAnyMark)
+      .sort((a, b) => {
+        if (a.isPassed && !b.isPassed) return -1;
+        if (!a.isPassed && b.isPassed) return 1;
+        return (Number(b.total) - Number(a.total)) || (Number(b.percentage) - Number(a.percentage));
+      });
 
     const rankMap = new Map<string, number>();
-    passedSorted.forEach((s, idx) => {
+    let fallbackRank = 1;
+    rankedSorted.forEach((s, idx) => {
+      if (idx > 0) {
+        const prev = rankedSorted[idx - 1];
+        const isTie =
+          prev.isPassed === s.isPassed &&
+          Math.abs(Number(prev.total) - Number(s.total)) < 0.001 &&
+          Math.abs(Number(prev.percentage) - Number(s.percentage)) < 0.001;
+        if (!isTie) {
+          fallbackRank++;
+        }
+      }
       if (!rankMap.has(s.id)) {
-        rankMap.set(s.id, idx + 1);
+        rankMap.set(s.id, fallbackRank);
       }
     });
 
@@ -337,7 +353,7 @@ export const PremiumResultSheetTemplate: React.FC<PremiumResultSheetProps> = ({
         }
       } else if (std.rawRank && std.rawRank !== 'null' && std.rawRank !== 'undefined' && std.rawRank !== '-') {
         displayRank = toBnNum(std.rawRank);
-      } else if (std.isPassed && rankMap.has(std.id)) {
+      } else if (rankMap.has(std.id)) {
         displayRank = toBnNum(rankMap.get(std.id)!);
       }
 

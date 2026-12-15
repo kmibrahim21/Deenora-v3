@@ -1216,14 +1216,10 @@ export const generateClassResultPDF = async (
     });
 
     let currentRank = 1;
-    let passedRankCount = 0;
+    let rankedCount = 0;
     validForRank.forEach((std) => {
-        if (!isBefaq && std._hasFailed) {
-            std._rank = '';
-            return;
-        }
-        if (passedRankCount > 0) {
-            const prev = validForRank[passedRankCount - 1];
+        if (rankedCount > 0) {
+            const prev = validForRank[rankedCount - 1];
             let isTie = false;
             if (meritMode === 'gpa_first' || meritMode === 'total_marks_first') {
                 const attPrev = typeof prev._att === 'number' ? prev._att : (parseFloat(String(prev._att || '0').replace(/[^0-9.]/g, '')) || 0);
@@ -1245,7 +1241,7 @@ export const generateClassResultPDF = async (
                 currentRank++;
             }
         }
-        passedRankCount++;
+        rankedCount++;
         std._rank = currentRank;
     });
 
