@@ -33,7 +33,13 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
 
   const classEngine = exam?.class_id ? config?.class_result_engines?.[exam.class_id] : undefined;
   const isBefaq = exam?.result_engine === "befaq" || exam?.is_befaq === true || classEngine === "befaq" || (!exam?.result_engine && !classEngine && (config?.result_engine === "befaq" || config?.result_system === "befaq"));
-  const isHighSchool = !isBefaq && (
+  const hasAnyComponentMarks = marks.some(
+    (m) =>
+      (m.cq_marks !== undefined && m.cq_marks !== null && m.cq_marks !== '') ||
+      (m.mcq_marks !== undefined && m.mcq_marks !== null && m.mcq_marks !== '') ||
+      (m.practical_marks !== undefined && m.practical_marks !== null && m.practical_marks !== '')
+  );
+  const isHighSchool = !isBefaq && !(exam?.is_final_result && !hasAnyComponentMarks) && (
     exam?.result_engine === "high_school" ||
     classEngine === "high_school" ||
     config?.result_system === "high_school" ||
@@ -98,9 +104,37 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
   const hasAnyMark = marks.some(m => m.marks_obtained !== undefined && m.marks_obtained !== null && m.marks_obtained !== '');
 
   const optTotalMode = (config?.optional_subject_total_mode) || 'include';
-  
-  const totalObtained = hasAnyMark ? marks.filter(m => optTotalMode !== 'exclude' || !m.is_optional).reduce((sum, m) => sum + Number(m.marks_obtained || 0), 0) : '';
-  const totalFull = marks.filter(m => optTotalMode !== 'exclude' || !m.is_optional).reduce((sum, m) => sum + Number(m.full_marks ?? m.total_marks ?? 100), 0);
+
+  const formatCleanNumber = (val: number): string => {
+    const rounded = Math.round(val * 100) / 100;
+    return Number.isInteger(rounded) ? String(rounded) : Number(rounded.toFixed(1)).toString();
+  };
+
+  const hasExplicitTotalObtained =
+    student.explicit_total_obtained !== undefined &&
+    student.explicit_total_obtained !== null &&
+    String(student.explicit_total_obtained).trim() !== '';
+  const hasExplicitTotalFull =
+    student.explicit_total_full !== undefined &&
+    student.explicit_total_full !== null &&
+    String(student.explicit_total_full).trim() !== '';
+
+  const totalObtained = hasAnyMark
+    ? hasExplicitTotalObtained
+      ? formatCleanNumber(Number(student.explicit_total_obtained) || 0)
+      : formatCleanNumber(
+          marks
+            .filter(m => optTotalMode !== 'exclude' || !m.is_optional)
+            .reduce((sum, m) => sum + Number(m.marks_obtained || 0), 0)
+        )
+    : '';
+  const totalFull = hasExplicitTotalFull
+    ? formatCleanNumber(Number(student.explicit_total_full) || 0)
+    : formatCleanNumber(
+        marks
+          .filter(m => optTotalMode !== 'exclude' || !m.is_optional)
+          .reduce((sum, m) => sum + Number(m.full_marks ?? m.total_marks ?? 100), 0)
+      );
   
   const hasExplicitStudentGpa = student.gpa !== undefined && student.gpa !== null && String(student.gpa).trim() !== '';
   const averageGpa = hasAnyMark ? (

@@ -7,6 +7,7 @@ import { generateFinalResultPDF, generateFinalIndividualResultPDF, generateFinal
 import { sortMadrasahClasses } from 'pages/Classes';
 import { FileText } from 'lucide-react';
 import { fetchAllPaginated } from '../../../../utils/paginatedQuery';
+import { resolvePassMark, getSubjectGradeAndPoint } from '../../../../utils/resultCalculations';
 
 interface FinalResultsProps {
   lang: Language;
@@ -326,19 +327,30 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
       const examsData = await Promise.all(examDataPromises);
 
       // 3. Process Data
-      // Get unique subjects
+      // Collect unique subjects from exam subject definitions first, then marks
       const uniqueSubjects = new Set<string>();
       examsData.forEach(e => {
+        (e.subjects || []).forEach((s: any) => {
+          if (s?.subject_name) uniqueSubjects.add(s.subject_name);
+        });
         e.marks.forEach((m: any) => {
-           if (m.exam_subjects?.subject_name) uniqueSubjects.add(m.exam_subjects.subject_name);
+          if (m.exam_subjects?.subject_name) uniqueSubjects.add(m.exam_subjects.subject_name);
         });
       });
       const subjectList = Array.from(uniqueSubjects);
       setSubjects(subjectList);
 
+      const roundOne = (n: number) => Math.round(n * 10) / 10;
+      const formatCleanMark = (n: number) => {
+        const r = roundOne(n);
+        return Number.isInteger(r) ? String(r) : r.toFixed(1);
+      };
+      const resolvedClassName = classes.find(c => c.id === result.class_id)?.class_name || '';
+
       // Calculate for each student
       const processed = students.map(student => {
         const studentMarks: any = {};
+        const subjectDetails: Record<string, any> = {};
         const termBreakdown: any = {};
         let totalWeightedSum = 0;
         let overallMaxMarks = 0;
@@ -355,11 +367,13 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
           const subTerms: any[] = [];
 
           examsData.forEach(exam => {
-            const subjectMarkEntryFromAnyStudent = exam.marks.find((m: any) => m.exam_subjects?.subject_name === sub);
-            if (!subjectMarkEntryFromAnyStudent) return;
+            const subDef =
+              (exam.subjects || []).find((s: any) => s?.subject_name === sub) ||
+              exam.marks.find((m: any) => m.exam_subjects?.subject_name === sub)?.exam_subjects;
+            if (!subDef) return;
 
-            const fullMarks = subjectMarkEntryFromAnyStudent.exam_subjects?.full_marks || 100;
-            const passMarks = subjectMarkEntryFromAnyStudent.exam_subjects?.pass_marks || 33;
+            const fullMarks = Number(subDef.full_marks) > 0 ? Number(subDef.full_marks) : 100;
+            const passMarks = resolvePassMark(subDef.pass_marks, fullMarks);
             if (resultSystem === 'high_school') {
               const effectiveClassId = result.class_id || selectedClassId;
               const studentOptSubId =
@@ -369,14 +383,14 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
                 const subObj =
                   (exam.subjects || []).find((s: any) => s.id === studentOptSubId) ||
                   examsData.flatMap((e: any) => e.subjects || []).find((s: any) => s.id === studentOptSubId);
-                const matchesMarkSubjectId = subjectMarkEntryFromAnyStudent?.subject_id === studentOptSubId;
-                if ((subObj && subObj.subject_name === sub) || matchesMarkSubjectId) {
+                const matchesSubId = subDef?.id === studentOptSubId;
+                if ((subObj && subObj.subject_name === sub) || matchesSubId) {
                   isOptional = true;
                 }
-              } else if (subjectMarkEntryFromAnyStudent.exam_subjects?.is_optional) {
+              } else if (subDef.is_optional) {
                 isOptional = true;
               }
-            } else if (subjectMarkEntryFromAnyStudent.exam_subjects?.is_optional) {
+            } else if (subDef.is_optional) {
               isOptional = true;
             }
 
@@ -388,11 +402,11 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
 
             const markEntry = exam.marks.find((m: any) => 
               m.student_id === student.id && 
-              m.exam_subjects?.subject_name === sub
+              (m.subject_id === subDef.id || m.exam_subjects?.subject_name === sub)
             );
 
             let obtained = 0;
-            if (markEntry && markEntry.marks_obtained !== '') {
+            if (markEntry && markEntry.marks_obtained !== '' && markEntry.marks_obtained !== null && markEntry.marks_obtained !== undefined) {
                obtained = parseFloat(markEntry.marks_obtained) || 0;
             }
             
@@ -404,23 +418,26 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
               weight: exam.weight,
               rawMark: obtained,
               fullMarks: fullMarks,
-              weightedMark: contribution.toFixed(1)
+              weightedMark: formatCleanMark(contribution)
             });
           });
 
+          const isOptionalEffectively = isOptional && (resultSystem === 'grading_optional' || resultSystem === 'high_school');
+          let subGrade = 'F';
+          let subGp = '0.00';
+
           if (subjectMaxMarks > 0) {
             const pct = (weightedSum / subjectMaxMarks) * 100;
-            
-            const isOptionalEffectively = isOptional && (resultSystem === 'grading_optional' || resultSystem === 'high_school');
             const failedCombined = weightedSum < subjectPassMarks;
             
             if (!isOptionalEffectively && failedCombined) {
                 hasFailedAny = true;
             }
 
-            // In getGradeInfo, pass literal failed combined status
-            const { gpa: gpStr } = getGradeInfo(pct, failedCombined);
-            const gp = parseFloat(gpStr);
+            const gradeRes = getSubjectGradeAndPoint(pct, !failedCombined);
+            subGrade = gradeRes.grade;
+            subGp = gradeRes.gpa;
+            const gp = parseFloat(subGp);
             
             if (resultSystem === 'grading_optional' || resultSystem === 'high_school') {
                 if (isOptional) {
@@ -435,10 +452,18 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
             }
           }
 
-          studentMarks[sub] = weightedSum.toFixed(1);
+          const cleanWeighted = formatCleanMark(weightedSum);
+          studentMarks[sub] = cleanWeighted;
+          subjectDetails[sub] = {
+            full_marks: roundOne(subjectMaxMarks > 0 ? subjectMaxMarks : 100),
+            pass_marks: roundOne(subjectMaxMarks > 0 ? subjectPassMarks : 33),
+            marks_obtained: cleanWeighted,
+            grade: subGrade,
+            grade_point: subGp,
+            is_optional: isOptionalEffectively
+          };
           termBreakdown[sub] = subTerms;
           const optTotalMode = currentConfig?.optional_subject_total_mode || 'include';
-          const isOptionalEffectively = isOptional && (resultSystem === 'grading_optional' || resultSystem === 'high_school');
 
           if (isOptionalEffectively) {
             if (optTotalMode === 'bonus_above_40') {
@@ -517,18 +542,45 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
           studentAttVal = parseFloat(String(student.attendance).replace(/[^0-9.]/g, '')) || 0;
         }
 
-        const parsedAtt = studentAttVal;
+        const parsedAtt = roundOne(studentAttVal);
+        const formattedAttDisplay = parsedAtt > 0 ? `${Number.isInteger(parsedAtt) ? parsedAtt : parsedAtt.toFixed(1)}%` : 'N/A';
 
         return {
           ...student,
+          classes: resolvedClassName ? { class_name: resolvedClassName } : (student as any).classes,
+          class_name: resolvedClassName || (student as any).class_name || '',
+          academic_year: activeYear?.year_name || (student as any).academic_year || '',
           marks: studentMarks,
+          subjectDetails,
           termBreakdown,
-          total: totalWeightedSum.toFixed(1),
+          total: formatCleanMark(totalWeightedSum),
+          total_full_marks: formatCleanMark(overallMaxMarks),
           average: finalPercentage.toFixed(1),
           gpa: finalGpa,
           grade: finalGradeStr,
-          attendance: parsedAtt
+          attendance: formattedAttDisplay,
+          attendanceNumeric: parsedAtt
         };
+      });
+
+      // Compute class highest per subject and attach to every student's subjectDetails
+      const subjectHighestMap: Record<string, string> = {};
+      subjectList.forEach(sub => {
+        let maxVal = -1;
+        processed.forEach(std => {
+          const val = parseFloat(std.marks?.[sub]);
+          if (!Number.isNaN(val) && val > maxVal) maxVal = val;
+        });
+        if (maxVal >= 0) {
+          subjectHighestMap[sub] = formatCleanMark(maxVal);
+        }
+      });
+      processed.forEach(std => {
+        subjectList.forEach(sub => {
+          if (std.subjectDetails?.[sub]) {
+            std.subjectDetails[sub].class_highest = subjectHighestMap[sub] ?? '-';
+          }
+        });
       });
 
       const meritMode = (madrasah?.config_json as any)?.merit_ranking_mode || 'total_marks_first';
@@ -692,13 +744,19 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
     setIsDownloading(true);
     setDownloadProgress(0);
     try {
+      const className = classes.find(c => c.id === viewResult.class_id)?.class_name || '';
       await generateFinalIndividualResultPDF(
           student,
           viewResult.title,
           subjects,
           madrasah,
           downloadLang,
-          (p) => setDownloadProgress(p)
+          (p) => setDownloadProgress(p),
+          {
+            classId: viewResult.class_id,
+            className,
+            academicYear: activeYear?.year_name || ''
+          }
       );
     } catch (error) {
       console.error('Download error:', error);
@@ -715,6 +773,7 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
     setIsDownloading(true);
     setDownloadProgress(0);
     try {
+      const className = classes.find(c => c.id === viewResult.class_id)?.class_name || '';
       await generateFinalMassMarksheetsPDF(
         calculatedData,
         viewResult.title,
@@ -722,7 +781,12 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
         madrasah,
         downloadLang,
         (p) => setDownloadProgress(p),
-        layoutMode
+        layoutMode,
+        {
+          classId: viewResult.class_id,
+          className,
+          academicYear: activeYear?.year_name || ''
+        }
       );
     } catch (error) {
       console.error('Mass Download error:', error);

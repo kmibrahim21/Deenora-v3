@@ -40,7 +40,7 @@ import {
 import { solaimanLipiBase64 } from './fonts';
 import { saveJsPdf } from './fileDownloader';
 import { downloadServerPdf, wrapHtmlForPdf } from './serverPdfHelper';
-import { getComponentPassMark, resolvePassMark, hasHighSchoolComponentFailure } from './resultCalculations';
+import { getComponentPassMark, resolvePassMark, hasHighSchoolComponentFailure, getSubjectGradeAndPoint } from './resultCalculations';
 
 export const solaimanLipiFontEmbedCSS = `
   @font-face {
@@ -1959,6 +1959,79 @@ export const generateFinalResultPDF = async (
     }
 };
 
+const buildFinalMarksheetRows = (
+    student: any,
+    subjects: string[],
+    fallbackHighestMap?: Record<string, string>,
+    isBefaq = false
+) => {
+    const cleanNum = (n: number) => {
+        const rounded = Math.round(n * 10) / 10;
+        return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+    };
+
+    return subjects.map(sub => {
+        const detail = student?.subjectDetails?.[sub];
+        const rawObtained = detail?.marks_obtained ?? student?.marks?.[sub];
+        const hasMark = rawObtained !== undefined && rawObtained !== null && String(rawObtained).trim() !== '';
+        const val = hasMark ? (parseFloat(String(rawObtained)) || 0) : 0;
+
+        const fullMarks = Number(detail?.full_marks) > 0 ? Number(detail.full_marks) : 100;
+        const passMarks =
+            detail?.pass_marks !== undefined && detail?.pass_marks !== null && !Number.isNaN(Number(detail.pass_marks))
+                ? Number(detail.pass_marks)
+                : Math.round(fullMarks * (isBefaq ? 0.35 : 0.33));
+
+        const pct = fullMarks > 0 ? (val / fullMarks) * 100 : 0;
+        const failed = hasMark ? val < passMarks : false;
+
+        let grade = detail?.grade;
+        let gp = detail?.grade_point;
+
+        if (!grade || gp === undefined || gp === null || gp === '') {
+            if (!hasMark) {
+                grade = '-';
+                gp = '-';
+            } else if (isBefaq) {
+                if (pct >= 80) grade = 'মুমতায';
+                else if (pct >= 65) grade = 'জায়্যিদ জিদ্দান';
+                else if (pct >= 50) grade = 'জায়্যিদ';
+                else if (pct >= 35) grade = 'মাকবুল';
+                else grade = 'রাসিব';
+                gp = `${cleanNum(pct)}%`;
+            } else {
+                const subRes = getSubjectGradeAndPoint(pct, !failed);
+                grade = subRes.grade;
+                gp = subRes.gpa;
+            }
+        }
+
+        const highest =
+            detail?.class_highest !== undefined && detail?.class_highest !== null && String(detail.class_highest).trim() !== ''
+                ? detail.class_highest
+                : (fallbackHighestMap?.[sub] ?? '-');
+
+        return {
+            subject_name: sub,
+            full_marks: Math.round(fullMarks * 10) / 10,
+            pass_marks: Math.round(passMarks * 10) / 10,
+            marks_obtained: hasMark ? cleanNum(val) : '',
+            grade,
+            grade_point: gp,
+            is_optional: Boolean(detail?.is_optional),
+            class_highest: highest
+        };
+    });
+};
+
+export interface FinalMarksheetOptions {
+    classId?: string;
+    className?: string;
+    academicYear?: string;
+    isBefaq?: boolean;
+    resultEngine?: string;
+}
+
 // --- FINAL INDIVIDUAL MARKSHEET GENERATOR ---
 export const generateFinalIndividualResultPDF = async (
     student: any,
@@ -1966,7 +2039,8 @@ export const generateFinalIndividualResultPDF = async (
     subjects: string[],
     madrasah: any,
     lang: 'en' | 'bn' = 'en',
-    onProgress?: (progress: number) => void
+    onProgress?: (progress: number) => void,
+    options?: FinalMarksheetOptions
 ) => {
     onProgress?.(10);
     const preparedMadrasah = await prepareMarksheetMadrasah(madrasah);
@@ -1983,36 +2057,43 @@ export const generateFinalIndividualResultPDF = async (
     const root = createRoot(container);
 
     try {
-        const exam = { exam_name: title };
+        const resolvedClassId = options?.classId || student.class_id;
+        const cfg = preparedMadrasah?.config_json || {};
+        const classEngine =
+            options?.resultEngine ||
+            (resolvedClassId ? cfg?.class_result_engines?.[resolvedClassId] : undefined) ||
+            cfg?.result_engine ||
+            'school';
+        const isBefaq = options?.isBefaq ?? (classEngine === 'befaq');
 
-        const marks = subjects.map(sub => {
-            const obtained = student.marks[sub];
-            const val = parseFloat(obtained) || 0;
+        const exam = {
+            exam_name: title,
+            class_id: resolvedClassId,
+            academic_year: options?.academicYear || student.academic_year || '',
+            result_engine: classEngine,
+            is_befaq: isBefaq,
+            is_final_result: true
+        };
 
-            let gp = '0.00';
-            let grade = 'F';
-            if (val >= 80) { gp = '5.00'; grade = 'A+'; }
-            else if (val >= 70) { gp = '4.00'; grade = 'A'; }
-            else if (val >= 60) { gp = '3.50'; grade = 'A-'; }
-            else if (val >= 50) { gp = '3.00'; grade = 'B'; }
-            else if (val >= 40) { gp = '2.00'; grade = 'C'; }
-            else if (val >= 33) { gp = '1.00'; grade = 'D'; }
-
-            return {
-                subject_name: sub,
-                full_marks: 100,
-                pass_marks: 33,
-                marks_obtained: obtained,
-                grade: grade,
-                grade_point: gp
-            };
-        });
+        const marks = buildFinalMarksheetRows(student, subjects, undefined, isBefaq);
+        const resolvedClassName =
+            options?.className ||
+            preparedStudent?.classes?.class_name ||
+            preparedStudent?.class_name ||
+            '';
 
         const studentWithFinalData = {
             ...preparedStudent,
+            classes: resolvedClassName
+                ? { ...(preparedStudent.classes || {}), class_name: resolvedClassName }
+                : preparedStudent.classes,
+            class_name: resolvedClassName || preparedStudent.class_name,
+            academic_year: options?.academicYear || preparedStudent.academic_year,
             gpa: student.gpa,
             grade: student.grade,
-            merit_position: student.rank
+            merit_position: student.rank,
+            explicit_total_obtained: student.total,
+            explicit_total_full: student.total_full_marks
         };
 
         await new Promise<void>((resolve) => {
@@ -2052,7 +2133,8 @@ export const generateFinalMassMarksheetsPDF = async (
     madrasah: any,
     lang: 'en' | 'bn' = 'en',
     onProgress?: (progress: number) => void,
-    layoutMode: 'a4_one' | 'a4_two' = 'a4_one'
+    layoutMode: 'a4_one' | 'a4_two' = 'a4_one',
+    options?: FinalMarksheetOptions
 ) => {
     onProgress?.(5);
     const preparedMadrasah = await prepareMarksheetMadrasah(madrasah);
@@ -2078,36 +2160,61 @@ export const generateFinalMassMarksheetsPDF = async (
     const root = createRoot(container);
 
     try {
-        const exam = { exam_name: title };
+        const resolvedClassId = options?.classId || students[0]?.class_id;
+        const cfg = preparedMadrasah?.config_json || {};
+        const classEngine =
+            options?.resultEngine ||
+            (resolvedClassId ? cfg?.class_result_engines?.[resolvedClassId] : undefined) ||
+            cfg?.result_engine ||
+            'school';
+        const isBefaq = options?.isBefaq ?? (classEngine === 'befaq');
+
+        const exam = {
+            exam_name: title,
+            class_id: resolvedClassId,
+            academic_year: options?.academicYear || students[0]?.academic_year || '',
+            result_engine: classEngine,
+            is_befaq: isBefaq,
+            is_final_result: true
+        };
+
+        // Fallback class highest per subject across all students in this batch
+        const fallbackHighestMap: Record<string, string> = {};
+        subjects.forEach(sub => {
+            let maxVal = -1;
+            preparedStudentsList.forEach(std => {
+                const raw = std?.subjectDetails?.[sub]?.marks_obtained ?? std?.marks?.[sub];
+                if (raw !== undefined && raw !== null && String(raw).trim() !== '') {
+                    const num = parseFloat(String(raw));
+                    if (!Number.isNaN(num) && num > maxVal) maxVal = num;
+                }
+            });
+            if (maxVal >= 0) {
+                const rounded = Math.round(maxVal * 10) / 10;
+                fallbackHighestMap[sub] = Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+            }
+        });
 
         const preppedStudents = preparedStudentsList.map(student => {
-            const marks = subjects.map(sub => {
-                const obtained = student.marks[sub];
-                const val = parseFloat(obtained) || 0;
-                let gp = '0.00';
-                let grade = 'F';
-                if (val >= 80) { gp = '5.00'; grade = 'A+'; }
-                else if (val >= 70) { gp = '4.00'; grade = 'A'; }
-                else if (val >= 60) { gp = '3.50'; grade = 'A-'; }
-                else if (val >= 50) { gp = '3.00'; grade = 'B'; }
-                else if (val >= 40) { gp = '2.00'; grade = 'C'; }
-                else if (val >= 33) { gp = '1.00'; grade = 'D'; }
-
-                return {
-                    subject_name: sub,
-                    full_marks: 100,
-                    pass_marks: 33,
-                    marks_obtained: obtained,
-                    grade: grade,
-                    grade_point: gp
-                };
-            });
+            const marks = buildFinalMarksheetRows(student, subjects, fallbackHighestMap, isBefaq);
+            const resolvedClassName =
+                options?.className ||
+                student?.classes?.class_name ||
+                student?.class_name ||
+                '';
 
             const studentWithFinalData = {
                 ...student,
+                classes: resolvedClassName
+                    ? { ...(student.classes || {}), class_name: resolvedClassName }
+                    : student.classes,
+                class_name: resolvedClassName || student.class_name,
+                academic_year: options?.academicYear || student.academic_year,
                 gpa: student.gpa,
                 grade: student.grade,
-                merit_position: student.rank
+                merit_position: student.rank,
+                explicit_total_obtained: student.total,
+                explicit_total_full: student.total_full_marks
             };
 
             return { studentWithFinalData, marks };

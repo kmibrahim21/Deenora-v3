@@ -1,9 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { supabase } from 'supabase';
 import { Institution, Class, Language, UserRole, BefaqExam, Profile } from 'types';
-import { ArrowLeft, Plus, Save, Trash2, Download, Loader2, Calculator, Check, X, Trophy } from 'lucide-react';
+import { ArrowLeft, Plus, Save, Trash2, Download, Loader2, Calculator, Check, X, Trophy, FileText } from 'lucide-react';
 import { t } from 'translations';
-import { generateFinalResultPDF } from '../../../../utils/pdfGenerator';
+import { generateFinalResultPDF, generateFinalIndividualResultPDF, generateFinalMassMarksheetsPDF } from '../../../../utils/pdfGenerator';
 import { sortMadrasahClasses } from 'pages/Classes';
 import { fetchAllPaginated } from '../../../../utils/paginatedQuery';
 
@@ -250,71 +250,103 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
       const subjectList = Array.from(uniqueSubjects);
       setSubjects(subjectList);
 
+      const roundOne = (n: number) => Math.round(n * 10) / 10;
+      const formatCleanMark = (n: number) => {
+        const r = roundOne(n);
+        return Number.isInteger(r) ? String(r) : r.toFixed(1);
+      };
+      const resolvedClassName = classes.find(c => c.id === result.class_id)?.class_name || '';
+
       // Calculate for each student
       const processed = students.map(student => {
         const studentMarks: any = {};
+        const subjectDetails: Record<string, any> = {};
         let totalWeightedMarks = 0;
-        let totalPossibleWeightedMarks = 0;
 
         subjectList.forEach(subName => {
           let weightedSum = 0;
+          let subjectMaxWeighted = 0;
           
           examsData.forEach(exam => {
             const subject = exam.subjects.find((s: any) => s.subject_name === subName);
             if (subject) {
+               const full = Number(subject.total_marks) > 0 ? Number(subject.total_marks) : 100;
+               subjectMaxWeighted += (full * exam.weight) / 100;
+
                const markEntry = exam.marks.find((m: any) => 
                  m.student_id === student.id && 
                  m.subject_id === subject.id
                );
                
-               if (markEntry) {
-                 const obtained = parseFloat(markEntry.marks_obtained);
+               if (markEntry && markEntry.marks_obtained !== '' && markEntry.marks_obtained !== null && markEntry.marks_obtained !== undefined) {
+                 const obtained = parseFloat(markEntry.marks_obtained) || 0;
                  weightedSum += (obtained * exam.weight) / 100;
                }
-               
-               // Calculate possible weighted marks for this subject
-               totalPossibleWeightedMarks += (subject.total_marks * exam.weight) / 100;
             }
           });
           
-          studentMarks[subName] = weightedSum.toFixed(2);
+          const cleanWeighted = formatCleanMark(weightedSum);
+          const effectiveFull = roundOne(subjectMaxWeighted > 0 ? subjectMaxWeighted : 100);
+          const effectivePass = roundOne(effectiveFull * 0.35);
+          const subPct = effectiveFull > 0 ? (weightedSum / effectiveFull) * 100 : 0;
+          const subDiv = getDivision(subPct);
+
+          studentMarks[subName] = cleanWeighted;
+          subjectDetails[subName] = {
+            full_marks: effectiveFull,
+            pass_marks: effectivePass,
+            marks_obtained: cleanWeighted,
+            grade: subDiv,
+            grade_point: `${formatCleanMark(subPct)}%`,
+            is_optional: false
+          };
           totalWeightedMarks += weightedSum;
         });
 
-        // Calculate Percentage
-        // We need total possible marks across all exams/subjects to calculate percentage correctly
-        // But simplified: sum of weighted marks is the final score out of 100 if weights sum to 100?
-        // No, weight is for the Exam. 
-        // Example: Exam A (100 marks) is 50%, Exam B (100 marks) is 50%.
-        // Student gets 80 in A, 90 in B.
-        // Weighted: (80*0.5) + (90*0.5) = 40 + 45 = 85.
-        // So totalWeightedMarks IS the final score out of (Total Possible of Subject * Weight)?
-        // Wait, if subjects have different total marks (e.g. 100 vs 50), we should normalize to percentage first?
-        // Befaq usually has 100 marks per kitab.
-        // Let's assume standard 100 marks for simplicity or normalize.
-        
-        // Let's stick to: Weighted sum of obtained marks.
-        // And for division, we need percentage.
-        // Percentage = (Total Weighted Obtained / Total Weighted Possible) * 100
-        
-        // Re-calculating total possible weighted marks correctly:
         let grandTotalPossible = 0;
         examsData.forEach(exam => {
-            const examTotal = exam.subjects.reduce((sum: number, s: any) => sum + s.total_marks, 0);
+            const examTotal = exam.subjects.reduce((sum: number, s: any) => sum + (Number(s.total_marks) > 0 ? Number(s.total_marks) : 100), 0);
             grandTotalPossible += (examTotal * exam.weight) / 100;
         });
 
         const percentage = grandTotalPossible > 0 ? (totalWeightedMarks / grandTotalPossible) * 100 : 0;
         const division = getDivision(percentage);
+        const cleanPct = formatCleanMark(percentage);
 
         return {
           ...student,
+          classes: resolvedClassName ? { class_name: resolvedClassName } : (student as any).classes,
+          class_name: resolvedClassName || (student as any).class_name || '',
           marks: studentMarks,
-          total: totalWeightedMarks.toFixed(2),
-          percentage: percentage.toFixed(2),
+          subjectDetails,
+          total: formatCleanMark(totalWeightedMarks),
+          total_full_marks: formatCleanMark(grandTotalPossible),
+          percentage: cleanPct,
+          gpa: `${cleanPct}%`,
+          grade: division,
           division,
           grandTotalPossible
         };
+      });
+
+      // Compute class highest per subject
+      const subjectHighestMap: Record<string, string> = {};
+      subjectList.forEach(subName => {
+        let maxVal = -1;
+        processed.forEach(std => {
+          const val = parseFloat(std.marks?.[subName]);
+          if (!Number.isNaN(val) && val > maxVal) maxVal = val;
+        });
+        if (maxVal >= 0) {
+          subjectHighestMap[subName] = formatCleanMark(maxVal);
+        }
+      });
+      processed.forEach(std => {
+        subjectList.forEach(subName => {
+          if (std.subjectDetails?.[subName]) {
+            std.subjectDetails[subName].class_highest = subjectHighestMap[subName] ?? '-';
+          }
+        });
       });
 
       // Sort by Pass status then Total Marks (Rank)
@@ -393,6 +425,65 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
     }
   };
 
+  const handleDownloadIndividualMarksheet = async (student: any, downloadLang: 'en' | 'bn' = lang) => {
+    if (!viewResult || !madrasah) return;
+    setIsDownloading(true);
+    setDownloadProgress(0);
+    try {
+      const className = classes.find(c => c.id === viewResult.class_id)?.class_name || '';
+      await generateFinalIndividualResultPDF(
+        student,
+        viewResult.title,
+        subjects,
+        madrasah,
+        downloadLang,
+        (p) => setDownloadProgress(p),
+        {
+          classId: viewResult.class_id,
+          className,
+          isBefaq: true,
+          resultEngine: 'befaq'
+        }
+      );
+    } catch (error) {
+      console.error('Marksheet download error:', error);
+      alert('Error downloading Mark Sheet');
+    } finally {
+      setIsDownloading(false);
+      setDownloadProgress(0);
+    }
+  };
+
+  const handleDownloadMassMarksheets = async (downloadLang: 'en' | 'bn' = lang) => {
+    if (!viewResult || !madrasah || calculatedData.length === 0) return;
+    setIsDownloading(true);
+    setDownloadProgress(0);
+    try {
+      const className = classes.find(c => c.id === viewResult.class_id)?.class_name || '';
+      await generateFinalMassMarksheetsPDF(
+        calculatedData,
+        viewResult.title,
+        subjects,
+        madrasah,
+        downloadLang,
+        (p) => setDownloadProgress(p),
+        'a4_one',
+        {
+          classId: viewResult.class_id,
+          className,
+          isBefaq: true,
+          resultEngine: 'befaq'
+        }
+      );
+    } catch (error) {
+      console.error('Mass marksheet download error:', error);
+      alert('Error downloading Mark Sheets');
+    } finally {
+      setIsDownloading(false);
+      setDownloadProgress(0);
+    }
+  };
+
   return (
     <div className="space-y-6 animate-in fade-in duration-500 pb-20">
       {isDownloading && (
@@ -450,12 +541,29 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
           </button>
         )}
         {viewResult && (
-          <button onClick={() => {
-              setDownloadAction(() => (l: 'en' | 'bn') => handleDownloadPDF(l));
-              setShowDownloadLangModal(true);
-          }} className="w-10 h-10 bg-emerald-600 text-white rounded-xl shadow-premium flex items-center justify-center active:scale-95 transition-all">
-            <Download size={20}/>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => {
+                setDownloadAction(() => (l: 'en' | 'bn') => handleDownloadMassMarksheets(l));
+                setShowDownloadLangModal(true);
+              }}
+              className={`h-10 px-3 rounded-xl flex items-center justify-center gap-1.5 font-black text-xs border transition-all active:scale-95 ${
+                madrasah?.theme === 'dark'
+                  ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30 hover:bg-emerald-500/30'
+                  : 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+              }`}
+              title={lang === 'bn' ? 'সকল মার্কশীট ডাউনলোড' : 'Download All Marksheets'}
+            >
+              <FileText size={16} />
+              <span className="hidden sm:inline">{lang === 'bn' ? 'সকল মার্কশীট' : 'Marksheets'}</span>
+            </button>
+            <button onClick={() => {
+                setDownloadAction(() => (l: 'en' | 'bn') => handleDownloadPDF(l));
+                setShowDownloadLangModal(true);
+            }} className="w-10 h-10 bg-emerald-600 text-white rounded-xl shadow-premium flex items-center justify-center active:scale-95 transition-all" title={lang === 'bn' ? 'রেজাল্ট শীট PDF' : 'Result Sheet PDF'}>
+              <Download size={20}/>
+            </button>
+          </div>
         )}
       </div>
 
@@ -507,6 +615,7 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
                     ))}
                     <th className="py-4 text-[10px] font-black text-emerald-400 uppercase text-center">মোট</th>
                     <th className="py-4 text-[10px] font-black text-purple-400 uppercase text-center">বিভাগ</th>
+                    <th className="py-4 text-[10px] font-black text-slate-400 uppercase text-center">মার্কশীট</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -526,6 +635,22 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
                       ))}
                       <td className="py-4 px-2 text-center font-black text-emerald-600 text-xs">{student.total}</td>
                       <td className="py-4 px-2 text-center font-black text-purple-600 text-xs">{student.division}</td>
+                      <td className="py-4 px-2 text-center">
+                        <button
+                          onClick={() => {
+                            setDownloadAction(() => (l: 'en' | 'bn') => handleDownloadIndividualMarksheet(student, l));
+                            setShowDownloadLangModal(true);
+                          }}
+                          className={`w-8 h-8 rounded-lg flex items-center justify-center transition-all mx-auto ${
+                            madrasah?.theme === 'dark'
+                              ? 'bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700'
+                              : 'bg-slate-50 text-slate-500 border border-slate-200 hover:bg-emerald-50 hover:text-emerald-600'
+                          }`}
+                          title={lang === 'bn' ? 'মার্কশীট ডাউনলোড' : 'Download Marksheet'}
+                        >
+                          <FileText size={16} />
+                        </button>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
