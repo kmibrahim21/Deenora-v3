@@ -7,6 +7,7 @@ export interface AutoRegConfig {
   prefix: string;
   startNumber: number;
   paddingLength: number;
+  formatMode?: 'class_serial' | 'sequential';
 }
 
 const BN_DIGIT_MAP: Record<string, string> = {
@@ -78,6 +79,31 @@ export function formatAutoRegPattern(config?: Partial<AutoRegConfig> | null): st
   return `${prefix}${String(startNumber).padStart(paddingLength, '0')}`;
 }
 
+function sortClassesForRegSerial(
+  classes: Array<{ id: string; class_name?: string | null; sort_order?: number | null; created_at?: string | null }>
+) {
+  return [...classes].sort((a, b) => {
+    const getOrder = (val: any) => {
+      if (val === 0) return 0;
+      if (val == null || String(val).trim() === '') return 999999;
+      const num = Number(val);
+      return Number.isFinite(num) ? num : 999999;
+    };
+
+    const orderA = getOrder(a.sort_order);
+    const orderB = getOrder(b.sort_order);
+    if (orderA !== orderB) return orderA - orderB;
+
+    const timeA = a.created_at ? new Date(a.created_at).getTime() : 0;
+    const timeB = b.created_at ? new Date(b.created_at).getTime() : 0;
+    if (Number.isFinite(timeA) && Number.isFinite(timeB) && timeA !== timeB) {
+      return timeA - timeB;
+    }
+
+    return (a.class_name || '').localeCompare(b.class_name || '', 'bn', { numeric: true });
+  });
+}
+
 export function computeNextRegistrationNumber(
   existingRegNumbers: Array<string | null | undefined>,
   config?: Partial<AutoRegConfig> | null
@@ -130,7 +156,8 @@ export function computeNextRegistrationNumber(
 
 export async function fetchNextAutoRegNumberForInstitution(
   institutionId: string,
-  fallbackConfigJson?: any
+  fallbackConfigJson?: any,
+  targetClassId?: string
 ): Promise<{
   nextRegNo: string;
   autoRegConfig: AutoRegConfig | null;
@@ -172,13 +199,18 @@ export async function fetchNextAutoRegNumberForInstitution(
       Number.isFinite(Number(autoReg.paddingLength)) && Number(autoReg.paddingLength) > 0
         ? Number(autoReg.paddingLength)
         : 3,
+    formatMode: autoReg.formatMode === 'sequential' ? 'sequential' : 'class_serial',
   };
 
-  const { data: rows, error } = await fetchAllPaginated<{ id: string; registration_number: string | null }>(
+  const { data: rows, error } = await fetchAllPaginated<{
+    id: string;
+    class_id: string | null;
+    registration_number: string | null;
+  }>(
     () =>
       supabase
         .from('students')
-        .select('id, registration_number')
+        .select('id, class_id, registration_number')
         .eq('institution_id', institutionId),
     1000
   );
@@ -191,8 +223,148 @@ export async function fetchNextAutoRegNumberForInstitution(
     };
   }
 
+  const studentRows = rows || [];
+  const allExistingSet = new Set<string>();
+  for (const r of studentRows) {
+    const trimmed = normalizeDigitsToEnglish(String(r.registration_number || '')).trim();
+    if (trimmed) {
+      allExistingSet.add(trimmed);
+    }
+  }
+
+  const cleanTargetClassId = String(targetClassId || '').trim();
+
+  // Class-wise numbering mode (default) when a target class is selected
+  if (normalizedCfg.formatMode !== 'sequential' && cleanTargetClassId) {
+    const classRows = studentRows.filter(
+      (r) =>
+        r.class_id === cleanTargetClassId &&
+        r.registration_number &&
+        String(r.registration_number).trim()
+    );
+
+    if (classRows.length > 0) {
+      type ParsedEntry = {
+        prefix: string;
+        digits: string;
+        num: number;
+        paddingLength: number;
+      };
+
+      const prefixMatchedEntries: ParsedEntry[] = [];
+      const allParsedEntries: ParsedEntry[] = [];
+
+      for (const r of classRows) {
+        const trimmed = normalizeDigitsToEnglish(String(r.registration_number || '')).trim();
+        if (!trimmed) continue;
+
+        const match = trimmed.match(/^(.*?)([0-9]+)$/);
+        if (match) {
+          const parsedPrefix = match[1];
+          const digits = match[2];
+          const num = parseInt(digits, 10);
+          if (Number.isFinite(num)) {
+            allParsedEntries.push({
+              prefix: parsedPrefix,
+              digits,
+              num,
+              paddingLength: Math.max(1, digits.length),
+            });
+          }
+        }
+
+        if (normalizedCfg.prefix) {
+          if (trimmed.startsWith(normalizedCfg.prefix)) {
+            const remainder = trimmed.slice(normalizedCfg.prefix.length);
+            if (/^[0-9]+$/.test(remainder)) {
+              const num = parseInt(remainder, 10);
+              if (Number.isFinite(num)) {
+                prefixMatchedEntries.push({
+                  prefix: normalizedCfg.prefix,
+                  digits: remainder,
+                  num,
+                  paddingLength: Math.max(1, remainder.length),
+                });
+              }
+            }
+          }
+        } else if (/^[0-9]+$/.test(trimmed)) {
+          const num = parseInt(trimmed, 10);
+          if (Number.isFinite(num)) {
+            prefixMatchedEntries.push({
+              prefix: '',
+              digits: trimmed,
+              num,
+              paddingLength: Math.max(1, trimmed.length),
+            });
+          }
+        }
+      }
+
+      const activePool = prefixMatchedEntries.length > 0 ? prefixMatchedEntries : allParsedEntries;
+
+      if (activePool.length > 0) {
+        let best = activePool[0];
+        for (const entry of activePool) {
+          if (
+            entry.num > best.num ||
+            (entry.num === best.num && entry.paddingLength > best.paddingLength)
+          ) {
+            best = entry;
+          }
+        }
+
+        let candidateNum = best.num + 1;
+        const padLen = best.paddingLength || normalizedCfg.paddingLength;
+        let candidate = `${best.prefix}${String(candidateNum).padStart(padLen, '0')}`;
+        while (allExistingSet.has(candidate)) {
+          candidateNum += 1;
+          candidate = `${best.prefix}${String(candidateNum).padStart(padLen, '0')}`;
+        }
+
+        return {
+          nextRegNo: candidate,
+          autoRegConfig: normalizedCfg,
+          liveConfig,
+        };
+      }
+    }
+
+    // No student in targetClassId has a numeric registration number yet -> use Bulk Generate class_serial formula
+    let classSerial = 1;
+    try {
+      const { data: clsData } = await supabase
+        .from('classes')
+        .select('id, class_name, sort_order, created_at')
+        .eq('institution_id', institutionId);
+
+      if (clsData && clsData.length > 0) {
+        const sortedClasses = sortClassesForRegSerial(clsData);
+        const foundIdx = sortedClasses.findIndex((c) => c.id === cleanTargetClassId);
+        if (foundIdx >= 0) {
+          classSerial = foundIdx + 1;
+        }
+      }
+    } catch {
+      // Keep fallback classSerial = 1
+    }
+
+    let seq = 1;
+    let candidate = `${normalizedCfg.prefix}${classSerial}${String(seq).padStart(normalizedCfg.paddingLength, '0')}`;
+    while (allExistingSet.has(candidate)) {
+      seq += 1;
+      candidate = `${normalizedCfg.prefix}${classSerial}${String(seq).padStart(normalizedCfg.paddingLength, '0')}`;
+    }
+
+    return {
+      nextRegNo: candidate,
+      autoRegConfig: normalizedCfg,
+      liveConfig,
+    };
+  }
+
   const nextRegNo = computeNextRegistrationNumber(
-    (rows || []).map((r) => r.registration_number),
+    studentRows.map((r) => r.registration_number),
     normalizedCfg
   );
 
@@ -236,6 +408,7 @@ export async function saveInstitutionAutoRegConfig(
         Number.isFinite(Number(autoRegConfig.paddingLength)) && Number(autoRegConfig.paddingLength) > 0
           ? Number(autoRegConfig.paddingLength)
           : 3,
+      formatMode: autoRegConfig.formatMode === 'sequential' ? 'sequential' : 'class_serial',
     },
   };
 

@@ -240,11 +240,19 @@ const StudentForm: React.FC<StudentFormProps> = ({ student, madrasah, defaultCla
   }, [madrasah?.id]);
 
   // Auto-assign next Registration Number for new students when auto_reg_config is enabled
-  const loadNextAutoRegNumber = async (force = false) => {
+  const autoRegReqIdRef = useRef(0);
+  const loadNextAutoRegNumber = async (force = false, overrideClassId?: string) => {
     if (isEditing || !madrasah?.id) return;
+    const reqId = ++autoRegReqIdRef.current;
+    const targetClassId = overrideClassId !== undefined ? overrideClassId : classId;
     setAutoRegLoading(true);
     try {
-      const result = await fetchNextAutoRegNumberForInstitution(madrasah.id, madrasah.config_json);
+      const result = await fetchNextAutoRegNumberForInstitution(
+        madrasah.id,
+        madrasah.config_json,
+        targetClassId || undefined
+      );
+      if (reqId !== autoRegReqIdRef.current) return;
       liveConfigRef.current = result.liveConfig;
       const enabled = Boolean(result.autoRegConfig?.enabled);
       setAutoRegEnabled(enabled);
@@ -256,15 +264,17 @@ const StudentForm: React.FC<StudentFormProps> = ({ student, madrasah, defaultCla
     } catch (err) {
       console.warn('Auto registration lookup skipped:', err);
     } finally {
-      setAutoRegLoading(false);
+      if (reqId === autoRegReqIdRef.current) {
+        setAutoRegLoading(false);
+      }
     }
   };
 
   useEffect(() => {
-    if (!isEditing && madrasah?.id) {
-      loadNextAutoRegNumber(false);
+    if (!isEditing && madrasah?.id && !hasManualRegNo) {
+      loadNextAutoRegNumber(false, classId);
     }
-  }, [isEditing, madrasah?.id]);
+  }, [isEditing, madrasah?.id, classId]);
 
   // Revoke any created blob preview URL on unmount or when preview changes
   useEffect(() => {
@@ -445,7 +455,11 @@ const StudentForm: React.FC<StudentFormProps> = ({ student, madrasah, defaultCla
       if (!isEditing && madrasah?.id) {
         if (!finalRegNoToSave && (autoRegEnabled || latestLiveConfig?.auto_reg_config?.enabled)) {
           try {
-            const autoRes = await fetchNextAutoRegNumberForInstitution(madrasah.id, madrasah.config_json);
+            const autoRes = await fetchNextAutoRegNumberForInstitution(
+              madrasah.id,
+              madrasah.config_json,
+              classId || undefined
+            );
             latestLiveConfig = autoRes.liveConfig;
             if (autoRes.autoRegConfig?.enabled && autoRes.nextRegNo) {
               finalRegNoToSave = autoRes.nextRegNo;

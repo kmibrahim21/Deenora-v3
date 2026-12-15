@@ -244,6 +244,7 @@ export interface Institution {
       prefix: string;
       startNumber: number;
       paddingLength: number;
+      formatMode?: 'class_serial' | 'sequential';
     };
     admission_sms_enabled?: boolean;
     payroll_settings?: PayrollSettings;

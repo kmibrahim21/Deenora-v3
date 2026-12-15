@@ -149,7 +149,9 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
   const [bioPatternInput, setBioPatternInput] = useState('101');
   const [regScope, setRegScope] = useState<'all' | 'current'>('all');
   const [regOverwriteMode, setRegOverwriteMode] = useState<'unassigned' | 'all'>('unassigned');
-  const [regFormatMode, setRegFormatMode] = useState<'class_serial' | 'sequential'>('class_serial');
+  const [regFormatMode, setRegFormatMode] = useState<'class_serial' | 'sequential'>(() =>
+    parsedMadrasahConfig?.auto_reg_config?.formatMode === 'sequential' ? 'sequential' : 'class_serial'
+  );
   const [isProcessingRegNo, setIsProcessingRegNo] = useState(false);
   const [isSavingAutoRegConfig, setIsSavingAutoRegConfig] = useState(false);
   const [autoAssignNewStudentReg, setAutoAssignNewStudentReg] = useState<boolean>(() =>
@@ -162,6 +164,7 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
     const cfg = parsedMadrasahConfig?.auto_reg_config;
     if (cfg && typeof cfg === 'object') {
       setAutoAssignNewStudentReg(Boolean(cfg.enabled));
+      setRegFormatMode(cfg.formatMode === 'sequential' ? 'sequential' : 'class_serial');
       if (cfg.startNumber !== undefined || cfg.prefix !== undefined) {
         setRegPatternInput(formatAutoRegPattern(cfg));
       }
@@ -259,9 +262,14 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
   }, [regScope, selectedClass, classListForReg, regFormatMode, parsedRegPattern, genTargetField, parsedBioPattern]);
 
   // Save only Auto-Increment Reg No settings to institutions.config_json
-  const handleSaveAutoRegConfigOnly = async (nextEnabled?: boolean) => {
+  const handleSaveAutoRegConfigOnly = async (
+    nextEnabled?: boolean,
+    nextFormatMode?: 'class_serial' | 'sequential',
+    silent = false
+  ) => {
     if (!effectiveInstitutionId) return;
     const enabledVal = nextEnabled !== undefined ? nextEnabled : autoAssignNewStudentReg;
+    const formatModeVal = nextFormatMode || regFormatMode;
     setIsSavingAutoRegConfig(true);
     try {
       await saveInstitutionAutoRegConfig(effectiveInstitutionId, madrasah?.config_json, {
@@ -269,25 +277,37 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
         prefix: parsedRegPattern.prefix,
         startNumber: parsedRegPattern.startNumber,
         paddingLength: parsedRegPattern.paddingLength,
+        formatMode: formatModeVal,
       });
       triggerRefresh();
-      setStatusModal({
-        show: true,
-        type: 'success',
-        title: lang === 'bn' ? 'সেটিংস সংরক্ষিত' : 'Settings Saved',
-        message: lang === 'bn'
-          ? `নতুন শিক্ষার্থীর জন্য অটো রেজিস্ট্রেশন নম্বর ${enabledVal ? 'চালু' : 'বন্ধ'} করা হয়েছে (প্যাটার্ন: ${formatAutoRegPattern(parsedRegPattern)})।`
-          : `Auto registration numbering ${enabledVal ? 'enabled' : 'disabled'} (${formatAutoRegPattern(parsedRegPattern)}).`
-      });
+      if (!silent) {
+        setStatusModal({
+          show: true,
+          type: 'success',
+          title: lang === 'bn' ? 'সেটিংস সংরক্ষিত' : 'Settings Saved',
+          message: lang === 'bn'
+            ? `নতুন শিক্ষার্থীর জন্য অটো রেজিস্ট্রেশন নম্বর ${enabledVal ? 'চালু' : 'বন্ধ'} করা হয়েছে (প্যাটার্ন: ${formatAutoRegPattern(parsedRegPattern)})।`
+            : `Auto registration numbering ${enabledVal ? 'enabled' : 'disabled'} (${formatAutoRegPattern(parsedRegPattern)}).`
+        });
+      }
     } catch (err: any) {
-      setStatusModal({
-        show: true,
-        type: 'error',
-        title: lang === 'bn' ? 'ব্যর্থ!' : 'Failed!',
-        message: err?.message || 'Failed to save auto registration config.'
-      });
+      if (!silent) {
+        setStatusModal({
+          show: true,
+          type: 'error',
+          title: lang === 'bn' ? 'ব্যর্থ!' : 'Failed!',
+          message: err?.message || 'Failed to save auto registration config.'
+        });
+      }
     } finally {
       setIsSavingAutoRegConfig(false);
+    }
+  };
+
+  const handleRegFormatModeChange = (nextMode: 'class_serial' | 'sequential') => {
+    setRegFormatMode(nextMode);
+    if (genTargetField === 'reg_no' && autoAssignNewStudentReg && effectiveInstitutionId) {
+      handleSaveAutoRegConfigOnly(true, nextMode, true);
     }
   };
 
@@ -404,6 +424,7 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
           prefix: parsedRegPattern.prefix,
           startNumber: parsedRegPattern.startNumber,
           paddingLength: parsedRegPattern.paddingLength,
+          formatMode: regFormatMode,
         });
       }
 
@@ -1465,7 +1486,7 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
                         type="radio" 
                         name="regFormatMode" 
                         checked={regFormatMode === 'class_serial'} 
-                        onChange={() => setRegFormatMode('class_serial')}
+                        onChange={() => handleRegFormatModeChange('class_serial')}
                         className="mt-1"
                       />
                       <div>
@@ -1483,7 +1504,7 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
                         type="radio" 
                         name="regFormatMode" 
                         checked={regFormatMode === 'sequential'} 
-                        onChange={() => setRegFormatMode('sequential')}
+                        onChange={() => handleRegFormatModeChange('sequential')}
                         className="mt-1"
                       />
                       <div>

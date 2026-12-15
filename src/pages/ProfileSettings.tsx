@@ -136,7 +136,9 @@ const ProfileSettings: React.FC<Props> = ({ madrasah, lang, onBack, onProfileUpd
   const [genTargetField, setGenTargetField] = useState<'reg_no' | 'biometric_id'>('reg_no');
   const [regExamplePattern, setRegExamplePattern] = useState('Abc001');
   const [bioStartingNum, setBioStartingNum] = useState('101');
-  const [regFormatMode, setRegFormatMode] = useState<'class_serial' | 'global_seq'>('class_serial');
+  const [regFormatMode, setRegFormatMode] = useState<'class_serial' | 'global_seq'>(() =>
+    (madrasah?.config_json as any)?.auto_reg_config?.formatMode === 'sequential' ? 'global_seq' : 'class_serial'
+  );
   const [regTargetScope, setRegTargetScope] = useState<string>('all');
   const [regOverwriteMode, setRegOverwriteMode] = useState<'unassigned' | 'all'>('unassigned');
   const [isGeneratingRegNo, setIsGeneratingRegNo] = useState(false);
@@ -531,9 +533,15 @@ const ProfileSettings: React.FC<Props> = ({ madrasah, lang, onBack, onProfileUpd
     return samples;
   };
 
-  const handleSaveAutoRegConfigOnly = async (nextEnabled?: boolean) => {
+  const handleSaveAutoRegConfigOnly = async (
+    nextEnabled?: boolean,
+    nextUiMode?: 'class_serial' | 'global_seq',
+    silent = false
+  ) => {
     if (!madrasah?.id) return;
     const enabledVal = nextEnabled !== undefined ? nextEnabled : autoAssignNewStudentReg;
+    const uiModeVal = nextUiMode || regFormatMode;
+    const configFormatMode: 'class_serial' | 'sequential' = uiModeVal === 'global_seq' ? 'sequential' : 'class_serial';
     const parsed = parseRegPattern(regExamplePattern.trim() || 'Abc001');
     setIsSavingAutoRegConfig(true);
     try {
@@ -542,25 +550,37 @@ const ProfileSettings: React.FC<Props> = ({ madrasah, lang, onBack, onProfileUpd
         prefix: parsed.prefix,
         startNumber: parsed.startNumber,
         paddingLength: parsed.paddingLength,
+        formatMode: configFormatMode,
       });
       if (onProfileUpdate) onProfileUpdate();
-      setStatusModal({
-        show: true,
-        type: 'success',
-        title: lang === 'bn' ? 'সেটিংস সংরক্ষিত' : 'Settings Saved',
-        message: lang === 'bn'
-          ? `নতুন শিক্ষার্থীর জন্য অটো রেজিস্ট্রেশন নম্বর ${enabledVal ? 'চালু' : 'বন্ধ'} করা হয়েছে (প্যাটার্ন: ${formatAutoRegPattern(parsed)})।`
-          : `Auto registration numbering ${enabledVal ? 'enabled' : 'disabled'} (${formatAutoRegPattern(parsed)}).`,
-      });
+      if (!silent) {
+        setStatusModal({
+          show: true,
+          type: 'success',
+          title: lang === 'bn' ? 'সেটিংস সংরক্ষিত' : 'Settings Saved',
+          message: lang === 'bn'
+            ? `নতুন শিক্ষার্থীর জন্য অটো রেজিস্ট্রেশন নম্বর ${enabledVal ? 'চালু' : 'বন্ধ'} করা হয়েছে (প্যাটার্ন: ${formatAutoRegPattern(parsed)})।`
+            : `Auto registration numbering ${enabledVal ? 'enabled' : 'disabled'} (${formatAutoRegPattern(parsed)}).`,
+        });
+      }
     } catch (err: any) {
-      setStatusModal({
-        show: true,
-        type: 'error',
-        title: lang === 'bn' ? 'ব্যর্থ!' : 'Failed!',
-        message: err?.message || 'Failed to save auto registration settings.',
-      });
+      if (!silent) {
+        setStatusModal({
+          show: true,
+          type: 'error',
+          title: lang === 'bn' ? 'ব্যর্থ!' : 'Failed!',
+          message: err?.message || 'Failed to save auto registration settings.',
+        });
+      }
     } finally {
       setIsSavingAutoRegConfig(false);
+    }
+  };
+
+  const handleRegFormatModeChange = (nextMode: 'class_serial' | 'global_seq') => {
+    setRegFormatMode(nextMode);
+    if (genTargetField === 'reg_no' && autoAssignNewStudentReg && madrasah?.id) {
+      handleSaveAutoRegConfigOnly(true, nextMode, true);
     }
   };
 
@@ -580,6 +600,7 @@ const ProfileSettings: React.FC<Props> = ({ madrasah, lang, onBack, onProfileUpd
           prefix,
           startNumber: startingNum,
           paddingLength,
+          formatMode: regFormatMode === 'global_seq' ? 'sequential' : 'class_serial',
         });
       }
 
@@ -894,6 +915,7 @@ const ProfileSettings: React.FC<Props> = ({ madrasah, lang, onBack, onProfileUpd
     const autoRegCfg = parsedConfig.auto_reg_config;
     if (autoRegCfg && typeof autoRegCfg === 'object') {
       setAutoAssignNewStudentReg(Boolean(autoRegCfg.enabled));
+      setRegFormatMode(autoRegCfg.formatMode === 'sequential' ? 'global_seq' : 'class_serial');
       if (autoRegCfg.startNumber !== undefined || autoRegCfg.prefix !== undefined) {
         setRegExamplePattern(formatAutoRegPattern(autoRegCfg));
       }
@@ -2499,7 +2521,7 @@ const ProfileSettings: React.FC<Props> = ({ madrasah, lang, onBack, onProfileUpd
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <button
                     type="button"
-                    onClick={() => setRegFormatMode('class_serial')}
+                    onClick={() => handleRegFormatModeChange('class_serial')}
                     className={`p-3.5 rounded-2xl text-left border transition-all ${
                       regFormatMode === 'class_serial' 
                         ? (isDark ? 'bg-indigo-500/10 border-indigo-500 text-indigo-400' : 'bg-indigo-50 border-indigo-300 text-indigo-700 shadow-sm')
@@ -2519,7 +2541,7 @@ const ProfileSettings: React.FC<Props> = ({ madrasah, lang, onBack, onProfileUpd
 
                   <button
                     type="button"
-                    onClick={() => setRegFormatMode('global_seq')}
+                    onClick={() => handleRegFormatModeChange('global_seq')}
                     className={`p-3.5 rounded-2xl text-left border transition-all ${
                       regFormatMode === 'global_seq' 
                         ? (isDark ? 'bg-indigo-500/10 border-indigo-500 text-indigo-400' : 'bg-indigo-50 border-indigo-300 text-indigo-700 shadow-sm')
