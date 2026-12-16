@@ -1269,7 +1269,8 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
   const handleAddSubject = async () => {
     const parsedTotal = parseInt(totalMarks, 10);
     const parsedPassing = parseInt(passingMarks, 10);
-    if (!selectedExam || !subName.trim()) {
+    const cleanedSubName = String(subName || '').trim().replace(/\s+/g, ' ');
+    if (!selectedExam || !cleanedSubName) {
         alert(lang === 'bn' ? 'অনুগ্রহ করে কিতাবের নাম লিখুন' : 'Please enter subject name');
         return;
     }
@@ -1286,7 +1287,7 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
         const subjectData = {
           exam_id: selectedExam.id,
           class_name: selectedExam.classes?.class_name || 'Unknown',
-          subject_name: subName.trim(),
+          subject_name: cleanedSubName,
           total_marks: parsedTotal,
           passing_marks: parsedPassing,
           sort_order: parseInt(sortOrder, 10) || 0
@@ -1383,7 +1384,7 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
 
       const newSubjects = prevSubjects.map(s => ({
         exam_id: selectedExam.id,
-        subject_name: s.subject_name,
+        subject_name: String(s.subject_name || '').trim().replace(/\s+/g, ' '),
         total_marks: s.total_marks,
         passing_marks: s.passing_marks,
         sort_order: s.sort_order || 0

@@ -243,11 +243,17 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
       // Let's list all subjects from all exams for the table header.
       // If multiple exams have same subject name, we might want to average them or list them separately.
       // For simplicity, let's list unique subject names.
-      const uniqueSubjects = new Set<string>();
+      const normalizeSubjectKey = (name?: string | null) => String(name || '').trim().replace(/\s+/g, ' ').toLowerCase();
+      const cleanSubjectDisplay = (name?: string | null) => String(name || '').trim().replace(/\s+/g, ' ');
+      const uniqueSubjects = new Map<string, string>();
       examsData.forEach(e => {
-        e.subjects.forEach((s: any) => uniqueSubjects.add(s.subject_name));
+        (e.subjects || []).forEach((s: any) => {
+          const clean = cleanSubjectDisplay(s?.subject_name);
+          const key = normalizeSubjectKey(clean);
+          if (key && !uniqueSubjects.has(key)) uniqueSubjects.set(key, clean);
+        });
       });
-      const subjectList = Array.from(uniqueSubjects);
+      const subjectList = Array.from(uniqueSubjects.values());
       setSubjects(subjectList);
 
       const roundOne = (n: number) => Math.round(n * 10) / 10;
@@ -264,11 +270,12 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
         let totalWeightedMarks = 0;
 
         subjectList.forEach(subName => {
+          const subKey = normalizeSubjectKey(subName);
           let weightedSum = 0;
           let subjectMaxWeighted = 0;
           
           examsData.forEach(exam => {
-            const subject = exam.subjects.find((s: any) => s.subject_name === subName);
+            const subject = (exam.subjects || []).find((s: any) => normalizeSubjectKey(s?.subject_name) === subKey);
             if (subject) {
                const full = Number(subject.total_marks) > 0 ? Number(subject.total_marks) : 100;
                subjectMaxWeighted += (full * exam.weight) / 100;

@@ -2103,7 +2103,8 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
   };
 
   const handleAddSubject = async () => {
-    if (!selectedExam || !subName) return;
+    const cleanedSubName = String(subName || '').trim().replace(/\s+/g, ' ');
+    if (!selectedExam || !cleanedSubName) return;
     setIsSaving(true);
     
     const parsedFull = parseInt(fullMarks, 10);
@@ -2120,7 +2121,7 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
 
     const subjectData = {
       exam_id: selectedExam.id,
-      subject_name: subName,
+      subject_name: cleanedSubName,
       full_marks: effectiveFull,
       pass_marks: effectivePass,
       cq_full_marks: cqFullMarks ? parseInt(cqFullMarks) : null,
@@ -2243,7 +2244,7 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
       // Insert these subjects into current exam
       const newSubjects = prevSubjects.map(s => ({
         exam_id: selectedExam.id,
-        subject_name: s.subject_name,
+        subject_name: String(s.subject_name || '').trim().replace(/\s+/g, ' '),
         full_marks: s.full_marks,
         pass_marks: s.pass_marks,
         cq_full_marks: s.cq_full_marks ?? null,

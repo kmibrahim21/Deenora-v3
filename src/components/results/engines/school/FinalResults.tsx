@@ -327,17 +327,23 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
       const examsData = await Promise.all(examDataPromises);
 
       // 3. Process Data
-      // Collect unique subjects from exam subject definitions first, then marks
-      const uniqueSubjects = new Set<string>();
+      // Collect unique subjects from exam subject definitions first, then marks (normalized against spaces/case)
+      const normalizeSubjectKey = (name?: string | null) => String(name || '').trim().replace(/\s+/g, ' ').toLowerCase();
+      const cleanSubjectDisplay = (name?: string | null) => String(name || '').trim().replace(/\s+/g, ' ');
+      const uniqueSubjects = new Map<string, string>();
       examsData.forEach(e => {
         (e.subjects || []).forEach((s: any) => {
-          if (s?.subject_name) uniqueSubjects.add(s.subject_name);
+          const clean = cleanSubjectDisplay(s?.subject_name);
+          const key = normalizeSubjectKey(clean);
+          if (key && !uniqueSubjects.has(key)) uniqueSubjects.set(key, clean);
         });
         e.marks.forEach((m: any) => {
-          if (m.exam_subjects?.subject_name) uniqueSubjects.add(m.exam_subjects.subject_name);
+          const clean = cleanSubjectDisplay(m.exam_subjects?.subject_name);
+          const key = normalizeSubjectKey(clean);
+          if (key && !uniqueSubjects.has(key)) uniqueSubjects.set(key, clean);
         });
       });
-      const subjectList = Array.from(uniqueSubjects);
+      const subjectList = Array.from(uniqueSubjects.values());
       setSubjects(subjectList);
 
       const roundOne = (n: number) => Math.round(n * 10) / 10;
@@ -360,6 +366,7 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
         let numMainSubjects = 0;
 
         subjectList.forEach(sub => {
+          const subKey = normalizeSubjectKey(sub);
           let weightedSum = 0;
           let subjectMaxMarks = 0;
           let subjectPassMarks = 0;
@@ -377,8 +384,8 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
 
           examsData.forEach(exam => {
             const subDef =
-              (exam.subjects || []).find((s: any) => s?.subject_name === sub) ||
-              exam.marks.find((m: any) => m.exam_subjects?.subject_name === sub)?.exam_subjects;
+              (exam.subjects || []).find((s: any) => normalizeSubjectKey(s?.subject_name) === subKey) ||
+              exam.marks.find((m: any) => normalizeSubjectKey(m.exam_subjects?.subject_name) === subKey)?.exam_subjects;
             if (!subDef) return;
 
             const fullMarks = Number(subDef.full_marks) > 0 ? Number(subDef.full_marks) : 100;
@@ -393,7 +400,7 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
                   (exam.subjects || []).find((s: any) => s.id === studentOptSubId) ||
                   examsData.flatMap((e: any) => e.subjects || []).find((s: any) => s.id === studentOptSubId);
                 const matchesSubId = subDef?.id === studentOptSubId;
-                if ((subObj && subObj.subject_name === sub) || matchesSubId) {
+                if ((subObj && normalizeSubjectKey(subObj.subject_name) === subKey) || matchesSubId) {
                   isOptional = true;
                 }
               } else if (subDef.is_optional) {
@@ -416,7 +423,7 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
 
             const markEntry = exam.marks.find((m: any) => 
               m.student_id === student.id && 
-              (m.subject_id === subDef.id || m.exam_subjects?.subject_name === sub)
+              (m.subject_id === subDef.id || normalizeSubjectKey(m.exam_subjects?.subject_name) === subKey)
             );
 
             let obtained = 0;
