@@ -22,6 +22,7 @@ import GlobalSmsTemplatesManager from '../components/sms/GlobalSmsTemplatesManag
 import AdminInstitutionSupportTools from '../components/admin/AdminInstitutionSupportTools';
 import GatewayBalancesCard from '../components/GatewayBalancesCard';
 import { extractPlainSmsBody } from '../constants/defaultSmsTemplates';
+import { getDhakaDayOfMonth, getDhakaMonthKey, getDhakaTodayDateStr } from '../utils/subscriptionUtils';
 
 interface InstitutionWithStats extends Institution {
   student_count?: number;
@@ -1894,78 +1895,26 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
     }
   };
 
-  const enforceAutoDeactivation = async (force: boolean = false) => {
-    const today = new Date();
-    
-    if (!force) {
-      // Start from May 2026 onwards
-      if (today.getFullYear() < 2026 || (today.getFullYear() === 2026 && today.getMonth() < 4)) {
-         return;
-      }
-      // Only deactivate after the 15th
-      if (today.getDate() <= 15) return;
-    }
-    
-    const currentMonthStr = today.toISOString().slice(0, 7);
-    
-    const { data: allInstitutions, error: fetchError } = await supabase
-      .from('institutions')
-      .select('id, config_json, name, is_active, status')
-      .eq('is_super_admin', false)
-      .neq('name', 'SYSTEM_GLOBAL_INTERNAL');
-      
-    if (fetchError || !allInstitutions) return;
-
-    const parseSafeConfig = (cfg: any): Record<string, any> => {
-      if (!cfg) return {};
-      if (typeof cfg === 'string') {
-        try {
-          const parsed = JSON.parse(cfg);
-          return parsed && typeof parsed === 'object' ? parsed : {};
-        } catch {
-          return {};
-        }
-      }
-      return typeof cfg === 'object' ? cfg : {};
-    };
-
-    const instMap = new Map<string, { id: string; is_active: boolean; status?: string; config: Record<string, any> }>();
-    for (const row of allInstitutions) {
-      instMap.set(row.id, {
-        id: row.id,
-        is_active: !!row.is_active,
-        status: row.status,
-        config: parseSafeConfig(row.config_json)
+  const enforceAutoDeactivation = async (force: boolean = false): Promise<{ deactivated: number; child_deactivated: number; message?: string }> => {
+    try {
+      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch('/api/system?action=enforce-auto-deactivation', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ force, manual: force }),
       });
-    }
-    
-    const idsToDeactivate: string[] = [];
-    for (const inst of allInstitutions) {
-      if (!inst.is_active) continue;
-      const entry = instMap.get(inst.id);
-      if (!entry) continue;
-      const config = entry.config;
-      const parentEntry = config.parent_institution_id ? instMap.get(config.parent_institution_id) : undefined;
-      const parentConfig = parentEntry?.config || {};
-
-      const paidMonths = [
-        ...(Array.isArray(config.paid_months) ? config.paid_months : []),
-        ...(Array.isArray(parentConfig.paid_months) ? parentConfig.paid_months : [])
-      ];
-      const manualActivationMonth = config.manual_activation_month || parentConfig.manual_activation_month;
-
-      // Skip deactivation if manually activated this month (on branch or parent)
-      if (manualActivationMonth === currentMonthStr) {
-         continue;
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.success) {
+        return { deactivated: 0, child_deactivated: 0 };
       }
-
-      if (!paidMonths.includes(currentMonthStr)) {
-         idsToDeactivate.push(inst.id);
-      }
-    }
-
-    if (idsToDeactivate.length > 0) {
-      await supabase.from('institutions').update({ is_active: false }).in('id', idsToDeactivate);
+      return {
+        deactivated: Number(json?.result?.deactivated || 0),
+        child_deactivated: Number(json?.result?.child_deactivated || 0),
+        message: json?.result?.message,
+      };
+    } catch (err) {
+      console.error('Error enforcing server auto-deactivation:', err);
+      return { deactivated: 0, child_deactivated: 0 };
     }
   };
 
@@ -1978,40 +1927,45 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
     setIsProcessingDeactivationToggle(true);
 
     try {
-      const { data: sysInsts, error: fetchErr } = await supabase.from('institutions').select('*').eq('name', 'SYSTEM_GLOBAL_INTERNAL').limit(1);
-      if (fetchErr) throw fetchErr;
-      
-      let sysId = sysInsts?.[0]?.id;
-      if (!sysId) {
-         // Create if missing
-         const { data: newSys, error: insErr } = await supabase.from('institutions').insert([{
-           name: 'SYSTEM_GLOBAL_INTERNAL',
-           institution_type: 'system',
-           is_active: true,
-           is_super_admin: false,
-           config_json: { auto_deactivation_enabled: newVal },
-           theme: 'default'
-         }]).select('id').single();
-         if (insErr) throw insErr;
-         sysId = newSys?.id;
-      } else {
-         const conf = typeof sysInsts![0].config_json === 'string' ? JSON.parse(sysInsts![0].config_json) : (sysInsts![0].config_json || {});
-         conf.auto_deactivation_enabled = newVal;
-         const { error: updErr } = await supabase.from('institutions').update({ config_json: conf }).eq('id', sysId);
-         if (updErr) throw updErr;
+      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch('/api/system?action=toggle-auto-deactivation-mode', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          enabled: newVal,
+          forceDeactivateNow: false,
+          reactivateOnDisable: true,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error || 'অটো-ডিঅ্যাক্টিভেশন মোড আপডেট করা যায়নি।');
       }
-      
-      if (newVal) {
-         await enforceAutoDeactivation(true);
-         await handleRefresh();
-      } else {
-         // Activate all when turned off
-         await supabase.from('institutions').update({ is_active: true }).eq('is_super_admin', false);
-         await handleRefresh();
+
+      adminPanelCache.autoDeactivationMode = newVal;
+      adminPanelCache.autoDeactivationModeAt = Date.now();
+      clearAdminPanelCache();
+      adminPanelCache.autoDeactivationMode = newVal;
+      adminPanelCache.autoDeactivationModeAt = Date.now();
+
+      await handleRefresh();
+
+      if (json?.message) {
+        setStatusModal({
+          show: true,
+          type: 'success',
+          title: newVal ? 'অটো-ডিঅ্যাক্টিভেশন চালু' : 'অটো-ডিঅ্যাক্টিভেশন বন্ধ',
+          message: json.message,
+        });
       }
-    } catch(err: any) {
+    } catch (err: any) {
       setGlobalDeactivationMode(oldVal);
-      setStatusModal({ show: true, type: 'error', title: 'ত্রুটি', message: err.message || 'Error updating deactivation mode' });
+      setStatusModal({
+        show: true,
+        type: 'error',
+        title: 'ত্রুটি',
+        message: err?.message || 'Error updating deactivation mode',
+      });
     } finally {
       setIsProcessingDeactivationToggle(false);
     }
@@ -2092,15 +2046,47 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
         }
       }
 
+      let resolvedAutoDeact = adminPanelCache.autoDeactivationMode === true;
       if (!hasFreshAutoDeact) {
-        const { data: sysInst } = await supabase.from('institutions').select('config_json').eq('name', 'SYSTEM_GLOBAL_INTERNAL').limit(1);
         let isAutoDeact = false;
-        if (sysInst && sysInst[0]) {
-          const conf = typeof sysInst[0].config_json === 'string' ? JSON.parse(sysInst[0].config_json) : (sysInst[0].config_json || {});
-          isAutoDeact = !!conf.auto_deactivation_enabled;
-          adminPanelCache.autoDeactivationMode = isAutoDeact;
-          adminPanelCache.autoDeactivationModeAt = Date.now();
-          if (isMounted) setGlobalDeactivationMode(isAutoDeact);
+        try {
+          const bannerRes = await fetch('/api/system?action=get-subscription-reminder-banner');
+          const bannerJson = bannerRes.ok ? await bannerRes.json() : null;
+          if (bannerJson?.success && typeof bannerJson.auto_deactivate_on_16th === 'boolean') {
+            isAutoDeact = bannerJson.auto_deactivate_on_16th;
+          } else {
+            const { data: sysInst } = await supabase.from('institutions').select('config_json').eq('name', 'SYSTEM_GLOBAL_INTERNAL').limit(1);
+            if (sysInst && sysInst[0]) {
+              const conf = typeof sysInst[0].config_json === 'string' ? JSON.parse(sysInst[0].config_json) : (sysInst[0].config_json || {});
+              isAutoDeact = !!conf.auto_deactivation_enabled;
+            }
+          }
+        } catch {
+          const { data: sysInst } = await supabase.from('institutions').select('config_json').eq('name', 'SYSTEM_GLOBAL_INTERNAL').limit(1);
+          if (sysInst && sysInst[0]) {
+            const conf = typeof sysInst[0].config_json === 'string' ? JSON.parse(sysInst[0].config_json) : (sysInst[0].config_json || {});
+            isAutoDeact = !!conf.auto_deactivation_enabled;
+          }
+        }
+        resolvedAutoDeact = isAutoDeact;
+        adminPanelCache.autoDeactivationMode = isAutoDeact;
+        adminPanelCache.autoDeactivationModeAt = Date.now();
+        if (isMounted) setGlobalDeactivationMode(isAutoDeact);
+      }
+
+      // Automatically enforce 16th+ unpaid deactivation once per Dhaka day when Super Admin opens panel
+      if (isSuperAdmin && resolvedAutoDeact && getDhakaDayOfMonth() >= 16) {
+        const enforceSessionKey = `deenora_auto_deact_enforced_${getDhakaTodayDateStr()}`;
+        const alreadyChecked = typeof sessionStorage !== 'undefined' && sessionStorage.getItem(enforceSessionKey) === '1';
+        if (!alreadyChecked) {
+          if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(enforceSessionKey, '1');
+          const enforceRes = await enforceAutoDeactivation(false);
+          if ((enforceRes.deactivated > 0 || enforceRes.child_deactivated > 0) && isMounted) {
+            clearAdminPanelCache();
+            adminPanelCache.autoDeactivationMode = true;
+            adminPanelCache.autoDeactivationModeAt = Date.now();
+            forceRefresh = true;
+          }
         }
       }
 
@@ -2281,7 +2267,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
 
   const [expandedInstituteId, setExpandedInstituteId] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
-  const [instFilterMonth, setInstFilterMonth] = useState(new Date().toISOString().slice(0, 7));
+  const [instFilterMonth, setInstFilterMonth] = useState(() => getDhakaMonthKey());
   const [instPaymentFilter, setInstPaymentFilter] = useState<'all' | 'paid' | 'unpaid'>('all');
   const [accountAgeFilter, setAccountAgeFilter] = useState<'all' | 'today' | 'last_3' | 'last_7' | 'last_15' | 'last_30' | 'zero_students' | 'last_3_zero' | 'custom_date'>('all');
   const [createdDateFilter, setCreatedDateFilter] = useState<string>('');
@@ -2294,7 +2280,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
   const [bulkMessage, setBulkMessage] = useState('');
   const [isSendingBulk, setIsSendingBulk] = useState(false);
   const [bulkType, setBulkType] = useState<'sms' | 'voice'>('sms');
-  const [selectedMonthForReminder, setSelectedMonthForReminder] = useState(new Date().toISOString().slice(0, 7)); // YYYY-MM
+  const [selectedMonthForReminder, setSelectedMonthForReminder] = useState(() => getDhakaMonthKey()); // YYYY-MM
   const [smsTarget, setSmsTarget] = useState<'admin' | 'students'>('admin');
   const [isSendingReminder, setIsSendingReminder] = useState(false);
 
@@ -2792,7 +2778,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
       }
 
       if (!selectedUser.is_active && editActive) {
-        latestConfig.manual_activation_month = new Date().toISOString().slice(0, 7);
+        latestConfig.manual_activation_month = getDhakaMonthKey();
       }
 
       const syncedModules = buildSyncedModules(editModules);

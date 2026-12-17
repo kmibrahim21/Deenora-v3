@@ -102,6 +102,8 @@ const SubscriptionReminderControlModal: React.FC<SubscriptionReminderControlModa
   const [sendingBulkVoice, setSendingBulkVoice] = useState(false);
   const [confirmBlast, setConfirmBlast] = useState<'sms' | 'voice' | null>(null);
   const [sendingSingleId, setSendingSingleId] = useState<string | null>(null);
+  const [enforcingDeactivation, setEnforcingDeactivation] = useState(false);
+  const [confirmDeactivateNow, setConfirmDeactivateNow] = useState(false);
 
   const [config, setConfig] = useState<SubscriptionReminderConfig>(DEFAULT_CONFIG);
   const [unpaidList, setUnpaidList] = useState<MonthlyUnpaidRow[]>([]);
@@ -128,6 +130,7 @@ const SubscriptionReminderControlModal: React.FC<SubscriptionReminderControlModa
     if (!isOpen) {
       stopPreviewAudio();
       setConfirmBlast(null);
+      setConfirmDeactivateNow(false);
     }
     return () => {
       stopPreviewAudio();
@@ -218,10 +221,22 @@ const SubscriptionReminderControlModal: React.FC<SubscriptionReminderControlModa
         throw new Error(json?.error || 'সেটিংস সেভ করা যায়নি।');
       }
       if (json.config) setConfig(json.config);
+      const deactMsg = json?.deactivation_result?.message;
+      const deactCount =
+        Number(json?.deactivation_result?.deactivated || 0) +
+        Number(json?.deactivation_result?.child_deactivated || 0);
       setFeedback({
         type: 'success',
-        text: lang === 'bn' ? 'সাবস্ক্রিপশন রিমাইন্ডার সেটিংস সফলভাবে সেভ হয়েছে।' : 'Reminder settings saved.',
+        text:
+          deactCount > 0 && deactMsg
+            ? `সেটিংস সেভ হয়েছে। ${deactMsg}`
+            : lang === 'bn'
+              ? 'সাবস্ক্রিপশন রিমাইন্ডার সেটিংস সফলভাবে সেভ হয়েছে।'
+              : 'Reminder settings saved.',
       });
+      if (deactCount > 0) {
+        await loadData();
+      }
     } catch (err: any) {
       setFeedback({
         type: 'error',
@@ -229,6 +244,36 @@ const SubscriptionReminderControlModal: React.FC<SubscriptionReminderControlModa
       });
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleDeactivateUnpaidNow = async () => {
+    setConfirmDeactivateNow(false);
+    setEnforcingDeactivation(true);
+    setFeedback(null);
+    try {
+      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch('/api/system?action=enforce-auto-deactivation', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ manual: true, force: false }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error || 'বকেয়া অ্যাকাউন্ট বন্ধ করা যায়নি।');
+      }
+      setFeedback({
+        type: 'success',
+        text: json?.result?.message || 'বকেয়া অ্যাকাউন্টসমূহ ডিঅ্যাক্টিভ করা হয়েছে।',
+      });
+      await loadData();
+    } catch (err: any) {
+      setFeedback({
+        type: 'error',
+        text: err?.message || 'বকেয়া অ্যাকাউন্ট বন্ধ করতে সমস্যা হয়েছে।',
+      });
+    } finally {
+      setEnforcingDeactivation(false);
     }
   };
 
@@ -857,7 +902,7 @@ const SubscriptionReminderControlModal: React.FC<SubscriptionReminderControlModa
 
                 {/* Optional Auto Deactivate on 16th */}
                 <div
-                  className={`p-3.5 rounded-2xl border flex items-center justify-between gap-3 ${
+                  className={`p-3.5 rounded-2xl border space-y-3 ${
                     config.auto_deactivate_on_16th
                       ? isDark
                         ? 'bg-rose-950/35 border-rose-700/60'
@@ -867,36 +912,75 @@ const SubscriptionReminderControlModal: React.FC<SubscriptionReminderControlModa
                         : 'bg-white border-slate-200'
                   }`}
                 >
-                  <div className="flex items-start gap-2.5 min-w-0">
-                    <ShieldAlert
-                      size={18}
-                      className={`shrink-0 mt-0.5 ${config.auto_deactivate_on_16th ? 'text-rose-600' : 'text-slate-400'}`}
-                    />
-                    <div>
-                      <p className="text-xs font-black font-noto">১৬ তারিখে স্বয়ংক্রিয় ডিঅ্যাক্টিভেশন</p>
-                      <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 font-noto">
-                        চালু থাকলে ১৫ তারিখের মধ্যে পেমেন্ট না করলে ১৬ তারিখ থেকে বকেয়া অ্যাকাউন্ট স্বয়ংক্রিয়ভাবে বন্ধ হয়ে যাবে (User Details-এর subscription_end তারিখ অপরিবর্তিত থাকবে)।
-                      </p>
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <ShieldAlert
+                        size={18}
+                        className={`shrink-0 mt-0.5 ${config.auto_deactivate_on_16th ? 'text-rose-600' : 'text-slate-400'}`}
+                      />
+                      <div>
+                        <p className="text-xs font-black font-noto">১৬ তারিখে স্বয়ংক্রিয় ডিঅ্যাক্টিভেশন</p>
+                        <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 font-noto">
+                          চালু থাকলে ১৫ তারিখের মধ্যে পেমেন্ট না করলে ১৬ তারিখ থেকে বকেয়া অ্যাকাউন্ট স্বয়ংক্রিয়ভাবে বন্ধ হয়ে যাবে (Admin Panel-এর Deactivated Mode-এর সাথে সিঙ্ক থাকে এবং subscription_end তারিখ অপরিবর্তিত থাকে)।
+                        </p>
+                      </div>
                     </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setConfig((prev) => ({
-                        ...prev,
-                        auto_deactivate_on_16th: !prev.auto_deactivate_on_16th,
-                      }))
-                    }
-                    className={`w-12 h-6 rounded-full p-0.5 transition-colors cursor-pointer shrink-0 ${
-                      config.auto_deactivate_on_16th ? 'bg-rose-600' : isDark ? 'bg-slate-700' : 'bg-slate-300'
-                    }`}
-                  >
-                    <div
-                      className={`w-5 h-5 rounded-full bg-white shadow transition-transform ${
-                        config.auto_deactivate_on_16th ? 'translate-x-6' : 'translate-x-0'
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setConfig((prev) => ({
+                          ...prev,
+                          auto_deactivate_on_16th: !prev.auto_deactivate_on_16th,
+                        }))
+                      }
+                      className={`w-12 h-6 rounded-full p-0.5 transition-colors cursor-pointer shrink-0 ${
+                        config.auto_deactivate_on_16th ? 'bg-rose-600' : isDark ? 'bg-slate-700' : 'bg-slate-300'
                       }`}
-                    />
-                  </button>
+                    >
+                      <div
+                        className={`w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                          config.auto_deactivate_on_16th ? 'translate-x-6' : 'translate-x-0'
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  {dhakaDay >= 16 && unpaidList.length > 0 && (
+                    <div className="pt-2.5 border-t border-rose-200/60 dark:border-rose-800/40 flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-[11px] font-bold text-rose-600 dark:text-rose-300 font-noto">
+                        আজ {toBanglaDigits(dhakaDay)} তারিখ — এখনও {toBanglaDigits(unpaidList.length)}টি বকেয়া প্রতিষ্ঠান সক্রিয় আছে।
+                      </p>
+                      {!confirmDeactivateNow ? (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeactivateNow(true)}
+                          disabled={enforcingDeactivation}
+                          className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-black font-noto flex items-center gap-1.5 shadow-sm active:scale-95 transition-all disabled:opacity-50"
+                        >
+                          {enforcingDeactivation ? <Loader2 size={13} className="animate-spin" /> : <ShieldAlert size={13} />}
+                          এখনই বকেয়া বন্ধ করুন
+                        </button>
+                      ) : (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={handleDeactivateUnpaidNow}
+                            disabled={enforcingDeactivation}
+                            className="px-3 py-1.5 rounded-xl bg-rose-700 text-white text-[11px] font-black font-noto active:scale-95 transition-all"
+                          >
+                            নিশ্চিত করুন ({toBanglaDigits(unpaidList.length)}টি)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeactivateNow(false)}
+                            className="px-2.5 py-1.5 rounded-xl bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-black font-noto"
+                          >
+                            বাতিল
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
 

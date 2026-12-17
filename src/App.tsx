@@ -23,9 +23,16 @@ import { useGlobalUpdate } from "hooks/useGlobalUpdate";
 import { useGlobalNotifications } from "hooks/useGlobalNotifications";
 import { requestManager } from "services/RequestManager";
 import { supabase } from "lib/supabase";
+import { getAuthHeaders } from "supabase";
 import { useVoiceCall } from "context/CallContext";
 import { registerNativePushToken } from "./lib/notifyParents";
 import { NotificationPermissionBanner } from "components/NotificationPermissionBanner";
+import {
+  getDhakaDayOfMonth,
+  getDhakaMonthKey,
+  isInstitutionPaidForMonth,
+  isUnexpiredTrialInstitution
+} from "utils/subscriptionUtils";
 
 const OfflineIndicator = React.lazy(() =>
   import("components/OfflineIndicator").then((m) => ({ default: m.OfflineIndicator }))
@@ -410,6 +417,58 @@ const AuthenticatedApp: React.FC = () => {
     }
     return false;
   }, [madrasah]);
+
+  const [serverBillingLocked, setServerBillingLocked] = useState(false);
+
+  useEffect(() => {
+    if (
+      !madrasah?.id ||
+      madrasah.is_super_admin ||
+      !madrasah.is_active ||
+      madrasah.institution_type === 'system' ||
+      profile?.role === 'super_admin' ||
+      profile?.role === 'manager'
+    ) {
+      setServerBillingLocked(false);
+      return;
+    }
+
+    // Only verify with server on Dhaka day >= 16 when local state looks unpaid and not an active trial
+    const currentMonth = getDhakaMonthKey();
+    if (
+      getDhakaDayOfMonth() < 16 ||
+      isUnexpiredTrialInstitution(madrasah) ||
+      isInstitutionPaidForMonth(madrasah, currentMonth)
+    ) {
+      setServerBillingLocked(false);
+      return;
+    }
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+        if (!headers.Authorization) return;
+        const res = await fetch('/api/system?action=check-billing-lock', {
+          method: 'POST',
+          headers,
+        });
+        if (!res.ok) return;
+        const json = await res.json().catch(() => null);
+        if (!cancelled && json?.success && json?.locked === true) {
+          setServerBillingLocked(true);
+          requestManager.invalidatePattern(`institution:${madrasah.id}`);
+          refreshMadrasah();
+        }
+      } catch {
+        // Ignore transient network errors; never lock without server confirmation
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [madrasah?.id, madrasah?.is_active, madrasah?.is_super_admin, madrasah?.status, madrasah?.subscription_end, madrasah?.config_json, profile?.role, refreshMadrasah]);
 
   const isLiveChatEnabled = useMemo(() => {
     if (madrasah?.is_super_admin || profile?.role === 'super_admin') return true;
@@ -805,7 +864,7 @@ const AuthenticatedApp: React.FC = () => {
     </Suspense>
   );
 
-  if (madrasah && !madrasah.is_super_admin && (!madrasah.is_active || isTrialExpired)) {
+  if (madrasah && !madrasah.is_super_admin && (!madrasah.is_active || isTrialExpired || serverBillingLocked)) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center bg-[#0F172A] p-4 text-center">
         <div className="w-20 h-20 bg-red-500/10 rounded-full flex items-center justify-center mb-6">
@@ -815,9 +874,11 @@ const AuthenticatedApp: React.FC = () => {
           {isTrialExpired ? 'Trial Period Expired' : 'Access Restricted'}
         </h2>
         <p className="text-slate-400 mb-8 max-w-sm">
-          {isTrialExpired 
+          {isTrialExpired
             ? 'আপনার ট্রায়াল পিরিয়ড শেষ হয়ে গিয়েছে। সার্ভিসটি নিয়মিত ব্যবহার করতে দয়া করে সাবস্ক্রিপশন সম্পন্ন করুন।'
-            : 'আপনার প্রতিষ্ঠানটির অ্যাক্সেস বন্ধ করা হয়েছে। দয়া করে অ্যাডমিনের সাথে যোগাযোগ করুন।'}
+            : serverBillingLocked
+              ? 'আপনার চলতি মাসের সাবস্ক্রিপশন ফি ১৫ তারিখের মধ্যে পরিশোধ না হওয়ায় অ্যাকাউন্টটি সাময়িকভাবে বন্ধ করা হয়েছে। পুনরায় চালু করতে অ্যাডমিনের সাথে যোগাযোগ করুন।'
+              : 'আপনার প্রতিষ্ঠানটির অ্যাক্সেস বন্ধ করা হয়েছে। দয়া করে অ্যাডমিনের সাথে যোগাযোগ করুন।'}
         </p>
         
         <div className="flex flex-col gap-4 w-full max-w-xs mb-8">

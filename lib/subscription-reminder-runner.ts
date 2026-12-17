@@ -189,6 +189,92 @@ export function sanitizeInAppBannerConfig(
   };
 }
 
+export async function readLegacyAutoDeactivationFlag(supabase: any): Promise<boolean | null> {
+  try {
+    const { data, error } = await supabase
+      .from('institutions')
+      .select('id, config_json')
+      .eq('name', 'SYSTEM_GLOBAL_INTERNAL')
+      .limit(1);
+    if (error || !Array.isArray(data) || data.length === 0) return null;
+    const cfg = parseInstitutionConfig(data[0]?.config_json);
+    if (typeof cfg.auto_deactivation_enabled === 'boolean') {
+      return cfg.auto_deactivation_enabled;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function syncLegacyAutoDeactivationFlag(supabase: any, enabled: boolean): Promise<void> {
+  try {
+    const { data: sysInsts, error: fetchErr } = await supabase
+      .from('institutions')
+      .select('id, config_json')
+      .eq('name', 'SYSTEM_GLOBAL_INTERNAL')
+      .limit(1);
+    if (fetchErr) return;
+
+    if (!Array.isArray(sysInsts) || sysInsts.length === 0) {
+      await supabase.from('institutions').insert([
+        {
+          name: 'SYSTEM_GLOBAL_INTERNAL',
+          institution_type: 'system',
+          is_active: true,
+          is_super_admin: false,
+          config_json: { auto_deactivation_enabled: enabled },
+          theme: 'default',
+        },
+      ]);
+      return;
+    }
+
+    const row = sysInsts[0];
+    const cfg = parseInstitutionConfig(row.config_json);
+    await supabase
+      .from('institutions')
+      .update({
+        config_json: {
+          ...cfg,
+          auto_deactivation_enabled: enabled,
+        },
+      })
+      .eq('id', row.id);
+  } catch (err) {
+    console.warn('[AutoDeactivate] Failed to sync legacy SYSTEM_GLOBAL_INTERNAL flag:', err);
+  }
+}
+
+export async function getEffectiveSubscriptionReminderConfig(
+  supabase: any,
+  sysSettings: any
+): Promise<SubscriptionReminderConfig> {
+  const baseConfig = getSubscriptionReminderConfig(sysSettings);
+  const pCfg =
+    sysSettings?.sms_provider_config && typeof sysSettings.sms_provider_config === 'object'
+      ? sysSettings.sms_provider_config
+      : {};
+  const raw =
+    pCfg.subscription_reminder_config && typeof pCfg.subscription_reminder_config === 'object'
+      ? pCfg.subscription_reminder_config
+      : {};
+
+  // If system_settings has never explicitly persisted auto_deactivate_on_16th,
+  // respect the legacy AdminPanel "Deactivated Mode" toggle stored on SYSTEM_GLOBAL_INTERNAL.
+  if (typeof raw.auto_deactivate_on_16th !== 'boolean') {
+    const legacyFlag = await readLegacyAutoDeactivationFlag(supabase);
+    if (legacyFlag === true) {
+      return {
+        ...baseConfig,
+        auto_deactivate_on_16th: true,
+      };
+    }
+  }
+
+  return baseConfig;
+}
+
 export function getSubscriptionReminderSettings(sysSettings: any): SubscriptionReminderSettings {
   const pCfg =
     sysSettings?.sms_provider_config && typeof sysSettings.sms_provider_config === 'object'
@@ -612,23 +698,422 @@ export async function sendMonthlyVoiceReminder(
 }
 
 async function fetchActiveRootInstitutions(supabase: any): Promise<any[]> {
+  // Avoid SQL .neq() on nullable columns (status, is_super_admin) because NULL <> X evaluates false in Postgres
   const { data, error } = await supabase
     .from('institutions')
     .select('id, name, phone, status, is_active, is_super_admin, institution_type, created_at, subscription_end, config_json')
     .eq('is_active', true)
-    .neq('status', 'suspended')
-    .neq('is_super_admin', true)
-    .neq('name', 'SYSTEM_GLOBAL_INTERNAL')
     .limit(5000);
 
   if (error) throw error;
 
   return (data || []).filter((inst: any) => {
-    if (!inst || inst.is_super_admin === true || inst.institution_type === 'system') return false;
+    if (!inst) return false;
+    if (inst.is_super_admin === true) return false;
+    if (inst.institution_type === 'system' || inst.name === 'SYSTEM_GLOBAL_INTERNAL') return false;
+    if (String(inst.status || '').toLowerCase() === 'suspended') return false;
     const cfg = parseInstitutionConfig(inst.config_json);
     if (cfg.parent_institution_id) return false;
     return true;
   });
+}
+
+export async function enforceUnpaidAutoDeactivation(
+  supabase: any,
+  options: {
+    force?: boolean;
+    dryRun?: boolean;
+    targetMonth?: string;
+    institutionId?: string;
+  } = {}
+): Promise<{
+  month: string;
+  month_label_bn: string;
+  dhaka_day: number;
+  today_dhaka: string;
+  checked: number;
+  unpaid_count: number;
+  deactivated: number;
+  child_deactivated: number;
+  skipped_reason?: string;
+  message: string;
+  details: Array<{
+    institutionId: string;
+    institutionName: string;
+    action: string;
+    status: 'deactivated' | 'dry_run' | 'failed';
+    reason?: string;
+  }>;
+}> {
+  const now = new Date();
+  const todayDateStr = getDhakaTodayDateStr(now);
+  const currentMonth =
+    options.targetMonth && /^\d{4}-(0[1-9]|1[0-2])$/.test(options.targetMonth)
+      ? options.targetMonth
+      : getDhakaMonthKey(now);
+  const dhakaDay = getDhakaDayOfMonth(now);
+  const monthLabelBn = formatMonthReadable(currentMonth, 'bn');
+  const dryRun = options.dryRun === true;
+  const force = options.force === true;
+
+  if (!force && dhakaDay < 16) {
+    return {
+      month: currentMonth,
+      month_label_bn: monthLabelBn,
+      dhaka_day: dhakaDay,
+      today_dhaka: todayDateStr,
+      checked: 0,
+      unpaid_count: 0,
+      deactivated: 0,
+      child_deactivated: 0,
+      skipped_reason: 'before_16th',
+      message: `আজ ঢাকা ${toBanglaDigits(dhakaDay)} তারিখ — ১৬ তারিখের আগে স্বয়ংক্রিয় ডিঅ্যাক্টিভেশন চালানো হয় না।`,
+      details: [],
+    };
+  }
+
+  // Fetch all non-system institutions in one query (avoiding SQL .neq on nullable columns)
+  const { data: allInsts, error: fetchErr } = await supabase
+    .from('institutions')
+    .select('id, name, phone, status, is_active, is_super_admin, institution_type, created_at, subscription_end, config_json')
+    .limit(5000);
+
+  if (fetchErr) throw fetchErr;
+
+  const validInsts = (allInsts || []).filter((inst: any) => {
+    if (!inst) return false;
+    if (inst.is_super_admin === true) return false;
+    if (inst.institution_type === 'system' || inst.name === 'SYSTEM_GLOBAL_INTERNAL') return false;
+    return true;
+  });
+
+  const instById = new Map<string, any>();
+  const childrenByParentId = new Map<string, any[]>();
+  const rootInsts: any[] = [];
+
+  for (const inst of validInsts) {
+    instById.set(inst.id, inst);
+    const cfg = parseInstitutionConfig(inst.config_json);
+    const parentId = cfg.parent_institution_id ? String(cfg.parent_institution_id).trim() : '';
+    if (parentId) {
+      const list = childrenByParentId.get(parentId) || [];
+      list.push(inst);
+      childrenByParentId.set(parentId, list);
+    } else {
+      rootInsts.push(inst);
+    }
+  }
+
+  const activeRoots = rootInsts.filter((inst: any) => {
+    if (!inst.is_active) return false;
+    if (String(inst.status || '').toLowerCase() === 'suspended') return false;
+    if (options.institutionId && inst.id !== options.institutionId) return false;
+    return true;
+  });
+
+  const unpaidRoots = activeRoots.filter((inst: any) => {
+    if (isUnexpiredTrialInstitution(inst, todayDateStr)) return false;
+    if (isInstitutionPaidForMonth(inst, currentMonth)) return false;
+    return true;
+  });
+
+  const nowIso = now.toISOString();
+  let deactivated = 0;
+  let childDeactivated = 0;
+  const deactivatedBranchIds = new Set<string>();
+  const details: Array<{
+    institutionId: string;
+    institutionName: string;
+    action: string;
+    status: 'deactivated' | 'dry_run' | 'failed';
+    reason?: string;
+  }> = [];
+
+  for (const inst of unpaidRoots) {
+    if (dryRun) {
+      details.push({
+        institutionId: inst.id,
+        institutionName: inst.name || '',
+        action: 'auto_deactivate_16th',
+        status: 'dry_run',
+        reason: `Would set is_active=false for ${currentMonth} without altering subscription_end`,
+      });
+      continue;
+    }
+
+    const cfg = parseInstitutionConfig(inst.config_json);
+    const nextCfg = {
+      ...cfg,
+      auto_deactivated_month: currentMonth,
+      auto_deactivated_at: nowIso,
+    };
+
+    // IMPORTANT: NEVER modify subscription_end here
+    const { error: deactErr } = await supabase
+      .from('institutions')
+      .update({ is_active: false, config_json: nextCfg })
+      .eq('id', inst.id);
+
+    if (deactErr) {
+      details.push({
+        institutionId: inst.id,
+        institutionName: inst.name || '',
+        action: 'auto_deactivate_16th',
+        status: 'failed',
+        reason: deactErr.message || 'Update failed',
+      });
+      continue;
+    }
+
+    deactivated += 1;
+    details.push({
+      institutionId: inst.id,
+      institutionName: inst.name || '',
+      action: 'auto_deactivate_16th',
+      status: 'deactivated',
+    });
+
+    const childBranches = childrenByParentId.get(inst.id) || [];
+    for (const branch of childBranches) {
+      if (!branch.is_active) continue;
+      const bCfg = parseInstitutionConfig(branch.config_json);
+      // Respect per-branch explicit manual activation or payment if ever set
+      if (isInstitutionPaidForMonth(branch, currentMonth)) continue;
+      const { error: bErr } = await supabase
+        .from('institutions')
+        .update({
+          is_active: false,
+          config_json: {
+            ...bCfg,
+            auto_deactivated_month: currentMonth,
+            auto_deactivated_at: nowIso,
+          },
+        })
+        .eq('id', branch.id);
+      if (!bErr) {
+        childDeactivated += 1;
+        deactivatedBranchIds.add(branch.id);
+      }
+    }
+  }
+
+  // Also sweep any still-active child branch whose parent root institution is already inactive & unpaid
+  if (!dryRun && !options.institutionId) {
+    for (const [parentId, branches] of childrenByParentId.entries()) {
+      const parentInst = instById.get(parentId);
+      if (!parentInst || parentInst.is_active) continue;
+      if (isUnexpiredTrialInstitution(parentInst, todayDateStr)) continue;
+      if (isInstitutionPaidForMonth(parentInst, currentMonth)) continue;
+
+      for (const branch of branches) {
+        if (!branch.is_active || deactivatedBranchIds.has(branch.id)) continue;
+        if (isUnexpiredTrialInstitution(branch, todayDateStr)) continue;
+        if (isInstitutionPaidForMonth(branch, currentMonth)) continue;
+
+        const bCfg = parseInstitutionConfig(branch.config_json);
+        const { error: bErr } = await supabase
+          .from('institutions')
+          .update({
+            is_active: false,
+            config_json: {
+              ...bCfg,
+              auto_deactivated_month: currentMonth,
+              auto_deactivated_at: nowIso,
+            },
+          })
+          .eq('id', branch.id);
+        if (!bErr) {
+          childDeactivated += 1;
+          deactivatedBranchIds.add(branch.id);
+        }
+      }
+    }
+  }
+
+  const totalDeactivated = deactivated + childDeactivated;
+  const message = dryRun
+    ? `${monthLabelBn} মাসের জন্য ${toBanglaDigits(unpaidRoots.length)}টি বকেয়া প্রতিষ্ঠান বন্ধের জন্য চিহ্নিত হয়েছে (Dry Run)।`
+    : totalDeactivated > 0
+      ? `${monthLabelBn} মাসের ${toBanglaDigits(deactivated)}টি বকেয়া মূল প্রতিষ্ঠান${childDeactivated > 0 ? ` ও ${toBanglaDigits(childDeactivated)}টি শাখা` : ''} ডিঅ্যাক্টিভ করা হয়েছে।`
+      : `${monthLabelBn} মাসে ডিঅ্যাক্টিভ করার মতো কোনো নতুন সক্রিয় বকেয়া প্রতিষ্ঠান পাওয়া যায়নি।`;
+
+  return {
+    month: currentMonth,
+    month_label_bn: monthLabelBn,
+    dhaka_day: dhakaDay,
+    today_dhaka: todayDateStr,
+    checked: activeRoots.length,
+    unpaid_count: unpaidRoots.length,
+    deactivated,
+    child_deactivated: childDeactivated,
+    message,
+    details,
+  };
+}
+
+export async function reactivateAutoDeactivatedInstitutions(supabase: any): Promise<{
+  reactivated: number;
+  message: string;
+}> {
+  const todayDateStr = getDhakaTodayDateStr();
+  const { data: inactiveInsts, error } = await supabase
+    .from('institutions')
+    .select('id, name, status, is_active, is_super_admin, institution_type, created_at, subscription_end, config_json')
+    .eq('is_active', false)
+    .limit(5000);
+
+  if (error) throw error;
+
+  let reactivated = 0;
+  for (const inst of inactiveInsts || []) {
+    if (!inst) continue;
+    if (inst.is_super_admin === true) continue;
+    if (inst.institution_type === 'system' || inst.name === 'SYSTEM_GLOBAL_INTERNAL') continue;
+    if (String(inst.status || '').toLowerCase() === 'suspended') continue;
+
+    // Never re-enable expired trial accounts when turning off monthly deactivation mode
+    if (String(inst.status || '').toLowerCase() === 'trial' && !isUnexpiredTrialInstitution(inst, todayDateStr)) {
+      continue;
+    }
+
+    const cfg = parseInstitutionConfig(inst.config_json);
+    if (cfg.branch_manually_disabled === true) continue;
+
+    const nextCfg = { ...cfg };
+    delete nextCfg.auto_deactivated_month;
+    delete nextCfg.auto_deactivated_at;
+
+    const { error: updErr } = await supabase
+      .from('institutions')
+      .update({ is_active: true, config_json: nextCfg })
+      .eq('id', inst.id);
+
+    if (!updErr) {
+      reactivated += 1;
+    }
+  }
+
+  return {
+    reactivated,
+    message:
+      reactivated > 0
+        ? `অটো-ডিঅ্যাক্টিভেশন মোড বন্ধ করা হয়েছে এবং ${toBanglaDigits(reactivated)}টি প্রতিষ্ঠান পুনরায় সক্রিয় করা হয়েছে।`
+        : 'অটো-ডিঅ্যাক্টিভেশন মোড বন্ধ করা হয়েছে।',
+  };
+}
+
+export async function checkAndEnforceSingleInstitutionBillingLock(
+  supabase: any,
+  institutionId: string,
+  sysSettings: any
+): Promise<{
+  locked: boolean;
+  reason?: string;
+  month: string;
+  dhaka_day: number;
+  auto_deactivate_enabled: boolean;
+}> {
+  const now = new Date();
+  const todayDateStr = getDhakaTodayDateStr(now);
+  const currentMonth = getDhakaMonthKey(now);
+  const dhakaDay = getDhakaDayOfMonth(now);
+
+  const effectiveConfig = await getEffectiveSubscriptionReminderConfig(supabase, sysSettings);
+  const autoDeactivateEnabled = effectiveConfig.auto_deactivate_on_16th === true;
+
+  if (!autoDeactivateEnabled || dhakaDay < 16) {
+    return {
+      locked: false,
+      month: currentMonth,
+      dhaka_day: dhakaDay,
+      auto_deactivate_enabled: autoDeactivateEnabled,
+    };
+  }
+
+  const { data: inst, error: instErr } = await supabase
+    .from('institutions')
+    .select('id, name, status, is_active, is_super_admin, institution_type, created_at, subscription_end, config_json')
+    .eq('id', institutionId)
+    .maybeSingle();
+
+  if (instErr || !inst) {
+    return {
+      locked: false,
+      month: currentMonth,
+      dhaka_day: dhakaDay,
+      auto_deactivate_enabled: autoDeactivateEnabled,
+    };
+  }
+
+  if (inst.is_super_admin === true || inst.institution_type === 'system' || inst.name === 'SYSTEM_GLOBAL_INTERNAL') {
+    return {
+      locked: false,
+      month: currentMonth,
+      dhaka_day: dhakaDay,
+      auto_deactivate_enabled: autoDeactivateEnabled,
+    };
+  }
+
+  const instCfg = parseInstitutionConfig(inst.config_json);
+  const parentId = instCfg.parent_institution_id ? String(instCfg.parent_institution_id).trim() : '';
+
+  let rootInst = inst;
+  if (parentId) {
+    const { data: parentRow } = await supabase
+      .from('institutions')
+      .select('id, name, status, is_active, is_super_admin, institution_type, created_at, subscription_end, config_json')
+      .eq('id', parentId)
+      .maybeSingle();
+    if (parentRow) {
+      rootInst = parentRow;
+    }
+  }
+
+  // Respect active trials & paid/manually-activated/valid-subscription_end status on either root or branch
+  if (
+    isUnexpiredTrialInstitution(rootInst, todayDateStr) ||
+    isUnexpiredTrialInstitution(inst, todayDateStr) ||
+    isInstitutionPaidForMonth(rootInst, currentMonth) ||
+    isInstitutionPaidForMonth(inst, currentMonth)
+  ) {
+    return {
+      locked: false,
+      month: currentMonth,
+      dhaka_day: dhakaDay,
+      auto_deactivate_enabled: autoDeactivateEnabled,
+    };
+  }
+
+  // Confirmed unpaid on 16th+ with auto-deactivation enabled: persist is_active=false on root + branches
+  await enforceUnpaidAutoDeactivation(supabase, {
+    force: false,
+    targetMonth: currentMonth,
+    institutionId: rootInst.id,
+  });
+
+  // Also ensure the current branch itself is marked inactive if parent was already inactive
+  if (parentId && inst.is_active) {
+    const nowIso = now.toISOString();
+    await supabase
+      .from('institutions')
+      .update({
+        is_active: false,
+        config_json: {
+          ...instCfg,
+          auto_deactivated_month: currentMonth,
+          auto_deactivated_at: nowIso,
+        },
+      })
+      .eq('id', inst.id);
+  }
+
+  return {
+    locked: true,
+    reason: 'unpaid_monthly_16th',
+    month: currentMonth,
+    dhaka_day: dhakaDay,
+    auto_deactivate_enabled: autoDeactivateEnabled,
+  };
 }
 
 export async function listUnpaidRootInstitutionsForMonth(
@@ -711,6 +1196,7 @@ export async function runMonthlySubscriptionReminders(
     channel?: 'sms' | 'voice' | 'both';
     forceSendNow?: boolean;
     dryRun?: boolean;
+    runAutoDeactivate?: boolean;
     voiceTemplateIdOverride?: string | null;
     smsTemplateOverride?: string;
     institutionId?: string;
@@ -743,7 +1229,7 @@ export async function runMonthlySubscriptionReminders(
   const monthLabelBn = formatMonthReadable(currentMonth, 'bn');
   const deadlineBn = formatDateStrReadable(`${currentMonth}-15`, 'bn');
 
-  const config = getSubscriptionReminderConfig(sysSettings);
+  const config = await getEffectiveSubscriptionReminderConfig(supabase, sysSettings);
   const requestedChannel = options.channel || 'both';
   const forceSendNow = options.forceSendNow === true;
   const dryRun = options.dryRun === true;
@@ -773,8 +1259,8 @@ export async function runMonthlySubscriptionReminders(
           (dhakaDay === 14 && config.voice.remind_1d_before))));
 
   const shouldAutoDeactivate =
-    options.trigger === 'cron' &&
-    config.auto_deactivate_on_16th === true &&
+    ((options.trigger === 'cron' && config.auto_deactivate_on_16th === true) ||
+      options.runAutoDeactivate === true) &&
     dhakaDay >= 16;
 
   const rootInsts = await fetchActiveRootInstitutions(supabase);
@@ -983,64 +1469,17 @@ export async function runMonthlySubscriptionReminders(
     }
   }
 
-  // 3) Optional Auto-Deactivate Unpaid Accounts on 16th+ (Cron Only)
+  // 3) Auto-Deactivate Unpaid Accounts on 16th+ (Cron or Explicit Admin Run)
   if (shouldAutoDeactivate) {
-    for (const inst of unpaidInsts) {
-      if (dryRun) {
-        details.push({
-          institutionId: inst.id,
-          institutionName: inst.name || '',
-          action: 'auto_deactivate_16th',
-          status: 'dry_run',
-          reason: `Would set is_active=false for ${currentMonth} without altering subscription_end`,
-        });
-        continue;
-      }
-
-      const cfg = getWorkingCfg(inst);
-      const nextCfg = {
-        ...cfg,
-        auto_deactivated_month: currentMonth,
-        auto_deactivated_at: new Date().toISOString(),
-      };
-      // IMPORTANT: NEVER modify subscription_end here
-      const { error: deactErr } = await supabase
-        .from('institutions')
-        .update({ is_active: false, config_json: nextCfg })
-        .eq('id', inst.id);
-
-      if (!deactErr) {
-        deactivated += 1;
-        details.push({
-          institutionId: inst.id,
-          institutionName: inst.name || '',
-          action: 'auto_deactivate_16th',
-          status: 'deactivated',
-        });
-
-        // Also deactivate child branches cleanly without altering subscription_end
-        const { data: childBranches } = await supabase
-          .from('institutions')
-          .select('id, config_json')
-          .filter('config_json->>parent_institution_id', 'eq', inst.id);
-
-        if (Array.isArray(childBranches) && childBranches.length > 0) {
-          for (const branch of childBranches) {
-            const bCfg = parseInstitutionConfig(branch.config_json);
-            await supabase
-              .from('institutions')
-              .update({
-                is_active: false,
-                config_json: {
-                  ...bCfg,
-                  auto_deactivated_month: currentMonth,
-                  auto_deactivated_at: nextCfg.auto_deactivated_at,
-                },
-              })
-              .eq('id', branch.id);
-          }
-        }
-      }
+    const deactRes = await enforceUnpaidAutoDeactivation(supabase, {
+      force: false,
+      dryRun,
+      targetMonth: currentMonth,
+      institutionId: options.institutionId,
+    });
+    deactivated += deactRes.deactivated;
+    for (const d of deactRes.details) {
+      details.push(d);
     }
   }
 

@@ -10,14 +10,19 @@ import {
   runFeeReminderForInstitution,
 } from '../lib/fee-reminder-runner.js';
 import {
+  checkAndEnforceSingleInstitutionBillingLock,
+  enforceUnpaidAutoDeactivation,
+  getEffectiveSubscriptionReminderConfig,
   getSubscriptionReminderConfig,
   getSubscriptionReminderSettings,
   listExpiringRootInstitutions,
   listUnpaidRootInstitutionsForMonth,
+  reactivateAutoDeactivatedInstitutions,
   runMonthlySubscriptionReminders,
   runSubscriptionExpiryReminders,
   sanitizeInAppBannerConfig,
   sendManualSubscriptionExpirySms,
+  syncLegacyAutoDeactivationFlag,
 } from '../lib/subscription-reminder-runner.js';
 import {
   JATRABARI_19_BOOKS,
@@ -241,7 +246,7 @@ async function verifyInstitutionAdminForReminder(
 async function verifySuperAdminOrManager(
   req: VercelRequest,
   supabase: any
-): Promise<{ ok: boolean; status: number; error?: string; userId?: string }> {
+): Promise<{ ok: boolean; status: number; error?: string; userId?: string; isSuperAdmin?: boolean }> {
   const authHeader = String(req.headers.authorization || '').trim();
   const token = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
   if (!token || token === 'undefined' || token === 'null') {
@@ -262,17 +267,17 @@ async function verifySuperAdminOrManager(
     ]);
 
     const role = String(profile?.role || user.app_metadata?.role || '').toLowerCase();
-    const isAllowed =
+    const isSuperAdmin =
       FEE_REMINDER_SUPER_ADMIN_EMAILS.has(userEmail) ||
       Boolean(callerInst?.is_super_admin) ||
-      role === 'super_admin' ||
-      role === 'manager';
+      role === 'super_admin';
+    const isAllowed = isSuperAdmin || role === 'manager';
 
     if (!isAllowed) {
       return { ok: false, status: 403, error: 'Forbidden: Super Admin or Manager access required.' };
     }
 
-    return { ok: true, status: 200, userId: user.id };
+    return { ok: true, status: 200, userId: user.id, isSuperAdmin };
   } catch {
     return { ok: false, status: 401, error: 'Unauthorized: Failed to verify session.' };
   }
@@ -642,10 +647,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         .eq('id', '00000000-0000-0000-0000-000000000001')
         .maybeSingle();
 
-      const fullConfig = getSubscriptionReminderConfig(sysSettings || {});
+      const fullConfig = await getEffectiveSubscriptionReminderConfig(supabase, sysSettings || {});
       return res.status(200).json({
         success: true,
         banner: sanitizeInAppBannerConfig(fullConfig),
+        auto_deactivate_on_16th: Boolean(fullConfig.auto_deactivate_on_16th),
         dhaka: getDhakaNowInfo(),
       });
     } catch (err: any) {
@@ -708,6 +714,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         console.warn('[Get Subscription Reminder Config] Voice list load notice:', voiceErr);
       }
 
+      const effectiveConfig = await getEffectiveSubscriptionReminderConfig(supabase, sysSettings || {});
+
       return res.status(200).json({
         success: true,
         month: unpaidData.month,
@@ -719,7 +727,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         checked: unpaidData.checked,
         unpaid_count: unpaidData.items.length,
         unpaid: unpaidData.items,
-        config: getSubscriptionReminderConfig(sysSettings || {}),
+        config: effectiveConfig,
         voice_templates: voiceTemplates,
       });
     } catch (err: any) {
@@ -843,13 +851,251 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
       if (saveErr) throw saveErr;
 
+      // Keep legacy AdminPanel SYSTEM_GLOBAL_INTERNAL flag strictly synchronized
+      await syncLegacyAutoDeactivationFlag(supabase, nextConfig.auto_deactivate_on_16th);
+
+      // If turning ON auto-deactivation on Dhaka day >= 16, immediately enforce unpaid deactivation
+      let deactivationResult: any = null;
+      const dhakaNow = getDhakaNowInfo();
+      if (nextConfig.auto_deactivate_on_16th === true && !currentCfg.auto_deactivate_on_16th && dhakaNow.dayOfMonth >= 16) {
+        try {
+          deactivationResult = await enforceUnpaidAutoDeactivation(supabase, { force: false });
+        } catch (deactErr) {
+          console.warn('[Save Subscription Reminder Config] Immediate deactivation notice:', deactErr);
+        }
+      }
+
       return res.status(200).json({
         success: true,
         config: nextConfig,
+        deactivation_result: deactivationResult,
       });
     } catch (err: any) {
       console.error('[Save Subscription Reminder Config Error]:', err);
       return res.status(500).json({ error: err?.message || 'Failed to save subscription reminder config.' });
+    }
+  }
+
+  // Super Admin: Unified Toggle for Auto-Deactivation Mode (syncs system_settings + SYSTEM_GLOBAL_INTERNAL)
+  if (queryAction === 'toggle-auto-deactivation-mode') {
+    if (req.method === 'OPTIONS') {
+      return res.status(200).end();
+    }
+    if (req.method !== 'POST') {
+      return res.status(405).json({ error: 'Method Not Allowed' });
+    }
+
+    try {
+      const supabase = getSupabaseAdmin();
+      const authCheck = await verifySuperAdminOrManager(req, supabase);
+      if (!authCheck.ok) {
+        return res.status(authCheck.status).json({ error: authCheck.error });
+      }
+      if (!authCheck.isSuperAdmin) {
+        return res.status(403).json({ error: 'Forbidden: Only Super Admin can toggle auto-deactivation mode.' });
+      }
+
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      if (typeof body.enabled !== 'boolean') {
+        return res.status(400).json({ error: 'Boolean enabled parameter is required.' });
+      }
+      const enabled = body.enabled;
+      const forceDeactivateNow = body.forceDeactivateNow === true;
+      const reactivateOnDisable = body.reactivateOnDisable !== false;
+      const targetId = '00000000-0000-0000-0000-000000000001';
+
+      const { data: existingSys } = await supabase
+        .from('system_settings')
+        .select('sms_provider_config')
+        .eq('id', targetId)
+        .maybeSingle();
+
+      const existingProviderCfg =
+        existingSys?.sms_provider_config && typeof existingSys.sms_provider_config === 'object'
+          ? existingSys.sms_provider_config
+          : {};
+      const currentCfg = getSubscriptionReminderConfig({ sms_provider_config: existingProviderCfg });
+      const nextConfig = {
+        ...currentCfg,
+        auto_deactivate_on_16th: enabled,
+      };
+
+      const { error: saveErr } = await supabase
+        .from('system_settings')
+        .update({
+          sms_provider_config: {
+            ...existingProviderCfg,
+            subscription_reminder_config: nextConfig,
+          },
+        })
+        .eq('id', targetId);
+
+      if (saveErr) throw saveErr;
+      await syncLegacyAutoDeactivationFlag(supabase, enabled);
+
+      const dhakaNow = getDhakaNowInfo();
+      let enforcementResult: any = null;
+      let reactivationResult: any = null;
+
+      if (enabled) {
+        if (dhakaNow.dayOfMonth >= 16 || forceDeactivateNow) {
+          enforcementResult = await enforceUnpaidAutoDeactivation(supabase, {
+            force: forceDeactivateNow,
+          });
+        }
+      } else if (reactivateOnDisable) {
+        reactivationResult = await reactivateAutoDeactivatedInstitutions(supabase);
+      }
+
+      return res.status(200).json({
+        success: true,
+        enabled,
+        dhaka: dhakaNow,
+        enforcement: enforcementResult,
+        reactivation: reactivationResult,
+        message: enabled
+          ? enforcementResult?.message ||
+            'অটো-ডিঅ্যাক্টিভেশন মোড চালু হয়েছে। প্রতি মাসের ১৬ তারিখ থেকে বকেয়া অ্যাকাউন্ট স্বয়ংক্রিয়ভাবে বন্ধ হয়ে যাবে।'
+          : reactivationResult?.message || 'অটো-ডিঅ্যাক্টিভেশন মোড বন্ধ করা হয়েছে।',
+      });
+    } catch (err: any) {
+      console.error('[Toggle Auto Deactivation Mode Error]:', err);
+      return res.status(500).json({ error: err?.message || 'Failed to update auto-deactivation mode.' });
+    }
+  }
+
+  // Super Admin / Manager / Cron: Enforce Unpaid Monthly Auto-Deactivation (16th+ Dhaka time)
+  if (queryAction === 'enforce-auto-deactivation') {
+    if (req.method === 'OPTIONS') {
+      return res.status(200).end();
+    }
+    if (req.method !== 'POST' && req.method !== 'GET') {
+      return res.status(405).json({ error: 'Method Not Allowed' });
+    }
+
+    try {
+      const supabase = getSupabaseAdmin();
+      const authHeader = String(req.headers.authorization || '').trim();
+      const bearerToken = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+      const cronSecret = (process.env.CRON_SECRET || '').trim();
+      const isCronAuthorized = Boolean(cronSecret && bearerToken && timingSafeCompare(bearerToken, cronSecret));
+
+      let isSuperAdmin = false;
+      if (!isCronAuthorized) {
+        const authCheck = await verifySuperAdminOrManager(req, supabase);
+        if (!authCheck.ok) {
+          return res.status(authCheck.status).json({ error: authCheck.error });
+        }
+        isSuperAdmin = Boolean(authCheck.isSuperAdmin);
+      }
+
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const manual = !isCronAuthorized && body.manual === true;
+      const force = !isCronAuthorized && isSuperAdmin && body.force === true;
+      const dryRun = body.dryRun === true || req.query.dryRun === 'true';
+
+      const { data: sysSettings } = await supabase
+        .from('system_settings')
+        .select('*')
+        .eq('id', '00000000-0000-0000-0000-000000000001')
+        .maybeSingle();
+
+      const effectiveConfig = await getEffectiveSubscriptionReminderConfig(supabase, sysSettings || {});
+      if (!manual && !effectiveConfig.auto_deactivate_on_16th) {
+        return res.status(200).json({
+          success: true,
+          enabled: false,
+          dhaka: getDhakaNowInfo(),
+          result: {
+            deactivated: 0,
+            child_deactivated: 0,
+            unpaid_count: 0,
+            skipped_reason: 'disabled',
+            message: 'অটো-ডিঅ্যাক্টিভেশন মোড বর্তমানে বন্ধ আছে।',
+          },
+        });
+      }
+
+      const result = await enforceUnpaidAutoDeactivation(supabase, {
+        force,
+        dryRun,
+      });
+
+      return res.status(200).json({
+        success: true,
+        enabled: effectiveConfig.auto_deactivate_on_16th,
+        dhaka: getDhakaNowInfo(),
+        result,
+      });
+    } catch (err: any) {
+      console.error('[Enforce Auto Deactivation Error]:', err);
+      return res.status(500).json({ error: err?.message || 'Failed to enforce auto-deactivation.' });
+    }
+  }
+
+  // Authenticated User Self-Check: Server-verified 16th+ billing lock (fallback if cron hasn't run yet)
+  if (queryAction === 'check-billing-lock') {
+    if (req.method === 'OPTIONS') {
+      return res.status(200).end();
+    }
+    if (req.method !== 'GET' && req.method !== 'POST') {
+      return res.status(405).json({ error: 'Method Not Allowed' });
+    }
+
+    try {
+      const authHeader = String(req.headers.authorization || '').trim();
+      const token = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+      if (!token || token === 'undefined' || token === 'null') {
+        return res.status(401).json({ error: 'Unauthorized' });
+      }
+
+      const supabase = getSupabaseAdmin();
+      const { data: userData, error: userErr } = await supabase.auth.getUser(token);
+      if (userErr || !userData?.user?.id) {
+        return res.status(401).json({ error: 'Unauthorized' });
+      }
+
+      const user = userData.user;
+      const userEmail = (user.email || '').trim().toLowerCase();
+      if (FEE_REMINDER_SUPER_ADMIN_EMAILS.has(userEmail)) {
+        return res.status(200).json({ success: true, locked: false });
+      }
+
+      const { data: profile } = await supabase
+        .from('profiles')
+        .select('id, role, institution_id')
+        .eq('id', user.id)
+        .maybeSingle();
+
+      const role = String(profile?.role || user.app_metadata?.role || '').toLowerCase();
+      if (role === 'super_admin' || role === 'manager') {
+        return res.status(200).json({ success: true, locked: false });
+      }
+
+      const resolvedInstId = String(profile?.institution_id || user.id || '').trim();
+      if (!resolvedInstId) {
+        return res.status(200).json({ success: true, locked: false });
+      }
+
+      const { data: sysSettings } = await supabase
+        .from('system_settings')
+        .select('sms_provider_config')
+        .eq('id', '00000000-0000-0000-0000-000000000001')
+        .maybeSingle();
+
+      const lockResult = await checkAndEnforceSingleInstitutionBillingLock(
+        supabase,
+        resolvedInstId,
+        sysSettings || {}
+      );
+
+      return res.status(200).json({
+        success: true,
+        ...lockResult,
+      });
+    } catch (err: any) {
+      console.error('[Check Billing Lock Error]:', err);
+      return res.status(500).json({ error: err?.message || 'Failed to verify billing status.' });
     }
   }
 
