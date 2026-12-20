@@ -215,15 +215,23 @@ export const ClassResultTemplate: React.FC<ClassResultProps> = ({ exam, subjects
                               let mcqVal = studentMarks[`${s.id}_mcq`];
                               let prVal = studentMarks[`${s.id}_practical`];
 
-                              if (isHighSchool) {
-                                const children = subjects.filter(child => child.pair_with_id === s.id);
+                              if (isHighSchool && s.id) {
+                                const children = subjects.filter(child => child !== s && Boolean(child.pair_with_id) && String(child.pair_with_id) === String(s.id));
                                 children.forEach(child => {
                                     const cVal = typeof studentMarks[child.id] === 'object' ? studentMarks[child.id]?.obtained : studentMarks[child.id];
                                     if (cVal !== undefined && cVal !== '' && cVal !== null) {
-                                      totalVal = (typeof totalVal === 'number' ? totalVal : 0) + Number(cVal);
+                                      totalVal = Math.round(((typeof totalVal === 'number' ? totalVal : 0) + Number(cVal)) * 100) / 100;
                                     }
                                 });
                               }
+                              if (typeof totalVal === 'number' && Number.isFinite(totalVal)) {
+                                totalVal = Math.round(totalVal * 100) / 100;
+                              }
+                              const cleanSubPart = (v: any) => {
+                                if (v === undefined || v === null || v === '') return '';
+                                const num = Number(v);
+                                return Number.isFinite(num) ? toBnNum(Math.round(num * 100) / 100) : toBnNum(v);
+                              };
 
                               return (
                                 <td key={s.id} className="px-0.5 py-[3px] text-center font-bold text-slate-900 border-r border-slate-200 text-[13.5px]">
@@ -231,9 +239,9 @@ export const ClassResultTemplate: React.FC<ClassResultProps> = ({ exam, subjects
                                     <div className="flex flex-col leading-none">
                                       <span>{toBnNum(totalVal)}</span>
                                       <div className="flex justify-center gap-0.5 text-[5px] opacity-60 font-normal">
-                                        <span>{cqVal !== undefined && cqVal !== '' ? toBnNum(cqVal) : ''}</span>
-                                        <span>{mcqVal !== undefined && mcqVal !== '' ? toBnNum(mcqVal) : ''}</span>
-                                        <span>{prVal !== undefined && prVal !== '' ? toBnNum(prVal) : ''}</span>
+                                        <span>{cleanSubPart(cqVal)}</span>
+                                        <span>{cleanSubPart(mcqVal)}</span>
+                                        <span>{cleanSubPart(prVal)}</span>
                                       </div>
                                     </div>
                                   ) : toBnNum(totalVal)}

@@ -106,8 +106,21 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
   const optTotalMode = (config?.optional_subject_total_mode) || 'include';
 
   const formatCleanNumber = (val: number): string => {
+    if (!Number.isFinite(val)) return '0';
     const rounded = Math.round(val * 100) / 100;
-    return Number.isInteger(rounded) ? String(rounded) : Number(rounded.toFixed(1)).toString();
+    return Number.isInteger(rounded) ? String(rounded) : String(rounded);
+  };
+
+  const formatMarkCell = (val: any, emptyFallback = '-'): string => {
+    if (val === undefined || val === null || val === '' || val === '-') return emptyFallback;
+    if (typeof val === 'number') return formatCleanNumber(val);
+    const trimmed = String(val).trim();
+    if (!trimmed || trimmed === '-') return emptyFallback;
+    if (/^-?\d+(\.\d+)?$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (Number.isFinite(parsed)) return formatCleanNumber(parsed);
+    }
+    return trimmed;
   };
 
   const hasExplicitTotalObtained =
@@ -436,11 +449,14 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
                   let rowCount = 1;
 
                   marks.forEach((m) => {
-                    const children = isHighSchool ? marks.filter(child => child.pair_with_id === m.id) : [];
+                    const hasValidId = m.id !== undefined && m.id !== null && String(m.id).trim() !== '';
+                    const children = isHighSchool && hasValidId
+                      ? marks.filter(child => child !== m && Boolean(child.pair_with_id) && String(child.pair_with_id) === String(m.id))
+                      : [];
                     const isParent = children.length > 0;
-                    const isChild = isHighSchool && !!m.pair_with_id;
-                    const rowFull = Number(m.full_marks ?? m.total_marks ?? 100) || 100;
-                    const rowPass = resolvePassMark(m.pass_marks ?? m.passing_marks, rowFull);
+                    const isChild = isHighSchool && Boolean(m.pair_with_id);
+                    const rowFull = Math.round((Number(m.full_marks ?? m.total_marks ?? 100) || 100) * 100) / 100;
+                    const rowPass = Math.round(resolvePassMark(m.pass_marks ?? m.passing_marks, rowFull) * 100) / 100;
                     const hasRowMark = m.marks_obtained !== undefined && m.marks_obtained !== null && m.marks_obtained !== '';
                     const rowCompFail = isHighSchool && !isParent && !isChild && hasRowMark
                       ? getHighSchoolComponentFailureDetails(m, {
@@ -489,6 +505,12 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
                           cObtained += Number(child.marks_obtained || 0);
                       });
 
+                      cCQ = Math.round(cCQ * 100) / 100;
+                      cMCQ = Math.round(cMCQ * 100) / 100;
+                      cPR = Math.round(cPR * 100) / 100;
+                      cFull = Math.round(cFull * 100) / 100;
+                      cObtained = Math.round(cObtained * 100) / 100;
+
                       const combinedCompFail = getCombinedComponentFailureDetails(
                         [m, ...children],
                         [
@@ -497,7 +519,7 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
                         ]
                       );
 
-                      const combinedPassMark = getComponentPassMark(cFull);
+                      const combinedPassMark = Math.round(getComponentPassMark(cFull) * 100) / 100;
                       const cFailed = combinedCompFail.anyFailed || cObtained < combinedPassMark;
 
                       const pct = cFull > 0 ? (cObtained / cFull) * 100 : 0;
@@ -543,17 +565,17 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
                       <td className={`border border-slate-300 py-1 px-2.5 font-bold text-slate-950 text-[14px] leading-normal ${row.isParentRow ? 'text-[#1E3A8A]' : ''}`}>
                         {row.name} {row.is_optional ? <span className="text-[11px] font-black text-blue-600 bg-blue-50 px-1 rounded-sm ml-1 uppercase leading-none border border-blue-200">{isBangla ? 'ঐচ্ছিক' : 'Optional'}</span> : ''}
                       </td>
-                      <td className="border border-slate-300 py-1 px-1 text-center font-bold text-slate-950 text-[14.5px]">{toBnNum(row.full)}</td>
-                      <td className="border border-slate-300 py-1 px-1 text-center font-bold text-slate-950 text-[14.5px]">{toBnNum(row.pass)}</td>
-                      <td className="border border-slate-300 py-1 px-1 text-center font-bold text-slate-950 text-[14.5px]">{toBnNum(row.highest)}</td>
+                      <td className="border border-slate-300 py-1 px-1 text-center font-bold text-slate-950 text-[14.5px]">{toBnNum(formatMarkCell(row.full))}</td>
+                      <td className="border border-slate-300 py-1 px-1 text-center font-bold text-slate-950 text-[14.5px]">{toBnNum(formatMarkCell(row.pass))}</td>
+                      <td className="border border-slate-300 py-1 px-1 text-center font-bold text-slate-950 text-[14.5px]">{toBnNum(formatMarkCell(row.highest))}</td>
                       {isHighSchool && (
                         <>
-                          <td className={`border border-slate-300 py-1 px-1 text-center text-[14.5px] ${row.cqFailed ? 'text-red-700 bg-red-50/80 font-black' : 'font-bold text-slate-950'}`}>{toBnNum(row.cq ?? '-')}</td>
-                          <td className={`border border-slate-300 py-1 px-1 text-center text-[14.5px] ${row.mcqFailed ? 'text-red-700 bg-red-50/80 font-black' : 'font-bold text-slate-950'}`}>{toBnNum(row.mcq ?? '-')}</td>
-                          <td className={`border border-slate-300 py-1 px-1 text-center text-[14.5px] ${row.prFailed ? 'text-red-700 bg-red-50/80 font-black' : 'font-bold text-slate-950'}`}>{toBnNum(row.pr ?? '-')}</td>
+                          <td className={`border border-slate-300 py-1 px-1 text-center text-[14.5px] ${row.cqFailed ? 'text-red-700 bg-red-50/80 font-black' : 'font-bold text-slate-950'}`}>{toBnNum(formatMarkCell(row.cq))}</td>
+                          <td className={`border border-slate-300 py-1 px-1 text-center text-[14.5px] ${row.mcqFailed ? 'text-red-700 bg-red-50/80 font-black' : 'font-bold text-slate-950'}`}>{toBnNum(formatMarkCell(row.mcq))}</td>
+                          <td className={`border border-slate-300 py-1 px-1 text-center text-[14.5px] ${row.prFailed ? 'text-red-700 bg-red-50/80 font-black' : 'font-bold text-slate-950'}`}>{toBnNum(formatMarkCell(row.pr))}</td>
                         </>
                       )}
-                      <td className="border border-slate-300 py-1 px-1 text-center font-black text-slate-950 bg-blue-50/40 text-[16px]">{row.obtained !== '' && row.obtained !== undefined && row.obtained !== null ? toBnNum(row.obtained) : ''}</td>
+                      <td className="border border-slate-300 py-1 px-1 text-center font-black text-slate-950 bg-blue-50/40 text-[16px]">{row.obtained !== '' && row.obtained !== undefined && row.obtained !== null ? toBnNum(formatMarkCell(row.obtained, '')) : ''}</td>
                       <td className={`border border-slate-300 py-1 px-1 text-center font-black text-[15px] whitespace-nowrap ${rowFailed ? 'text-red-700 bg-red-50/50' : 'text-slate-950'}`}>{displayGrade}</td>
                       <td className={`border border-slate-300 py-1 px-1 text-center font-bold text-[15px] ${rowFailed ? 'text-red-700 bg-red-50/50' : 'text-slate-950'}`}>{toBnNum(row.gp)}</td>
                     </tr>

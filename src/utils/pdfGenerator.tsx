@@ -945,9 +945,11 @@ export const generateClassResultPDF = async (
               : !!s.is_optional;
 
             // Handle High School combinations
-            const children = resultSystem === 'high_school' ? subjects.filter(child => child.pair_with_id === s.id) : [];
+            const children = resultSystem === 'high_school' && s.id
+              ? subjects.filter(child => child !== s && Boolean(child.pair_with_id) && String(child.pair_with_id) === String(s.id))
+              : [];
             const isParent = children.length > 0;
-            const isChild = resultSystem === 'high_school' && !!s.pair_with_id;
+            const isChild = resultSystem === 'high_school' && Boolean(s.pair_with_id);
 
             if (isChild) {
                 // Individual marks for child will be processed but they don't contribute to GPA here
@@ -2012,6 +2014,8 @@ const buildFinalMarksheetRows = (
                 : (fallbackHighestMap?.[sub] ?? '-');
 
         return {
+            id: `final_sub_${sub}`,
+            pair_with_id: null,
             subject_name: sub,
             full_marks: Math.round(fullMarks * 10) / 10,
             pass_marks: Math.round(passMarks * 10) / 10,
