@@ -169,6 +169,7 @@ export default function Messages({
   const [lecturePeriod, setLecturePeriod] = useState('');
   const [homeworkDesc, setHomeworkDesc] = useState('');
   const [isPublishingDiary, setIsPublishingDiary] = useState(false);
+  const [isPublishingSyllabus, setIsPublishingSyllabus] = useState(false);
   
   // Custom Modal States
   const [showAddSubjectModal, setShowAddSubjectModal] = useState(false);
@@ -479,17 +480,14 @@ export default function Messages({
 
 
 
-  const MESSAGE_COLUMNS = 'id, institution_id, title, message, class_name, target_class, created_at';
+  const MESSAGE_COLUMNS = 'id, institution_id, title, message, class_name, sender_name, created_at, updated_at';
   const MESSAGES_CACHE_TTL_MS = 3 * 60 * 1000; // 3 minutes SWR cache
 
   const filterVisibleMessages = (rows: any[] | null | undefined) => {
     const list = Array.isArray(rows) ? rows : [];
     return list.filter((row: any) => {
       if (canManageFeedback) return true;
-      return (
-        String(row?.class_name || '').trim() !== '__PARENT_FEEDBACK__' &&
-        String(row?.target_class || '').trim() !== '__PARENT_FEEDBACK__'
-      );
+      return String(row?.class_name || '').trim() !== '__PARENT_FEEDBACK__';
     });
   };
 
@@ -546,8 +544,9 @@ export default function Messages({
             q
               .select(MESSAGE_COLUMNS)
               .eq('institution_id', madrasah.id)
+              .is('conversation_id', null)
               .order('created_at', { ascending: false })
-              .limit(120),
+              .limit(200),
           `messages:${madrasah.id}`,
           MESSAGES_CACHE_TTL_MS
         )
@@ -1050,6 +1049,72 @@ export default function Messages({
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const updateMessageRecord = async (params: {
+    id: string;
+    title: string;
+    class_name: string;
+    message: any;
+    sender_name: string;
+  }) => {
+    let apiErrorMessage = '';
+    try {
+      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch('/api/messages', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(params)
+      });
+      const contentType = res.headers.get('content-type') || '';
+      const result = contentType.includes('application/json') ? await res.json() : null;
+      if (res.ok && result?.success) {
+        return;
+      }
+      if (res.status === 401 || res.status === 403) {
+        throw new Error(result?.message || 'আপনার এই তথ্য আপডেট করার অনুমতি নেই।');
+      }
+      apiErrorMessage = result?.message || `HTTP ${res.status}`;
+    } catch (apiErr: any) {
+      if (apiErr?.message && apiErr.message.includes('অনুমতি')) {
+        throw apiErr;
+      }
+      apiErrorMessage = apiErr?.message || 'API request failed';
+    }
+
+    // Fallback to direct authenticated Supabase update if the API route is transiently unavailable
+    const stringified = typeof params.message === 'string' ? params.message : JSON.stringify(params.message);
+    const { error: directErr } = await supabase
+      .from('messages')
+      .update({
+        title: params.title,
+        class_name: params.class_name,
+        message: stringified,
+        sender_name: params.sender_name,
+        updated_at: new Date().toISOString()
+      })
+      .eq('id', params.id)
+      .eq('institution_id', madrasah?.id);
+    if (directErr) {
+      throw new Error(apiErrorMessage || directErr.message || 'আপডেট করতে সমস্যা হয়েছে।');
+    }
+  };
+
+  const findClassSyllabus = (targetClass: string, targetExam: string, preferredSession?: string) => {
+    const matches = syllabusList.filter(m => {
+      const rawClass = m.class_name.replace('APP_SYLLABUS_', '');
+      const p = m.parsedMessage || {};
+      return (
+        (rawClass === targetClass || getDisplayClassName(rawClass) === getDisplayClassName(targetClass)) &&
+        (p.exam || '') === targetExam
+      );
+    });
+    if (matches.length === 0) return null;
+    if (preferredSession) {
+      const exactSession = matches.find(m => (m.parsedMessage?.session || '').trim() === preferredSession.trim());
+      if (exactSession) return exactSession;
+    }
+    return matches[0];
+  };
+
   const submitSubjectSyllabus = async (isDraft = false) => {
     const effectiveClass = syllabusClass || selectedClass || (classes.length > 0 ? classes[0].class_name : '');
     if (!effectiveClass) return alert('অনুগ্রহ করে শ্রেণি নির্বাচন করুন');
@@ -1060,16 +1125,10 @@ export default function Messages({
     try {
       const targetClassName = `APP_SYLLABUS_${effectiveClass}`;
       const effectiveExam = syllabusExam || '১ম সাময়িক পরীক্ষা';
-      const effectiveSession = syllabusSession || '২০২৫-২৬';
+      const effectiveSession = (syllabusSession || '2025-26').trim();
 
-      // Find if an existing syllabus message exists for this class and exam
-      const existingMsg = syllabusList.find(m => {
-        const rawClass = m.class_name.replace('APP_SYLLABUS_', '');
-        const p = m.parsedMessage || {};
-        return (rawClass === effectiveClass || getDisplayClassName(rawClass) === getDisplayClassName(effectiveClass)) && 
-               (p.exam || '') === effectiveExam && 
-               (p.session || '') === effectiveSession;
-      }) || editingItem;
+      // Match existing syllabus for this class + exam (preferring matching session) to prevent duplicate rows
+      const existingMsg = findClassSyllabus(effectiveClass, effectiveExam, effectiveSession) || editingItem;
 
       let subjectsArr: any[] = [];
       if (existingMsg) {
@@ -1101,32 +1160,34 @@ export default function Messages({
         status: isDraft ? 'draft' : 'published'
       };
 
+      const syllabusHeading = `সিলেবাস - ${effectiveClass} (${effectiveExam})`;
+
       if (existingMsg) {
-        const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
-        const res = await fetch('/api/messages', {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            id: existingMsg.id,
-            title: `সিলেবাস - ${effectiveClass} (${effectiveExam})`,
-            class_name: targetClassName,
-            message: payload,
-            sender_name: profile?.name || 'Admin'
-          })
+        await updateMessageRecord({
+          id: existingMsg.id,
+          title: syllabusHeading,
+          class_name: targetClassName,
+          message: payload,
+          sender_name: profile?.name || 'Admin'
         });
-        const result = await res.json();
-        if (!res.ok || !result.success) {
-          throw new Error(result.message || 'সিলেবাস আপডেট করতে সমস্যা হয়েছে।');
-        }
       } else {
         const { error } = await supabase.from('messages').insert({
           institution_id: madrasah?.id,
           class_name: targetClassName,
-          title: `সিলেবাস - ${effectiveClass} (${effectiveExam})`,
+          title: syllabusHeading,
           message: JSON.stringify(payload),
           sender_name: profile?.name || 'Admin'
         });
         if (error) throw error;
+      }
+
+      if (!isDraft) {
+        pushToParents({
+          institution_id: madrasah?.id,
+          class_name: targetClassName,
+          title: `${getDisplayClassName(effectiveClass)} - ${effectiveExam} সিলেবাস`,
+          body: `${syllabusSelectedSubject} সহ মোট ${subjectsArr.length}টি বিষয়ের সিলেবাস প্রকাশিত হয়েছে — দেখে নিন`,
+        });
       }
 
       sessionStorage.removeItem(`messages_cache_${madrasah?.id}`);
@@ -1135,12 +1196,64 @@ export default function Messages({
       setSyllabusSubjectDetails('');
       setSyllabusSubjectNote('');
       await fetchData(true);
-      alert('সিলেবাস সফলভাবে সংরক্ষিত হয়েছে!');
+      alert(isDraft ? 'সিলেবাস ড্রাফট হিসেবে সংরক্ষিত হয়েছে!' : 'সিলেবাস সফলভাবে সংরক্ষণ ও পাবলিশ হয়েছে!');
     } catch (err: any) {
       console.error(err);
       alert('সিলেবাস সংরক্ষণ করতে সমস্যা হয়েছে: ' + (err.message || 'Unknown error'));
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const publishClassSyllabus = async (targetClass: string, targetExam: string, specificItem?: any) => {
+    const existingMsg = specificItem || findClassSyllabus(targetClass, targetExam);
+    if (!existingMsg) {
+      return alert('এই শ্রেণি ও পরীক্ষার জন্য এখনও কোনো সিলেবাস লেখা হয়নি। আগে কমপক্ষে একটি বিষয়ের সিলেবাস লিখুন।');
+    }
+
+    const parsed = existingMsg.parsedMessage || {};
+    const subjectsArr = Array.isArray(parsed.subjects) ? parsed.subjects : [];
+    if (subjectsArr.length === 0) {
+      return alert('পাবলিশ করার জন্য কমপক্ষে একটি বিষয়ের সিলেবাস থাকা প্রয়োজন।');
+    }
+
+    const rawClass = existingMsg.class_name.replace('APP_SYLLABUS_', '') || targetClass;
+    const effectiveExam = parsed.exam || targetExam || '১ম সাময়িক পরীক্ষা';
+
+    setIsPublishingSyllabus(true);
+    try {
+      const updatedPayload = {
+        ...parsed,
+        subjects: subjectsArr,
+        exam: effectiveExam,
+        session: parsed.session || syllabusSession || '2025-26',
+        status: 'published',
+        published_at: new Date().toISOString()
+      };
+
+      await updateMessageRecord({
+        id: existingMsg.id,
+        title: existingMsg.title || `সিলেবাস - ${rawClass} (${effectiveExam})`,
+        class_name: existingMsg.class_name,
+        message: updatedPayload,
+        sender_name: profile?.name || existingMsg.sender_name || 'Admin'
+      });
+
+      await pushToParents({
+        institution_id: madrasah?.id,
+        class_name: existingMsg.class_name,
+        title: `${getDisplayClassName(rawClass)} - ${effectiveExam} সিলেবাস`,
+        body: `${getDisplayClassName(rawClass)} শ্রেণির ${effectiveExam} এর মোট ${subjectsArr.length}টি বিষয়ের সিলেবাস প্রকাশিত হয়েছে — এখনই দেখে নিন`,
+      });
+
+      sessionStorage.removeItem(`messages_cache_${madrasah?.id}`);
+      await fetchData(true);
+      alert(`সফলভাবে ${getDisplayClassName(rawClass)} শ্রেণির ${effectiveExam} সিলেবাস সকল অভিভাবকের কাছে পাবলিশ করা হয়েছে!`);
+    } catch (err: any) {
+      console.error('Publish syllabus error:', err);
+      alert('সিলেবাস পাবলিশ করতে সমস্যা হয়েছে: ' + (err?.message || 'Unknown error'));
+    } finally {
+      setIsPublishingSyllabus(false);
     }
   };
 
@@ -1405,6 +1518,9 @@ export default function Messages({
       setShowSuggestionModal(false);
       setEditingItem(null);
       await fetchData(true);
+    } catch (err: any) {
+      console.error('Submit suggestion error:', err);
+      alert('সাজেশন সংরক্ষণ করতে সমস্যা হয়েছে: ' + (err?.message || 'Unknown error'));
     } finally { setIsSubmitting(false); }
   };
 
@@ -1420,47 +1536,46 @@ export default function Messages({
         status: isDraft ? 'draft' : 'published' 
       };
 
+      const targetClassName = `APP_SYLLABUS_${syllabusClass}`;
+      const finalTitle = syllabusTitle || `সিলেবাস - ${syllabusClass} (${syllabusExam || syllabusSession})`;
+
       if (editingItem) {
-        const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
-        const res = await fetch('/api/messages', {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            id: editingItem.id,
-            title: syllabusTitle || `Syllabus ${syllabusSession}`,
-            class_name: `APP_SYLLABUS_${syllabusClass}`,
-            message: payload,
-            sender_name: profile?.name || 'Admin'
-          })
+        await updateMessageRecord({
+          id: editingItem.id,
+          title: finalTitle,
+          class_name: targetClassName,
+          message: payload,
+          sender_name: profile?.name || 'Admin'
         });
-        const result = await res.json();
-        if (!res.ok || !result.success) {
-          throw new Error(result.message || 'সিলেবাস আপডেট করতে সমস্যা হয়েছে।');
-        }
       } else {
         const { error } = await supabase.from('messages').insert({
           institution_id: madrasah?.id,
-          class_name: `APP_SYLLABUS_${syllabusClass}`,
-          title: syllabusTitle || `Syllabus ${syllabusSession}`,
+          class_name: targetClassName,
+          title: finalTitle,
           message: JSON.stringify(payload),
           sender_name: profile?.name || 'Admin'
         });
         if (error) throw error;
-        // Native Android push for parents (fire-and-forget, skip drafts)
-        if (!isDraft) {
-          pushToParents({
-            institution_id: madrasah?.id,
-            class_name: `APP_SYLLABUS_${syllabusClass}`,
-            title: syllabusTitle || `সিলেবাস ${syllabusSession}`,
-            body: 'নতুন সিলেবাস প্রকাশিত হয়েছে — দেখে নিন',
-          });
-        }
+      }
+
+      // Native Android push for parents (fire-and-forget, skip drafts)
+      if (!isDraft) {
+        pushToParents({
+          institution_id: madrasah?.id,
+          class_name: targetClassName,
+          title: finalTitle,
+          body: 'নতুন সিলেবাস প্রকাশিত হয়েছে — দেখে নিন',
+        });
       }
 
       sessionStorage.removeItem(`messages_cache_${madrasah?.id}`);
       setShowSyllabusModal(false);
       setEditingItem(null);
       await fetchData(true);
+      alert(isDraft ? 'সিলেবাস ড্রাফট হিসেবে সংরক্ষিত হয়েছে!' : 'সিলেবাস সফলভাবে সংরক্ষণ ও পাবলিশ হয়েছে!');
+    } catch (err: any) {
+      console.error('Submit syllabus error:', err);
+      alert('সিলেবাস সংরক্ষণ করতে সমস্যা হয়েছে: ' + (err?.message || 'Unknown error'));
     } finally { setIsSubmitting(false); }
   };
 
@@ -3183,7 +3298,7 @@ export default function Messages({
                         />
                       </div>
 
-                      {/* Save Button Bar right below the optional note */}
+                      {/* Save & Publish Button Bar right below the optional note */}
                       <div className="flex flex-col sm:flex-row items-center gap-3 pt-2">
                         <button
                           type="button"
@@ -3191,7 +3306,15 @@ export default function Messages({
                           disabled={isSubmitting}
                           className="w-full sm:flex-1 h-14 bg-purple-600 hover:bg-purple-700 text-white rounded-2xl font-black text-sm flex items-center justify-center gap-2 shadow-lg shadow-purple-500/20 active:scale-95 transition-all cursor-pointer disabled:opacity-50"
                         >
-                          <Save size={18} /> {isSubmitting ? 'সংরক্ষণ হচ্ছে...' : 'সিলেবাস সংরক্ষণ করুন'}
+                          <Send size={18} /> {isSubmitting ? 'সংরক্ষণ হচ্ছে...' : 'সংরক্ষণ ও পাবলিশ করুন'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => submitSubjectSyllabus(true)}
+                          disabled={isSubmitting}
+                          className="w-full sm:w-auto px-5 h-14 bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 rounded-2xl font-black text-sm flex items-center justify-center gap-2 active:scale-95 transition-all cursor-pointer disabled:opacity-50"
+                        >
+                          <Save size={16} /> ড্রাফট সংরক্ষণ
                         </button>
                         <button
                           type="button"
@@ -3280,6 +3403,65 @@ export default function Messages({
                               </div>
                             </div>
                           </div>
+
+                          {/* Class Syllabus Publish Action Bar */}
+                          {(syllabusClass || selectedClass) && (() => {
+                            const currentCls = syllabusClass || selectedClass;
+                            const effectiveExam = syllabusExam || '১ম সাময়িক পরীক্ষা';
+                            const activeSyllabusMsg = findClassSyllabus(currentCls, effectiveExam);
+                            const writtenSubjects = Array.isArray(activeSyllabusMsg?.parsedMessage?.subjects)
+                              ? activeSyllabusMsg.parsedMessage.subjects.filter((s: any) => s?.details?.trim())
+                              : [];
+                            const writtenCount = writtenSubjects.length;
+                            const isPublished = Boolean(activeSyllabusMsg) && activeSyllabusMsg?.parsedMessage?.status !== 'draft';
+
+                            return (
+                              <div className="bg-gradient-to-r from-purple-600 via-violet-600 to-purple-700 text-white p-5 rounded-3xl shadow-xl shadow-purple-500/15 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border border-purple-500/40">
+                                <div className="space-y-1.5 flex-1 min-w-0">
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <span className="px-2.5 py-0.5 rounded-full bg-white/20 text-white text-[10px] font-black uppercase tracking-wider backdrop-blur-xs">
+                                      {getDisplayClassName(currentCls)} • {effectiveExam}
+                                    </span>
+                                    {writtenCount > 0 && isPublished ? (
+                                      <span className="flex items-center gap-1 text-[10px] font-black bg-emerald-500 text-white px-2.5 py-0.5 rounded-full shadow-xs">
+                                        <CheckCircle2 size={12} /> প্রকাশিত সিলেবাস
+                                      </span>
+                                    ) : (
+                                      <span className="flex items-center gap-1 text-[10px] font-black bg-amber-400 text-amber-950 px-2.5 py-0.5 rounded-full shadow-xs">
+                                        {writtenCount > 0 ? 'অপ্রকাশিত (ড্রাফট)' : 'সিলেবাস লেখা হয়নি'}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <h3 className="text-base sm:text-lg font-black tracking-tight flex items-center gap-2">
+                                    <span>{writtenCount}টি বিষয়ের সিলেবাস প্রস্তুত</span>
+                                    <span className="text-purple-200 text-xs font-bold">(মোট {classSubjects.length}টি)</span>
+                                  </h3>
+                                  <p className="text-xs text-purple-100 font-medium leading-relaxed">
+                                    বিষয়গুলোর সিলেবাস সংরক্ষণ করার পর এখান থেকে এক ক্লিকেই শ্রেণির সকল অভিভাবকের কাছে পাবলিশ ও নোটিফিকেশন পাঠাতে পারবেন।
+                                  </p>
+                                </div>
+
+                                <button
+                                  type="button"
+                                  disabled={isPublishingSyllabus || writtenCount === 0}
+                                  onClick={() => publishClassSyllabus(currentCls, effectiveExam, activeSyllabusMsg)}
+                                  className="w-full sm:w-auto px-6 py-3.5 bg-white hover:bg-purple-50 active:scale-95 text-purple-700 disabled:opacity-50 disabled:cursor-not-allowed rounded-2xl font-black text-xs sm:text-sm shadow-lg flex items-center justify-center gap-2 transition-all cursor-pointer shrink-0"
+                                >
+                                  {isPublishingSyllabus ? (
+                                    <>
+                                      <RefreshCw size={16} className="animate-spin text-purple-600" />
+                                      <span>পাবলিশ হচ্ছে...</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Send size={16} className="text-purple-600" />
+                                      <span>{isPublished ? 'পুনরায় পাবলিশ করুন' : 'সিলেবাস পাবলিশ করুন'}</span>
+                                    </>
+                                  )}
+                                </button>
+                              </div>
+                            );
+                          })()}
 
                           {/* Subjects Header */}
                           <div className="space-y-3">
@@ -3445,42 +3627,72 @@ export default function Messages({
                                             <BookOpen size={20} />
                                           </div>
                                           <div>
-                                            <div className="flex items-center gap-1.5 flex-wrap mb-1">
-                                              <span className="text-[10px] font-black px-2.5 py-0.5 rounded-full bg-purple-50 text-purple-700 border border-purple-200">
-                                                {rawClassName}
-                                              </span>
-                                              {item.parsedMessage?.session && (
-                                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">
-                                                  সেশন: {item.parsedMessage.session}
+                                              <div className="flex items-center gap-1.5 flex-wrap mb-1">
+                                                <span className="text-[10px] font-black px-2.5 py-0.5 rounded-full bg-purple-50 text-purple-700 border border-purple-200">
+                                                  {rawClassName}
                                                 </span>
-                                              )}
+                                                {item.parsedMessage?.status === 'draft' ? (
+                                                  <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200">
+                                                    ড্রাফট
+                                                  </span>
+                                                ) : (
+                                                  <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                                    প্রকাশিত
+                                                  </span>
+                                                )}
+                                                {item.parsedMessage?.session && (
+                                                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">
+                                                    সেশন: {item.parsedMessage.session}
+                                                  </span>
+                                                )}
+                                              </div>
+                                              <h3 className="font-black text-slate-800 text-base group-hover:text-purple-700 transition-colors">
+                                                {item.title}
+                                              </h3>
                                             </div>
-                                            <h3 className="font-black text-slate-800 text-base group-hover:text-purple-700 transition-colors">
-                                              {item.title}
-                                            </h3>
+                                          </div>
+
+                                          <div className="flex items-center gap-1 shrink-0">
+                                            <button 
+                                              type="button"
+                                              onClick={() => publishClassSyllabus(rawClassName, item.parsedMessage?.exam || '১ম সাময়িক পরীক্ষা', item)} 
+                                              disabled={isPublishingSyllabus} 
+                                              className={`p-2 border rounded-xl shadow-xs transition-all cursor-pointer disabled:opacity-50 ${
+                                                item.parsedMessage?.status === 'draft'
+                                                  ? 'bg-purple-600 text-white border-purple-600 hover:bg-purple-700'
+                                                  : 'bg-purple-50 text-purple-600 border-purple-100 hover:bg-purple-600 hover:text-white'
+                                              }`} 
+                                              title={item.parsedMessage?.status === 'draft' ? 'পাবলিশ করুন' : 'পুনরায় পাবলিশ করুন'}
+                                            >
+                                              <Send size={14} />
+                                            </button>
+                                            <button 
+                                              type="button"
+                                              onClick={() => startEdit(item)} 
+                                              className="p-2 bg-blue-50 text-blue-600 border border-blue-100 hover:bg-blue-600 hover:text-white rounded-xl shadow-xs transition-all cursor-pointer" 
+                                              title="এডিট করুন"
+                                            >
+                                              <Pencil size={14} />
+                                            </button>
+                                            <button 
+                                              type="button"
+                                              onClick={() => handleDownload(item)} 
+                                              disabled={isDownloading === item.id} 
+                                              className="p-2 bg-emerald-50 text-emerald-600 border border-emerald-100 hover:bg-emerald-600 hover:text-white rounded-xl shadow-xs transition-all cursor-pointer disabled:opacity-50" 
+                                              title="পিডিএফ ডাউনলোড"
+                                            >
+                                              {isDownloading === item.id ? <RefreshCw size={14} className="animate-spin" /> : <Download size={14} />}
+                                            </button>
+                                            <button 
+                                              type="button"
+                                              onClick={() => handleDelete(item.id)} 
+                                              className="p-2 bg-red-50 text-red-600 border border-red-100 hover:bg-red-600 hover:text-white rounded-xl shadow-xs transition-all cursor-pointer" 
+                                              title="ডিলিট করুন"
+                                            >
+                                              <Trash2 size={14} />
+                                            </button>
                                           </div>
                                         </div>
-
-                                        <div className="flex items-center gap-1 shrink-0">
-                                          <button 
-                                            type="button"
-                                            onClick={() => handleDownload(item)} 
-                                            disabled={isDownloading === item.id} 
-                                            className="p-2 bg-emerald-50 text-emerald-600 border border-emerald-100 hover:bg-emerald-600 hover:text-white rounded-xl shadow-xs transition-all cursor-pointer disabled:opacity-50" 
-                                            title="পিডিএফ ডাউনলোড"
-                                          >
-                                            {isDownloading === item.id ? <RefreshCw size={14} className="animate-spin" /> : <Download size={14} />}
-                                          </button>
-                                          <button 
-                                            type="button"
-                                            onClick={() => handleDelete(item.id)} 
-                                            className="p-2 bg-red-50 text-red-600 border border-red-100 hover:bg-red-600 hover:text-white rounded-xl shadow-xs transition-all cursor-pointer" 
-                                            title="ডিলিট করুন"
-                                          >
-                                            <Trash2 size={14} />
-                                          </button>
-                                        </div>
-                                      </div>
 
                                       <div className="bg-slate-50/70 p-3.5 rounded-2xl border border-slate-100 space-y-2 mb-3">
                                         <span className="text-[10px] font-black uppercase text-slate-400 tracking-wider block">

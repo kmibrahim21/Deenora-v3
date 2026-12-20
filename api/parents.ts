@@ -554,14 +554,15 @@ export default async function handler(req, res) {
         }
       }
 
-      // 4. Notices & Diaries (Filtered by student's class or all classes, strictly excluding private parent feedback)
+      // 4. Notices & Diaries (Filtered by student's class or all classes, strictly excluding private parent feedback and chat messages)
       const { data: rawNotices } = await supabase
         .from('messages')
         .select('*')
         .eq('institution_id', student.institution_id)
+        .is('conversation_id', null)
         .or('class_name.is.null,class_name.neq.__PARENT_FEEDBACK__')
         .order('created_at', { ascending: false })
-        .limit(100);
+        .limit(150);
 
       const studentClassName = (student.classes?.class_name || student.class_name || student.class || '').trim().toLowerCase();
       const studentClassId = String(student.class_id || student.classes?.id || '').trim().toLowerCase();

@@ -5,7 +5,7 @@ const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 
 function sanitizePostgrestFilterValue(value: string): string {
   return String(value || '')
-    .replace(/[(),.*]/g, '')
+    .replace(/[(),.*"'\\%]/g, '')
     .trim()
     .slice(0, 120);
 }
@@ -127,8 +127,14 @@ async function verifyMessageWriteAccess(
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
-  res.setHeader('Access-Control-Allow-Credentials', 'true');
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  const origin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
+  if (origin) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+  } else {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+  }
   res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS,PATCH,DELETE,POST,PUT');
   res.setHeader('Access-Control-Allow-Headers', 'Authorization, X-CSRF-Token, X-Requested-With, Accept, Accept-Version, Content-Length, Content-MD5, Content-Type, Date, X-Api-Version');
 
@@ -136,26 +142,21 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(200).end();
   }
 
-  const SUPABASE_URL = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
-  const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY;
+  const supabase = getSupabaseAdmin();
 
   if (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH') {
     res.setHeader('Cache-Control', 'no-store');
     try {
       const { action, id, class_name, title, message: msgBody, sender_name, status: feedbackStatus, admin_reply } = req.body || {};
-      if (!id) {
+      const cleanId = String(id || '').trim();
+      if (!cleanId) {
         return res.status(400).json({ success: false, message: 'id is required for update' });
       }
 
-      if (!SUPABASE_URL || !SUPABASE_KEY) {
-        return res.status(500).json({ success: false, message: 'Server configuration error' });
-      }
-
-      const supabase = getSupabaseAdmin();
       const { data: existingMsg, error: existingErr } = await supabase
         .from('messages')
         .select('*')
-        .eq('id', String(id))
+        .eq('id', cleanId)
         .maybeSingle();
 
       if (existingErr || !existingMsg) {
@@ -166,7 +167,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const isFeedbackRow =
         action === 'update_feedback' ||
         String(existingMsg.class_name || '').trim() === '__PARENT_FEEDBACK__' ||
-        String((existingMsg as any).target_class || '').trim() === '__PARENT_FEEDBACK__' ||
         existingPayload?.type === 'parent_feedback';
 
       const authCheck = await verifyMessageWriteAccess(req, existingMsg.institution_id || null, {
@@ -206,7 +206,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             message: JSON.stringify(updatedPayload),
             updated_at: new Date().toISOString()
           })
-          .eq('id', String(id))
+          .eq('id', cleanId)
+          .eq('institution_id', existingMsg.institution_id)
           .select('*');
 
         if (updateErr) {
@@ -223,18 +224,24 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         });
       }
 
-      const stringifiedMessage = typeof msgBody === 'string' ? msgBody : JSON.stringify(msgBody);
+      const stringifiedMessage = typeof msgBody === 'string' ? msgBody : JSON.stringify(msgBody ?? {});
+      const updatePayload: Record<string, any> = {
+        message: stringifiedMessage,
+        sender_name: sanitizeFeedbackInput(sender_name || existingMsg.sender_name || authCheck.actorName || 'Admin', 120, false),
+        updated_at: new Date().toISOString()
+      };
+      if (typeof class_name === 'string' && class_name.trim()) {
+        updatePayload.class_name = class_name.trim().slice(0, 150);
+      }
+      if (typeof title === 'string' && title.trim()) {
+        updatePayload.title = title.trim().slice(0, 300);
+      }
 
       const { data, error } = await supabase
         .from('messages')
-        .update({
-          class_name,
-          title,
-          message: stringifiedMessage,
-          sender_name: sender_name || 'Admin',
-          updated_at: new Date().toISOString()
-        })
-        .eq('id', String(id))
+        .update(updatePayload)
+        .eq('id', cleanId)
+        .eq('institution_id', existingMsg.institution_id)
         .select();
 
       if (error) {
@@ -261,10 +268,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(400).json({ success: false, message: 'class_name query parameter is required' });
     }
 
-    if (!SUPABASE_URL || !SUPABASE_KEY) {
-      return res.status(500).json({ success: false, message: 'Server configuration error' });
-    }
-
     let resolvedInstitutionId = institution_id ? String(institution_id).trim() : null;
     if (resolvedInstitutionId && !UUID_REGEX.test(resolvedInstitutionId)) {
       return res.status(400).json({ success: false, message: 'Invalid institution_id format' });
@@ -274,15 +277,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     if (!resolvedInstitutionId && institute) {
       const cleanInstituteCode = sanitizePostgrestFilterValue(String(institute));
       if (cleanInstituteCode) {
-        const instUrl = `${SUPABASE_URL}/rest/v1/institutions?select=id&institute_code=ilike.${encodeURIComponent(cleanInstituteCode)}`;
-        const instRes = await fetch(instUrl, {
-          headers: { 'apikey': SUPABASE_KEY, 'Authorization': `Bearer ${SUPABASE_KEY}` }
-        });
-        if (instRes.ok) {
-          const instData = await instRes.json();
-          if (instData && instData.length > 0 && UUID_REGEX.test(String(instData[0].id || ''))) {
-            resolvedInstitutionId = instData[0].id;
-          }
+        const { data: instData } = await supabase
+          .from('institutions')
+          .select('id')
+          .ilike('institute_code', cleanInstituteCode)
+          .limit(1);
+        if (Array.isArray(instData) && instData.length > 0 && UUID_REGEX.test(String(instData[0].id || ''))) {
+          resolvedInstitutionId = instData[0].id;
         }
       }
     }
@@ -294,54 +295,53 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     // Include messages for the specific class, 'All', and special app types
     const orConditions = [
-      `class_name.eq.${encodeURIComponent(targetClass)}`,
-      `class_name.eq.All`,
-      `class_name.eq.APP_NOTICE`,
-      `class_name.eq.APP_HOLIDAY`,
-      `class_name.eq.APP_PTM`,
-      `class_name.eq.APP_EVENT`,
-      `class_name.eq.APP_ROUTINE_${encodeURIComponent(targetClass)}`,
-      `class_name.eq.APP_SYLLABUS_${encodeURIComponent(targetClass)}`
+      `class_name.eq.${targetClass}`,
+      'class_name.eq.All',
+      'class_name.eq.APP_NOTICE',
+      'class_name.eq.APP_HOLIDAY',
+      'class_name.eq.APP_PTM',
+      'class_name.eq.APP_EVENT',
+      `class_name.eq.APP_ROUTINE_${targetClass}`,
+      `class_name.eq.APP_SYLLABUS_${targetClass}`,
+      `class_name.eq.APP_SUGGESTION_${targetClass}`
     ];
-    let filter = `or=(${orConditions.join(',')})`;
+
+    let query = supabase
+      .from('messages')
+      .select('id, institution_id, title, message, class_name, sender_name, created_at, updated_at')
+      .is('conversation_id', null)
+      .or(orConditions.join(','))
+      .order('created_at', { ascending: false })
+      .limit(80);
 
     if (resolvedInstitutionId) {
-      filter += `&institution_id=eq.${encodeURIComponent(resolvedInstitutionId)}`;
+      query = query.eq('institution_id', resolvedInstitutionId);
     }
 
-    let apiUrl = `${SUPABASE_URL}/rest/v1/messages?${filter}&order=created_at.desc&limit=50`;
+    let { data, error } = await query;
 
-    let response = await fetch(apiUrl, {
-      method: 'GET',
-      headers: {
-        'apikey': SUPABASE_KEY,
-        'Authorization': `Bearer ${SUPABASE_KEY}`,
-        'Content-Type': 'application/json'
+    // Fallback logic if table doesn't exist yet
+    if (error && error.code === '42P01') {
+      let vbQuery = supabase
+        .from('voice_broadcasts')
+        .select('*')
+        .eq('target_class_name', targetClass)
+        .order('created_at', { ascending: false })
+        .limit(50);
+      if (resolvedInstitutionId) {
+        vbQuery = vbQuery.eq('institution_id', resolvedInstitutionId);
       }
-    });
-
-    let data = await response.json();
-
-    // Fallback logic if table doesn't exist yet or if we want to merge with voice broadcasts
-    if (!response.ok && data.code === '42P01') {
-      let vbFilter = `target_class_name=eq.${encodeURIComponent(targetClass)}`;
-      if (resolvedInstitutionId) vbFilter += `&institution_id=eq.${encodeURIComponent(resolvedInstitutionId)}`;
-      apiUrl = `${SUPABASE_URL}/rest/v1/voice_broadcasts?${vbFilter}&order=created_at.desc&limit=50`;
-
-      response = await fetch(apiUrl, {
-        method: 'GET',
-        headers: { 'apikey': SUPABASE_KEY, 'Authorization': `Bearer ${SUPABASE_KEY}` }
-      });
-      data = await response.json();
+      const vbRes = await vbQuery;
+      data = vbRes.data;
+      error = vbRes.error;
     }
 
-    if (!response.ok) {
-      return res.status(response.status).json({ success: false, message: data.message || 'Error fetching messages' });
+    if (error) {
+      return res.status(400).json({ success: false, message: error.message || 'Error fetching messages' });
     }
 
     let resultList = (Array.isArray(data) ? data : []).filter((item: any) => {
       if (String(item?.class_name || '').trim() === '__PARENT_FEEDBACK__') return false;
-      if (String(item?.target_class || '').trim() === '__PARENT_FEEDBACK__') return false;
       const payload = parseFeedbackJson(item?.message);
       if (payload?.type === 'parent_feedback') return false;
       return true;
