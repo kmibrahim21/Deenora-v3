@@ -49,24 +49,20 @@ import { NotificationService } from '../services/NotificationService';
 import { SmartDatePicker } from '../components/common/SmartDatePicker';
 import { CompactMonthPicker } from '../components/finance/CompactMonthPicker';
 import {
-  advancePara,
   calcMultiParaPages,
   clampInt,
-  computeParaPresetRange,
   encodeSabaqSurahField,
   formatAmukhtaAmount,
   formatAmukhtaDisplay,
   formatAmukhtaParaField,
-  formatParaQuantity,
+  formatParaListLabel,
   formatSabaqSummary,
   formatTilawatAmount,
   getCompletedParasFromSabaq,
-  isParaPresetActive,
-  ParaPresetKey,
+  normalizeParaList,
   parseAmukhtaFields,
   parseSabaqRecord,
   parseTilawatFields,
-  shiftParaToOnStartChange,
   toEnDigits,
 } from '../utils/hifzParaUtils';
 
@@ -119,23 +115,6 @@ const parseConfigJson = (raw: any): Record<string, any> => {
 };
 
 const PARA_LIST = Array.from({ length: 30 }, (_, i) => i + 1);
-
-const MULTI_PARA_CHIPS: Array<{ key: ParaPresetKey; bn: string; en: string }> = [
-  { key: 'first_half', bn: '১ম অর্ধেক (১–১০)', en: '1st Half (1-10)' },
-  { key: 'last_half', bn: 'শেষ অর্ধেক (১১–২০)', en: '2nd Half (11-20)' },
-  { key: '1_para', bn: '১ পারা', en: '1 Para' },
-  { key: '1_5_para', bn: 'দেড় পারা (১.৫)', en: '1.5 Para' },
-  { key: '2_para', bn: '২ পারা', en: '2 Para' },
-  { key: '3_para', bn: '৩ পারা', en: '3 Para' },
-];
-
-const SABAQ_PARA_CHIPS: Array<{ key: ParaPresetKey; bn: string; en: string }> = [
-  { key: 'first_half', bn: 'আধা পারা', en: '0.5 Para' },
-  { key: '1_para', bn: '১ পারা', en: '1 Para' },
-  { key: '1_5_para', bn: 'দেড় পারা', en: '1.5 Para' },
-  { key: '2_para', bn: '২ পারা', en: '2 Para' },
-  { key: '3_para', bn: '৩ পারা', en: '3 Para' },
-];
 
 const calcSabinaParaCount = (from: number, to: number): number => {
   const f = clampInt(from, 1, 30);
@@ -219,21 +198,18 @@ const computeNextSabinaSerial = (prev: {
 
 interface EntryFormState {
   department: DeptType;
-  para_no: number | '';
-  para_to: number | '';
+  sabaq_paras: number[];
   surah_name: string;
   page_from: number | '';
   page_to: number | '';
   lines_count: number | '';
   sabqi_status: SabqiType;
   sabqi_pages: number | '';
-  amukhta_para_num: number | '';
-  amukhta_para_to: number | '';
+  amukhta_paras: number[];
   amukhta_page_from: number | '';
   amukhta_page_to: number | '';
   tilawat_status: TilawatType;
-  tilawat_para: number | '';
-  tilawat_para_to: number | '';
+  tilawat_paras: number[];
   tilawat_page_from: number | '';
   tilawat_page_to: number | '';
   sabina_completed: boolean;
@@ -247,21 +223,18 @@ interface EntryFormState {
 
 const DEFAULT_FORM: EntryFormState = {
   department: 'hifz',
-  para_no: 1,
-  para_to: 1,
+  sabaq_paras: [1],
   surah_name: '',
   page_from: 1,
   page_to: 1,
   lines_count: 15,
   sabqi_status: 'done',
   sabqi_pages: '',
-  amukhta_para_num: '',
-  amukhta_para_to: '',
+  amukhta_paras: [],
   amukhta_page_from: '',
   amukhta_page_to: '',
   tilawat_status: 'none',
-  tilawat_para: '',
-  tilawat_para_to: '',
+  tilawat_paras: [],
   tilawat_page_from: '',
   tilawat_page_to: '',
   sabina_completed: false,
@@ -441,6 +414,182 @@ const CompactParaPicker: React.FC<CompactParaPickerProps> = ({
                   {isBn ? 'নেই / খালি রাখুন' : 'None / Clear'}
                 </button>
               )}
+            </div>
+          </div>,
+          document.body
+        )}
+    </>
+  );
+};
+
+interface MultiParaPickerProps {
+  values: number[];
+  onChange: (vals: number[]) => void;
+  isBn: boolean;
+  isDark: boolean;
+  placeholder?: string;
+  title?: string;
+  accent?: 'emerald' | 'blue' | 'amber';
+}
+
+const MultiParaPicker: React.FC<MultiParaPickerProps> = ({
+  values,
+  onChange,
+  isBn,
+  isDark,
+  placeholder,
+  title,
+  accent = 'emerald',
+}) => {
+  const [open, setOpen] = useState(false);
+
+  const selectedList = useMemo(() => normalizeParaList(values), [values]);
+  const selectedSet = useMemo(() => new Set(selectedList), [selectedList]);
+
+  const activeBtnClass =
+    accent === 'blue'
+      ? 'bg-blue-600 border-blue-600 text-white shadow-sm'
+      : accent === 'amber'
+        ? 'bg-amber-500 border-amber-500 text-white shadow-sm'
+        : 'bg-emerald-600 border-emerald-600 text-white shadow-sm';
+
+  const doneBtnClass =
+    accent === 'blue'
+      ? 'bg-blue-600 hover:bg-blue-700 text-white'
+      : accent === 'amber'
+        ? 'bg-amber-500 hover:bg-amber-600 text-white'
+        : 'bg-emerald-600 hover:bg-emerald-700 text-white';
+
+  const triggerBorderClass = isDark
+    ? 'bg-slate-800 border-slate-700 text-white hover:border-slate-600'
+    : 'bg-slate-50 border-slate-200 text-slate-800 hover:border-slate-300';
+
+  const displayLabel =
+    selectedList.length > 0
+      ? formatParaListLabel(selectedList, isBn, true)
+      : placeholder || (isBn ? 'নির্বাচন' : 'Select');
+
+  const togglePara = (p: number) => {
+    if (selectedSet.has(p)) {
+      onChange(selectedList.filter((item) => item !== p));
+    } else {
+      onChange(normalizeParaList([...selectedList, p]));
+    }
+  };
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        className={`w-full h-10 px-2.5 rounded-xl border font-bold text-xs sm:text-sm tabular-nums flex items-center justify-between gap-1 active:scale-[0.98] transition-all cursor-pointer ${triggerBorderClass}`}
+      >
+        <span className={`truncate ${selectedList.length === 0 ? 'text-slate-400 font-semibold' : ''}`}>
+          {displayLabel}
+        </span>
+        <ChevronDown size={14} className="text-slate-400 shrink-0" />
+      </button>
+
+      {open &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[190] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150"
+            onClick={() => setOpen(false)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className={`w-[288px] max-w-[92vw] rounded-2xl border shadow-2xl p-3.5 space-y-2.5 font-noto animate-in zoom-in-95 duration-150 ${
+                isDark
+                  ? 'bg-slate-900 border-slate-700 text-white'
+                  : 'bg-white border-slate-200 text-slate-900'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+                <div className="min-w-0">
+                  <div className={`text-xs font-black ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>
+                    {title || (isBn ? 'পারা নির্বাচন করুন (১–৩০)' : 'Select Para (1-30)')}
+                  </div>
+                  <div className={`text-[10px] font-semibold mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                    {isBn ? '১টি বা একাধিক পারা সিলেক্ট করতে পারেন' : 'Tap 1 or multiple Paras'}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setOpen(false)}
+                  aria-label="Close"
+                  className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 cursor-pointer ${
+                    isDark ? 'bg-slate-800 text-slate-400 hover:text-white' : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
+                  }`}
+                >
+                  <X size={14} />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-6 gap-1.5">
+                {PARA_LIST.map((p) => {
+                  const selected = selectedSet.has(p);
+                  return (
+                    <button
+                      key={p}
+                      type="button"
+                      onClick={() => togglePara(p)}
+                      className={`h-8 rounded-lg border text-xs font-black tabular-nums flex items-center justify-center active:scale-90 transition-all cursor-pointer ${
+                        selected
+                          ? activeBtnClass
+                          : isDark
+                            ? 'bg-slate-800/80 border-slate-700 text-slate-200 hover:border-slate-500'
+                            : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      {isBn ? toBnDigit(p) : p}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {selectedList.length > 0 && (
+                <div
+                  className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold flex items-center justify-between gap-2 ${
+                    accent === 'blue'
+                      ? isDark
+                        ? 'bg-blue-950/40 text-blue-300'
+                        : 'bg-blue-50 text-blue-800'
+                      : isDark
+                        ? 'bg-emerald-950/40 text-emerald-300'
+                        : 'bg-emerald-50 text-emerald-800'
+                  }`}
+                >
+                  <span className="truncate">
+                    {isBn ? 'নির্বাচিত:' : 'Selected:'} {formatParaListLabel(selectedList, isBn, true)}
+                  </span>
+                  {selectedList.length > 1 && (
+                    <span className="shrink-0 opacity-80">
+                      ({isBn ? `${toBnDigit(selectedList.length)} পারা` : `${selectedList.length} Paras`})
+                    </span>
+                  )}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => onChange([])}
+                  className={`h-8 rounded-xl border text-[11px] font-bold transition-colors cursor-pointer ${
+                    isDark
+                      ? 'bg-slate-800/60 border-slate-700 text-slate-300 hover:text-white'
+                      : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  {isBn ? 'মুছুন' : 'Clear'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOpen(false)}
+                  className={`h-8 rounded-xl text-[11px] font-black shadow-xs active:scale-95 transition-all cursor-pointer ${doneBtnClass}`}
+                >
+                  {isBn ? 'ঠিক আছে' : 'Done'}
+                </button>
+              </div>
             </div>
           </div>,
           document.body
@@ -1489,21 +1638,18 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
 
       setEntryForm({
         department: existing.department || defaultDept,
-        para_no: parsedSabaq.paraFrom ?? '',
-        para_to: parsedSabaq.paraTo ?? parsedSabaq.paraFrom ?? '',
+        sabaq_paras: parsedSabaq.paras,
         surah_name: parsedSabaq.cleanSurahName,
         page_from: existing.page_from ?? '',
         page_to: existing.page_to ?? '',
         lines_count: existing.lines_count ?? '',
         sabqi_status: existing.sabqi_status || 'done',
         sabqi_pages: existing.sabqi_pages ?? '',
-        amukhta_para_num: parsedAmukhta.paraFrom,
-        amukhta_para_to: parsedAmukhta.paraTo,
+        amukhta_paras: parsedAmukhta.paras,
         amukhta_page_from: parsedAmukhta.pageFrom,
         amukhta_page_to: parsedAmukhta.pageTo,
         tilawat_status: existing.tilawat_status || 'none',
-        tilawat_para: parsedTilawat.paraFrom,
-        tilawat_para_to: parsedTilawat.paraTo,
+        tilawat_paras: parsedTilawat.paras,
         tilawat_page_from: parsedTilawat.pageFrom,
         tilawat_page_to: parsedTilawat.pageTo,
         sabina_completed: existing.sabina_completed === true,
@@ -1557,11 +1703,11 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
         const parsedLastSabaq = parseSabaqRecord(last);
         const isIada = last.grade === 'iada';
         const isHifzDept = defaultDept === 'hifz';
-        const lastStartPara: number | '' = parsedLastSabaq.paraFrom ?? 1;
-        const lastEndPara: number | '' = parsedLastSabaq.paraTo ?? lastStartPara;
+        const lastEndPara = parsedLastSabaq.paraTo ?? parsedLastSabaq.paraFrom ?? 1;
 
-        let nextParaNo: number | '' = isIada ? lastStartPara : lastEndPara;
-        let nextParaTo: number | '' = isIada ? lastEndPara : lastEndPara;
+        let nextParas: number[] = isIada
+          ? (parsedLastSabaq.paras.length > 0 ? parsedLastSabaq.paras : [1])
+          : [lastEndPara];
         let nextPageFrom = isIada
           ? (parsedLastSabaq.pageFrom ?? 1)
           : parsedLastSabaq.pageTo != null
@@ -1573,16 +1719,10 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
 
         if (isHifzDept || parsedLastSabaq.isMultiPara) {
           if (!isIada && nextPageFrom > 20) {
-            if (typeof nextParaNo === 'number') {
-              const advanced = nextParaNo < 30 ? nextParaNo + 1 : 1;
-              nextParaNo = advanced;
-              nextParaTo = advanced;
-              nextPageFrom = 1;
-              nextPageTo = 1;
-            } else {
-              nextPageFrom = 20;
-              nextPageTo = 20;
-            }
+            const advanced = lastEndPara < 30 ? lastEndPara + 1 : 1;
+            nextParas = [advanced];
+            nextPageFrom = 1;
+            nextPageTo = 1;
           } else if (!isIada) {
             nextPageFrom = clampInt(Number(nextPageFrom), 1, 20);
             nextPageTo = clampInt(Number(nextPageTo), nextPageFrom, 20);
@@ -1592,21 +1732,18 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
 
         setEntryForm({
           department: defaultDept,
-          para_no: nextParaNo,
-          para_to: nextParaTo,
+          sabaq_paras: nextParas,
           surah_name: parsedLastSabaq.cleanSurahName,
           page_from: nextPageFrom,
           page_to: nextPageTo,
           lines_count: last.lines_count ?? 15,
           sabqi_status: 'done',
           sabqi_pages: last.sabqi_pages ?? '',
-          amukhta_para_num: parsedLastAmukhta.paraFrom,
-          amukhta_para_to: parsedLastAmukhta.paraTo,
+          amukhta_paras: parsedLastAmukhta.paras,
           amukhta_page_from: parsedLastAmukhta.pageFrom,
           amukhta_page_to: parsedLastAmukhta.pageTo,
           tilawat_status: 'none',
-          tilawat_para: '',
-          tilawat_para_to: '',
+          tilawat_paras: [],
           tilawat_page_from: '',
           tilawat_page_to: '',
           sabina_completed: false,
@@ -1650,11 +1787,9 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
     setSavingEntry(true);
     setEntryError(null);
 
-    const parsedPara = entryForm.para_no === '' ? null : Number(entryForm.para_no);
-    const parsedParaTo =
-      entryForm.para_to === '' ? parsedPara : Number(entryForm.para_to);
-    const isMultiSabaq =
-      parsedPara !== null && parsedParaTo !== null && parsedPara !== parsedParaTo;
+    const sabaqParas = normalizeParaList(entryForm.sabaq_paras);
+    const parsedPara = sabaqParas.length > 0 ? sabaqParas[0] : null;
+    const isMultiSabaq = sabaqParas.length >= 2;
     const parsedFrom =
       entryForm.page_from === ''
         ? isMultiSabaq
@@ -1671,31 +1806,27 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
     const parsedSabqiPages = entryForm.sabqi_pages === '' ? null : Number(entryForm.sabqi_pages);
 
     const encodedSurahName = encodeSabaqSurahField(
-      entryForm.para_no,
-      entryForm.para_to,
+      sabaqParas,
       parsedFrom ?? '',
       parsedTo ?? '',
       entryForm.surah_name
     );
 
-    const formattedAmukhtaPara = formatAmukhtaParaField(
-      entryForm.amukhta_para_num,
-      entryForm.amukhta_para_to
-    );
+    const amukhtaParas = normalizeParaList(entryForm.amukhta_paras);
+    const formattedAmukhtaPara = formatAmukhtaParaField(amukhtaParas);
     const formattedAmukhtaAmt =
       formatAmukhtaAmount(
-        entryForm.amukhta_para_num,
-        entryForm.amukhta_para_to,
+        amukhtaParas,
         entryForm.amukhta_page_from,
         entryForm.amukhta_page_to,
         true
       ) || null;
+    const tilawatParas = normalizeParaList(entryForm.tilawat_paras);
     const formattedTilawatAmt =
       entryForm.tilawat_status === 'none'
         ? null
         : formatTilawatAmount(
-            entryForm.tilawat_para,
-            entryForm.tilawat_para_to,
+            tilawatParas,
             entryForm.tilawat_page_from,
             entryForm.tilawat_page_to,
             true
@@ -1788,12 +1919,8 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
           const firstMatch = toEnDigits(attemptPayload.amukhta_para).match(/\d+/);
           const firstNum = firstMatch ? parseInt(firstMatch[0], 10) : NaN;
           attemptPayload.amukhta_para = isNaN(firstNum) ? null : firstNum;
-          if (
-            entryForm.amukhta_para_num !== '' &&
-            entryForm.amukhta_para_to !== '' &&
-            entryForm.amukhta_para_num !== entryForm.amukhta_para_to
-          ) {
-            const rangePrefix = `পারা ${toBnDigit(entryForm.amukhta_para_num)}–${toBnDigit(entryForm.amukhta_para_to)}`;
+          if (amukhtaParas.length >= 2) {
+            const rangePrefix = formatParaListLabel(amukhtaParas, true, true);
             attemptPayload.amukhta_amount = formattedAmukhtaAmt
               ? `${rangePrefix} · ${formattedAmukhtaAmt}`
               : rangePrefix;
@@ -1844,7 +1971,7 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
       ) {
         autoCompletedCandidates.push(prevParaNum);
       }
-      for (const completedP of getCompletedParasFromSabaq(parsedPara, parsedParaTo, parsedTo)) {
+      for (const completedP of getCompletedParasFromSabaq(sabaqParas, parsedTo)) {
         if (!autoCompletedCandidates.includes(completedP)) {
           autoCompletedCandidates.push(completedP);
         }
@@ -3412,64 +3539,42 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
                   </h3>
 
                   {(() => {
-                    const isSabaqMultiPara =
-                      entryForm.para_no !== '' &&
-                      entryForm.para_to !== '' &&
-                      entryForm.para_no !== entryForm.para_to;
-                    const clampSabaqPages = entryForm.department === 'hifz' || isSabaqMultiPara;
+                    const sabaqParas = normalizeParaList(entryForm.sabaq_paras);
+                    const isSabaqMulti = sabaqParas.length >= 2;
+                    const lastSabaqPara = sabaqParas.length > 0 ? sabaqParas[sabaqParas.length - 1] : null;
+                    const clampSabaqPages = entryForm.department === 'hifz' || isSabaqMulti;
                     const sabaqPagesCount = calcMultiParaPages(
-                      entryForm.para_no,
-                      entryForm.para_to,
+                      sabaqParas,
                       entryForm.page_from,
                       entryForm.page_to
                     );
-                    const sabaqQtyLabel = formatParaQuantity(sabaqPagesCount, isBn);
                     return (
                       <>
-                        {/* Para Start & Para End */}
-                        <div className="grid grid-cols-2 gap-2">
-                          <div>
+                        <div className="grid grid-cols-12 gap-2">
+                          {/* Para Selector (1 or multiple Paras) */}
+                          <div className="col-span-4">
                             <label className={`text-[11px] font-bold block mb-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                              {isBn ? 'পারা শুরু (১–৩০)' : 'Para From (1-30)'}
+                              {isBn ? 'পারা (১–৩০)' : 'Para (1-30)'}
                             </label>
-                            <CompactParaPicker
-                              value={entryForm.para_no}
-                              onChange={(val) =>
-                                setEntryForm((f) => ({
-                                  ...f,
-                                  para_no: val,
-                                  para_to: shiftParaToOnStartChange(f.para_no, f.para_to, val),
-                                }))
-                              }
-                              isBn={isBn}
-                              isDark={isDark}
-                              allowEmpty={true}
-                              placeholder={isBn ? 'নেই' : 'None'}
-                              title={isBn ? 'নতুন সবকের শুরু পারা নির্বাচন' : 'Select Sabaq Start Para'}
-                              accent="emerald"
-                            />
-                          </div>
-                          <div>
-                            <label className={`text-[11px] font-bold block mb-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                              {isBn ? 'পারা শেষ (ঐচ্ছিক)' : 'Para To (Optional)'}
-                            </label>
-                            <CompactParaPicker
-                              value={entryForm.para_to}
-                              onChange={(val) =>
+                            <MultiParaPicker
+                              values={sabaqParas}
+                              onChange={(vals) =>
                                 setEntryForm((f) => {
-                                  const nextFromPara = f.para_no === '' && val !== '' ? val : f.para_no;
-                                  const becameMulti =
-                                    nextFromPara !== '' && val !== '' && nextFromPara !== val;
+                                  const wasMulti = f.sabaq_paras.length >= 2;
+                                  const nowMulti = vals.length >= 2;
                                   return {
                                     ...f,
-                                    para_no: nextFromPara,
-                                    para_to: val,
-                                    ...(becameMulti
+                                    sabaq_paras: vals,
+                                    ...(!wasMulti && nowMulti
                                       ? {
                                           page_from:
-                                            f.page_from === '' ? 1 : clampInt(Number(f.page_from), 1, 20),
+                                            f.page_from === ''
+                                              ? 1
+                                              : clampInt(Number(f.page_from), 1, 20),
                                           page_to:
-                                            f.page_to === '' || Number(f.page_to) > 20
+                                            f.page_to === '' ||
+                                            Number(f.page_to) <= 1 ||
+                                            Number(f.page_to) > 20
                                               ? 20
                                               : clampInt(Number(f.page_to), 1, 20),
                                         }
@@ -3479,18 +3584,15 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
                               }
                               isBn={isBn}
                               isDark={isDark}
-                              allowEmpty={true}
-                              placeholder={isBn ? 'একই পারা' : 'Same Para'}
-                              title={isBn ? 'নতুন সবকের শেষ পারা নির্বাচন' : 'Select Sabaq End Para'}
+                              placeholder={isBn ? 'নেই' : 'None'}
+                              title={isBn ? 'নতুন সবকের পারা নির্বাচন' : 'Select Sabaq Para'}
                               accent="emerald"
                             />
                           </div>
-                        </div>
 
-                        {/* Page From & Page To */}
-                        <div className="grid grid-cols-2 gap-2">
-                          <div>
-                            <label className={`text-[11px] font-bold block mb-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                          {/* Page From */}
+                          <div className="col-span-4">
+                            <label className={`text-[11px] font-bold block mb-1 truncate ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
                               {isBn ? 'পৃষ্ঠা শুরু' : 'Page From'}
                             </label>
                             <input
@@ -3502,8 +3604,7 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
                               onChange={(e) => {
                                 const raw = e.target.value === '' ? '' : Number(e.target.value);
                                 setEntryForm((f) => {
-                                  const multi =
-                                    f.para_no !== '' && f.para_to !== '' && f.para_no !== f.para_to;
+                                  const multi = f.sabaq_paras.length >= 2;
                                   const shouldClamp = f.department === 'hifz' || multi;
                                   const val =
                                     raw === ''
@@ -3527,8 +3628,8 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
                                   };
                                 });
                               }}
-                              placeholder={isBn ? '১' : '1'}
-                              className={`w-full h-10 px-3 rounded-xl border font-bold text-xs sm:text-sm text-center tabular-nums outline-none focus:ring-2 focus:ring-emerald-500 ${
+                              placeholder="1"
+                              className={`w-full h-10 px-3 rounded-xl border font-bold text-xs sm:text-sm tabular-nums outline-none focus:ring-2 focus:ring-emerald-500 ${
                                 isDark
                                   ? 'bg-slate-800 border-slate-700 text-white'
                                   : 'bg-slate-50 border-slate-200 text-slate-800'
@@ -3536,9 +3637,16 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
                             />
                           </div>
 
-                          <div>
-                            <label className={`text-[11px] font-bold block mb-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                              {isBn ? 'পৃষ্ঠা শেষ' : 'Page To'}
+                          {/* Page To */}
+                          <div className="col-span-4">
+                            <label className={`text-[11px] font-bold block mb-1 truncate ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                              {isSabaqMulti && lastSabaqPara != null
+                                ? isBn
+                                  ? `পারা ${fmtNum(lastSabaqPara)} পৃঃ পর্যন্ত`
+                                  : `P.${lastSabaqPara} Page To`
+                                : isBn
+                                  ? 'পৃষ্ঠা শেষ'
+                                  : 'Page To'}
                             </label>
                             <input
                               type="number"
@@ -3549,8 +3657,7 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
                               onChange={(e) => {
                                 const raw = e.target.value === '' ? '' : Number(e.target.value);
                                 setEntryForm((f) => {
-                                  const multi =
-                                    f.para_no !== '' && f.para_to !== '' && f.para_no !== f.para_to;
+                                  const multi = f.sabaq_paras.length >= 2;
                                   const shouldClamp = f.department === 'hifz' || multi;
                                   return {
                                     ...f,
@@ -3563,8 +3670,8 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
                                   };
                                 });
                               }}
-                              placeholder={isBn ? '১' : '1'}
-                              className={`w-full h-10 px-3 rounded-xl border font-bold text-xs sm:text-sm text-center tabular-nums outline-none focus:ring-2 focus:ring-emerald-500 ${
+                              placeholder={isSabaqMulti ? '20' : '1'}
+                              className={`w-full h-10 px-3 rounded-xl border font-bold text-xs sm:text-sm tabular-nums outline-none focus:ring-2 focus:ring-emerald-500 ${
                                 isDark
                                   ? 'bg-slate-800 border-slate-700 text-white'
                                   : 'bg-slate-50 border-slate-200 text-slate-800'
@@ -3573,50 +3680,7 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
                           </div>
                         </div>
 
-                        {/* Quick Multi-Para 1-Tap Presets */}
-                        <div className="grid grid-cols-5 gap-1">
-                          {SABAQ_PARA_CHIPS.map((chip) => {
-                            const active = isParaPresetActive(
-                              {
-                                paraFrom: entryForm.para_no,
-                                paraTo: entryForm.para_to,
-                                pageFrom: entryForm.page_from,
-                                pageTo: entryForm.page_to,
-                              },
-                              chip.key
-                            );
-                            return (
-                              <button
-                                key={chip.key}
-                                type="button"
-                                onClick={() =>
-                                  setEntryForm((f) => {
-                                    const range = computeParaPresetRange(f.para_no, chip.key);
-                                    return {
-                                      ...f,
-                                      para_no: range.paraFrom,
-                                      para_to: range.paraTo,
-                                      page_from: range.pageFrom,
-                                      page_to: range.pageTo,
-                                    };
-                                  })
-                                }
-                                className={`h-8 px-1 rounded-xl border text-[10.5px] font-bold active:scale-95 transition-all cursor-pointer truncate ${
-                                  active
-                                    ? 'bg-emerald-600 border-emerald-600 text-white shadow-sm'
-                                    : isDark
-                                      ? 'bg-slate-800 border-slate-700 text-slate-300'
-                                      : 'bg-slate-50 border-slate-200 text-slate-700'
-                                }`}
-                              >
-                                {isBn ? chip.bn : chip.en}
-                              </button>
-                            );
-                          })}
-                        </div>
-
-                        {/* Live Multi-Para / Full-Para Preview Badge */}
-                        {(isSabaqMultiPara || (sabaqPagesCount >= 10 && entryForm.para_no !== '')) && (
+                        {isSabaqMulti && (
                           <div
                             className={`px-3 py-1.5 rounded-xl text-[11px] font-bold flex items-center justify-between gap-2 ${
                               isDark ? 'bg-emerald-950/35 text-emerald-300' : 'bg-emerald-50 text-emerald-800'
@@ -3625,38 +3689,20 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
                             <span className="truncate">
                               {formatSabaqSummary(
                                 {
-                                  para_no: entryForm.para_no === '' ? null : Number(entryForm.para_no),
-                                  page_from: entryForm.page_from === '' ? null : Number(entryForm.page_from),
-                                  page_to: entryForm.page_to === '' ? null : Number(entryForm.page_to),
+                                  para_no: sabaqParas[0] ?? null,
+                                  page_from: entryForm.page_from === '' ? 1 : Number(entryForm.page_from),
+                                  page_to: entryForm.page_to === '' ? 20 : Number(entryForm.page_to),
                                   surah_name: encodeSabaqSurahField(
-                                    entryForm.para_no,
-                                    entryForm.para_to,
-                                    entryForm.page_from,
-                                    entryForm.page_to,
+                                    sabaqParas,
+                                    entryForm.page_from === '' ? 1 : entryForm.page_from,
+                                    entryForm.page_to === '' ? 20 : entryForm.page_to,
                                     ''
                                   ),
                                 },
                                 isBn
                               ).mainSummary}
-                              {!isSabaqMultiPara && sabaqQtyLabel ? ` (${sabaqQtyLabel})` : ''}
                               {sabaqPagesCount > 0 ? ` · ${fmtNum(sabaqPagesCount)} ${isBn ? 'পৃষ্ঠা' : 'p'}` : ''}
                             </span>
-                            {isSabaqMultiPara && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setEntryForm((f) => ({
-                                    ...f,
-                                    para_to: f.para_no,
-                                    page_from: 1,
-                                    page_to: 1,
-                                  }))
-                                }
-                                className="text-[10px] underline opacity-75 hover:opacity-100 shrink-0 cursor-pointer"
-                              >
-                                {isBn ? '১ পারা' : '1 Para'}
-                              </button>
-                            )}
                           </div>
                         )}
 
@@ -3667,18 +3713,16 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
                             onClick={() =>
                               setEntryForm((f) => {
                                 const base = Number(f.page_to || f.page_from || 0);
-                                const multi =
-                                  f.para_no !== '' && f.para_to !== '' && f.para_no !== f.para_to;
+                                const curParas = normalizeParaList(f.sabaq_paras);
+                                const multi = curParas.length >= 2;
                                 if (f.department === 'hifz' || multi) {
                                   if (base >= 20) {
-                                    const endPara = Number(f.para_to || f.para_no || 0);
-                                    if (endPara >= 1 && endPara <= 30) {
-                                      const nextPara = advancePara(endPara, 1);
+                                    const lastP = curParas.length > 0 ? curParas[curParas.length - 1] : 0;
+                                    if (lastP >= 1 && lastP < 30) {
                                       return {
                                         ...f,
-                                        para_no: f.para_no === '' ? nextPara : f.para_no,
-                                        para_to: nextPara,
-                                        page_from: f.page_from === '' ? 1 : f.page_from,
+                                        sabaq_paras: multi ? normalizeParaList([...curParas, lastP + 1]) : [lastP + 1],
+                                        page_from: multi ? (f.page_from === '' ? 1 : f.page_from) : 1,
                                         page_to: 1,
                                       };
                                     }
@@ -3825,199 +3869,164 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
                     <span className="w-1.5 h-4 rounded-full bg-emerald-500 shrink-0" />
                     <span>{isBn ? 'আমুখতা' : 'Amukhta / Manzil'}</span>
                   </h3>
-                  <div className="space-y-2">
-                    <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <label className={`text-[11px] font-bold block mb-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                          {isBn ? 'পারা শুরু' : 'Para From'}
-                        </label>
-                        <CompactParaPicker
-                          value={entryForm.amukhta_para_num}
-                          onChange={(val) =>
-                            setEntryForm((f) => ({
-                              ...f,
-                              amukhta_para_num: val,
-                              amukhta_para_to: shiftParaToOnStartChange(
-                                f.amukhta_para_num,
-                                f.amukhta_para_to,
-                                val
-                              ),
-                            }))
-                          }
-                          isBn={isBn}
-                          isDark={isDark}
-                          allowEmpty={true}
-                          placeholder={isBn ? 'নির্বাচন' : 'None'}
-                          title={isBn ? 'আমুখতার শুরু পারা নির্বাচন' : 'Select Amukhta Start Para'}
-                          accent="blue"
-                        />
-                      </div>
-                      <div>
-                        <label className={`text-[11px] font-bold block mb-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                          {isBn ? 'পারা শেষ (ঐচ্ছিক)' : 'Para To (Optional)'}
-                        </label>
-                        <CompactParaPicker
-                          value={entryForm.amukhta_para_to}
-                          onChange={(val) =>
-                            setEntryForm((f) => {
-                              const nextFrom = f.amukhta_para_num === '' && val !== '' ? val : f.amukhta_para_num;
-                              const isMulti = nextFrom !== '' && val !== '' && nextFrom !== val;
-                              return {
-                                ...f,
-                                amukhta_para_num: nextFrom,
-                                amukhta_para_to: val,
-                                ...(isMulti && f.amukhta_page_from === '' && f.amukhta_page_to === ''
-                                  ? { amukhta_page_from: 1, amukhta_page_to: 20 }
-                                  : {}),
-                              };
-                            })
-                          }
-                          isBn={isBn}
-                          isDark={isDark}
-                          allowEmpty={true}
-                          placeholder={isBn ? 'একই পারা' : 'Same Para'}
-                          title={isBn ? 'আমুখতার শেষ পারা নির্বাচন' : 'Select Amukhta End Para'}
-                          accent="blue"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <label className={`text-[11px] font-bold block mb-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                          {isBn ? 'পৃষ্ঠা থেকে' : 'Page From'}
-                        </label>
-                        <input
-                          type="number"
-                          min={1}
-                          max={20}
-                          inputMode="numeric"
-                          value={entryForm.amukhta_page_from}
-                          onChange={(e) =>
-                            setEntryForm((f) => ({
-                              ...f,
-                              amukhta_page_from: e.target.value === '' ? '' : clampInt(Number(e.target.value), 1, 20),
-                            }))
-                          }
-                          placeholder={isBn ? '১' : '1'}
-                          className={`w-full h-10 px-2.5 rounded-xl border font-bold text-xs sm:text-sm text-center tabular-nums outline-none focus:ring-2 focus:ring-emerald-500 ${
-                            isDark ? 'bg-slate-800 border-slate-700 text-white placeholder:text-slate-500' : 'bg-slate-50 border-slate-200 text-slate-800 placeholder:text-slate-400'
-                          }`}
-                        />
-                      </div>
-                      <div>
-                        <label className={`text-[11px] font-bold block mb-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                          {isBn ? 'পৃষ্ঠা পর্যন্ত' : 'Page To'}
-                        </label>
-                        <input
-                          type="number"
-                          min={1}
-                          max={20}
-                          inputMode="numeric"
-                          value={entryForm.amukhta_page_to}
-                          onChange={(e) =>
-                            setEntryForm((f) => ({
-                              ...f,
-                              amukhta_page_to: e.target.value === '' ? '' : clampInt(Number(e.target.value), 1, 20),
-                            }))
-                          }
-                          placeholder={isBn ? '২০' : '20'}
-                          className={`w-full h-10 px-2.5 rounded-xl border font-bold text-xs sm:text-sm text-center tabular-nums outline-none focus:ring-2 focus:ring-emerald-500 ${
-                            isDark ? 'bg-slate-800 border-slate-700 text-white placeholder:text-slate-500' : 'bg-slate-50 border-slate-200 text-slate-800 placeholder:text-slate-400'
-                          }`}
-                        />
-                      </div>
-                    </div>
-
-                    {/* 6 Quick 1-Tap Amukhta Presets (Half, 1, 1.5, 2, 3 Para) */}
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {MULTI_PARA_CHIPS.map((chip) => {
-                        const active = isParaPresetActive(
-                          {
-                            paraFrom: entryForm.amukhta_para_num,
-                            paraTo: entryForm.amukhta_para_to,
-                            pageFrom: entryForm.amukhta_page_from,
-                            pageTo: entryForm.amukhta_page_to,
-                          },
-                          chip.key
-                        );
-                        return (
-                          <button
-                            key={chip.key}
-                            type="button"
-                            onClick={() =>
-                              setEntryForm((f) => {
-                                if (active) {
+                  {(() => {
+                    const amukhtaParas = normalizeParaList(entryForm.amukhta_paras);
+                    const isAmukhtaMulti = amukhtaParas.length >= 2;
+                    const lastAmukhtaPara = amukhtaParas.length > 0 ? amukhtaParas[amukhtaParas.length - 1] : null;
+                    return (
+                      <div className="space-y-2">
+                        <div className="grid grid-cols-3 gap-2">
+                          <div>
+                            <label className={`text-[11px] font-bold block mb-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                              {isBn ? 'পারা' : 'Para'}
+                            </label>
+                            <MultiParaPicker
+                              values={amukhtaParas}
+                              onChange={(vals) =>
+                                setEntryForm((f) => {
+                                  const wasMulti = f.amukhta_paras.length >= 2;
+                                  const nowMulti = vals.length >= 2;
                                   return {
                                     ...f,
-                                    amukhta_para_to: f.amukhta_para_num,
-                                    amukhta_page_from: '',
-                                    amukhta_page_to: '',
+                                    amukhta_paras: vals,
+                                    ...(!wasMulti && nowMulti && f.amukhta_page_from === '' && f.amukhta_page_to === ''
+                                      ? { amukhta_page_from: 1, amukhta_page_to: 20 }
+                                      : {}),
                                   };
-                                }
-                                const range = computeParaPresetRange(f.amukhta_para_num, chip.key);
-                                return {
+                                })
+                              }
+                              isBn={isBn}
+                              isDark={isDark}
+                              placeholder={isBn ? 'নির্বাচন' : 'None'}
+                              title={isBn ? 'আমুখতার পারা নির্বাচন' : 'Select Amukhta Para'}
+                              accent="blue"
+                            />
+                          </div>
+                          <div>
+                            <label className={`text-[11px] font-bold block mb-1 truncate ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                              {isBn ? 'পৃষ্ঠা থেকে' : 'Page From'}
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={20}
+                              inputMode="numeric"
+                              value={entryForm.amukhta_page_from}
+                              onChange={(e) =>
+                                setEntryForm((f) => ({
                                   ...f,
-                                  amukhta_para_num: range.paraFrom,
-                                  amukhta_para_to: range.paraTo,
-                                  amukhta_page_from: range.pageFrom,
-                                  amukhta_page_to: range.pageTo,
-                                };
-                              })
-                            }
-                            className={`h-8 px-1.5 rounded-xl border text-[10.5px] font-bold active:scale-95 transition-all cursor-pointer truncate ${
-                              active
-                                ? 'bg-blue-600 border-blue-600 text-white shadow-sm'
-                                : isDark
-                                  ? 'bg-slate-800 border-slate-700 text-slate-300'
-                                  : 'bg-slate-50 border-slate-200 text-slate-700'
+                                  amukhta_page_from: e.target.value === '' ? '' : clampInt(Number(e.target.value), 1, 20),
+                                }))
+                              }
+                              placeholder={isBn ? '১' : '1'}
+                              className={`w-full h-10 px-2.5 rounded-xl border font-bold text-xs sm:text-sm text-center tabular-nums outline-none focus:ring-2 focus:ring-emerald-500 ${
+                                isDark ? 'bg-slate-800 border-slate-700 text-white placeholder:text-slate-500' : 'bg-slate-50 border-slate-200 text-slate-800 placeholder:text-slate-400'
+                              }`}
+                            />
+                          </div>
+                          <div>
+                            <label className={`text-[11px] font-bold block mb-1 truncate ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                              {isAmukhtaMulti && lastAmukhtaPara != null
+                                ? isBn
+                                  ? `পারা ${fmtNum(lastAmukhtaPara)} পৃঃ পর্যন্ত`
+                                  : `P.${lastAmukhtaPara} Page To`
+                                : isBn
+                                  ? 'পৃষ্ঠা পর্যন্ত'
+                                  : 'Page To'}
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={20}
+                              inputMode="numeric"
+                              value={entryForm.amukhta_page_to}
+                              onChange={(e) =>
+                                setEntryForm((f) => ({
+                                  ...f,
+                                  amukhta_page_to: e.target.value === '' ? '' : clampInt(Number(e.target.value), 1, 20),
+                                }))
+                              }
+                              placeholder={isAmukhtaMulti ? (isBn ? '২০' : '20') : isBn ? '১০' : '10'}
+                              className={`w-full h-10 px-2.5 rounded-xl border font-bold text-xs sm:text-sm text-center tabular-nums outline-none focus:ring-2 focus:ring-emerald-500 ${
+                                isDark ? 'bg-slate-800 border-slate-700 text-white placeholder:text-slate-500' : 'bg-slate-50 border-slate-200 text-slate-800 placeholder:text-slate-400'
+                              }`}
+                            />
+                          </div>
+                        </div>
+
+                        {/* 3 Quick 1-Tap Amukhta Page-Range Presets */}
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {[
+                            { from: 1, to: 10, bn: 'প্রথম অর্ধেক (১–১০)', en: 'First Half (1-10)' },
+                            { from: 11, to: 20, bn: 'শেষ অর্ধেক (১১–২০)', en: 'Last Half (11-20)' },
+                            { from: 1, to: 20, bn: 'পূর্ণ পারা (১–২০)', en: 'Full Para (1-20)' },
+                          ].map((chip) => {
+                            const active =
+                              entryForm.amukhta_page_from === chip.from && entryForm.amukhta_page_to === chip.to;
+                            return (
+                              <button
+                                key={chip.bn}
+                                type="button"
+                                onClick={() =>
+                                  setEntryForm((f) => ({
+                                    ...f,
+                                    amukhta_page_from: active ? '' : chip.from,
+                                    amukhta_page_to: active ? '' : chip.to,
+                                  }))
+                                }
+                                className={`h-8 px-1.5 rounded-xl border text-[10.5px] font-bold active:scale-95 transition-all cursor-pointer truncate ${
+                                  active
+                                    ? 'bg-blue-600 border-blue-600 text-white shadow-sm'
+                                    : isDark
+                                      ? 'bg-slate-800 border-slate-700 text-slate-300'
+                                      : 'bg-slate-50 border-slate-200 text-slate-700'
+                                }`}
+                              >
+                                {isBn ? chip.bn : chip.en}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {(amukhtaParas.length > 0 ||
+                          entryForm.amukhta_page_from !== '' ||
+                          entryForm.amukhta_page_to !== '') && (
+                          <div
+                            className={`px-3 py-1.5 rounded-xl text-[11px] font-bold flex items-center justify-between gap-2 ${
+                              isDark ? 'bg-blue-950/30 text-blue-300' : 'bg-blue-50 text-blue-800'
                             }`}
                           >
-                            {isBn ? chip.bn : chip.en}
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {(entryForm.amukhta_para_num !== '' ||
-                      entryForm.amukhta_page_from !== '' ||
-                      entryForm.amukhta_page_to !== '') && (
-                      <div
-                        className={`px-3 py-1.5 rounded-xl text-[11px] font-bold flex items-center justify-between gap-2 ${
-                          isDark ? 'bg-blue-950/30 text-blue-300' : 'bg-blue-50 text-blue-800'
-                        }`}
-                      >
-                        <span className="truncate">
-                          {formatAmukhtaDisplay(
-                            formatAmukhtaParaField(entryForm.amukhta_para_num, entryForm.amukhta_para_to),
-                            formatAmukhtaAmount(
-                              entryForm.amukhta_para_num,
-                              entryForm.amukhta_para_to,
-                              entryForm.amukhta_page_from,
-                              entryForm.amukhta_page_to,
-                              isBn
-                            ),
-                            isBn
-                          )}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setEntryForm((f) => ({
-                              ...f,
-                              amukhta_para_num: '',
-                              amukhta_para_to: '',
-                              amukhta_page_from: '',
-                              amukhta_page_to: '',
-                            }))
-                          }
-                          className="text-[10px] underline opacity-75 hover:opacity-100 shrink-0 cursor-pointer"
-                        >
-                          {isBn ? 'মুছুন' : 'Clear'}
-                        </button>
+                            <span className="truncate">
+                              {formatAmukhtaDisplay(
+                                formatAmukhtaParaField(amukhtaParas),
+                                formatAmukhtaAmount(
+                                  amukhtaParas,
+                                  entryForm.amukhta_page_from,
+                                  entryForm.amukhta_page_to,
+                                  isBn
+                                ),
+                                isBn
+                              )}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEntryForm((f) => ({
+                                  ...f,
+                                  amukhta_paras: [],
+                                  amukhta_page_from: '',
+                                  amukhta_page_to: '',
+                                }))
+                              }
+                              className="text-[10px] underline opacity-75 hover:opacity-100 shrink-0 cursor-pointer"
+                            >
+                              {isBn ? 'মুছুন' : 'Clear'}
+                            </button>
+                          </div>
+                        )}
                       </div>
-                    )}
-                  </div>
+                    );
+                  })()}
                 </div>
 
                 {/* 4.5. Daily Tilawat (দৈনিক তেলাওয়াত) */}
@@ -4047,8 +4056,7 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
                               tilawat_status: st,
                               ...(st === 'none'
                                 ? {
-                                    tilawat_para: '',
-                                    tilawat_para_to: '',
+                                    tilawat_paras: [],
                                     tilawat_page_from: '',
                                     tilawat_page_to: '',
                                   }
@@ -4069,197 +4077,160 @@ const HifzTracker: React.FC<HifzTrackerProps> = ({
                     })}
                   </div>
 
-                  {(entryForm.tilawat_status === 'done' || entryForm.tilawat_status === 'partial') && (
-                    <div className="space-y-2">
-                      <div className="grid grid-cols-2 gap-2">
-                        <div>
-                          <label className={`text-[11px] font-bold block mb-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                            {isBn ? 'পারা শুরু' : 'Para From'}
-                          </label>
-                          <CompactParaPicker
-                            value={entryForm.tilawat_para}
-                            onChange={(val) =>
-                              setEntryForm((f) => ({
-                                ...f,
-                                tilawat_para: val,
-                                tilawat_para_to: shiftParaToOnStartChange(
-                                  f.tilawat_para,
-                                  f.tilawat_para_to,
-                                  val
-                                ),
-                              }))
-                            }
-                            isBn={isBn}
-                            isDark={isDark}
-                            allowEmpty={true}
-                            placeholder={isBn ? 'নির্বাচন' : 'None'}
-                            title={isBn ? 'তেলাওয়াতের শুরু পারা নির্বাচন' : 'Select Tilawat Start Para'}
-                            accent="emerald"
-                          />
-                        </div>
-                        <div>
-                          <label className={`text-[11px] font-bold block mb-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                            {isBn ? 'পারা শেষ (ঐচ্ছিক)' : 'Para To (Optional)'}
-                          </label>
-                          <CompactParaPicker
-                            value={entryForm.tilawat_para_to}
-                            onChange={(val) =>
-                              setEntryForm((f) => {
-                                const nextFrom = f.tilawat_para === '' && val !== '' ? val : f.tilawat_para;
-                                const isMulti = nextFrom !== '' && val !== '' && nextFrom !== val;
-                                return {
-                                  ...f,
-                                  tilawat_para: nextFrom,
-                                  tilawat_para_to: val,
-                                  ...(isMulti && f.tilawat_page_from === '' && f.tilawat_page_to === ''
-                                    ? { tilawat_page_from: 1, tilawat_page_to: 20 }
-                                    : {}),
-                                };
-                              })
-                            }
-                            isBn={isBn}
-                            isDark={isDark}
-                            allowEmpty={true}
-                            placeholder={isBn ? 'একই পারা' : 'Same Para'}
-                            title={isBn ? 'তেলাওয়াতের শেষ পারা নির্বাচন' : 'Select Tilawat End Para'}
-                            accent="emerald"
-                          />
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-2">
-                        <div>
-                          <label className={`text-[11px] font-bold block mb-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                            {isBn ? 'পৃষ্ঠা থেকে' : 'Page From'}
-                          </label>
-                          <input
-                            type="number"
-                            min={1}
-                            max={20}
-                            inputMode="numeric"
-                            value={entryForm.tilawat_page_from}
-                            onChange={(e) =>
-                              setEntryForm((f) => ({
-                                ...f,
-                                tilawat_page_from: e.target.value === '' ? '' : clampInt(Number(e.target.value), 1, 20),
-                              }))
-                            }
-                            placeholder={isBn ? '১' : '1'}
-                            className={`w-full h-10 px-2.5 rounded-xl border font-bold text-xs sm:text-sm text-center tabular-nums outline-none focus:ring-2 focus:ring-emerald-500 ${
-                              isDark ? 'bg-slate-800 border-slate-700 text-white placeholder:text-slate-500' : 'bg-slate-50 border-slate-200 text-slate-800 placeholder:text-slate-400'
-                            }`}
-                          />
-                        </div>
-                        <div>
-                          <label className={`text-[11px] font-bold block mb-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                            {isBn ? 'পৃষ্ঠা পর্যন্ত' : 'Page To'}
-                          </label>
-                          <input
-                            type="number"
-                            min={1}
-                            max={20}
-                            inputMode="numeric"
-                            value={entryForm.tilawat_page_to}
-                            onChange={(e) =>
-                              setEntryForm((f) => ({
-                                ...f,
-                                tilawat_page_to: e.target.value === '' ? '' : clampInt(Number(e.target.value), 1, 20),
-                              }))
-                            }
-                            placeholder={isBn ? '২০' : '20'}
-                            className={`w-full h-10 px-2.5 rounded-xl border font-bold text-xs sm:text-sm text-center tabular-nums outline-none focus:ring-2 focus:ring-emerald-500 ${
-                              isDark ? 'bg-slate-800 border-slate-700 text-white placeholder:text-slate-500' : 'bg-slate-50 border-slate-200 text-slate-800 placeholder:text-slate-400'
-                            }`}
-                          />
-                        </div>
-                      </div>
-
-                      {/* 6 Quick 1-Tap Tilawat Presets (Half, 1, 1.5, 2, 3 Para) */}
-                      <div className="grid grid-cols-3 gap-1.5">
-                        {MULTI_PARA_CHIPS.map((chip) => {
-                          const active = isParaPresetActive(
-                            {
-                              paraFrom: entryForm.tilawat_para,
-                              paraTo: entryForm.tilawat_para_to,
-                              pageFrom: entryForm.tilawat_page_from,
-                              pageTo: entryForm.tilawat_page_to,
-                            },
-                            chip.key
-                          );
-                          return (
-                            <button
-                              key={chip.key}
-                              type="button"
-                              onClick={() =>
+                  {(entryForm.tilawat_status === 'done' || entryForm.tilawat_status === 'partial') && (() => {
+                    const tilawatParas = normalizeParaList(entryForm.tilawat_paras);
+                    const isTilawatMulti = tilawatParas.length >= 2;
+                    const lastTilawatPara = tilawatParas.length > 0 ? tilawatParas[tilawatParas.length - 1] : null;
+                    return (
+                      <div className="space-y-2">
+                        <div className="grid grid-cols-3 gap-2">
+                          <div>
+                            <label className={`text-[11px] font-bold block mb-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                              {isBn ? 'পারা' : 'Para'}
+                            </label>
+                            <MultiParaPicker
+                              values={tilawatParas}
+                              onChange={(vals) =>
                                 setEntryForm((f) => {
-                                  if (active) {
-                                    return {
-                                      ...f,
-                                      tilawat_para_to: f.tilawat_para,
-                                      tilawat_page_from: '',
-                                      tilawat_page_to: '',
-                                    };
-                                  }
-                                  const range = computeParaPresetRange(f.tilawat_para, chip.key);
+                                  const wasMulti = f.tilawat_paras.length >= 2;
+                                  const nowMulti = vals.length >= 2;
                                   return {
                                     ...f,
-                                    tilawat_para: range.paraFrom,
-                                    tilawat_para_to: range.paraTo,
-                                    tilawat_page_from: range.pageFrom,
-                                    tilawat_page_to: range.pageTo,
+                                    tilawat_paras: vals,
+                                    ...(!wasMulti && nowMulti && f.tilawat_page_from === '' && f.tilawat_page_to === ''
+                                      ? { tilawat_page_from: 1, tilawat_page_to: 20 }
+                                      : {}),
                                   };
                                 })
                               }
-                              className={`h-8 px-1.5 rounded-xl border text-[10.5px] font-bold active:scale-95 transition-all cursor-pointer truncate ${
-                                active
-                                  ? 'bg-emerald-600 border-emerald-600 text-white shadow-sm'
-                                  : isDark
-                                    ? 'bg-slate-800 border-slate-700 text-slate-300'
-                                    : 'bg-slate-50 border-slate-200 text-slate-700'
+                              isBn={isBn}
+                              isDark={isDark}
+                              placeholder={isBn ? 'নির্বাচন' : 'None'}
+                              title={isBn ? 'তেলাওয়াতের পারা নির্বাচন' : 'Select Tilawat Para'}
+                              accent="emerald"
+                            />
+                          </div>
+                          <div>
+                            <label className={`text-[11px] font-bold block mb-1 truncate ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                              {isBn ? 'পৃষ্ঠা থেকে' : 'Page From'}
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={20}
+                              inputMode="numeric"
+                              value={entryForm.tilawat_page_from}
+                              onChange={(e) =>
+                                setEntryForm((f) => ({
+                                  ...f,
+                                  tilawat_page_from: e.target.value === '' ? '' : clampInt(Number(e.target.value), 1, 20),
+                                }))
+                              }
+                              placeholder={isBn ? '১' : '1'}
+                              className={`w-full h-10 px-2.5 rounded-xl border font-bold text-xs sm:text-sm text-center tabular-nums outline-none focus:ring-2 focus:ring-emerald-500 ${
+                                isDark ? 'bg-slate-800 border-slate-700 text-white placeholder:text-slate-500' : 'bg-slate-50 border-slate-200 text-slate-800 placeholder:text-slate-400'
                               }`}
-                            >
-                              {isBn ? chip.bn : chip.en}
-                            </button>
-                          );
-                        })}
-                      </div>
-
-                      {(entryForm.tilawat_para !== '' ||
-                        entryForm.tilawat_page_from !== '' ||
-                        entryForm.tilawat_page_to !== '') && (
-                        <div
-                          className={`px-3 py-1.5 rounded-xl text-[11px] font-bold flex items-center justify-between gap-2 ${
-                            isDark ? 'bg-emerald-950/30 text-emerald-300' : 'bg-emerald-50 text-emerald-800'
-                          }`}
-                        >
-                          <span className="truncate">
-                            {formatTilawatAmount(
-                              entryForm.tilawat_para,
-                              entryForm.tilawat_para_to,
-                              entryForm.tilawat_page_from,
-                              entryForm.tilawat_page_to,
-                              isBn
-                            )}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setEntryForm((f) => ({
-                                ...f,
-                                tilawat_para: '',
-                                tilawat_para_to: '',
-                                tilawat_page_from: '',
-                                tilawat_page_to: '',
-                              }))
-                            }
-                            className="text-[10px] underline opacity-75 hover:opacity-100 shrink-0 cursor-pointer"
-                          >
-                            {isBn ? 'মুছুন' : 'Clear'}
-                          </button>
+                            />
+                          </div>
+                          <div>
+                            <label className={`text-[11px] font-bold block mb-1 truncate ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                              {isTilawatMulti && lastTilawatPara != null
+                                ? isBn
+                                  ? `পারা ${fmtNum(lastTilawatPara)} পৃঃ পর্যন্ত`
+                                  : `P.${lastTilawatPara} Page To`
+                                : isBn
+                                  ? 'পৃষ্ঠা পর্যন্ত'
+                                  : 'Page To'}
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={20}
+                              inputMode="numeric"
+                              value={entryForm.tilawat_page_to}
+                              onChange={(e) =>
+                                setEntryForm((f) => ({
+                                  ...f,
+                                  tilawat_page_to: e.target.value === '' ? '' : clampInt(Number(e.target.value), 1, 20),
+                                }))
+                              }
+                              placeholder={isTilawatMulti ? (isBn ? '২০' : '20') : isBn ? '১০' : '10'}
+                              className={`w-full h-10 px-2.5 rounded-xl border font-bold text-xs sm:text-sm text-center tabular-nums outline-none focus:ring-2 focus:ring-emerald-500 ${
+                                isDark ? 'bg-slate-800 border-slate-700 text-white placeholder:text-slate-500' : 'bg-slate-50 border-slate-200 text-slate-800 placeholder:text-slate-400'
+                              }`}
+                            />
+                          </div>
                         </div>
-                      )}
-                    </div>
-                  )}
+
+                        {/* 3 Quick 1-Tap Tilawat Page-Range Presets */}
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {[
+                            { from: 1, to: 10, bn: 'পৃঃ ১–১০', en: 'P. 1-10' },
+                            { from: 11, to: 20, bn: 'পৃঃ ১১–২০', en: 'P. 11-20' },
+                            { from: 1, to: 20, bn: 'পূর্ণ পারা (১–২০)', en: 'Full Para (1-20)' },
+                          ].map((chip) => {
+                            const active =
+                              entryForm.tilawat_page_from === chip.from && entryForm.tilawat_page_to === chip.to;
+                            return (
+                              <button
+                                key={chip.bn}
+                                type="button"
+                                onClick={() =>
+                                  setEntryForm((f) => ({
+                                    ...f,
+                                    tilawat_page_from: active ? '' : chip.from,
+                                    tilawat_page_to: active ? '' : chip.to,
+                                  }))
+                                }
+                                className={`h-8 px-1.5 rounded-xl border text-[11px] font-bold active:scale-95 transition-all cursor-pointer truncate ${
+                                  active
+                                    ? 'bg-emerald-600 border-emerald-600 text-white shadow-sm'
+                                    : isDark
+                                      ? 'bg-slate-800 border-slate-700 text-slate-300'
+                                      : 'bg-slate-50 border-slate-200 text-slate-700'
+                                }`}
+                              >
+                                {isBn ? chip.bn : chip.en}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {(tilawatParas.length > 0 ||
+                          entryForm.tilawat_page_from !== '' ||
+                          entryForm.tilawat_page_to !== '') && (
+                          <div
+                            className={`px-3 py-1.5 rounded-xl text-[11px] font-bold flex items-center justify-between gap-2 ${
+                              isDark ? 'bg-emerald-950/30 text-emerald-300' : 'bg-emerald-50 text-emerald-800'
+                            }`}
+                          >
+                            <span className="truncate">
+                              {formatTilawatAmount(
+                                tilawatParas,
+                                entryForm.tilawat_page_from,
+                                entryForm.tilawat_page_to,
+                                isBn
+                              )}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEntryForm((f) => ({
+                                  ...f,
+                                  tilawat_paras: [],
+                                  tilawat_page_from: '',
+                                  tilawat_page_to: '',
+                                }))
+                              }
+                              className="text-[10px] underline opacity-75 hover:opacity-100 shrink-0 cursor-pointer"
+                            >
+                              {isBn ? 'মুছুন' : 'Clear'}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* 4.6. Weekly Sabina (সাপ্তাহিক সবিনা) */}
