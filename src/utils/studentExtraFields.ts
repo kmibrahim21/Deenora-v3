@@ -1,4 +1,5 @@
 import { Student } from 'types';
+import { advancePara, calcParaSpan, parseSabaqRecord } from './hifzParaUtils';
 
 export interface StudentExtraFields {
   gender?: string | null;
@@ -166,13 +167,24 @@ export function computeHifzParaProgress(
     para_no?: number | string | null;
     page_from?: number | string | null;
     page_to?: number | string | null;
+    surah_name?: string | null;
   }>,
   student?: Student | null
 ) {
   const latestWithPara = records.find(
     (r) => r.para_no != null && Number(r.para_no) >= 1 && Number(r.para_no) <= 30
   );
-  const currentPara = latestWithPara ? Number(latestWithPara.para_no) : null;
+  const latestParsed = latestWithPara
+    ? parseSabaqRecord({
+        para_no: Number(latestWithPara.para_no),
+        page_from: latestWithPara.page_from != null ? Number(latestWithPara.page_from) : null,
+        page_to: latestWithPara.page_to != null ? Number(latestWithPara.page_to) : null,
+        surah_name: latestWithPara.surah_name ?? null,
+      })
+    : null;
+  const currentPara = latestParsed
+    ? (latestParsed.paraTo ?? latestParsed.paraFrom)
+    : null;
 
   const extra = extractStudentExtraFields(student);
   const manualCompletedSet = new Set<number>(extra.hifz_completed_paras || []);
@@ -181,12 +193,32 @@ export function computeHifzParaProgress(
   const recordedParas = new Set<number>();
   const paraMaxPage: Record<number, number> = {};
   for (const rec of records) {
-    const p = Number(rec.para_no);
-    if (p >= 1 && p <= 30) {
-      recordedParas.add(p);
-      const pg = Math.max(Number(rec.page_to || 0), Number(rec.page_from || 0));
-      if (pg > (paraMaxPage[p] || 0)) {
-        paraMaxPage[p] = pg;
+    const parsed = parseSabaqRecord({
+      para_no: rec.para_no != null ? Number(rec.para_no) : null,
+      page_from: rec.page_from != null ? Number(rec.page_from) : null,
+      page_to: rec.page_to != null ? Number(rec.page_to) : null,
+      surah_name: rec.surah_name ?? null,
+    });
+    if (parsed.paraFrom != null && parsed.paraFrom >= 1 && parsed.paraFrom <= 30) {
+      if (parsed.isMultiPara && parsed.paraTo != null) {
+        const span = calcParaSpan(parsed.paraFrom, parsed.paraTo);
+        for (let i = 0; i < span; i++) {
+          const midPara = advancePara(parsed.paraFrom, i);
+          recordedParas.add(midPara);
+          paraMaxPage[midPara] = 20;
+        }
+        recordedParas.add(parsed.paraTo);
+        const endPg = parsed.pageTo ?? 20;
+        if (endPg > (paraMaxPage[parsed.paraTo] || 0)) {
+          paraMaxPage[parsed.paraTo] = endPg;
+        }
+      } else {
+        const p = parsed.paraFrom;
+        recordedParas.add(p);
+        const pg = Math.max(Number(rec.page_to || 0), Number(rec.page_from || 0));
+        if (pg > (paraMaxPage[p] || 0)) {
+          paraMaxPage[p] = pg;
+        }
       }
     }
   }

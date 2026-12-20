@@ -4,6 +4,7 @@ import { HifzRecord, Institution, Language, Student } from '../types';
 import { getBase64Image } from './admissionFormPdf';
 import { downloadBlob } from './fileDownloader';
 import { toBnDigit } from './calendarUtils';
+import { formatAmukhtaDisplay, formatSabaqSummary, parseSabaqRecord } from './hifzParaUtils';
 
 export type HifzReportPeriod = 'weekly' | 'monthly' | 'yearly';
 
@@ -66,11 +67,7 @@ const formatDateDisplay = (isoDate: string, isBn: boolean) => {
 };
 
 const calcRecordPages = (r: HifzRecord): number => {
-  const from = r.page_from != null && !isNaN(Number(r.page_from)) ? Number(r.page_from) : null;
-  const to = r.page_to != null && !isNaN(Number(r.page_to)) ? Number(r.page_to) : null;
-  if (from !== null && to !== null && to >= from) return to - from + 1;
-  if (from !== null || to !== null) return 1;
-  return 0;
+  return parseSabaqRecord(r).totalPages;
 };
 
 const getAvgGradeLabel = (records: HifzRecord[], isBn: boolean): { text: string; color: string; bg: string } => {
@@ -153,34 +150,19 @@ export const generateHifzReportPdf = async (opts: GenerateHifzReportOptions): Pr
     rowHtmlItems = sorted.map((r, idx) => {
       const bg = idx % 2 === 0 ? '#ffffff' : '#f8fafc';
       const deptText = DEPT_LABELS[r.department]?.[isBn ? 'bn' : 'en'] || r.department;
-      const paraPart = r.para_no ? `${isBn ? 'পারা' : 'Para'} ${formatNum(r.para_no, isBn)}` : '';
-      const pagePart =
-        r.page_from != null && r.page_to != null
-          ? `${isBn ? 'পৃঃ' : 'P.'} ${formatNum(r.page_from, isBn)}–${formatNum(r.page_to, isBn)}`
-          : r.page_from != null
-            ? `${isBn ? 'পৃঃ' : 'P.'} ${formatNum(r.page_from, isBn)}`
-            : '';
-      const linePart = r.lines_count ? `${formatNum(r.lines_count, isBn)} ${isBn ? 'লাইন' : 'lines'}` : '';
-      const sabaqMain = [paraPart, pagePart, linePart].filter(Boolean).join(' · ') || '—';
-      const surahLine = r.surah_name ? `<div style="font-size:9.5px;color:#475569;margin-top:2px;">${escapeHtml(r.surah_name)}</div>` : '';
+      const sabaqFormatted = formatSabaqSummary(r, isBn, { includeLines: true });
+      const sabaqMain = sabaqFormatted.mainSummary || '—';
+      const surahLine = sabaqFormatted.cleanSurahName
+        ? `<div style="font-size:9.5px;color:#475569;margin-top:2px;">${escapeHtml(sabaqFormatted.cleanSurahName)}</div>`
+        : '';
 
       const sabqiText = r.sabqi_status ? SABQI_LABELS[r.sabqi_status]?.[isBn ? 'bn' : 'en'] || '' : '—';
       const sabqiPg = r.sabqi_pages ? ` (${formatNum(r.sabqi_pages, isBn)} ${isBn ? 'পৃঃ' : 'p'})` : '';
 
-      const amukhtaParaRaw = r.amukhta_para != null ? String(r.amukhta_para).trim() : '';
-      const amukhtaAmtRaw = (r.amukhta_amount || '').trim();
-      const amukhtaParaLabel = amukhtaParaRaw
-        ? /^(পারা|para|p\.)/i.test(amukhtaParaRaw)
-          ? isBn ? toBnDigit(amukhtaParaRaw) : amukhtaParaRaw
-          : `${isBn ? 'পারা' : 'Para'} ${isBn ? toBnDigit(amukhtaParaRaw) : amukhtaParaRaw}`
-        : '';
-      const amukhtaAmtLabel = amukhtaAmtRaw ? (isBn ? toBnDigit(amukhtaAmtRaw) : amukhtaAmtRaw) : '';
-      const amukhtaHtml =
-        amukhtaParaLabel || amukhtaAmtLabel
-          ? `${amukhtaParaLabel ? `<div style="font-weight:700;color:#1e293b;font-size:10px;">${escapeHtml(amukhtaParaLabel)}</div>` : ''}${
-              amukhtaAmtLabel ? `<div style="font-size:9px;color:#475569;margin-top:1px;line-height:1.25;">${escapeHtml(amukhtaAmtLabel)}</div>` : ''
-            }`
-          : '<span style="color:#94a3b8;">—</span>';
+      const amukhtaCombined = formatAmukhtaDisplay(r.amukhta_para, r.amukhta_amount, isBn);
+      const amukhtaHtml = amukhtaCombined
+        ? `<div style="font-weight:700;color:#1e293b;font-size:9.5px;line-height:1.3;">${escapeHtml(amukhtaCombined)}</div>`
+        : '<span style="color:#94a3b8;">—</span>';
 
       let tilawatHtml = '<span style="color:#94a3b8;">—</span>';
       if (r.tilawat_status === 'done' || r.tilawat_status === 'partial') {
@@ -294,14 +276,8 @@ export const generateHifzReportPdf = async (opts: GenerateHifzReportOptions): Pr
 
       let lastPos = '—';
       if (latest) {
-        const pNo = latest.para_no ? `${isBn ? 'পারা' : 'P.'} ${formatNum(latest.para_no, isBn)}` : '';
-        const pPg =
-          latest.page_from != null && latest.page_to != null
-            ? `${isBn ? 'পৃঃ' : 'Pg'} ${formatNum(latest.page_from, isBn)}–${formatNum(latest.page_to, isBn)}`
-            : latest.page_from != null
-              ? `${isBn ? 'পৃঃ' : 'Pg'} ${formatNum(latest.page_from, isBn)}`
-              : '';
-        lastPos = [pNo, pPg].filter(Boolean).join(', ') || latest.surah_name || '—';
+        const latestInfo = formatSabaqSummary(latest, isBn);
+        lastPos = latestInfo.mainSummary || latestInfo.cleanSurahName || '—';
       }
 
       const rollLabel = stu.roll != null ? `${isBn ? 'রোল' : 'Roll'}: ${formatNum(stu.roll, isBn)}` : '';

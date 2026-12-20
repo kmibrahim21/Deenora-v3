@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { supabase } from '../supabase';
 import { downloadFromUrl } from '../utils/fileDownloader';
 import { extractStudentExtraFields } from '../utils/studentExtraFields';
+import { formatAmukhtaDisplay, formatSabaqSummary } from '../utils/hifzParaUtils';
 import { 
   Paperclip,
   Eye,
@@ -2388,10 +2389,6 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
                         : rec.grade === 'jayyid'
                         ? 'bg-amber-50 text-amber-700 border-amber-200'
                         : 'bg-rose-50 text-rose-700 border-rose-200';
-                    const pageStr =
-                      rec.page_from != null
-                        ? `${toBanglaNum(rec.page_from)}${rec.page_to != null && rec.page_to !== rec.page_from ? `–${toBanglaNum(rec.page_to)}` : ''}`
-                        : '';
                     return (
                       <div
                         onClick={() => {
@@ -2417,34 +2414,38 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
                         </div>
 
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                          <div className="p-3 rounded-2xl bg-slate-50 border border-slate-100">
-                            <p className="text-[10px] font-bold text-slate-400 font-noto">সবক (নতুন)</p>
-                            <p className="text-xs font-black text-slate-900 font-noto mt-0.5">
-                              {[
-                                rec.para_no != null ? `পারা ${toBanglaNum(rec.para_no)}` : '',
-                                pageStr ? `পৃঃ ${pageStr}` : '',
-                                rec.lines_count != null ? `${toBanglaNum(rec.lines_count)} লাইন` : '',
-                              ].filter(Boolean).join(' · ') || 'রেকর্ড সংরক্ষিত'}
-                            </p>
-                            {rec.surah_name && (
-                              <p className="text-[10px] font-bold text-slate-500 font-noto mt-0.5 truncate">
-                                সূরা: {rec.surah_name}
-                              </p>
-                            )}
-                          </div>
+                          {(() => {
+                            const sabaqDisplay = formatSabaqSummary(rec, true, { includeLines: true });
+                            const amukhtaDisplay = formatAmukhtaDisplay(rec.amukhta_para, rec.amukhta_amount, true);
+                            return (
+                              <>
+                                <div className="p-3 rounded-2xl bg-slate-50 border border-slate-100">
+                                  <p className="text-[10px] font-bold text-slate-400 font-noto">সবক (নতুন)</p>
+                                  <p className="text-xs font-black text-slate-900 font-noto mt-0.5">
+                                    {sabaqDisplay.mainSummary || 'রেকর্ড সংরক্ষিত'}
+                                  </p>
+                                  {sabaqDisplay.cleanSurahName && (
+                                    <p className="text-[10px] font-bold text-slate-500 font-noto mt-0.5 truncate">
+                                      সূরা: {sabaqDisplay.cleanSurahName}
+                                    </p>
+                                  )}
+                                </div>
 
-                          <div className="p-3 rounded-2xl bg-slate-50 border border-slate-100">
-                            <p className="text-[10px] font-bold text-slate-400 font-noto">সবকী ও আমুখতা</p>
-                            <p className="text-xs font-black text-slate-800 font-noto mt-0.5">
-                              সবকী: {rec.sabqi_status ? (SABQI_LABELS[rec.sabqi_status]?.bn || rec.sabqi_status) : '—'}
-                              {rec.sabqi_pages != null && rec.sabqi_pages > 0 ? ` (${toBanglaNum(rec.sabqi_pages)} পৃঃ)` : ''}
-                            </p>
-                            {(rec.amukhta_para || rec.amukhta_amount) && (
-                              <p className="text-[10px] font-bold text-slate-500 font-noto mt-0.5 truncate">
-                                আমুখতা: {[rec.amukhta_para ? `পারা ${toBanglaNum(rec.amukhta_para)}` : '', rec.amukhta_amount ? toBanglaNum(rec.amukhta_amount) : ''].filter(Boolean).join(' · ')}
-                              </p>
-                            )}
-                          </div>
+                                <div className="p-3 rounded-2xl bg-slate-50 border border-slate-100">
+                                  <p className="text-[10px] font-bold text-slate-400 font-noto">সবকী ও আমুখতা</p>
+                                  <p className="text-xs font-black text-slate-800 font-noto mt-0.5">
+                                    সবকী: {rec.sabqi_status ? (SABQI_LABELS[rec.sabqi_status]?.bn || rec.sabqi_status) : '—'}
+                                    {rec.sabqi_pages != null && rec.sabqi_pages > 0 ? ` (${toBanglaNum(rec.sabqi_pages)} পৃঃ)` : ''}
+                                  </p>
+                                  {amukhtaDisplay && (
+                                    <p className="text-[10px] font-bold text-slate-500 font-noto mt-0.5 truncate">
+                                      আমুখতা: {amukhtaDisplay}
+                                    </p>
+                                  )}
+                                </div>
+                              </>
+                            );
+                          })()}
 
                           <div className="p-3 rounded-2xl bg-emerald-50/60 border border-emerald-100 flex items-center justify-between">
                             <div>
@@ -4374,10 +4375,6 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
                             }
                           } catch {}
 
-                          const pageStr =
-                            rec.page_from != null
-                              ? `${toBanglaNum(rec.page_from)}${rec.page_to != null && rec.page_to !== rec.page_from ? `–${toBanglaNum(rec.page_to)}` : ''}`
-                              : '';
                           const lokma = Number(rec.mistakes_lokma || 0);
                           const tajweed = Number(rec.mistakes_tajweed || 0);
 
@@ -4412,47 +4409,42 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
                                 )}
                               </div>
 
-                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                                <div className="p-3 rounded-2xl bg-slate-50 border border-slate-100">
-                                  <p className="text-[10px] font-bold text-slate-400">সবক (নতুন)</p>
-                                  <p className="text-xs font-black text-slate-900 mt-0.5">
-                                    {[
-                                      rec.para_no != null ? `পারা ${toBanglaNum(rec.para_no)}` : '',
-                                      pageStr ? `পৃষ্ঠা ${pageStr}` : '',
-                                      rec.lines_count != null ? `${toBanglaNum(rec.lines_count)} লাইন` : '',
-                                    ].filter(Boolean).join(' · ') || '—'}
-                                  </p>
-                                  {rec.surah_name && (
-                                    <p className="text-[10px] font-bold text-slate-500 mt-0.5">
-                                      সূরা: {rec.surah_name}
-                                    </p>
-                                  )}
-                                </div>
+                              {(() => {
+                                const sabaqDisplay = formatSabaqSummary(rec, true, { includeLines: true });
+                                const amukhtaDisplay = formatAmukhtaDisplay(rec.amukhta_para, rec.amukhta_amount, true);
+                                return (
+                                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                    <div className="p-3 rounded-2xl bg-slate-50 border border-slate-100">
+                                      <p className="text-[10px] font-bold text-slate-400">সবক (নতুন)</p>
+                                      <p className="text-xs font-black text-slate-900 mt-0.5">
+                                        {sabaqDisplay.mainSummary || '—'}
+                                      </p>
+                                      {sabaqDisplay.cleanSurahName && (
+                                        <p className="text-[10px] font-bold text-slate-500 mt-0.5">
+                                          সূরা: {sabaqDisplay.cleanSurahName}
+                                        </p>
+                                      )}
+                                    </div>
 
-                                <div className="p-3 rounded-2xl bg-slate-50 border border-slate-100">
-                                  <p className="text-[10px] font-bold text-slate-400">সবকী (সাত সবক)</p>
-                                  <p className="text-xs font-black text-slate-800 mt-0.5">
-                                    {rec.sabqi_status ? (SABQI_LABELS[rec.sabqi_status]?.bn || rec.sabqi_status) : '—'}
-                                    {rec.sabqi_pages != null && rec.sabqi_pages > 0
-                                      ? ` · ${toBanglaNum(rec.sabqi_pages)} পৃষ্ঠা`
-                                      : ''}
-                                  </p>
-                                </div>
+                                    <div className="p-3 rounded-2xl bg-slate-50 border border-slate-100">
+                                      <p className="text-[10px] font-bold text-slate-400">সবকী (সাত সবক)</p>
+                                      <p className="text-xs font-black text-slate-800 mt-0.5">
+                                        {rec.sabqi_status ? (SABQI_LABELS[rec.sabqi_status]?.bn || rec.sabqi_status) : '—'}
+                                        {rec.sabqi_pages != null && rec.sabqi_pages > 0
+                                          ? ` · ${toBanglaNum(rec.sabqi_pages)} পৃষ্ঠা`
+                                          : ''}
+                                      </p>
+                                    </div>
 
-                                <div className="p-3 rounded-2xl bg-slate-50 border border-slate-100">
-                                  <p className="text-[10px] font-bold text-slate-400">আমুখতা (দোহরানি)</p>
-                                  <p className="text-xs font-black text-slate-800 mt-0.5">
-                                    {[
-                                      rec.amukhta_para
-                                        ? /^(পারা|para|p\.)/i.test(String(rec.amukhta_para).trim())
-                                          ? toBanglaNum(String(rec.amukhta_para).trim())
-                                          : `পারা ${toBanglaNum(rec.amukhta_para)}`
-                                        : '',
-                                      rec.amukhta_amount ? toBanglaNum(rec.amukhta_amount) : '',
-                                    ].filter(Boolean).join(' · ') || '—'}
-                                  </p>
-                                </div>
-                              </div>
+                                    <div className="p-3 rounded-2xl bg-slate-50 border border-slate-100">
+                                      <p className="text-[10px] font-bold text-slate-400">আমুখতা (দোহরানি)</p>
+                                      <p className="text-xs font-black text-slate-800 mt-0.5">
+                                        {amukhtaDisplay || '—'}
+                                      </p>
+                                    </div>
+                                  </div>
+                                );
+                              })()}
 
                               {(rec.tilawat_status === 'done' || rec.tilawat_status === 'partial' || rec.sabina_completed === true || lokma > 0 || tajweed > 0) && (
                                 <div className="flex items-center gap-2 flex-wrap">

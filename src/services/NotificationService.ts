@@ -1,4 +1,5 @@
 import { supabase } from '../supabase';
+import { formatAmukhtaDisplay, formatSabaqSummary } from '../utils/hifzParaUtils';
 
 export interface NotificationSettings {
   institution_id: string;
@@ -567,27 +568,14 @@ export const NotificationService = {
       const studentName = student.student_name || student.name_en || 'শিক্ষার্থী';
       const dateBn = toBanglaDigits(record.record_date);
 
-      const sabaqParts: string[] = [];
-      if (record.para_no != null) {
-        sabaqParts.push(`পারা ${toBanglaDigits(record.para_no)}`);
-      }
-      if (record.surah_name) {
-        sabaqParts.push(record.surah_name);
-      }
-      if (record.page_from != null) {
-        const pageRange =
-          record.page_to != null && record.page_to !== record.page_from
-            ? `${toBanglaDigits(record.page_from)}–${toBanglaDigits(record.page_to)}`
-            : `${toBanglaDigits(record.page_from)}`;
-        sabaqParts.push(`পৃষ্ঠা ${pageRange}`);
-      }
-      if (record.lines_count != null && record.lines_count > 0) {
-        sabaqParts.push(`${toBanglaDigits(record.lines_count)} লাইন`);
-      }
+      const sabaqSummary = formatSabaqSummary(record, true, {
+        includeLines: true,
+        includeSurah: true,
+      }).mainSummary;
 
       const detailSegments: string[] = [];
-      if (sabaqParts.length > 0) {
-        detailSegments.push(`সবক: ${sabaqParts.join(', ')}`);
+      if (sabaqSummary) {
+        detailSegments.push(`সবক: ${sabaqSummary}`);
       }
       if (record.sabqi_status && sabqiMap[record.sabqi_status]) {
         const sabqiExtra =
@@ -596,14 +584,9 @@ export const NotificationService = {
             : '';
         detailSegments.push(`সবকী: ${sabqiMap[record.sabqi_status]}${sabqiExtra}`);
       }
-      if (record.amukhta_para || record.amukhta_amount) {
-        const amukhtaParts = [
-          record.amukhta_para ? `পারা ${toBanglaDigits(record.amukhta_para)}` : '',
-          record.amukhta_amount ? toBanglaDigits(record.amukhta_amount) : '',
-        ].filter(Boolean);
-        if (amukhtaParts.length > 0) {
-          detailSegments.push(`আমুখতা: ${amukhtaParts.join(' · ')}`);
-        }
+      const amukhtaText = formatAmukhtaDisplay(record.amukhta_para, record.amukhta_amount, true);
+      if (amukhtaText) {
+        detailSegments.push(`আমুখতা: ${amukhtaText}`);
       }
       if (record.grade && gradeMap[record.grade]) {
         detailSegments.push(`মান: ${gradeMap[record.grade]}`);
