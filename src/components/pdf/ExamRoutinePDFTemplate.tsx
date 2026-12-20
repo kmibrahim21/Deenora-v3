@@ -12,6 +12,10 @@ interface ExamRoutineData {
     time: string;
     subjects: { className: string; subject: string; classId?: string }[];
   };
+  evening?: {
+    time: string;
+    subjects: { className: string; subject: string; classId?: string }[];
+  };
 }
 
 interface ExamRoutinePDFTemplateProps {
@@ -24,10 +28,13 @@ interface ExamRoutinePDFTemplateProps {
   classesList?: Class[];
   routineMorningTime?: string;
   routineAfternoonTime?: string;
+  routineEveningTime?: string;
+  routineEveningLabel?: string;
   routineInstructions?: string[];
   routinePrincipalName?: string;
   routinePrincipalMobile?: string;
   showRoutineAfternoon?: boolean;
+  showRoutineEvening?: boolean;
   examYear?: string;
   themeColor?: string;
   fontScale?: number;
@@ -43,10 +50,13 @@ export const ExamRoutinePDFTemplate: React.FC<ExamRoutinePDFTemplateProps> = ({
   classesList = [],
   routineMorningTime = '09:00 AM - 12:00 PM',
   routineAfternoonTime = '02:00 PM - 05:00 PM',
+  routineEveningTime = '04:00 PM - 06:00 PM',
+  routineEveningLabel = '',
   routineInstructions = [],
   routinePrincipalName = '',
   routinePrincipalMobile = '',
   showRoutineAfternoon = true,
+  showRoutineEvening = false,
   examYear = '২০২৬',
   themeColor = '#013c28',
   fontScale = 1.2
@@ -101,10 +111,17 @@ export const ExamRoutinePDFTemplate: React.FC<ExamRoutinePDFTemplateProps> = ({
     { id: '3', class_name: isBn ? 'তৃতীয় শ্রেণি' : 'Class 3' }
   ];
 
+  const eveningDisplayLabel = (routineEveningLabel || '').trim() || (isBn ? 'সন্ধ্যা' : 'Evening');
+  const activeShiftCount = 1 + (showRoutineAfternoon ? 1 : 0) + (showRoutineEvening ? 1 : 0);
+
   const fallbackClassFromData = React.useMemo(() => {
     if (!selectedRoutineClassId) return null;
     for (const day of routineData || []) {
-      const allSlots = [...(day?.morning?.subjects || []), ...(day?.afternoon?.subjects || [])];
+      const allSlots = [
+        ...(day?.morning?.subjects || []),
+        ...(day?.afternoon?.subjects || []),
+        ...(day?.evening?.subjects || [])
+      ];
       const match = allSlots.find((s: any) => s?.classId === selectedRoutineClassId && s?.className);
       if (match) return { id: selectedRoutineClassId, class_name: match.className };
     }
@@ -119,7 +136,7 @@ export const ExamRoutinePDFTemplate: React.FC<ExamRoutinePDFTemplateProps> = ({
   const activeClassName = displayClasses[0]?.class_name || '';
 
   // Helper check for subjects
-  const getSubjectForClassAndDayAndShift = (cls: any, dayIdx: number, shift: 'morning' | 'afternoon') => {
+  const getSubjectForClassAndDayAndShift = (cls: any, dayIdx: number, shift: 'morning' | 'afternoon' | 'evening') => {
     const dayObj = routineData[dayIdx];
     if (!dayObj) return '*****';
     const slots = dayObj[shift]?.subjects || [];
@@ -244,6 +261,13 @@ export const ExamRoutinePDFTemplate: React.FC<ExamRoutinePDFTemplateProps> = ({
       if (numDays > 8) factor *= 0.82;
       else if (numDays > 6) factor *= 0.88;
 
+      if (!isClassMode && activeShiftCount === 3) {
+        const totalCols = numDays * activeShiftCount;
+        if (totalCols > 15) factor *= 0.78;
+        else if (totalCols > 10) factor *= 0.85;
+        else factor *= 0.92;
+      }
+
       if (len > 25) factor *= 0.72;
       else if (len > 18) factor *= 0.80;
       else if (len > 13) factor *= 0.88;
@@ -338,6 +362,10 @@ export const ExamRoutinePDFTemplate: React.FC<ExamRoutinePDFTemplateProps> = ({
         shiftTitleFontPx = Math.round(10 * effectiveScale);
         shiftTimeFontPx = Math.round(9 * effectiveScale);
         rowPaddingClass = 'py-0.5 px-0.5';
+      }
+      if (activeShiftCount === 3) {
+        shiftTitleFontPx = Math.max(8, Math.round(shiftTitleFontPx * 0.88));
+        shiftTimeFontPx = Math.max(7.5, Math.round(shiftTimeFontPx * 0.86));
       }
     }
 
@@ -485,7 +513,7 @@ export const ExamRoutinePDFTemplate: React.FC<ExamRoutinePDFTemplateProps> = ({
                       </div>
                     </th>
                     {routineData.map((col, idx) => (
-                      <th key={idx} className="border-r px-1 py-1 font-black" colSpan={showRoutineAfternoon ? 2 : 1} style={{ borderColor: `${primary}cc`, backgroundColor: primary }}>
+                      <th key={idx} className="border-r px-1 py-1 font-black" colSpan={activeShiftCount} style={{ borderColor: `${primary}cc`, backgroundColor: primary }}>
                         <p className="font-black leading-tight text-white font-solaiman" style={{ fontSize: `${headerDayFontPx}px` }}>{col.day}</p>
                         <p className="font-bold mt-0.5 font-solaiman" style={{ color: '#fef08a', fontSize: `${headerDateFontPx}px` }}>
                           {isBn ? getBanglaNumber(col.date) : col.date}
@@ -494,7 +522,7 @@ export const ExamRoutinePDFTemplate: React.FC<ExamRoutinePDFTemplateProps> = ({
                     ))}
                   </tr>
                   
-                  {/* Second row of Table Header: Morning/Afternoon Shifts */}
+                  {/* Second row of Table Header: Shifts */}
                   <tr className="border-b" style={{ backgroundColor: accent, borderColor: primary }}>
                     {routineData.map((_, idx) => (
                       <React.Fragment key={idx}>
@@ -516,6 +544,16 @@ export const ExamRoutinePDFTemplate: React.FC<ExamRoutinePDFTemplateProps> = ({
                             </span>
                           </th>
                         )}
+                        {showRoutineEvening && (
+                          <th className="border-r px-1 py-1 font-black font-solaiman tracking-tighter" style={{ borderColor: `${primary}33`, backgroundColor: accent, color: primary }}>
+                            <span className="block font-black leading-tight font-solaiman" style={{ fontSize: `${shiftTitleFontPx}px` }}>
+                              {eveningDisplayLabel}
+                            </span>
+                            <span className="block font-black text-slate-800 mt-0.5 leading-tight px-0.5 font-solaiman" style={{ fontSize: `${shiftTimeFontPx}px` }}>
+                              {formatTime(routineEveningTime)}
+                            </span>
+                          </th>
+                        )}
                       </React.Fragment>
                     ))}
                   </tr>
@@ -531,8 +569,10 @@ export const ExamRoutinePDFTemplate: React.FC<ExamRoutinePDFTemplateProps> = ({
                       {routineData.map((_, dayIdx) => {
                         const mrnSub = getSubjectForClassAndDayAndShift(cls, dayIdx, 'morning');
                         const aftSub = getSubjectForClassAndDayAndShift(cls, dayIdx, 'afternoon');
+                        const evnSub = getSubjectForClassAndDayAndShift(cls, dayIdx, 'evening');
                         const isMrnEmpty = !mrnSub || mrnSub === '*****' || mrnSub.trim() === '';
                         const isAftEmpty = !aftSub || aftSub === '*****' || aftSub.trim() === '';
+                        const isEvnEmpty = !evnSub || evnSub === '*****' || evnSub.trim() === '';
 
                         return (
                           <React.Fragment key={dayIdx}>
@@ -552,6 +592,17 @@ export const ExamRoutinePDFTemplate: React.FC<ExamRoutinePDFTemplateProps> = ({
                                 ) : (
                                   <span className="font-black tracking-tight block whitespace-normal break-words font-solaiman text-slate-800" style={getSubjectStyle(aftSub, cellFontSizePx)}>
                                     {aftSub}
+                                  </span>
+                                )}
+                              </td>
+                            )}
+                            {showRoutineEvening && (
+                              <td className={`border-r ${rowPaddingClass} align-middle text-center`} style={{ borderColor: `${primary}26` }}>
+                                {isEvnEmpty ? (
+                                  <span className="text-slate-300 font-bold block text-sm select-none">—</span>
+                                ) : (
+                                  <span className="font-black tracking-tight block whitespace-normal break-words font-solaiman text-slate-800" style={getSubjectStyle(evnSub, cellFontSizePx)}>
+                                    {evnSub}
                                   </span>
                                 )}
                               </td>
@@ -586,14 +637,20 @@ export const ExamRoutinePDFTemplate: React.FC<ExamRoutinePDFTemplateProps> = ({
                     <th className="border-r p-1.5 font-black w-28 align-middle" style={{ borderColor: `${primary}cc`, fontSize: `${headerDayFontPx}px` }}>
                       {isBn ? 'বার / তারিখ' : 'Day / Date'}
                     </th>
-                    <th className="border-r p-1.5 font-black align-middle" style={{ borderColor: `${primary}cc` }}>
+                    <th className={`${(showRoutineAfternoon || showRoutineEvening) ? 'border-r' : ''} p-1.5 font-black align-middle`} style={{ borderColor: `${primary}cc` }}>
                       <div className="font-solaiman leading-tight" style={{ fontSize: `${shiftTitleFontPx}px` }}>{isBn ? 'সকাল' : 'Morning'}</div>
                       <div className="font-bold opacity-90 text-[10px] mt-0.5 font-solaiman" style={{ color: '#fef08a' }}>{routineMorningTime}</div>
                     </th>
                     {showRoutineAfternoon && (
-                      <th className="p-1.5 font-black align-middle" style={{ fontSize: `${shiftTitleFontPx}px` }}>
+                      <th className={`${showRoutineEvening ? 'border-r' : ''} p-1.5 font-black align-middle`} style={{ borderColor: `${primary}cc`, fontSize: `${shiftTitleFontPx}px` }}>
                         <div className="font-solaiman leading-tight">{isBn ? 'বিকাল' : 'Afternoon'}</div>
                         <div className="font-bold opacity-90 text-[10px] mt-0.5 font-solaiman" style={{ color: '#fef08a' }}>{routineAfternoonTime}</div>
+                      </th>
+                    )}
+                    {showRoutineEvening && (
+                      <th className="p-1.5 font-black align-middle" style={{ fontSize: `${shiftTitleFontPx}px` }}>
+                        <div className="font-solaiman leading-tight">{eveningDisplayLabel}</div>
+                        <div className="font-bold opacity-90 text-[10px] mt-0.5 font-solaiman" style={{ color: '#fef08a' }}>{routineEveningTime}</div>
                       </th>
                     )}
                   </tr>
@@ -602,8 +659,10 @@ export const ExamRoutinePDFTemplate: React.FC<ExamRoutinePDFTemplateProps> = ({
                   {routineData.map((row, idx) => {
                     const mrnSub = getSubjectForClassAndDayAndShift(displayClasses[0], idx, 'morning');
                     const aftSub = getSubjectForClassAndDayAndShift(displayClasses[0], idx, 'afternoon');
+                    const evnSub = getSubjectForClassAndDayAndShift(displayClasses[0], idx, 'evening');
                     const isMrnEmpty = !mrnSub || mrnSub === '*****' || mrnSub.trim() === '';
                     const isAftEmpty = !aftSub || aftSub === '*****' || aftSub.trim() === '';
+                    const isEvnEmpty = !evnSub || evnSub === '*****' || evnSub.trim() === '';
 
                     return (
                       <tr key={idx} className={`${idx % 2 === 0 ? 'bg-white' : 'bg-slate-50/70'} border-b`} style={{ borderColor: `${primary}26` }}>
@@ -613,7 +672,7 @@ export const ExamRoutinePDFTemplate: React.FC<ExamRoutinePDFTemplateProps> = ({
                         </td>
                         
                         {/* Morning subject for selected class */}
-                        <td className={`border-r ${rowPaddingClass} align-middle`} style={{ borderColor: `${primary}26` }}>
+                        <td className={`${(showRoutineAfternoon || showRoutineEvening) ? 'border-r' : ''} ${rowPaddingClass} align-middle`} style={{ borderColor: `${primary}26` }}>
                           {isMrnEmpty ? (
                             <span className="text-slate-300 font-bold block text-sm select-none">—</span>
                           ) : (
@@ -625,12 +684,25 @@ export const ExamRoutinePDFTemplate: React.FC<ExamRoutinePDFTemplateProps> = ({
                         
                         {/* Afternoon items */}
                         {showRoutineAfternoon && (
-                          <td className={`px-2 ${rowPaddingClass} align-middle`}>
+                          <td className={`${showRoutineEvening ? 'border-r' : ''} px-2 ${rowPaddingClass} align-middle`} style={{ borderColor: `${primary}26` }}>
                             {isAftEmpty ? (
                               <span className="text-slate-300 font-bold block text-sm select-none">—</span>
                             ) : (
                               <div className="text-center font-black text-slate-800 whitespace-normal break-words font-solaiman" style={getSubjectStyle(aftSub, cellFontSizePx)}>
                                 {aftSub}
+                              </div>
+                            )}
+                          </td>
+                        )}
+
+                        {/* Optional 3rd shift (Evening) items */}
+                        {showRoutineEvening && (
+                          <td className={`px-2 ${rowPaddingClass} align-middle`}>
+                            {isEvnEmpty ? (
+                              <span className="text-slate-300 font-bold block text-sm select-none">—</span>
+                            ) : (
+                              <div className="text-center font-black text-slate-800 whitespace-normal break-words font-solaiman" style={getSubjectStyle(evnSub, cellFontSizePx)}>
+                                {evnSub}
                               </div>
                             )}
                           </td>

@@ -970,13 +970,16 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
 
       const classDays: any[] = [];
       let hasAnyAfternoonInRoutine = false;
+      let hasAnyEveningInRoutine = false;
 
       (r.routineData || []).forEach((dayObj: any) => {
         const morningSlots = dayObj?.morning?.subjects || (Array.isArray(dayObj?.subjects) ? dayObj.subjects : []);
         const afternoonSlots = dayObj?.afternoon?.subjects || [];
+        const eveningSlots = dayObj?.evening?.subjects || [];
         
         let morningMatch = null;
         let afternoonMatch = null;
+        let eveningMatch = null;
 
         if (isSingleClassMode) {
           morningMatch = morningSlots.find((s: any) => 
@@ -988,6 +991,11 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
             (studentClassId && s.classId === studentClassId) || 
             (studentClassName && s.className && s.className.toLowerCase().trim() === studentClassName)
           ) || afternoonSlots[0];
+
+          eveningMatch = eveningSlots.find((s: any) => 
+            (studentClassId && s.classId === studentClassId) || 
+            (studentClassName && s.className && s.className.toLowerCase().trim() === studentClassName)
+          ) || eveningSlots[0];
         } else {
           morningMatch = morningSlots.find((s: any) => 
             (studentClassId && s.classId === studentClassId) || 
@@ -997,17 +1005,24 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
             (studentClassId && s.classId === studentClassId) || 
             (studentClassName && s.className && s.className.toLowerCase().trim() === studentClassName)
           );
+          eveningMatch = eveningSlots.find((s: any) => 
+            (studentClassId && s.classId === studentClassId) || 
+            (studentClassName && s.className && s.className.toLowerCase().trim() === studentClassName)
+          );
         }
 
         const morningSubject = morningMatch?.subject?.trim() || (typeof dayObj?.morningSubject === 'string' ? dayObj.morningSubject.trim() : '');
         const afternoonSubject = afternoonMatch?.subject?.trim() || (typeof dayObj?.afternoonSubject === 'string' ? dayObj.afternoonSubject.trim() : '');
+        const eveningSubject = eveningMatch?.subject?.trim() || (typeof dayObj?.eveningSubject === 'string' ? dayObj.eveningSubject.trim() : '');
 
         const hasMorning = Boolean(morningSubject && morningSubject !== '*****' && morningSubject !== '---');
         const hasAfternoon = Boolean(afternoonSubject && afternoonSubject !== '*****' && afternoonSubject !== '---');
+        const hasEvening = Boolean(eveningSubject && eveningSubject !== '*****' && eveningSubject !== '---');
 
         if (hasAfternoon) hasAnyAfternoonInRoutine = true;
+        if (hasEvening) hasAnyEveningInRoutine = true;
 
-        if (hasMorning || hasAfternoon) {
+        if (hasMorning || hasAfternoon || hasEvening) {
           classDays.push({
             id: dayObj.id || Math.random().toString(),
             date: (() => {
@@ -1023,7 +1038,10 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
             morningRoom: morningMatch?.room || dayObj.morningRoom || '',
             afternoonSubject: hasAfternoon ? afternoonSubject : '—',
             afternoonTime: dayObj.afternoon?.time || r.routineAfternoonTime || (r.routineAfternoonStart ? `${r.routineAfternoonStart} - ${r.routineAfternoonEnd}` : ''),
-            afternoonRoom: afternoonMatch?.room || dayObj.afternoonRoom || ''
+            afternoonRoom: afternoonMatch?.room || dayObj.afternoonRoom || '',
+            eveningSubject: hasEvening ? eveningSubject : '—',
+            eveningTime: dayObj.evening?.time || r.routineEveningTime || (r.routineEveningStart ? `${r.routineEveningStart} - ${r.routineEveningEnd}` : ''),
+            eveningRoom: eveningMatch?.room || dayObj.eveningRoom || ''
           });
         }
       });
@@ -1032,6 +1050,8 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
         matchedRoutines.push({
           ...r,
           hasAfternoon: hasAnyAfternoonInRoutine || Boolean(r.showRoutineAfternoon),
+          hasEvening: hasAnyEveningInRoutine || Boolean(r.showRoutineEvening),
+          eveningLabel: (r.routineEveningLabel || '').trim() || 'সন্ধ্যা',
           days: classDays
         });
       }
@@ -4606,6 +4626,14 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
                                 </span>
                               </div>
                             )}
+                            {routine.hasEvening && (routine.routineEveningTime || routine.routineEveningStart) && (
+                              <div className="flex items-center gap-1.5 bg-amber-50/70 border border-amber-100 px-3 py-1.5 rounded-xl text-amber-700">
+                                <Clock size={12} className="text-amber-500" />
+                                <span className="text-[10px] font-black font-noto">
+                                  {routine.eveningLabel || 'সন্ধ্যা'}: {routine.routineEveningTime || `${routine.routineEveningStart} - ${routine.routineEveningEnd}`}
+                                </span>
+                              </div>
+                            )}
                           </div>
                         </div>
 
@@ -4619,6 +4647,9 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
                                   <th className="py-3 px-4">সকালের পরীক্ষা</th>
                                   {routine.hasAfternoon && (
                                     <th className="py-3 px-4">বিকালের পরীক্ষা</th>
+                                  )}
+                                  {routine.hasEvening && (
+                                    <th className="py-3 px-4">{routine.eveningLabel ? `${routine.eveningLabel} শিফট` : '৩য় শিফটের পরীক্ষা'}</th>
                                   )}
                                 </tr>
                               </thead>
@@ -4657,6 +4688,25 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
                                               <div className="flex items-center gap-2 text-[10px] text-slate-400 font-bold">
                                                 {d.afternoonTime && <span>সময়: {d.afternoonTime}</span>}
                                                 {d.afternoonRoom && <span>• কক্ষ: {d.afternoonRoom}</span>}
+                                              </div>
+                                            )}
+                                          </div>
+                                        ) : (
+                                          <span className="text-xs text-slate-300 font-bold">—</span>
+                                        )}
+                                      </td>
+                                    )}
+                                    {routine.hasEvening && (
+                                      <td className="py-3.5 px-4 align-top">
+                                        {d.eveningSubject && d.eveningSubject !== '—' ? (
+                                          <div className="space-y-1">
+                                            <span className="inline-block text-xs font-black text-amber-900 bg-amber-50/80 px-2.5 py-1 rounded-lg border border-amber-100">
+                                              {d.eveningSubject}
+                                            </span>
+                                            {(d.eveningTime || d.eveningRoom) && (
+                                              <div className="flex items-center gap-2 text-[10px] text-slate-400 font-bold">
+                                                {d.eveningTime && <span>সময়: {d.eveningTime}</span>}
+                                                {d.eveningRoom && <span>• কক্ষ: {d.eveningRoom}</span>}
                                               </div>
                                             )}
                                           </div>

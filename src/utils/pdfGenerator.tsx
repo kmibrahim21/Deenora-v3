@@ -2549,10 +2549,13 @@ export const generateExamRoutinePDF = async (
       classesList?: any[];
       routineMorningTime?: string;
       routineAfternoonTime?: string;
+      routineEveningTime?: string;
+      routineEveningLabel?: string;
       routineInstructions?: string[];
       routinePrincipalName?: string;
       routinePrincipalMobile?: string;
       showRoutineAfternoon?: boolean;
+      showRoutineEvening?: boolean;
       examYear?: string;
       themeColor?: string;
       fontScale?: number;

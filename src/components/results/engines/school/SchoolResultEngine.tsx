@@ -177,7 +177,10 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
   const [selectedRoutineClassId, setSelectedRoutineClassId] = useState<string>('');
   const [routineMorningTime, setRoutineMorningTime] = useState<string>('09:00 AM - 12:00 PM');
   const [routineAfternoonTime, setRoutineAfternoonTime] = useState<string>('02:00 PM - 05:00 PM');
+  const [routineEveningTime, setRoutineEveningTime] = useState<string>('04:00 PM - 06:00 PM');
+  const [routineEveningLabel, setRoutineEveningLabel] = useState<string>('');
   const [showRoutineAfternoon, setShowRoutineAfternoon] = useState<boolean>(true);
+  const [showRoutineEvening, setShowRoutineEvening] = useState<boolean>(false);
 
   const getBanglaNumber = (str: string) => {
     const englishDigits: { [key: string]: string } = { '0': '০', '1': '১', '2': '২', '3': '৩', '4': '৪', '5': '৫', '6': '৬', '7': '৭', '8': '৮', '9': '৯' };
@@ -189,6 +192,10 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
   const [routineMorningEnd, setRoutineMorningEnd] = useState<string>('12:00');
   const [routineAfternoonStart, setRoutineAfternoonStart] = useState<string>('14:00');
   const [routineAfternoonEnd, setRoutineAfternoonEnd] = useState<string>('17:00');
+  const [routineEveningStart, setRoutineEveningStart] = useState<string>('16:00');
+  const [routineEveningEnd, setRoutineEveningEnd] = useState<string>('18:00');
+  const routineEveningDisplayLabel = (routineEveningLabel || '').trim() || (lang === 'bn' ? 'সন্ধ্যা' : 'Evening');
+  const activeRoutineShiftCount = 1 + (showRoutineAfternoon ? 1 : 0) + (showRoutineEvening ? 1 : 0);
   const [routineStartDate, setRoutineStartDate] = useState<string>(new Date().toISOString().split('T')[0]);
   const [routineThemeColor, setRoutineThemeColor] = useState<string>('emerald');
   const [fontScale, setFontScale] = useState<number>(1.2);
@@ -366,6 +373,17 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
     setRoutineAfternoonTime(`${formatTime(routineAfternoonStart)} - ${formatTime(routineAfternoonEnd)}`);
   }, [routineMorningStart, routineMorningEnd, routineAfternoonStart, routineAfternoonEnd]);
 
+  React.useEffect(() => {
+    const formatTime = (time24: string) => {
+      const [h, m] = time24.split(':');
+      const hour = parseInt(h);
+      const ampm = hour >= 12 ? 'PM' : 'AM';
+      const h12 = hour % 12 || 12;
+      return `${h12.toString().padStart(2, '0')}:${m} ${ampm}`;
+    };
+    setRoutineEveningTime(`${formatTime(routineEveningStart)} - ${formatTime(routineEveningEnd)}`);
+  }, [routineEveningStart, routineEveningEnd]);
+
   // Automatically fetch / prepare data when active tab is exam-routine or filters update
   React.useEffect(() => {
     if (isRestoringRoutine) return;
@@ -474,6 +492,10 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
             afternoon: {
               time: routineAfternoonTime || '02:00 PM - 05:00 PM',
               subjects: []
+            },
+            evening: {
+              time: routineEveningTime || '04:00 PM - 06:00 PM',
+              subjects: []
             }
           });
 
@@ -581,6 +603,10 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
           afternoon: {
             time: routineAfternoonTime || '02:00 PM - 05:00 PM',
             subjects: []
+          },
+          evening: {
+            time: routineEveningTime || '04:00 PM - 06:00 PM',
+            subjects: []
           }
         });
 
@@ -677,6 +703,10 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
       afternoon: { 
         time: routineAfternoonTime || '02:00 PM - 05:00 PM', 
         subjects: [] 
+      },
+      evening: {
+        time: routineEveningTime || '04:00 PM - 06:00 PM',
+        subjects: []
       }
     };
     if (routineSelectionMode === 'class') {
@@ -721,11 +751,14 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
         routineInstructions,
         routineMorningTime,
         routineAfternoonTime,
+        routineEveningTime,
+        routineEveningLabel,
         routineThemeColor,
         fontScale: fontScale || 1.2,
         activeExamName,
         routineStartDate,
         showRoutineAfternoon,
+        showRoutineEvening,
         routineSelectionMode,
         selectedRoutineClassId,
         customRoutineTitle,
@@ -733,6 +766,8 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
         routineMorningEnd,
         routineAfternoonStart,
         routineAfternoonEnd,
+        routineEveningStart,
+        routineEveningEnd,
         routinePrincipalName,
         routinePrincipalMobile,
         selectedRoutineExamId,
@@ -795,12 +830,15 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
     if (routine.routineInstructions) setRoutineInstructions(routine.routineInstructions);
     if (routine.routineMorningTime) setRoutineMorningTime(routine.routineMorningTime);
     if (routine.routineAfternoonTime) setRoutineAfternoonTime(routine.routineAfternoonTime);
+    setRoutineEveningTime(routine.routineEveningTime || '04:00 PM - 06:00 PM');
+    setRoutineEveningLabel(routine.routineEveningLabel || '');
     if (routine.routineThemeColor) setRoutineThemeColor(routine.routineThemeColor);
     if (routine.fontScale) setFontScale(routine.fontScale);
     if (routine.customRoutineTitle) setCustomRoutineTitle(routine.customRoutineTitle);
     else if (routine.activeExamName && routine.routineSelectionMode === 'all') setCustomRoutineTitle(routine.activeExamName);
     if (routine.routineStartDate) setRoutineStartDate(routine.routineStartDate);
     if (routine.showRoutineAfternoon !== undefined) setShowRoutineAfternoon(routine.showRoutineAfternoon);
+    setShowRoutineEvening(Boolean(routine.showRoutineEvening));
     if (routine.routineSelectionMode) setRoutineSelectionMode(routine.routineSelectionMode);
     if (routine.selectedRoutineClassId) setSelectedRoutineClassId(routine.selectedRoutineClassId);
     
@@ -809,6 +847,8 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
     if (routine.routineMorningEnd) setRoutineMorningEnd(routine.routineMorningEnd);
     if (routine.routineAfternoonStart) setRoutineAfternoonStart(routine.routineAfternoonStart);
     if (routine.routineAfternoonEnd) setRoutineAfternoonEnd(routine.routineAfternoonEnd);
+    setRoutineEveningStart(routine.routineEveningStart || '16:00');
+    setRoutineEveningEnd(routine.routineEveningEnd || '18:00');
     if (routine.routinePrincipalName) setRoutinePrincipalName(routine.routinePrincipalName);
     if (routine.routinePrincipalMobile) setRoutinePrincipalMobile(routine.routinePrincipalMobile);
     if (routine.selectedRoutineExamId) setSelectedRoutineExamId(routine.selectedRoutineExamId);
@@ -961,10 +1001,13 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
           classesList: routineDisplayClasses,
           routineMorningTime,
           routineAfternoonTime,
+          routineEveningTime,
+          routineEveningLabel,
           routineInstructions,
           routinePrincipalName,
           routinePrincipalMobile,
           showRoutineAfternoon,
+          showRoutineEvening,
           examYear: currentYear,
           themeColor: routineThemeColor,
           fontScale: fontScale || 1.2
@@ -3342,6 +3385,58 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
                     )}
                   </div>
 
+                  {/* Optional 3rd Shift Toggle & Time */}
+                  <div className="space-y-3 p-3 rounded-xl border border-dashed border-slate-200">
+                    <div className="flex justify-between items-center">
+                      <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest flex items-center gap-2">
+                         <Clock size={12} className="text-amber-600" />
+                         {lang === 'bn' ? '৩য় সময়সূচি (ঐচ্ছিক)' : '3rd Shift (Optional)'}
+                      </label>
+                      <button 
+                        type="button"
+                        onClick={() => setShowRoutineEvening(!showRoutineEvening)}
+                        className={`w-8 h-4 rounded-full relative transition-colors ${showRoutineEvening ? 'bg-emerald-500' : 'bg-slate-300'}`}
+                      >
+                        <div className={`absolute top-0.5 w-3 h-3 bg-white rounded-full transition-all ${showRoutineEvening ? 'left-4.5' : 'left-0.5'}`} />
+                      </button>
+                    </div>
+
+                    {showRoutineEvening && (
+                      <div className="space-y-2 pt-1 animate-fadeIn">
+                        <div className="space-y-1">
+                          <span className="text-[9px] font-bold text-slate-400">{lang === 'bn' ? 'শিফটের নাম (যেমন: দুপুর / সন্ধ্যা / ৩য় বেলা)' : 'Shift Label (e.g. Noon / Evening)'}</span>
+                          <input 
+                            type="text"
+                            value={routineEveningLabel}
+                            onChange={e => setRoutineEveningLabel(e.target.value)}
+                            placeholder={lang === 'bn' ? 'সন্ধ্যা' : 'Evening'}
+                            className={`w-full py-1.5 px-2 text-xs font-bold rounded-lg border ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-50 border-slate-200 text-slate-700'} outline-none focus:border-amber-500`}
+                          />
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div className="space-y-1">
+                            <span className="text-[9px] font-bold text-slate-400">{lang === 'bn' ? 'শুরু' : 'Start'}</span>
+                            <input 
+                              type="time" 
+                              value={routineEveningStart} 
+                              onChange={e => setRoutineEveningStart(e.target.value)} 
+                              className={`w-full py-1.5 px-2 text-xs font-bold rounded-lg border ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-50 border-slate-200 text-slate-700'} outline-none focus:border-amber-500`}
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <span className="text-[9px] font-bold text-slate-400">{lang === 'bn' ? 'শেষ' : 'End'}</span>
+                            <input 
+                              type="time" 
+                              value={routineEveningEnd} 
+                              onChange={e => setRoutineEveningEnd(e.target.value)} 
+                              className={`w-full py-1.5 px-2 text-xs font-bold rounded-lg border ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-50 border-slate-200 text-slate-700'} outline-none focus:border-amber-500`}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
                   {/* Add Row Button */}
                   <button
                     onClick={handleAddRoutineDay}
@@ -3564,10 +3659,13 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
                                         classesList: savedClassesList.length > 0 ? savedClassesList : classes,
                                         routineMorningTime: r.routineMorningTime,
                                         routineAfternoonTime: r.routineAfternoonTime,
+                                        routineEveningTime: r.routineEveningTime,
+                                        routineEveningLabel: r.routineEveningLabel,
                                         routineInstructions: r.routineInstructions,
                                         routinePrincipalName: routinePrincipalName,
                                         routinePrincipalMobile: routinePrincipalMobile,
                                         showRoutineAfternoon: r.showRoutineAfternoon,
+                                        showRoutineEvening: Boolean(r.showRoutineEvening),
                                         examYear: currentYear,
                                         themeColor: r.routineThemeColor,
                                         fontScale: r.fontScale || fontScale || 1.2
@@ -3781,7 +3879,7 @@ const previewLogoSize = isClassMode ? 'w-[68px] h-[68px]' : 'w-[88px] h-[88px]';
                                     </div>
                                   </th>
                                   {routineData.map((col, idx) => (
-                                    <th key={col.id || idx} className="border-r p-1 font-black min-w-[100px] relative group" colSpan={showRoutineAfternoon ? 2 : 1} style={{ borderColor: `${rtTheme.primary}b3`, backgroundColor: rtTheme.primary }}>
+                                    <th key={col.id || idx} className="border-r p-1 font-black min-w-[100px] relative group" colSpan={activeRoutineShiftCount} style={{ borderColor: `${rtTheme.primary}b3`, backgroundColor: rtTheme.primary }}>
                                       <button 
                                         onClick={() => handleRemoveRoutineDay(col.id)}
                                         className="absolute -top-2 -right-2 w-5 h-5 bg-red-500 text-white rounded-full flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity z-30 shadow-sm"
@@ -3859,6 +3957,14 @@ const previewLogoSize = isClassMode ? 'w-[68px] h-[68px]' : 'w-[88px] h-[88px]';
                                           </span>
                                         </th>
                                       )}
+                                      {showRoutineEvening && (
+                                        <th className="border-r p-1 font-black font-solaiman tracking-tighter w-[60px]" style={{ borderColor: `${rtTheme.primary}33`, backgroundColor: rtTheme.accent, color: rtTheme.primary, fontSize: `${Math.round(12 * fontScale)}px` }}>
+                                          {routineEveningDisplayLabel}
+                                          <span className="block font-black text-[#1e293b] mt-0.5 leading-tight" style={{ fontSize: `${Math.round(11 * fontScale)}px` }}>
+                                            {formatRoutineTime(routineEveningTime)}
+                                          </span>
+                                        </th>
+                                      )}
                                     </React.Fragment>
                                   ))}
                                 </tr>
@@ -3878,7 +3984,7 @@ const previewLogoSize = isClassMode ? 'w-[68px] h-[68px]' : 'w-[88px] h-[88px]';
                                     ? (routineDisplayClasses.length > 0 ? routineDisplayClasses : classes)
                                     : defaultClassesList;
                                   
-                                  const getSubjectForClassAndDayAndShift = (cls: any, dayIdx: number, shift: 'morning' | 'afternoon') => {
+                                  const getSubjectForClassAndDayAndShift = (cls: any, dayIdx: number, shift: 'morning' | 'afternoon' | 'evening') => {
                                     const dayObj = routineData[dayIdx];
                                     if (!dayObj) return '*****';
                                     const slots = dayObj[shift]?.subjects || [];
@@ -3905,6 +4011,7 @@ const previewLogoSize = isClassMode ? 'w-[68px] h-[68px]' : 'w-[88px] h-[88px]';
                                       {routineData.map((_, dayIdx) => {
                                         const mrnSub = getSubjectForClassAndDayAndShift(cls, dayIdx, 'morning');
                                         const aftSub = getSubjectForClassAndDayAndShift(cls, dayIdx, 'afternoon');
+                                        const evnSub = getSubjectForClassAndDayAndShift(cls, dayIdx, 'evening');
 
                                         return (
                                           <React.Fragment key={dayIdx}>
@@ -3948,6 +4055,9 @@ const previewLogoSize = isClassMode ? 'w-[68px] h-[68px]' : 'w-[88px] h-[88px]';
                                                   value={aftSub === '*****' ? '' : aftSub}
                                                   onChange={(e) => {
                                                     const updated = [...routineData];
+                                                    if (!updated[dayIdx].afternoon) {
+                                                      updated[dayIdx].afternoon = { time: routineAfternoonTime || '02:00 PM - 05:00 PM', subjects: [] };
+                                                    }
                                                     const subjects = updated[dayIdx].afternoon.subjects;
                                                     const foundIdx = subjects.findIndex((s: any) => 
                                                       s.classId === cls.id || 
@@ -3969,6 +4079,43 @@ const previewLogoSize = isClassMode ? 'w-[68px] h-[68px]' : 'w-[88px] h-[88px]';
                                                   className={`w-full bg-transparent text-center font-black border-none focus:ring-1 focus:ring-${routineThemeColor === 'emerald' ? 'emerald' : 'blue'}-400 rounded outline-none p-0.5`}
                                                   style={{ 
                                                     color: aftSub === '*****' ? '#cbd5e1' : rtTheme.primary,
+                                                    fontSize: `${Math.round(14 * fontScale)}px`
+                                                  }}
+                                                />
+                                              </td>
+                                            )}
+                                            {/* Optional 3rd Shift (Evening) subject cell */}
+                                            {showRoutineEvening && (
+                                              <td className={`border-r ${cellPy} px-1 align-middle text-center`} style={{ borderColor: `${rtTheme.primary}26` }}>
+                                                <input 
+                                                  type="text"
+                                                  value={evnSub === '*****' ? '' : evnSub}
+                                                  onChange={(e) => {
+                                                    const updated = [...routineData];
+                                                    if (!updated[dayIdx].evening) {
+                                                      updated[dayIdx].evening = { time: routineEveningTime || '04:00 PM - 06:00 PM', subjects: [] };
+                                                    }
+                                                    const subjects = updated[dayIdx].evening.subjects;
+                                                    const foundIdx = subjects.findIndex((s: any) => 
+                                                      s.classId === cls.id || 
+                                                      s.className === cls.class_name || 
+                                                      (s.className && cls.class_name && (s.className.includes(cls.class_name) || cls.class_name.includes(s.className)))
+                                                    );
+                                                    if (foundIdx > -1) {
+                                                      subjects[foundIdx].subject = e.target.value;
+                                                    } else {
+                                                      subjects.push({
+                                                        classId: cls.id,
+                                                        className: cls.class_name,
+                                                        subject: e.target.value
+                                                      });
+                                                    }
+                                                    setRoutineData(updated);
+                                                  }}
+                                                  placeholder="-"
+                                                  className={`w-full bg-transparent text-center font-black border-none focus:ring-1 focus:ring-${routineThemeColor === 'emerald' ? 'emerald' : 'blue'}-400 rounded outline-none p-0.5`}
+                                                  style={{ 
+                                                    color: evnSub === '*****' ? '#cbd5e1' : rtTheme.primary,
                                                     fontSize: `${Math.round(14 * fontScale)}px`
                                                   }}
                                                 />
@@ -4003,12 +4150,17 @@ const previewLogoSize = isClassMode ? 'w-[68px] h-[68px]' : 'w-[88px] h-[88px]';
                                       <th className="border-r p-1.5 font-black w-32" style={{ borderColor: `${rtTheme.primary}b3`, fontSize: `${Math.round(singleFontSize * fontScale)}px` }}>
                                         {lang === 'bn' ? 'বার / তারিখ' : 'Day / Date'}
                                       </th>
-                                      <th className="border-r p-1.5 font-black" style={{ borderColor: `${rtTheme.primary}b3`, fontSize: `${Math.round(singleFontSize * fontScale)}px` }}>
+                                      <th className={`${(showRoutineAfternoon || showRoutineEvening) ? 'border-r' : ''} p-1.5 font-black`} style={{ borderColor: `${rtTheme.primary}b3`, fontSize: `${Math.round(singleFontSize * fontScale)}px` }}>
                                         {lang === 'bn' ? `সকাল (${formatRoutineTime(routineMorningTime)})` : `Morning (${formatRoutineTime(routineMorningTime)})`}
                                       </th>
                                       {showRoutineAfternoon && (
-                                        <th className="p-1.5 font-black w-48" style={{ fontSize: `${Math.round(singleFontSize * fontScale)}px` }}>
+                                        <th className={`${showRoutineEvening ? 'border-r' : ''} p-1.5 font-black w-48`} style={{ borderColor: `${rtTheme.primary}b3`, fontSize: `${Math.round(singleFontSize * fontScale)}px` }}>
                                           {lang === 'bn' ? `বিকাল (${formatRoutineTime(routineAfternoonTime)})` : `Afternoon (${formatRoutineTime(routineAfternoonTime)})`}
+                                        </th>
+                                      )}
+                                      {showRoutineEvening && (
+                                        <th className="p-1.5 font-black w-48" style={{ fontSize: `${Math.round(singleFontSize * fontScale)}px` }}>
+                                          {`${routineEveningDisplayLabel} (${formatRoutineTime(routineEveningTime)})`}
                                         </th>
                                       )}
                                     </tr>
@@ -4016,7 +4168,7 @@ const previewLogoSize = isClassMode ? 'w-[68px] h-[68px]' : 'w-[88px] h-[88px]';
                                   <tbody>
                                     {(() => {
                                       const activeClassObj = classes.find(c => c.id === selectedRoutineClassId) || classes[0];
-                                      const getSubjectForClassAndDayAndShift = (cls: any, dayIdx: number, shift: 'morning' | 'afternoon') => {
+                                      const getSubjectForClassAndDayAndShift = (cls: any, dayIdx: number, shift: 'morning' | 'afternoon' | 'evening') => {
                                         const dayObj = routineData[dayIdx];
                                         if (!dayObj) return '*****';
                                         const slots = dayObj[shift]?.subjects || [];
@@ -4084,7 +4236,7 @@ const previewLogoSize = isClassMode ? 'w-[68px] h-[68px]' : 'w-[88px] h-[88px]';
                                           </td>
                                           
                                           {/* Morning subject for selected class */}
-                                          <td className={`border-r ${singleCellPy} align-middle`} style={{ borderColor: `${rtTheme.primary}26` }}>
+                                          <td className={`${(showRoutineAfternoon || showRoutineEvening) ? 'border-r' : ''} ${singleCellPy} align-middle`} style={{ borderColor: `${rtTheme.primary}26` }}>
                                         <input 
                                           type="text"
                                           value={getSubjectForClassAndDayAndShift(activeClassObj, idx, 'morning')}
@@ -4115,13 +4267,51 @@ const previewLogoSize = isClassMode ? 'w-[68px] h-[68px]' : 'w-[88px] h-[88px]';
 
                                       {/* Afternoon items */}
                                       {showRoutineAfternoon && (
-                                        <td className="p-2 align-middle">
+                                        <td className={`${showRoutineEvening ? 'border-r' : ''} p-2 align-middle`} style={{ borderColor: `${rtTheme.primary}26` }}>
                                           <input 
                                             type="text"
                                             value={getSubjectForClassAndDayAndShift(activeClassObj, idx, 'afternoon')}
                                             onChange={(e) => {
                                               const updated = [...routineData];
+                                              if (!updated[idx].afternoon) {
+                                                updated[idx].afternoon = { time: routineAfternoonTime || '02:00 PM - 05:00 PM', subjects: [] };
+                                              }
                                               const subjects = updated[idx].afternoon.subjects;
+                                              const foundIdx = subjects.findIndex((s: any) => 
+                                                s.classId === activeClassObj?.id || 
+                                                s.className === activeClassObj?.class_name || 
+                                                (s.className && activeClassObj?.class_name && (s.className.includes(activeClassObj.class_name) || activeClassObj.class_name.includes(s.className)))
+                                              );
+                                              if (foundIdx > -1) {
+                                                subjects[foundIdx].subject = e.target.value;
+                                              } else {
+                                                subjects.push({
+                                                  classId: activeClassObj?.id || '',
+                                                  className: activeClassObj?.class_name || '',
+                                                  subject: e.target.value
+                                                });
+                                              }
+                                              setRoutineData(updated);
+                                            }}
+                                            className={`bg-transparent text-center font-black w-full border-none focus:ring-1 focus:ring-${routineThemeColor === 'emerald' ? 'emerald' : 'blue'}-400 rounded outline-none p-1`}
+                                            style={{ color: rtTheme.primary, fontSize: `${Math.round(14 * fontScale)}px` }}
+                                            placeholder={lang === 'bn' ? 'বিষয়ের নাম লেখুন' : 'Enter Topic'}
+                                          />
+                                        </td>
+                                      )}
+
+                                      {/* Optional 3rd shift (Evening) items */}
+                                      {showRoutineEvening && (
+                                        <td className="p-2 align-middle">
+                                          <input 
+                                            type="text"
+                                            value={(() => { const v = getSubjectForClassAndDayAndShift(activeClassObj, idx, 'evening'); return v === '*****' ? '' : v; })()}
+                                            onChange={(e) => {
+                                              const updated = [...routineData];
+                                              if (!updated[idx].evening) {
+                                                updated[idx].evening = { time: routineEveningTime || '04:00 PM - 06:00 PM', subjects: [] };
+                                              }
+                                              const subjects = updated[idx].evening.subjects;
                                               const foundIdx = subjects.findIndex((s: any) => 
                                                 s.classId === activeClassObj?.id || 
                                                 s.className === activeClassObj?.class_name || 
