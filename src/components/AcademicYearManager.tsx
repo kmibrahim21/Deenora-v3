@@ -26,6 +26,12 @@ import {
   RefreshCw,
   Copy,
   Info,
+  Users,
+  UserCheck,
+  Search,
+  CheckSquare,
+  Square,
+  Filter,
 } from "lucide-react";
 
 interface CopySetupOptions {
@@ -194,6 +200,20 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
     Record<string, { nextClassId: string; examId: string; passMark: number }>
   >({});
 
+  // Promotion Mode: class-wise rules vs specific student selection
+  const [promotionMode, setPromotionMode] = useState<"class" | "students">("class");
+  const [promoStudents, setPromoStudents] = useState<Student[]>([]);
+  const [loadingPromoStudents, setLoadingPromoStudents] = useState(false);
+  const [studentClassFilter, setStudentClassFilter] = useState<string>("all");
+  const [studentSearchQuery, setStudentSearchQuery] = useState<string>("");
+  const [selectedStudentIds, setSelectedStudentIds] = useState<Set<string>>(new Set());
+  const [studentNextClassMap, setStudentNextClassMap] = useState<Record<string, string>>({});
+  const [bulkTargetClassId, setBulkTargetClassId] = useState<string>("__auto__");
+  const [activateTargetYearOnSelected, setActivateTargetYearOnSelected] = useState<boolean>(false);
+  const [previewClassFilter, setPreviewClassFilter] = useState<string>("all");
+  const [previewSearch, setPreviewSearch] = useState<string>("");
+  const [promotionFormError, setPromotionFormError] = useState<string>("");
+
   // Preview State
   const [previewData, setPreviewData] = useState<any[]>([]);
   const [executingLog, setExecutingLog] = useState<string[]>([]);
@@ -276,6 +296,252 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
   useEffect(() => {
     fetchData();
   }, [institution.id]);
+
+  const fetchPromotionStudents = async () => {
+    setLoadingPromoStudents(true);
+    try {
+      const { data, error } = await fetchAllPaginated(() =>
+        supabase
+          .from("students")
+          .select("*")
+          .eq("institution_id", institution.id)
+          .order("roll", { ascending: true }),
+      );
+      if (error) throw error;
+      setPromoStudents((data || []) as Student[]);
+    } catch (err) {
+      console.error("Error fetching students for promotion:", err);
+    } finally {
+      setLoadingPromoStudents(false);
+    }
+  };
+
+  useEffect(() => {
+    if (step === "config" && promotionMode === "students") {
+      fetchPromotionStudents();
+    }
+  }, [step, promotionMode, institution.id]);
+
+  useEffect(() => {
+    setSelectedStudentIds(new Set());
+    setPromotionFormError("");
+  }, [targetYearId]);
+
+  const classOrderMap = React.useMemo(() => {
+    const map = new Map<string, number>();
+    classes.forEach((c, idx) => map.set(c.id, idx));
+    return map;
+  }, [classes]);
+
+  const classNameMap = React.useMemo(() => {
+    const map = new Map<string, string>();
+    classes.forEach((c) => map.set(c.id, c.class_name));
+    return map;
+  }, [classes]);
+
+  const yearNameMap = React.useMemo(() => {
+    const map = new Map<string, string>();
+    academicYears.forEach((y) => map.set(y.id, y.year_name));
+    return map;
+  }, [academicYears]);
+
+  const getDefaultNextClassId = (classId: string): string =>
+    promotionMap[classId]?.nextClassId || classId;
+
+  const resolveNextClassName = (nextClassId: string, fallbackClassName: string): string => {
+    if (nextClassId === "graduated") {
+      return lang === "bn" ? "বিদায় (গ্র্যাজুয়েট)" : "Graduated";
+    }
+    return classNameMap.get(nextClassId) || fallbackClassName;
+  };
+
+  const eligiblePromoStudents = React.useMemo(() => {
+    return promoStudents
+      .filter((s: any) => {
+        if (s.is_active === false) return false;
+        if (selectedTargetYear && s.academic_year_id === selectedTargetYear.id) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        const clsA = classOrderMap.get(a.class_id) ?? 9999;
+        const clsB = classOrderMap.get(b.class_id) ?? 9999;
+        if (clsA !== clsB) return clsA - clsB;
+        const rollA = Number(a.roll) || 0;
+        const rollB = Number(b.roll) || 0;
+        if (rollA !== rollB) return rollA - rollB;
+        return (a.student_name || "").localeCompare(b.student_name || "");
+      });
+  }, [promoStudents, selectedTargetYear?.id, classOrderMap]);
+
+  const eligibleCountByClass = React.useMemo(() => {
+    const counts: Record<string, number> = {};
+    eligiblePromoStudents.forEach((s) => {
+      counts[s.class_id] = (counts[s.class_id] || 0) + 1;
+    });
+    return counts;
+  }, [eligiblePromoStudents]);
+
+  const filteredPromoStudents = React.useMemo(() => {
+    const q = studentSearchQuery.trim().toLowerCase();
+    return eligiblePromoStudents.filter((s) => {
+      if (studentClassFilter !== "all" && s.class_id !== studentClassFilter) {
+        return false;
+      }
+      if (!q) return true;
+      const nameBn = (s.student_name || "").toLowerCase();
+      const nameEn = ((s as any).name_en || "").toLowerCase();
+      const rollStr = String(s.roll ?? "").toLowerCase();
+      const phoneStr = String(s.guardian_phone || "").toLowerCase();
+      return (
+        nameBn.includes(q) ||
+        nameEn.includes(q) ||
+        rollStr.includes(q) ||
+        phoneStr.includes(q)
+      );
+    });
+  }, [eligiblePromoStudents, studentClassFilter, studentSearchQuery]);
+
+  const allFilteredSelected = React.useMemo(() => {
+    if (filteredPromoStudents.length === 0) return false;
+    return filteredPromoStudents.every((s) => selectedStudentIds.has(s.id));
+  }, [filteredPromoStudents, selectedStudentIds]);
+
+  const toggleSelectStudent = (student: Student) => {
+    setPromotionFormError("");
+    setSelectedStudentIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(student.id)) {
+        next.delete(student.id);
+      } else {
+        next.add(student.id);
+      }
+      return next;
+    });
+    setStudentNextClassMap((prev) => {
+      if (prev[student.id]) return prev;
+      return {
+        ...prev,
+        [student.id]: getDefaultNextClassId(student.class_id),
+      };
+    });
+  };
+
+  const toggleSelectAllFiltered = () => {
+    setPromotionFormError("");
+    if (allFilteredSelected) {
+      setSelectedStudentIds((prev) => {
+        const next = new Set(prev);
+        filteredPromoStudents.forEach((s) => next.delete(s.id));
+        return next;
+      });
+    } else {
+      setSelectedStudentIds((prev) => {
+        const next = new Set(prev);
+        filteredPromoStudents.forEach((s) => next.add(s.id));
+        return next;
+      });
+      setStudentNextClassMap((prev) => {
+        const updated = { ...prev };
+        filteredPromoStudents.forEach((s) => {
+          if (!updated[s.id]) {
+            updated[s.id] = getDefaultNextClassId(s.class_id);
+          }
+        });
+        return updated;
+      });
+    }
+  };
+
+  const handleApplyBulkTargetClass = () => {
+    if (selectedStudentIds.size === 0) return;
+    setStudentNextClassMap((prev) => {
+      const updated = { ...prev };
+      eligiblePromoStudents.forEach((s) => {
+        if (!selectedStudentIds.has(s.id)) return;
+        updated[s.id] =
+          bulkTargetClassId === "__auto__"
+            ? getDefaultNextClassId(s.class_id)
+            : bulkTargetClassId;
+      });
+      return updated;
+    });
+  };
+
+  const previewSummary = React.useMemo(() => {
+    let selectedCount = 0;
+    let promotedCount = 0;
+    let retainedCount = 0;
+    let graduatedCount = 0;
+    previewData.forEach((p) => {
+      if (p.selected === false) return;
+      selectedCount += 1;
+      if (p.result_status === "graduated") graduatedCount += 1;
+      else if (p.result_status === "retained") retainedCount += 1;
+      else promotedCount += 1;
+    });
+    return { selectedCount, promotedCount, retainedCount, graduatedCount };
+  }, [previewData]);
+
+  const filteredPreviewData = React.useMemo(() => {
+    const q = previewSearch.trim().toLowerCase();
+    return previewData
+      .map((item, originalIndex) => ({ item, originalIndex }))
+      .filter(({ item }) => {
+        if (previewClassFilter !== "all" && item.current_class_id !== previewClassFilter) {
+          return false;
+        }
+        if (!q) return true;
+        return (
+          String(item.student_name || "").toLowerCase().includes(q) ||
+          String(item.roll ?? "").toLowerCase().includes(q) ||
+          String(item.current_class_name || "").toLowerCase().includes(q)
+        );
+      });
+  }, [previewData, previewClassFilter, previewSearch]);
+
+  const allFilteredPreviewSelected = React.useMemo(() => {
+    if (filteredPreviewData.length === 0) return false;
+    return filteredPreviewData.every(({ item }) => item.selected !== false);
+  }, [filteredPreviewData]);
+
+  const togglePreviewRowSelected = (originalIndex: number) => {
+    setPreviewData((prev) =>
+      prev.map((row, i) =>
+        i === originalIndex ? { ...row, selected: row.selected === false } : row,
+      ),
+    );
+  };
+
+  const toggleAllFilteredPreview = () => {
+    const targetState = !allFilteredPreviewSelected;
+    const indexSet = new Set(filteredPreviewData.map((x) => x.originalIndex));
+    setPreviewData((prev) =>
+      prev.map((row, i) => (indexSet.has(i) ? { ...row, selected: targetState } : row)),
+    );
+  };
+
+  const updatePreviewRowNextClass = (originalIndex: number, nextClassId: string) => {
+    setPreviewData((prev) =>
+      prev.map((row, i) => {
+        if (i !== originalIndex) return row;
+        const nextClassName = resolveNextClassName(nextClassId, row.current_class_name);
+        const resultStatus =
+          nextClassId === "graduated"
+            ? "graduated"
+            : nextClassId === row.current_class_id
+              ? "retained"
+              : "promoted";
+        return {
+          ...row,
+          next_class_id: nextClassId,
+          next_class_name: nextClassName,
+          result_status: resultStatus,
+        };
+      }),
+    );
+  };
 
   const fetchReportData = async (year: AcademicYear) => {
     setFetchingReport(true);
@@ -1226,8 +1492,9 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
 
   const handleGeneratePreview = async () => {
     if (!isPromotionActive) return;
+    setPromotionFormError("");
     if (!selectedTargetYear) {
-      alert(
+      setPromotionFormError(
         lang === "bn"
           ? "অনুগ্রহ করে প্রথমে একটি টার্গেট শিক্ষাবর্ষ নির্বাচন করুন।"
           : "Please select a valid target academic year first.",
@@ -1240,6 +1507,57 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
     setEndDate(selectedTargetYear.end_date || "");
     setHijriStartDate(selectedTargetYear.hijri_start_date || "");
     setHijriEndDate(selectedTargetYear.hijri_end_date || "");
+    setPreviewClassFilter("all");
+    setPreviewSearch("");
+
+    // Specific student selection mode: build preview directly from selected students
+    if (promotionMode === "students") {
+      if (selectedStudentIds.size === 0) {
+        setPromotionFormError(
+          lang === "bn"
+            ? "কমপক্ষে একজন শিক্ষার্থী নির্বাচন করুন।"
+            : "Please select at least one student to promote.",
+        );
+        return;
+      }
+
+      const selectedList = eligiblePromoStudents.filter((s) =>
+        selectedStudentIds.has(s.id),
+      );
+      const promotions = selectedList.map((student) => {
+        const currentClassName =
+          classNameMap.get(student.class_id) ||
+          (lang === "bn" ? "অনির্ধারিত ক্লাস" : "Unassigned");
+        const nextClassId =
+          studentNextClassMap[student.id] || getDefaultNextClassId(student.class_id);
+        const nextClassName = resolveNextClassName(nextClassId, currentClassName);
+        const resultStatus =
+          nextClassId === "graduated"
+            ? "graduated"
+            : nextClassId === student.class_id
+              ? "retained"
+              : "promoted";
+
+        return {
+          selected: true,
+          student_id: student.id,
+          student_name: student.student_name,
+          roll: student.roll,
+          current_class_id: student.class_id,
+          current_class_name: currentClassName,
+          next_class_id: nextClassId,
+          next_class_name: nextClassName,
+          result_status: resultStatus,
+          percentage: "-",
+          failed_subjects: 0,
+          has_exam: false,
+        };
+      });
+
+      setPreviewData(promotions);
+      setStep("preview");
+      return;
+    }
 
     setLoading(true);
     try {
@@ -1259,6 +1577,15 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
         setStep("preview");
         return;
       }
+
+      // Exclude inactive/graduated students and students already in the target academic year
+      const activeEligibleStudents = students.filter((s: any) => {
+        if (s.is_active === false) return false;
+        if (selectedTargetYear && s.academic_year_id === selectedTargetYear.id) {
+          return false;
+        }
+        return true;
+      });
 
       // Collect selected exam IDs
       const selectedExamIds = Object.values(promotionMap)
@@ -1289,7 +1616,9 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
       for (const cls of classes) {
         const config = promotionMap[cls.id];
         const targetNextClassId = config?.nextClassId || cls.id;
-        const classStudents = students.filter((s) => s.class_id === cls.id);
+        const classStudents = activeEligibleStudents
+          .filter((s) => s.class_id === cls.id)
+          .sort((a, b) => (Number(a.roll) || 0) - (Number(b.roll) || 0));
 
         const hasExam = Boolean(config?.examId && config.examId.trim() !== "");
         const passMarkVal =
@@ -1349,6 +1678,7 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
           }
 
           promotions.push({
+            selected: true,
             student_id: student.id,
             student_name: student.student_name,
             roll: student.roll,
@@ -1374,7 +1704,7 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
       setStep("preview");
     } catch (error: any) {
       console.error("Error generating promotion preview:", error);
-      alert(
+      setPromotionFormError(
         error.message ||
           (lang === "bn"
             ? "প্রিভিউ তৈরি করতে সমস্যা হয়েছে"
@@ -1387,6 +1717,20 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
 
   const handleExecutePromotion = async () => {
     if (!isPromotionActive) return;
+    const selectedCount = previewData.filter((p) => p.selected !== false).length;
+    if (selectedCount === 0) {
+      setPromotionFormError(
+        lang === "bn"
+          ? "প্রমোশন দেওয়ার জন্য কমপক্ষে একজন শিক্ষার্থী নির্বাচন করুন।"
+          : "Please select at least one student to promote.",
+      );
+      return;
+    }
+
+    const willActivateYear =
+      promotionMode === "class" ? true : activateTargetYearOnSelected;
+    const targetName = selectedTargetYear?.year_name || newYearName;
+
     setConfirmModal({
       show: true,
       type: "promotion",
@@ -1394,16 +1738,62 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
       title: lang === "bn" ? "প্রমোশন নিশ্চিত করুন" : "Confirm Promotion",
       message:
         lang === "bn"
-          ? "আপনি কি নিশ্চিত যে আপনি এই শিক্ষার্থীদের প্রমোশন দিতে চান? এই কাজটি বাতিল করা যাবে না।"
-          : "Are you sure you want to promote these students? This action cannot be undone.",
+          ? willActivateYear
+            ? `আপনি কি নিশ্চিত যে ${toLocaleNum(selectedCount, "bn")} জন শিক্ষার্থীকে "${targetName}" শিক্ষাবর্ষে প্রমোশন দিয়ে এটিকে সক্রিয় করতে চান?`
+            : `আপনি কি নিশ্চিত যে নির্বাচিত ${toLocaleNum(selectedCount, "bn")} জন শিক্ষার্থীকে "${targetName}" শিক্ষাবর্ষে প্রমোশন দিতে চান? (বর্তমান শিক্ষাবর্ষ সক্রিয় থাকবে)`
+          : willActivateYear
+            ? `Are you sure you want to promote ${selectedCount} student(s) into "${targetName}" and set it as the active year?`
+            : `Are you sure you want to promote ${selectedCount} selected student(s) into "${targetName}"? (Current active year will remain unchanged.)`,
     });
+  };
+
+  const insertPromotionLogs = async (
+    rows: any[],
+    targetYearIdVal: string,
+  ): Promise<void> => {
+    if (!rows.length || !targetYearIdVal) return;
+    try {
+      const { data: userData } = await supabase.auth.getUser();
+      const executorId = userData?.user?.id || null;
+
+      const primaryLogs = rows.map((p) => ({
+        institution_id: institution.id,
+        student_id: p.student_id,
+        from_class: p.current_class_name || "",
+        to_class: p.next_class_name || "",
+        academic_year_from: currentYear?.id || null,
+        academic_year_to: targetYearIdVal,
+        ...(executorId ? { executed_by: executorId } : {}),
+      }));
+
+      const { error: firstLogErr } = await supabase
+        .from("promotion_logs")
+        .insert(primaryLogs);
+
+      if (firstLogErr && isMissingColumnErr(firstLogErr)) {
+        const legacyLogs = rows.map((p) => ({
+          institution_id: institution.id,
+          student_id: p.student_id,
+          from_class_id: p.current_class_id || null,
+          to_class_id: p.next_class_id === "graduated" ? null : p.next_class_id,
+          academic_year_from_id: currentYear?.id || null,
+          academic_year_to_id: targetYearIdVal,
+          status: p.result_status || "promoted",
+        }));
+        await supabase.from("promotion_logs").insert(legacyLogs);
+      }
+    } catch (logErr) {
+      console.warn("[insertPromotionLogs] Non-fatal audit log warning:", logErr);
+    }
   };
 
   const executePromotion = async () => {
     setConfirmModal({ ...confirmModal, show: false });
+    const activePreviewItems = previewData.filter((p) => p.selected !== false);
+    if (activePreviewItems.length === 0) return;
+
     setStep("executing");
-    setExecutingLog((prev) => [
-      ...prev,
+    setExecutingLog([
       lang === "bn"
         ? "প্রমোশন প্রক্রিয়া শুরু হচ্ছে..."
         : "Starting promotion process...",
@@ -1416,12 +1806,14 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
       const promoEndDate = selectedTargetYear?.end_date || endDate;
       const promoHijriStart = selectedTargetYear?.hijri_start_date || hijriStartDate || null;
       const promoHijriEnd = selectedTargetYear?.hijri_end_date || hijriEndDate || null;
+      const shouldActivateTargetYear =
+        promotionMode === "class" ? true : activateTargetYearOnSelected;
 
       // Step 1: Prepare promotions payload (separate active promotions from graduated students)
-      const validPromotions = previewData.filter(
+      const validPromotions = activePreviewItems.filter(
         (p) => p.next_class_id !== "graduated",
       );
-      const graduatedPromotions = previewData.filter(
+      const graduatedPromotions = activePreviewItems.filter(
         (p) => p.next_class_id === "graduated",
       );
 
@@ -1459,160 +1851,240 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
         }
       };
 
+      const updateStudentsDirect = async (targetYearUuid: string) => {
+        const chunkSize = 10;
+        for (let i = 0; i < validPromotions.length; i += chunkSize) {
+          const chunk = validPromotions.slice(i, i + chunkSize);
+          const results = await Promise.all(
+            chunk.map((promo) =>
+              supabase
+                .from("students")
+                .update({
+                  class_id: promo.next_class_id,
+                  ...(targetYearUuid ? { academic_year_id: targetYearUuid } : {}),
+                })
+                .eq("id", promo.student_id)
+                .eq("institution_id", institution.id),
+            ),
+          );
+          const failed = results.find((r) => r.error);
+          if (failed?.error) throw failed.error;
+        }
+      };
+
       setExecutingLog((prev) => [
         ...prev,
         lang === "bn"
-          ? `${payload.length} জন শিক্ষার্থীর প্রমোশন ও নতুন শিক্ষাবর্ষ "${promoYearName}" প্রক্রিয়া করা হচ্ছে...`
-          : `Processing promotion for ${payload.length} students into "${promoYearName}"...`,
+          ? `${toLocaleNum(activePreviewItems.length, "bn")} জন শিক্ষার্থীর প্রমোশন "${promoYearName}" শিক্ষাবর্ষে প্রক্রিয়া করা হচ্ছে...`
+          : `Processing promotion for ${activePreviewItems.length} student(s) into "${promoYearName}"...`,
       ]);
 
-      // Step 2: Call atomic promote_students RPC FIRST (do not pre-create academic_years rows)
-      let rpcYearId: any = null;
-      let rpcErr: any = null;
-      try {
-        const res = await supabase.rpc("promote_students", {
-          p_institution_id: institution.id,
-          p_new_year_name: promoYearName,
-          p_start_date: promoStartDate,
-          p_end_date: promoEndDate,
-          p_hijri_start_date: promoHijriStart,
-          p_hijri_end_date: promoHijriEnd,
-          p_promotions: payload,
-        });
-        rpcYearId = res.data;
-        rpcErr = res.error;
-      } catch (e) {
-        rpcErr = e;
-      }
+      let newYearId = selectedTargetYear?.id || "";
 
-      let newYearId = "";
-
-      if (!rpcErr) {
-        newYearId = typeof rpcYearId === "string" ? rpcYearId : "";
+      if (promotionMode === "students") {
+        // Specific student promotion path: strictly reuse selectedTargetYear without duplicating academic_years
         if (!newYearId) {
-          const { data: activeYearRow } = await supabase
-            .from("academic_years")
-            .select("id")
-            .eq("institution_id", institution.id)
-            .eq("year_name", promoYearName)
-            .eq("status", "active")
-            .order("created_at", { ascending: false })
-            .limit(1)
-            .maybeSingle();
-          if (activeYearRow?.id) {
-            newYearId = activeYearRow.id;
-          }
+          throw new Error(
+            lang === "bn"
+              ? "টার্গেট শিক্ষাবর্ষ পাওয়া যায়নি।"
+              : "Target academic year not found.",
+          );
         }
 
-        // Mark graduated students inactive so they don't appear in the new year's attendance or fees
+        await updateStudentsDirect(newYearId);
         await markGraduatedStudents();
+        await insertPromotionLogs(activePreviewItems, newYearId);
 
         setExecutingLog((prev) => [
           ...prev,
           lang === "bn"
-            ? `নতুন শিক্ষাবর্ষ "${promoYearName}" সক্রিয় ও প্রমোশন সম্পন্ন হয়েছে।`
-            : `Academic year "${promoYearName}" activated and promotion completed.`,
+            ? `${toLocaleNum(activePreviewItems.length, "bn")} জন নির্বাচিত শিক্ষার্থীর তথ্য "${promoYearName}" শিক্ষাবর্ষে আপডেট হয়েছে।`
+            : `Updated ${activePreviewItems.length} selected student(s) into "${promoYearName}".`,
         ]);
-      } else {
-        // Fallback path ONLY when promote_students RPC fails
-        console.warn("promote_students RPC error, using fallback updates:", rpcErr);
 
-        const { data: existingYears } = await supabase
-          .from("academic_years")
-          .select("*")
-          .eq("institution_id", institution.id)
-          .eq("year_name", promoYearName)
-          .order("created_at", { ascending: false });
+        if (shouldActivateTargetYear) {
+          await supabase
+            .from("academic_years")
+            .update({ status: "archived" })
+            .eq("institution_id", institution.id);
 
-        // Archive all existing years first so strictly ONE year remains active
-        await supabase
-          .from("academic_years")
-          .update({ status: "archived" })
-          .eq("institution_id", institution.id);
-
-        const reuseYearId = selectedTargetYear?.id || existingYears?.[0]?.id;
-        if (reuseYearId) {
-          newYearId = reuseYearId;
           const { error: activateErr } = await supabase
             .from("academic_years")
-            .update({
-              status: "active",
-              start_date: promoStartDate,
-              end_date: promoEndDate,
-              hijri_start_date: promoHijriStart,
-              hijri_end_date: promoHijriEnd,
-            })
+            .update({ status: "active" })
             .eq("id", newYearId);
           if (activateErr) throw activateErr;
-        } else {
-          const { data: createdYear, error: createError } = await supabase
-            .from("academic_years")
-            .insert({
-              institution_id: institution.id,
-              year_name: promoYearName,
-              start_date: promoStartDate,
-              end_date: promoEndDate,
-              hijri_start_date: promoHijriStart,
-              hijri_end_date: promoHijriEnd,
-              status: "active",
-            })
-            .select()
-            .single();
 
-          if (createError) throw createError;
-          if (createdYear) newYearId = createdYear.id;
-        }
-
-        setExecutingLog((prev) => [
-          ...prev,
-          lang === "bn"
-            ? `নতুন শিক্ষাবর্ষ "${promoYearName}" তৈরি ও সক্রিয় করা হয়েছে।`
-            : `New academic year "${promoYearName}" created and activated.`,
-        ]);
-
-        // Update promoted students' BOTH class_id AND academic_year_id
-        for (const promo of validPromotions) {
-          const updateObj: Record<string, any> = {
-            class_id: promo.next_class_id,
-            ...(newYearId ? { academic_year_id: newYearId } : {}),
-          };
-          await supabase
-            .from("students")
-            .update(updateObj)
-            .eq("id", promo.student_id)
-            .eq("institution_id", institution.id);
-        }
-
-        // Handle graduated students
-        await markGraduatedStudents();
-
-        // Update institution config_json with active_academic_year_id & academic_year_start
-        let baseConfig: Record<string, any> = {};
-        if (institution.config_json) {
-          if (typeof institution.config_json === "string") {
-            try {
-              baseConfig = JSON.parse(institution.config_json);
-            } catch {
-              baseConfig = {};
+          let baseConfig: Record<string, any> = {};
+          if (institution.config_json) {
+            if (typeof institution.config_json === "string") {
+              try {
+                baseConfig = JSON.parse(institution.config_json);
+              } catch {
+                baseConfig = {};
+              }
+            } else {
+              baseConfig = { ...institution.config_json };
             }
-          } else {
-            baseConfig = { ...institution.config_json };
           }
+
+          await supabase
+            .from("institutions")
+            .update({
+              config_json: {
+                ...baseConfig,
+                academic_year_start: promoStartDate,
+                active_academic_year_id: newYearId,
+              },
+            })
+            .eq("id", institution.id);
+
+          setExecutingLog((prev) => [
+            ...prev,
+            lang === "bn"
+              ? `"${promoYearName}" শিক্ষাবর্ষটি সক্রিয় করা হয়েছে।`
+              : `Academic year "${promoYearName}" is now active.`,
+          ]);
+        }
+      } else {
+        // Class-wise promotion path: call atomic promote_students RPC FIRST
+        let rpcYearId: any = null;
+        let rpcErr: any = null;
+        try {
+          const res = await supabase.rpc("promote_students", {
+            p_institution_id: institution.id,
+            p_new_year_name: promoYearName,
+            p_start_date: promoStartDate,
+            p_end_date: promoEndDate,
+            p_hijri_start_date: promoHijriStart,
+            p_hijri_end_date: promoHijriEnd,
+            p_promotions: payload,
+          });
+          rpcYearId = res.data;
+          rpcErr = res.error;
+        } catch (e) {
+          rpcErr = e;
         }
 
-        const updatedConfig = {
-          ...baseConfig,
-          academic_year_start: promoStartDate,
-          ...(newYearId ? { active_academic_year_id: newYearId } : {}),
-        };
+        newYearId = "";
 
-        const { error: configError } = await supabase
-          .from("institutions")
-          .update({ config_json: updatedConfig })
-          .eq("id", institution.id);
+        if (!rpcErr) {
+          newYearId = typeof rpcYearId === "string" ? rpcYearId : "";
+          if (!newYearId) {
+            const { data: activeYearRow } = await supabase
+              .from("academic_years")
+              .select("id")
+              .eq("institution_id", institution.id)
+              .eq("year_name", promoYearName)
+              .eq("status", "active")
+              .order("created_at", { ascending: false })
+              .limit(1)
+              .maybeSingle();
+            if (activeYearRow?.id) {
+              newYearId = activeYearRow.id;
+            }
+          }
 
-        if (configError) {
-          console.warn("Error updating institution config:", configError);
+          // Mark graduated students inactive so they don't appear in the new year's attendance or fees
+          await markGraduatedStudents();
+
+          setExecutingLog((prev) => [
+            ...prev,
+            lang === "bn"
+              ? `নতুন শিক্ষাবর্ষ "${promoYearName}" সক্রিয় ও প্রমোশন সম্পন্ন হয়েছে।`
+              : `Academic year "${promoYearName}" activated and promotion completed.`,
+          ]);
+        } else {
+          // Fallback path ONLY when promote_students RPC fails
+          console.warn("promote_students RPC error, using fallback updates:", rpcErr);
+
+          const { data: existingYears } = await supabase
+            .from("academic_years")
+            .select("*")
+            .eq("institution_id", institution.id)
+            .eq("year_name", promoYearName)
+            .order("created_at", { ascending: false });
+
+          // Archive all existing years first so strictly ONE year remains active
+          await supabase
+            .from("academic_years")
+            .update({ status: "archived" })
+            .eq("institution_id", institution.id);
+
+          const reuseYearId = selectedTargetYear?.id || existingYears?.[0]?.id;
+          if (reuseYearId) {
+            newYearId = reuseYearId;
+            const { error: activateErr } = await supabase
+              .from("academic_years")
+              .update({
+                status: "active",
+                start_date: promoStartDate,
+                end_date: promoEndDate,
+                hijri_start_date: promoHijriStart,
+                hijri_end_date: promoHijriEnd,
+              })
+              .eq("id", newYearId);
+            if (activateErr) throw activateErr;
+          } else {
+            const { data: createdYear, error: createError } = await supabase
+              .from("academic_years")
+              .insert({
+                institution_id: institution.id,
+                year_name: promoYearName,
+                start_date: promoStartDate,
+                end_date: promoEndDate,
+                hijri_start_date: promoHijriStart,
+                hijri_end_date: promoHijriEnd,
+                status: "active",
+              })
+              .select()
+              .single();
+
+            if (createError) throw createError;
+            if (createdYear) newYearId = createdYear.id;
+          }
+
+          setExecutingLog((prev) => [
+            ...prev,
+            lang === "bn"
+              ? `নতুন শিক্ষাবর্ষ "${promoYearName}" তৈরি ও সক্রিয় করা হয়েছে।`
+              : `New academic year "${promoYearName}" created and activated.`,
+          ]);
+
+          // Update promoted students' BOTH class_id AND academic_year_id
+          await updateStudentsDirect(newYearId);
+
+          // Handle graduated students & audit logs
+          await markGraduatedStudents();
+          await insertPromotionLogs(activePreviewItems, newYearId);
+
+          // Update institution config_json with active_academic_year_id & academic_year_start
+          let baseConfig: Record<string, any> = {};
+          if (institution.config_json) {
+            if (typeof institution.config_json === "string") {
+              try {
+                baseConfig = JSON.parse(institution.config_json);
+              } catch {
+                baseConfig = {};
+              }
+            } else {
+              baseConfig = { ...institution.config_json };
+            }
+          }
+
+          const updatedConfig = {
+            ...baseConfig,
+            academic_year_start: promoStartDate,
+            ...(newYearId ? { active_academic_year_id: newYearId } : {}),
+          };
+
+          const { error: configError } = await supabase
+            .from("institutions")
+            .update({ config_json: updatedConfig })
+            .eq("id", institution.id);
+
+          if (configError) {
+            console.warn("Error updating institution config:", configError);
+          }
         }
       }
 
@@ -1638,7 +2110,7 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
             end_date: promoEndDate,
             hijri_start_date: promoHijriStart || undefined,
             hijri_end_date: promoHijriEnd || undefined,
-            status: "active",
+            status: shouldActivateTargetYear ? "active" : (selectedTargetYear?.status || "archived"),
             created_at: selectedTargetYear?.created_at || new Date().toISOString(),
           };
           const copyRes = await copyAcademicSetupToYear(
@@ -1682,10 +2154,28 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
           : "Promotion and data update completed successfully!",
       ]);
 
-      setTimeout(() => {
-        onClose();
-        hardReload(); // Refresh app to load new active academic year
-      }, 1500);
+      if (shouldActivateTargetYear) {
+        setTimeout(() => {
+          onClose();
+          hardReload(); // Refresh app to load new active academic year
+        }, 1500);
+      } else {
+        // Stay in wizard with refreshed lists so admin can promote additional batches smoothly
+        setSelectedStudentIds(new Set());
+        setPreviewData([]);
+        await fetchData();
+        await fetchPromotionStudents();
+        if (onUpdate) onUpdate();
+        setStep("config");
+        setSuccessModal({
+          show: true,
+          title: lang === "bn" ? "প্রমোশন সম্পন্ন!" : "Promotion Complete!",
+          message:
+            lang === "bn"
+              ? `${toLocaleNum(activePreviewItems.length, "bn")} জন শিক্ষার্থীকে সফলভাবে "${promoYearName}" শিক্ষাবর্ষে প্রমোশন দেওয়া হয়েছে।`
+              : `${activePreviewItems.length} student(s) successfully promoted into "${promoYearName}".`,
+        });
+      }
     } catch (error: any) {
       console.error(error);
       setExecutingLog((prev) => [...prev, `Error: ${error.message}`]);
@@ -2025,45 +2515,77 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
               </div>
             </div>
 
-            <div
-              className={`p-8 rounded-[2.5rem] text-center space-y-4 border ${
-                isDark
-                  ? "bg-slate-800/50 border-slate-700"
-                  : "bg-slate-50 border-slate-100"
-              }`}
-            >
+            {step === "status" && (
               <div
-                className={`w-16 h-16 rounded-full flex items-center justify-center mx-auto shadow-bubble ${
+                className={`p-6 md:p-8 rounded-[2.5rem] text-center space-y-4 border ${
                   isDark
-                    ? "bg-slate-800 text-blue-400"
-                    : "bg-white text-[#2563EB]"
+                    ? "bg-slate-800/50 border-slate-700"
+                    : "bg-slate-50 border-slate-100"
                 }`}
               >
-                <ArrowRight size={32} />
+                <div
+                  className={`w-16 h-16 rounded-full flex items-center justify-center mx-auto shadow-bubble ${
+                    isDark
+                      ? "bg-slate-800 text-blue-400"
+                      : "bg-white text-[#2563EB]"
+                  }`}
+                >
+                  <GraduationCap size={32} />
+                </div>
+                <h3
+                  className={`text-xl font-black font-noto ${isDark ? "text-slate-200" : "text-slate-700"}`}
+                >
+                  {lang === "bn"
+                    ? "শিক্ষার্থী প্রমোশন শুরু করতে প্রস্তুত?"
+                    : "Ready to promote students?"}
+                </h3>
+                <p
+                  className={`text-sm max-w-lg mx-auto font-noto ${isDark ? "text-slate-400" : "text-slate-500"}`}
+                >
+                  {lang === "bn"
+                    ? "সম্পূর্ণ ক্লাস অনুযায়ী অথবা নির্দিষ্ট শিক্ষার্থী সিলেক্ট করে নতুন শিক্ষাবর্ষ ও পরবর্তী ক্লাসে প্রমোশন দিতে পারবেন।"
+                    : "Promote students either class-wise in bulk or by selecting specific individual students into the target academic year."}
+                </p>
+                <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPromotionMode("class");
+                      setPromotionFormError("");
+                      setStep("config");
+                    }}
+                    className="w-full sm:w-auto px-6 py-3.5 bg-[#2563EB] text-white font-black rounded-2xl shadow-premium hover:scale-[1.02] active:scale-95 transition-all flex items-center justify-center gap-2 text-xs font-noto"
+                  >
+                    <School size={16} />
+                    <span>
+                      {lang === "bn"
+                        ? "ক্লাস অনুযায়ী প্রমোশন"
+                        : "Class-Wise Promotion"}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPromotionMode("students");
+                      setPromotionFormError("");
+                      setStep("config");
+                    }}
+                    className={`w-full sm:w-auto px-6 py-3.5 font-black rounded-2xl border hover:scale-[1.02] active:scale-95 transition-all flex items-center justify-center gap-2 text-xs font-noto ${
+                      isDark
+                        ? "bg-slate-900 border-blue-500/40 text-blue-300 hover:bg-slate-800"
+                        : "bg-white border-blue-200 text-[#1E3A8A] hover:bg-blue-50 shadow-sm"
+                    }`}
+                  >
+                    <UserCheck size={16} className="text-[#2563EB]" />
+                    <span>
+                      {lang === "bn"
+                        ? "নির্দিষ্ট শিক্ষার্থী প্রমোশন"
+                        : "Selected Students Promotion"}
+                    </span>
+                  </button>
+                </div>
               </div>
-              <h3
-                className={`text-xl font-black ${isDark ? "text-slate-300" : "text-slate-700"}`}
-              >
-                {lang === "bn"
-                  ? "নতুন শিক্ষাবর্ষ শুরু করতে প্রস্তুত?"
-                  : "Ready to start a new year?"}
-              </h3>
-              <p
-                className={`text-sm max-w-md mx-auto ${isDark ? "text-slate-500" : "text-slate-400"}`}
-              >
-                {lang === "bn"
-                  ? "নতুন শিক্ষাবর্ষ শুরু করলে বর্তমান শিক্ষাবর্ষ আর্কাইভ হয়ে যাবে এবং আপনি পরীক্ষার ফলাফলের ভিত্তিতে শিক্ষার্থীদের পরবর্তী ক্লাসে প্রমোশন দিতে পারবেন।"
-                  : "Starting a new academic year will archive the current year and allow you to promote students to their next classes based on exam results."}
-              </p>
-              <button
-                onClick={() => setStep("config")}
-                className="px-8 py-4 bg-[#2563EB] text-white font-black rounded-2xl shadow-premium hover:scale-105 transition-transform"
-              >
-                {lang === "bn"
-                  ? "প্রমোশন উইজার্ড শুরু করুন"
-                  : "Start Promotion Wizard"}
-              </button>
-            </div>
+            )}
           </div>
         )}
 
@@ -2448,139 +2970,620 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
               )}
             </div>
 
-            <div className="space-y-4">
-              <h3
-                className={`text-sm font-black uppercase tracking-widest border-b pb-2 ${isDark ? "text-slate-500 border-slate-800" : "text-slate-400 border-slate-100"}`}
+            {/* Promotion Mode Switcher */}
+            <div
+              className={`p-1.5 rounded-2xl border grid grid-cols-2 gap-1.5 ${
+                isDark
+                  ? "bg-slate-900 border-slate-800"
+                  : "bg-slate-100/90 border-slate-200/80"
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  setPromotionMode("class");
+                  setPromotionFormError("");
+                }}
+                className={`py-3 px-3 sm:px-4 rounded-xl text-xs font-black font-noto transition-all flex items-center justify-center gap-2 ${
+                  promotionMode === "class"
+                    ? isDark
+                      ? "bg-[#2563EB] text-white shadow-md"
+                      : "bg-white text-[#1E3A8A] shadow-sm border border-blue-100"
+                    : isDark
+                      ? "text-slate-400 hover:text-slate-200"
+                      : "text-slate-500 hover:text-slate-800"
+                }`}
               >
-                {lang === "bn" ? "প্রমোশন নিয়মাবলী" : "Promotion Rules"}
-              </h3>
+                <School size={15} className={promotionMode === "class" ? "text-[#2563EB] dark:text-white" : ""} />
+                <span>
+                  {lang === "bn"
+                    ? "ক্লাস অনুযায়ী প্রমোশন"
+                    : "Class-Wise Promotion"}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPromotionMode("students");
+                  setPromotionFormError("");
+                }}
+                className={`py-3 px-3 sm:px-4 rounded-xl text-xs font-black font-noto transition-all flex items-center justify-center gap-2 ${
+                  promotionMode === "students"
+                    ? isDark
+                      ? "bg-[#2563EB] text-white shadow-md"
+                      : "bg-white text-[#1E3A8A] shadow-sm border border-blue-100"
+                    : isDark
+                      ? "text-slate-400 hover:text-slate-200"
+                      : "text-slate-500 hover:text-slate-800"
+                }`}
+              >
+                <UserCheck size={15} className={promotionMode === "students" ? "text-[#2563EB] dark:text-white" : ""} />
+                <span>
+                  {lang === "bn"
+                    ? "নির্দিষ্ট শিক্ষার্থী প্রমোশন"
+                    : "Select Specific Students"}
+                </span>
+                {selectedStudentIds.size > 0 && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-[#2563EB] text-white">
+                    {toLocaleNum(selectedStudentIds.size, lang)}
+                  </span>
+                )}
+              </button>
+            </div>
 
-              {classes.map((cls) => (
-                <div
-                  key={cls.id}
-                  className={`p-4 rounded-2xl border flex flex-col md:flex-row md:items-center gap-4 ${
-                    isDark
-                      ? "bg-slate-800/50 border-slate-700"
-                      : "bg-slate-50 border-slate-100"
-                  }`}
+            {promotionFormError && (
+              <div className="p-3.5 rounded-2xl bg-red-500/10 border border-red-500/25 text-red-600 dark:text-red-400 text-xs font-bold flex items-center gap-2 font-noto">
+                <AlertTriangle size={16} className="shrink-0" />
+                <span>{promotionFormError}</span>
+              </div>
+            )}
+
+            {promotionMode === "class" ? (
+              <div className="space-y-4">
+                <h3
+                  className={`text-sm font-black uppercase tracking-widest border-b pb-2 ${isDark ? "text-slate-500 border-slate-800" : "text-slate-400 border-slate-100"}`}
                 >
-                  <div className="w-full md:w-1/4">
-                    <div className="flex items-center gap-2">
-                      <School size={16} className="text-slate-400" />
-                      <span
-                        className={`font-black ${isDark ? "text-slate-300" : "text-slate-700"}`}
-                      >
-                        {cls.class_name}
-                      </span>
+                  {lang === "bn" ? "প্রমোশন নিয়মাবলী (ক্লাস অনুযায়ী)" : "Promotion Rules (Class-Wise)"}
+                </h3>
+
+                {classes.map((cls) => (
+                  <div
+                    key={cls.id}
+                    className={`p-4 rounded-2xl border flex flex-col md:flex-row md:items-center gap-4 ${
+                      isDark
+                        ? "bg-slate-800/50 border-slate-700"
+                        : "bg-slate-50 border-slate-100"
+                    }`}
+                  >
+                    <div className="w-full md:w-1/4">
+                      <div className="flex items-center gap-2">
+                        <School size={16} className="text-slate-400" />
+                        <span
+                          className={`font-black ${isDark ? "text-slate-300" : "text-slate-700"}`}
+                        >
+                          {cls.class_name}
+                        </span>
+                      </div>
                     </div>
-                  </div>
 
-                  <div className="hidden md:block">
-                    <ArrowRight size={16} className="text-slate-300" />
-                  </div>
+                    <div className="hidden md:block">
+                      <ArrowRight size={16} className="text-slate-300" />
+                    </div>
 
-                  <div className="w-full md:w-1/4">
-                    <label className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1 block md:hidden">
-                      {lang === "bn" ? "পরবর্তী ক্লাস" : "Next Class"}
-                    </label>
-                    <select
-                      className={`w-full h-10 border rounded-lg px-3 text-xs font-bold outline-none ${
-                        isDark
-                          ? "bg-slate-900 border-slate-700 text-slate-300"
-                          : "bg-white border-slate-200 text-slate-700"
-                      }`}
-                      value={promotionMap[cls.id]?.nextClassId || ""}
-                      onChange={(e) =>
-                        setPromotionMap({
-                          ...promotionMap,
-                          [cls.id]: {
-                            ...promotionMap[cls.id],
-                            nextClassId: e.target.value,
-                          },
-                        })
-                      }
-                    >
-                      <option value="graduated">
-                        {lang === "bn"
-                          ? "গ্র্যাজুয়েট (বিদায়)"
-                          : "Graduate (Leave)"}
-                      </option>
-                      {classes.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.class_name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="w-full md:w-1/4">
-                    <label className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1 block">
-                      {lang === "bn" ? "পরীক্ষা (ঐচ্ছিক)" : "Exam (Optional)"}
-                    </label>
-                    <select
-                      className={`w-full h-10 border rounded-lg px-3 text-xs font-bold outline-none ${
-                        isDark
-                          ? "bg-slate-900 border-slate-700 text-slate-300"
-                          : "bg-white border-slate-200 text-slate-700"
-                      }`}
-                      value={promotionMap[cls.id]?.examId || ""}
-                      onChange={(e) =>
-                        setPromotionMap({
-                          ...promotionMap,
-                          [cls.id]: {
-                            ...promotionMap[cls.id],
-                            examId: e.target.value,
-                          },
-                        })
-                      }
-                    >
-                      <option value="">
-                        {lang === "bn"
-                          ? "পরীক্ষা ছাড়া (সরাসরি প্রমোশন)"
-                          : "Without Exam (Direct Promotion)"}
-                      </option>
-                      {exams
-                        .filter((e) => e.class_id === cls.id)
-                        .map((e) => (
-                          <option key={e.id} value={e.id}>
-                            {e.exam_name}
-                          </option>
-                        ))}
-                    </select>
-                  </div>
-
-                  <div className="w-full md:w-1/6">
-                    <label className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1 block">
-                      {lang === "bn" ? "পাস মার্ক % (ঐচ্ছিক)" : "Pass Mark % (Optional)"}
-                    </label>
-                    <div className="relative">
-                      <input
-                        type="number"
+                    <div className="w-full md:w-1/4">
+                      <label className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1 block md:hidden">
+                        {lang === "bn" ? "পরবর্তী ক্লাস" : "Next Class"}
+                      </label>
+                      <select
                         className={`w-full h-10 border rounded-lg px-3 text-xs font-bold outline-none ${
                           isDark
                             ? "bg-slate-900 border-slate-700 text-slate-300"
                             : "bg-white border-slate-200 text-slate-700"
                         }`}
-                        placeholder="Pass %"
-                        value={promotionMap[cls.id]?.passMark ?? ""}
+                        value={promotionMap[cls.id]?.nextClassId || ""}
                         onChange={(e) =>
                           setPromotionMap({
                             ...promotionMap,
                             [cls.id]: {
                               ...promotionMap[cls.id],
-                              passMark: e.target.value === "" ? 0 : parseFloat(e.target.value),
+                              nextClassId: e.target.value,
                             },
                           })
                         }
-                      />
-                      <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] font-bold text-slate-400">
-                        %
-                      </span>
+                      >
+                        <option value="graduated">
+                          {lang === "bn"
+                            ? "গ্র্যাজুয়েট (বিদায়)"
+                            : "Graduate (Leave)"}
+                        </option>
+                        {classes.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.class_name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="w-full md:w-1/4">
+                      <label className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1 block">
+                        {lang === "bn" ? "পরীক্ষা (ঐচ্ছিক)" : "Exam (Optional)"}
+                      </label>
+                      <select
+                        className={`w-full h-10 border rounded-lg px-3 text-xs font-bold outline-none ${
+                          isDark
+                            ? "bg-slate-900 border-slate-700 text-slate-300"
+                            : "bg-white border-slate-200 text-slate-700"
+                        }`}
+                        value={promotionMap[cls.id]?.examId || ""}
+                        onChange={(e) =>
+                          setPromotionMap({
+                            ...promotionMap,
+                            [cls.id]: {
+                              ...promotionMap[cls.id],
+                              examId: e.target.value,
+                            },
+                          })
+                        }
+                      >
+                        <option value="">
+                          {lang === "bn"
+                            ? "পরীক্ষা ছাড়া (সরাসরি প্রমোশন)"
+                            : "Without Exam (Direct Promotion)"}
+                        </option>
+                        {exams
+                          .filter((e) => e.class_id === cls.id)
+                          .map((e) => (
+                            <option key={e.id} value={e.id}>
+                              {e.exam_name}
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+
+                    <div className="w-full md:w-1/6">
+                      <label className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1 block">
+                        {lang === "bn" ? "পাস মার্ক % (ঐচ্ছিক)" : "Pass Mark % (Optional)"}
+                      </label>
+                      <div className="relative">
+                        <input
+                          type="number"
+                          className={`w-full h-10 border rounded-lg px-3 text-xs font-bold outline-none ${
+                            isDark
+                              ? "bg-slate-900 border-slate-700 text-slate-300"
+                              : "bg-white border-slate-200 text-slate-700"
+                          }`}
+                          placeholder="Pass %"
+                          value={promotionMap[cls.id]?.passMark ?? ""}
+                          onChange={(e) =>
+                            setPromotionMap({
+                              ...promotionMap,
+                              [cls.id]: {
+                                ...promotionMap[cls.id],
+                                passMark: e.target.value === "" ? 0 : parseFloat(e.target.value),
+                              },
+                            })
+                          }
+                        />
+                        <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] font-bold text-slate-400">
+                          %
+                        </span>
+                      </div>
                     </div>
                   </div>
+                ))}
+              </div>
+            ) : (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2 border-slate-100 dark:border-slate-800">
+                  <h3
+                    className={`text-sm font-black uppercase tracking-widest ${isDark ? "text-slate-400" : "text-slate-500"}`}
+                  >
+                    {lang === "bn"
+                      ? "নির্দিষ্ট শিক্ষার্থী নির্বাচন করুন"
+                      : "Select Specific Students"}
+                  </h3>
+                  <div className="flex items-center gap-2 text-xs font-bold">
+                    <span
+                      className={`px-2.5 py-1 rounded-lg font-noto ${
+                        isDark
+                          ? "bg-slate-800 text-slate-300"
+                          : "bg-slate-100 text-slate-600"
+                      }`}
+                    >
+                      {lang === "bn"
+                        ? `মোট যোগ্য: ${toLocaleNum(eligiblePromoStudents.length, "bn")} জন`
+                        : `Eligible: ${eligiblePromoStudents.length}`}
+                    </span>
+                    <span className="px-2.5 py-1 rounded-lg bg-blue-600 text-white font-black font-noto">
+                      {lang === "bn"
+                        ? `নির্বাচিত: ${toLocaleNum(selectedStudentIds.size, "bn")} জন`
+                        : `Selected: ${selectedStudentIds.size}`}
+                    </span>
+                  </div>
                 </div>
-              ))}
-            </div>
+
+                {/* Filter & Search Bar */}
+                <div
+                  className={`p-4 rounded-2xl border space-y-3 ${
+                    isDark
+                      ? "bg-slate-800/50 border-slate-700"
+                      : "bg-slate-50 border-slate-200/70"
+                  }`}
+                >
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+                    <div className="md:col-span-4">
+                      <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1 block">
+                        {lang === "bn" ? "ক্লাস ফিল্টার" : "Filter by Class"}
+                      </label>
+                      <div className="relative">
+                        <Filter
+                          size={14}
+                          className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
+                        />
+                        <select
+                          value={studentClassFilter}
+                          onChange={(e) => setStudentClassFilter(e.target.value)}
+                          className={`w-full h-10 pl-8 pr-3 border rounded-xl text-xs font-bold outline-none ${
+                            isDark
+                              ? "bg-slate-900 border-slate-700 text-slate-200"
+                              : "bg-white border-slate-200 text-slate-700"
+                          }`}
+                        >
+                          <option value="all">
+                            {lang === "bn"
+                              ? `সকল ক্লাস (${toLocaleNum(eligiblePromoStudents.length, "bn")})`
+                              : `All Classes (${eligiblePromoStudents.length})`}
+                          </option>
+                          {classes.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.class_name} ({toLocaleNum(eligibleCountByClass[c.id] || 0, lang)})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="md:col-span-5">
+                      <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1 block">
+                        {lang === "bn" ? "শিক্ষার্থী খুঁজুন" : "Search Student"}
+                      </label>
+                      <div className="relative">
+                        <Search
+                          size={14}
+                          className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
+                        />
+                        <input
+                          type="text"
+                          value={studentSearchQuery}
+                          onChange={(e) => setStudentSearchQuery(e.target.value)}
+                          placeholder={
+                            lang === "bn"
+                              ? "নাম, রোল বা মোবাইল নম্বর দিয়ে খুঁজুন..."
+                              : "Search by name, roll, or phone..."
+                          }
+                          className={`w-full h-10 pl-9 pr-8 border rounded-xl text-xs font-bold outline-none ${
+                            isDark
+                              ? "bg-slate-900 border-slate-700 text-slate-200 placeholder:text-slate-500"
+                              : "bg-white border-slate-200 text-slate-700 placeholder:text-slate-400"
+                          }`}
+                        />
+                        {studentSearchQuery && (
+                          <button
+                            type="button"
+                            onClick={() => setStudentSearchQuery("")}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                          >
+                            <X size={14} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="md:col-span-3 flex items-end gap-2">
+                      <button
+                        type="button"
+                        onClick={toggleSelectAllFiltered}
+                        disabled={filteredPromoStudents.length === 0}
+                        className={`flex-1 h-10 px-3 rounded-xl text-xs font-black font-noto border flex items-center justify-center gap-1.5 transition-all active:scale-95 disabled:opacity-40 ${
+                          allFilteredSelected
+                            ? "bg-[#2563EB] text-white border-[#2563EB]"
+                            : isDark
+                              ? "bg-slate-900 border-slate-700 text-slate-200 hover:border-blue-500/50"
+                              : "bg-white border-slate-200 text-[#1E3A8A] hover:border-blue-300"
+                        }`}
+                      >
+                        {allFilteredSelected ? (
+                          <CheckSquare size={14} />
+                        ) : (
+                          <Square size={14} />
+                        )}
+                        <span>
+                          {allFilteredSelected
+                            ? lang === "bn"
+                              ? "সব বাদ দিন"
+                              : "Deselect All"
+                            : lang === "bn"
+                              ? "সব সিলেক্ট"
+                              : "Select All"}
+                        </span>
+                      </button>
+                      {selectedStudentIds.size > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedStudentIds(new Set())}
+                          className={`h-10 px-3 rounded-xl text-xs font-black font-noto border transition-all ${
+                            isDark
+                              ? "bg-red-950/30 border-red-900/50 text-red-400 hover:bg-red-900/40"
+                              : "bg-red-50 border-red-200 text-red-600 hover:bg-red-100"
+                          }`}
+                          title={lang === "bn" ? "সকল সিলেকশন মুছুন" : "Clear selection"}
+                        >
+                          <X size={14} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Bulk Next Class Assignment Bar for Selected Students */}
+                  {selectedStudentIds.size > 0 && (
+                    <div
+                      className={`pt-3 border-t flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
+                        isDark ? "border-slate-700" : "border-slate-200/80"
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 text-xs font-black font-noto text-[#2563EB] dark:text-blue-400">
+                        <Users size={15} />
+                        <span>
+                          {lang === "bn"
+                            ? `নির্বাচিত ${toLocaleNum(selectedStudentIds.size, "bn")} জনের পরবর্তী ক্লাস একসাথে সেট করুন:`
+                            : `Set Next Class for ${selectedStudentIds.size} selected:`}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <select
+                          value={bulkTargetClassId}
+                          onChange={(e) => setBulkTargetClassId(e.target.value)}
+                          className={`h-9 border rounded-xl px-3 text-xs font-bold outline-none ${
+                            isDark
+                              ? "bg-slate-900 border-slate-700 text-slate-200"
+                              : "bg-white border-blue-200 text-[#1E3A8A]"
+                          }`}
+                        >
+                          <option value="__auto__">
+                            {lang === "bn"
+                              ? "স্বয়ংক্রিয় পরবর্তী ক্লাস"
+                              : "Auto Next Class"}
+                          </option>
+                          <option value="graduated">
+                            {lang === "bn"
+                              ? "গ্র্যাজুয়েট (বিদায়)"
+                              : "Graduate (Leave)"}
+                          </option>
+                          {classes.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.class_name}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={handleApplyBulkTargetClass}
+                          className="h-9 px-3.5 rounded-xl bg-[#2563EB] hover:bg-blue-700 text-white text-xs font-black font-noto transition-all active:scale-95 shrink-0"
+                        >
+                          {lang === "bn" ? "প্রয়োগ করুন" : "Apply"}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Student Selection List */}
+                <div
+                  className={`rounded-2xl border overflow-hidden ${
+                    isDark
+                      ? "bg-slate-900 border-slate-800"
+                      : "bg-white border-slate-200/80"
+                  }`}
+                >
+                  {loadingPromoStudents ? (
+                    <div className="py-14 flex flex-col items-center justify-center gap-3">
+                      <Loader2 size={28} className="animate-spin text-[#2563EB]" />
+                      <p className="text-xs font-bold text-slate-400 font-noto">
+                        {lang === "bn"
+                          ? "শিক্ষার্থী তালিকা লোড হচ্ছে..."
+                          : "Loading students..."}
+                      </p>
+                    </div>
+                  ) : filteredPromoStudents.length === 0 ? (
+                    <div className="py-12 px-4 text-center space-y-2">
+                      <Users size={32} className="mx-auto text-slate-300 dark:text-slate-600" />
+                      <p className="text-sm font-black text-slate-500 dark:text-slate-400 font-noto">
+                        {eligiblePromoStudents.length === 0
+                          ? lang === "bn"
+                            ? "এই টার্গেট শিক্ষাবর্ষে প্রমোশন দেওয়ার মতো আর কোনো শিক্ষার্থী বাকি নেই।"
+                            : "No eligible students remaining for this target academic year."
+                          : lang === "bn"
+                            ? "এই ফিল্টার বা সার্চে কোনো শিক্ষার্থী পাওয়া যায়নি।"
+                            : "No students matched your filter or search."}
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="max-h-[420px] overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                      {filteredPromoStudents.map((student) => {
+                        const isSelected = selectedStudentIds.has(student.id);
+                        const currentClassName =
+                          classNameMap.get(student.class_id) ||
+                          (lang === "bn" ? "অনির্ধারিত" : "Unassigned");
+                        const assignedNextId =
+                          studentNextClassMap[student.id] ||
+                          getDefaultNextClassId(student.class_id);
+                        const studentYearName = student.academic_year_id
+                          ? yearNameMap.get(student.academic_year_id)
+                          : null;
+
+                        return (
+                          <div
+                            key={student.id}
+                            className={`p-3 sm:p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
+                              isSelected
+                                ? isDark
+                                  ? "bg-blue-950/30"
+                                  : "bg-blue-50/70"
+                                : isDark
+                                  ? "hover:bg-slate-800/40"
+                                  : "hover:bg-slate-50/70"
+                            }`}
+                          >
+                            <div
+                              onClick={() => toggleSelectStudent(student)}
+                              className="flex items-center gap-3 cursor-pointer flex-1 min-w-0"
+                            >
+                              <div
+                                className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition-all ${
+                                  isSelected
+                                    ? "bg-[#2563EB] border-[#2563EB] text-white"
+                                    : isDark
+                                      ? "border-slate-600 bg-slate-800"
+                                      : "border-slate-300 bg-white"
+                                }`}
+                              >
+                                {isSelected && <Check size={13} strokeWidth={3} />}
+                              </div>
+                              <div
+                                className={`w-9 h-9 rounded-xl flex items-center justify-center text-xs font-black shrink-0 ${
+                                  isSelected
+                                    ? "bg-[#2563EB] text-white"
+                                    : isDark
+                                      ? "bg-slate-800 text-slate-300"
+                                      : "bg-slate-100 text-slate-600"
+                                }`}
+                              >
+                                {student.roll !== null && student.roll !== undefined
+                                  ? toLocaleNum(Number(student.roll) || 0, lang)
+                                  : "—"}
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span
+                                    className={`text-xs sm:text-sm font-black truncate font-noto ${
+                                      isDark ? "text-slate-100" : "text-slate-800"
+                                    }`}
+                                  >
+                                    {student.student_name}
+                                  </span>
+                                  <span
+                                    className={`px-2 py-0.5 rounded-md text-[10px] font-bold font-noto ${
+                                      isDark
+                                        ? "bg-slate-800 text-slate-300"
+                                        : "bg-slate-100 text-slate-600"
+                                    }`}
+                                  >
+                                    {currentClassName}
+                                  </span>
+                                  {studentYearName &&
+                                    student.academic_year_id !== currentYear?.id && (
+                                      <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300">
+                                        {studentYearName}
+                                      </span>
+                                    )}
+                                </div>
+                                {student.guardian_phone && (
+                                  <div className="text-[11px] font-semibold text-slate-400 mt-0.5">
+                                    {student.guardian_phone}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+
+                            {isSelected && (
+                              <div
+                                className="flex items-center gap-2 pl-8 sm:pl-0 shrink-0"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <ArrowRight
+                                  size={14}
+                                  className="text-[#2563EB] shrink-0 hidden sm:block"
+                                />
+                                <select
+                                  value={assignedNextId}
+                                  onChange={(e) =>
+                                    setStudentNextClassMap((prev) => ({
+                                      ...prev,
+                                      [student.id]: e.target.value,
+                                    }))
+                                  }
+                                  className={`w-full sm:w-44 h-9 border rounded-xl px-2.5 text-xs font-bold outline-none ${
+                                    isDark
+                                      ? "bg-slate-900 border-blue-700/60 text-blue-300"
+                                      : "bg-white border-blue-200 text-[#1E3A8A]"
+                                  }`}
+                                >
+                                  <option value="graduated">
+                                    {lang === "bn"
+                                      ? "গ্র্যাজুয়েট (বিদায়)"
+                                      : "Graduate (Leave)"}
+                                  </option>
+                                  {classes.map((c) => (
+                                    <option key={c.id} value={c.id}>
+                                      {c.class_name}
+                                      {c.id === student.class_id
+                                        ? lang === "bn"
+                                          ? " (পুনরাবৃত্তি)"
+                                          : " (Retain)"
+                                        : ""}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Target Year Activation Control for Partial/Specific Student Promotion */}
+                {selectedTargetYear && (
+                  <label
+                    className={`flex items-start gap-3 p-4 rounded-2xl border cursor-pointer transition-colors ${
+                      activateTargetYearOnSelected
+                        ? isDark
+                          ? "bg-emerald-950/25 border-emerald-700/60"
+                          : "bg-emerald-50/70 border-emerald-200"
+                        : isDark
+                          ? "bg-slate-800/50 border-slate-700"
+                          : "bg-slate-50 border-slate-200/80"
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={activateTargetYearOnSelected}
+                      onChange={(e) =>
+                        setActivateTargetYearOnSelected(e.target.checked)
+                      }
+                      className="mt-1 w-4 h-4 rounded accent-[#2563EB]"
+                    />
+                    <div className="space-y-0.5">
+                      <div className="text-xs font-black font-noto">
+                        {lang === "bn"
+                          ? `প্রমোশন শেষে টার্গেট শিক্ষাবর্ষ (${selectedTargetYear.year_name}) সক্রিয় (Active) করুন`
+                          : `Activate target academic year (${selectedTargetYear.year_name}) after promotion`}
+                      </div>
+                      <p
+                        className={`text-[11px] font-semibold font-noto leading-relaxed ${
+                          isDark ? "text-slate-400" : "text-slate-500"
+                        }`}
+                      >
+                        {lang === "bn"
+                          ? "টিক না দিলে বর্তমান শিক্ষাবর্ষ সক্রিয় থাকবে, ফলে পরবর্তীতে ধাপে ধাপে অন্যান্য শিক্ষার্থীদেরও প্রমোশন দেওয়া যাবে।"
+                          : "Leave unchecked to keep the current year active while promoting students in batches."}
+                      </p>
+                    </div>
+                  </label>
+                )}
+              </div>
+            )}
 
             {/* Optional Setup Carry-Over for Promotion Target Year */}
             {currentYear && selectedTargetYear && (
@@ -2669,22 +3672,52 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
               </div>
             )}
 
-            <div className="flex justify-end pt-4">
+            <div className="flex items-center justify-between gap-3 pt-4">
               <button
+                type="button"
+                onClick={() => {
+                  setPromotionFormError("");
+                  setStep("status");
+                }}
+                className={`px-5 py-3.5 font-black rounded-2xl text-xs transition-colors ${
+                  isDark
+                    ? "bg-slate-800 text-slate-400 hover:bg-slate-700"
+                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                }`}
+              >
+                {lang === "bn" ? "ফিরে যান" : "Back"}
+              </button>
+              <button
+                type="button"
                 onClick={handleGeneratePreview}
-                disabled={loading || !isPromotionActive || !selectedTargetYear}
-                className={`px-8 py-4 text-white font-black rounded-2xl shadow-premium flex items-center gap-2 ${
-                  !isPromotionActive || !selectedTargetYear
+                disabled={
+                  loading ||
+                  !isPromotionActive ||
+                  !selectedTargetYear ||
+                  (promotionMode === "students" && selectedStudentIds.size === 0)
+                }
+                className={`px-7 py-4 text-white font-black rounded-2xl shadow-premium flex items-center gap-2 text-xs sm:text-sm font-noto ${
+                  !isPromotionActive ||
+                  !selectedTargetYear ||
+                  (promotionMode === "students" && selectedStudentIds.size === 0)
                     ? "bg-slate-400 cursor-not-allowed opacity-50"
-                    : "bg-[#2563EB] hover:scale-105 transition-transform"
+                    : "bg-[#2563EB] hover:scale-[1.02] active:scale-95 transition-transform"
                 } disabled:opacity-50`}
               >
                 {loading ? (
-                  <Loader2 className="animate-spin" />
+                  <Loader2 className="animate-spin" size={18} />
                 ) : (
                   <>
-                    {lang === "bn" ? "প্রিভিউ তৈরি করুন" : "Generate Preview"}{" "}
-                    <ArrowRight size={20} />
+                    <span>
+                      {promotionMode === "students" && selectedStudentIds.size > 0
+                        ? lang === "bn"
+                          ? `প্রিভিউ দেখুন (${toLocaleNum(selectedStudentIds.size, "bn")} জন)`
+                          : `Review (${selectedStudentIds.size})`
+                        : lang === "bn"
+                          ? "প্রিভিউ তৈরি করুন"
+                          : "Generate Preview"}
+                    </span>
+                    <ArrowRight size={18} />
                   </>
                 )}
               </button>
@@ -2693,21 +3726,126 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
         )}
 
         {step === "preview" && (
-          <div className="space-y-6">
+          <div className="space-y-5">
             <div
-              className={`flex items-center gap-4 p-4 rounded-2xl border text-sm font-bold ${
+              className={`flex items-center gap-3 p-4 rounded-2xl border text-xs sm:text-sm font-bold font-noto ${
                 isDark
-                  ? "bg-amber-900/20 border-amber-900/30 text-amber-500"
-                  : "bg-amber-50 border-amber-100 text-amber-700"
+                  ? "bg-amber-900/20 border-amber-900/30 text-amber-400"
+                  : "bg-amber-50 border-amber-100 text-amber-800"
               }`}
             >
-              <AlertTriangle size={20} />
+              <AlertTriangle size={20} className="shrink-0" />
               <p>
                 {lang === "bn"
-                  ? "দয়া করে প্রমোশন তালিকাটি সাবধানে পর্যালোচনা করুন। এই কাজটি বাতিল করা যাবে না।"
-                  : "Please review the promotion list carefully. This action is irreversible."}
+                  ? "দয়া করে প্রমোশন তালিকাটি সাবধানে পর্যালোচনা করুন। প্রয়োজনে এখান থেকেও নির্দিষ্ট শিক্ষার্থী আনচেক বা পরবর্তী ক্লাস পরিবর্তন করতে পারবেন।"
+                  : "Please review the promotion list carefully. You can still uncheck specific students or adjust their next class before confirming."}
               </p>
             </div>
+
+            {/* Summary Strip */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div
+                className={`p-3.5 rounded-2xl border ${
+                  isDark
+                    ? "bg-slate-900 border-slate-800"
+                    : "bg-white border-slate-200/80"
+                }`}
+              >
+                <div className="text-[10px] font-black uppercase tracking-wider text-slate-400">
+                  {lang === "bn" ? "মোট নির্বাচিত" : "Selected"}
+                </div>
+                <div className="text-xl font-black text-[#2563EB] mt-0.5">
+                  {toLocaleNum(previewSummary.selectedCount, lang)}
+                </div>
+              </div>
+              <div
+                className={`p-3.5 rounded-2xl border ${
+                  isDark
+                    ? "bg-slate-900 border-slate-800"
+                    : "bg-white border-slate-200/80"
+                }`}
+              >
+                <div className="text-[10px] font-black uppercase tracking-wider text-slate-400">
+                  {lang === "bn" ? "প্রমোশন" : "Promoted"}
+                </div>
+                <div className="text-xl font-black text-emerald-500 mt-0.5">
+                  {toLocaleNum(previewSummary.promotedCount, lang)}
+                </div>
+              </div>
+              <div
+                className={`p-3.5 rounded-2xl border ${
+                  isDark
+                    ? "bg-slate-900 border-slate-800"
+                    : "bg-white border-slate-200/80"
+                }`}
+              >
+                <div className="text-[10px] font-black uppercase tracking-wider text-slate-400">
+                  {lang === "bn" ? "পুনরাবৃত্তি" : "Retained"}
+                </div>
+                <div className="text-xl font-black text-amber-500 mt-0.5">
+                  {toLocaleNum(previewSummary.retainedCount, lang)}
+                </div>
+              </div>
+              <div
+                className={`p-3.5 rounded-2xl border ${
+                  isDark
+                    ? "bg-slate-900 border-slate-800"
+                    : "bg-white border-slate-200/80"
+                }`}
+              >
+                <div className="text-[10px] font-black uppercase tracking-wider text-slate-400">
+                  {lang === "bn" ? "বিদায়" : "Graduated"}
+                </div>
+                <div className="text-xl font-black text-purple-500 mt-0.5">
+                  {toLocaleNum(previewSummary.graduatedCount, lang)}
+                </div>
+              </div>
+            </div>
+
+            {/* Preview Quick Filter Bar */}
+            {previewData.length > 5 && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <select
+                  value={previewClassFilter}
+                  onChange={(e) => setPreviewClassFilter(e.target.value)}
+                  className={`h-10 border rounded-xl px-3 text-xs font-bold outline-none ${
+                    isDark
+                      ? "bg-slate-900 border-slate-700 text-slate-200"
+                      : "bg-white border-slate-200 text-slate-700"
+                  }`}
+                >
+                  <option value="all">
+                    {lang === "bn" ? "সকল ক্লাস দেখুন" : "All Classes"}
+                  </option>
+                  {classes.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.class_name}
+                    </option>
+                  ))}
+                </select>
+                <div className="relative">
+                  <Search
+                    size={14}
+                    className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
+                  />
+                  <input
+                    type="text"
+                    value={previewSearch}
+                    onChange={(e) => setPreviewSearch(e.target.value)}
+                    placeholder={
+                      lang === "bn"
+                        ? "প্রিভিউ তালিকায় নাম বা রোল খুঁজুন..."
+                        : "Search preview by name or roll..."
+                    }
+                    className={`w-full h-10 pl-9 pr-3 border rounded-xl text-xs font-bold outline-none ${
+                      isDark
+                        ? "bg-slate-900 border-slate-700 text-slate-200 placeholder:text-slate-500"
+                        : "bg-white border-slate-200 text-slate-700 placeholder:text-slate-400"
+                    }`}
+                  />
+                </div>
+              </div>
+            )}
 
             <div
               className={`rounded-[2rem] border overflow-x-auto no-scrollbar ${
@@ -2716,9 +3854,31 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
                   : "bg-white border-slate-100"
               }`}
             >
-              <table className="w-full text-left min-w-[600px]">
+              <table className="w-full text-left min-w-[680px]">
                 <thead className={isDark ? "bg-slate-800" : "bg-slate-50"}>
                   <tr>
+                    <th className="p-4 w-12">
+                      <button
+                        type="button"
+                        onClick={toggleAllFilteredPreview}
+                        className="flex items-center justify-center text-[#2563EB]"
+                        title={
+                          allFilteredPreviewSelected
+                            ? lang === "bn"
+                              ? "সব বাদ দিন"
+                              : "Deselect all"
+                            : lang === "bn"
+                              ? "সব সিলেক্ট"
+                              : "Select all"
+                        }
+                      >
+                        {allFilteredPreviewSelected ? (
+                          <CheckSquare size={17} />
+                        ) : (
+                          <Square size={17} className="text-slate-400" />
+                        )}
+                      </button>
+                    </th>
                     <th
                       className={`p-4 text-[10px] font-black uppercase ${isDark ? "text-slate-500" : "text-slate-400"}`}
                     >
@@ -2749,74 +3909,147 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
                 <tbody
                   className={`divide-y ${isDark ? "divide-slate-800" : "divide-slate-50"}`}
                 >
-                  {previewData.map((p, idx) => (
-                    <tr
-                      key={idx}
-                      className={
-                        isDark
-                          ? "hover:bg-slate-800/50"
-                          : "hover:bg-slate-50/50"
-                      }
-                    >
-                      <td className="p-4">
-                        <div
-                          className={`font-black text-xs ${isDark ? "text-slate-300" : "text-slate-700"}`}
-                        >
-                          {p.student_name}
-                        </div>
-                        <div
-                          className={`text-[10px] ${isDark ? "text-slate-500" : "text-slate-400"}`}
-                        >
-                          Roll: {p.roll}
-                        </div>
-                      </td>
-                      <td
-                        className={`p-4 text-xs font-bold ${isDark ? "text-slate-500" : "text-slate-500"}`}
+                  {filteredPreviewData.map(({ item: p, originalIndex }) => {
+                    const isChecked = p.selected !== false;
+                    return (
+                      <tr
+                        key={p.student_id || originalIndex}
+                        className={`transition-opacity ${
+                          !isChecked ? "opacity-45" : ""
+                        } ${
+                          isDark
+                            ? "hover:bg-slate-800/50"
+                            : "hover:bg-slate-50/50"
+                        }`}
                       >
-                        {p.current_class_name}
-                      </td>
-                      <td className="p-4">
-                        <div
-                          className={`text-xs font-black ${
-                            !p.has_exam
-                              ? "text-blue-500"
-                              : p.result_status === "promoted" || p.result_status === "graduated"
-                                ? "text-emerald-500"
-                                : "text-red-500"
-                          }`}
+                        <td className="p-4">
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() => togglePreviewRowSelected(originalIndex)}
+                            className="w-4 h-4 rounded accent-[#2563EB] cursor-pointer"
+                          />
+                        </td>
+                        <td className="p-4">
+                          <div
+                            className={`font-black text-xs ${isDark ? "text-slate-200" : "text-slate-700"}`}
+                          >
+                            {p.student_name}
+                          </div>
+                          <div
+                            className={`text-[10px] ${isDark ? "text-slate-500" : "text-slate-400"}`}
+                          >
+                            {lang === "bn" ? "রোল" : "Roll"}: {p.roll ?? "—"}
+                          </div>
+                        </td>
+                        <td
+                          className={`p-4 text-xs font-bold ${isDark ? "text-slate-400" : "text-slate-500"}`}
                         >
-                          {p.has_exam
-                            ? `${p.percentage}% (${p.failed_subjects} ${lang === "bn" ? "টি ফেল" : "failed"})`
-                            : (lang === "bn" ? "পরীক্ষা ছাড়া" : "Without Exam")}
-                        </div>
-                      </td>
-                      <td className="p-4">
-                        <span
-                          className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase ${
-                            p.result_status === "promoted"
-                              ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-400"
+                          {p.current_class_name}
+                        </td>
+                        <td className="p-4">
+                          <div
+                            className={`text-xs font-black ${
+                              !p.has_exam
+                                ? "text-blue-500"
+                                : p.result_status === "promoted" || p.result_status === "graduated"
+                                  ? "text-emerald-500"
+                                  : "text-red-500"
+                            }`}
+                          >
+                            {p.has_exam
+                              ? `${p.percentage}% (${p.failed_subjects} ${lang === "bn" ? "টি ফেল" : "failed"})`
+                              : (lang === "bn" ? "পরীক্ষা ছাড়া" : "Without Exam")}
+                          </div>
+                        </td>
+                        <td className="p-4">
+                          <span
+                            className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase ${
+                              p.result_status === "promoted"
+                                ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-400"
+                                : p.result_status === "graduated"
+                                  ? "bg-purple-100 text-purple-700 dark:bg-purple-950/50 dark:text-purple-400"
+                                  : "bg-amber-100 text-amber-700 dark:bg-amber-950/50 dark:text-amber-400"
+                            }`}
+                          >
+                            {p.result_status === "promoted"
+                              ? (lang === "bn" ? "প্রমোশন" : "Promoted")
                               : p.result_status === "graduated"
-                                ? "bg-purple-100 text-purple-700 dark:bg-purple-950/50 dark:text-purple-400"
-                                : "bg-amber-100 text-amber-700 dark:bg-amber-950/50 dark:text-amber-400"
-                          }`}
-                        >
-                          {p.result_status === "promoted"
-                            ? (lang === "bn" ? "প্রমোশন" : "Promoted")
-                            : p.result_status === "graduated"
-                              ? (lang === "bn" ? "বিদায়" : "Graduated")
-                              : (lang === "bn" ? "পুনরাবৃত্তি" : "Retained")}
-                        </span>
-                      </td>
-                      <td
-                        className={`p-4 text-xs font-bold ${isDark ? "text-blue-400" : "text-[#1E3A8A]"}`}
-                      >
-                        {p.next_class_name}
-                      </td>
-                    </tr>
-                  ))}
+                                ? (lang === "bn" ? "বিদায়" : "Graduated")
+                                : (lang === "bn" ? "পুনরাবৃত্তি" : "Retained")}
+                          </span>
+                        </td>
+                        <td className="p-4">
+                          <select
+                            disabled={!isChecked}
+                            value={p.next_class_id}
+                            onChange={(e) =>
+                              updatePreviewRowNextClass(originalIndex, e.target.value)
+                            }
+                            className={`h-9 border rounded-xl px-2.5 text-xs font-bold outline-none disabled:opacity-50 ${
+                              isDark
+                                ? "bg-slate-800 border-slate-700 text-blue-300"
+                                : "bg-slate-50 border-slate-200 text-[#1E3A8A]"
+                            }`}
+                          >
+                            <option value="graduated">
+                              {lang === "bn"
+                                ? "বিদায় (গ্র্যাজুয়েট)"
+                                : "Graduated"}
+                            </option>
+                            {classes.map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.class_name}
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
+
+            {/* Activation Status Strip for Specific Student Mode */}
+            {promotionMode === "students" && selectedTargetYear && (
+              <label
+                className={`p-4 rounded-2xl border flex items-center justify-between gap-3 cursor-pointer ${
+                  activateTargetYearOnSelected
+                    ? isDark
+                      ? "bg-emerald-950/25 border-emerald-700/60"
+                      : "bg-emerald-50/70 border-emerald-200"
+                    : isDark
+                      ? "bg-slate-800/60 border-slate-700"
+                      : "bg-slate-50 border-slate-200"
+                }`}
+              >
+                <div className="flex items-center gap-2.5 text-xs font-black font-noto">
+                  <input
+                    type="checkbox"
+                    checked={activateTargetYearOnSelected}
+                    onChange={(e) =>
+                      setActivateTargetYearOnSelected(e.target.checked)
+                    }
+                    className="w-4 h-4 rounded accent-[#2563EB]"
+                  />
+                  <span>
+                    {lang === "bn"
+                      ? `টার্গেট শিক্ষাবর্ষ (${selectedTargetYear.year_name}) সক্রিয় (Active) করুন`
+                      : `Activate target academic year (${selectedTargetYear.year_name})`}
+                  </span>
+                </div>
+                <span className="text-[11px] font-bold text-slate-400 font-noto">
+                  {activateTargetYearOnSelected
+                    ? lang === "bn"
+                      ? "সক্রিয় হবে"
+                      : "Will activate"
+                    : lang === "bn"
+                      ? "বর্তমান বছর সক্রিয় থাকবে"
+                      : "Current year stays active"}
+                </span>
+              </label>
+            )}
 
             {/* Setup Copy Confirmation Strip inside Preview Step */}
             {currentYear && selectedTargetYear && (
@@ -2860,24 +4093,32 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
 
             <div className="flex justify-between pt-4">
               <button
+                type="button"
                 onClick={() => setStep("config")}
                 className={`px-6 py-3 font-black rounded-xl transition-colors ${
                   isDark
-                    ? "bg-slate-800 text-slate-500 hover:bg-slate-700"
-                    : "bg-slate-100 text-slate-500 hover:bg-slate-200"
+                    ? "bg-slate-800 text-slate-400 hover:bg-slate-700"
+                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
                 }`}
               >
                 {lang === "bn" ? "ফিরে যান" : "Back"}
               </button>
               <button
+                type="button"
                 onClick={handleExecutePromotion}
-                disabled={!isPromotionActive}
-                className={`px-8 py-4 text-white font-black rounded-2xl shadow-premium flex items-center gap-2 ${!isPromotionActive ? "opacity-50 cursor-not-allowed bg-slate-400" : "bg-emerald-500 hover:scale-105 transition-transform"}`}
+                disabled={!isPromotionActive || previewSummary.selectedCount === 0}
+                className={`px-7 py-4 text-white font-black rounded-2xl shadow-premium flex items-center gap-2 text-xs sm:text-sm font-noto ${
+                  !isPromotionActive || previewSummary.selectedCount === 0
+                    ? "opacity-50 cursor-not-allowed bg-slate-400"
+                    : "bg-emerald-500 hover:scale-[1.02] active:scale-95 transition-transform"
+                }`}
               >
-                <CheckCircle2 size={20} />{" "}
-                {lang === "bn"
-                  ? "নিশ্চিত করুন ও প্রমোশন দিন"
-                  : "Confirm & Promote"}
+                <CheckCircle2 size={18} />
+                <span>
+                  {lang === "bn"
+                    ? `নিশ্চিত করুন ও প্রমোশন দিন (${toLocaleNum(previewSummary.selectedCount, "bn")} জন)`
+                    : `Confirm & Promote (${previewSummary.selectedCount})`}
+                </span>
               </button>
             </div>
           </div>
