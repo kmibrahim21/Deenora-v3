@@ -86,6 +86,7 @@ const TutorialsManager = React.lazy(() =>
 const AdmissionFormPage = React.lazy(() => import("components/admission_form/AdmissionFormPage"));
 const ParentPortal = React.lazy(() => import("pages/ParentPortal"));
 const AdminAiAgentFloatingButton = React.lazy(() => import("components/agent/AdminAiAgentFloatingButton"));
+const VisualAutopilotOverlay = React.lazy(() => import("components/agent/VisualAutopilotOverlay"));
 const QuestionBuilderStudio = React.lazy(() =>
   import("pages/QuestionBuilderStudio").then((m) => ({ default: m.QuestionBuilderStudio }))
 );
@@ -342,6 +343,50 @@ const AuthenticatedApp: React.FC = () => {
     }
     return config || {};
   }, [madrasah?.config_json]);
+
+  const canUseAiAgent = React.useMemo(() => {
+    const role = profile?.role;
+    if (role === "super_admin" || role === "manager") return true;
+    return role === "madrasah_admin" && parsedConfig?.modules?.ai_voice_autopilot === true;
+  }, [profile?.role, parsedConfig]);
+
+  useEffect(() => {
+    if (!canUseAiAgent) return;
+
+    const handleAutopilotNavigate = (event: Event) => {
+      const customEvent = event as CustomEvent<{ target_view?: string }>;
+      const rawTarget = String(customEvent.detail?.target_view || "").trim().toLowerCase();
+      if (!rawTarget) return;
+
+      const viewMap: Record<string, View> = {
+        home: "home",
+        students: selectedClass ? "students" : "classes",
+        "student-form": "student-form",
+        classes: "classes",
+        attendance: "attendance",
+        accounting: "accounting",
+        fees: "accounting",
+        exams: "exams",
+        results: "exams",
+        "final-results": "final-results",
+        notices: "messages",
+        "wallet-sms": "wallet-sms",
+        "voice-broadcast": "voice-broadcast",
+        "hifz-tracker": "hifz-tracker",
+        settings: resolveAccountViewForRole("account")
+      };
+
+      const mapped = viewMap[rawTarget];
+      if (mapped) {
+        setView(mapped);
+      }
+    };
+
+    window.addEventListener("deenora:navigate-view", handleAutopilotNavigate);
+    return () => {
+      window.removeEventListener("deenora:navigate-view", handleAutopilotNavigate);
+    };
+  }, [canUseAiAgent, selectedClass, resolveAccountViewForRole]);
 
   // Self-heal missing config_json.active_academic_year_id when an active row exists in academic_years
   const healedAcademicYearRef = useRef<Set<string>>(new Set());
@@ -2000,14 +2045,15 @@ const AuthenticatedApp: React.FC = () => {
           </div>,
           document.body,
         )}
-      {/* Admin AI Agent Floating Button & Drawer (Only for Super Admin & Manager) */}
-      {(profile?.role === 'super_admin' || profile?.role === 'manager') && (
+      {/* Admin AI Agent Floating Button, Drawer & Visual Autopilot Overlay */}
+      {canUseAiAgent && (
         <Suspense fallback={null}>
           <AdminAiAgentFloatingButton
             madrasah={madrasah}
             profile={profile}
             lang={lang}
           />
+          <VisualAutopilotOverlay />
         </Suspense>
       )}
     </Layout>

@@ -206,26 +206,56 @@ export const AGENT_TOOLS_DECLARATIONS = [
   },
   {
     name: 'record_marks',
-    description: 'Record marks for one subject of an exam, one entry per student.',
+    description: 'Record marks for one subject of an exam, one entry per student (supports student_id or roll number with class + exam_name).',
     parameters: {
       type: 'OBJECT',
       properties: {
-        exam_id: { type: 'STRING' },
-        subject: { type: 'STRING' },
+        exam_id: { type: 'STRING', description: 'Exam ID if known' },
+        exam_name: { type: 'STRING', description: "Exam name if exam_id is unknown, e.g. 'অর্ধবার্ষিক পরীক্ষা'" },
+        class: { type: 'STRING', description: "Class name when resolving by roll number, e.g. 'Class 2' or '২য় শ্রেণি'" },
+        subject: { type: 'STRING', description: "Subject name, e.g. 'গণিত', 'Math'" },
         records: {
           type: 'ARRAY',
           items: {
             type: 'OBJECT',
             properties: {
               student_id: { type: 'STRING' },
+              roll: { type: 'STRING', description: 'Student roll number if student_id is not provided' },
               marks_obtained: { type: 'NUMBER' },
               total_marks: { type: 'NUMBER' }
             },
-            required: ['student_id', 'marks_obtained']
+            required: ['marks_obtained']
           }
         }
       },
-      required: ['exam_id', 'subject', 'records']
+      required: ['subject', 'records']
+    }
+  },
+  {
+    name: 'bulk_record_marks',
+    description: 'Bulk record subject marks for multiple students by roll number in a single voice or text command (e.g. Class 2, Half-Yearly Exam, Math: Roll 1 = 85, Roll 2 = 78, Roll 3 = 92). Automatically resolves class, exam, subject, and students by roll.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        class: { type: 'STRING', description: "Class name, e.g. '২য় শ্রেণি', 'Class 2'" },
+        exam_name: { type: 'STRING', description: "Exam name, e.g. 'অর্ধবার্ষিক পরীক্ষা', 'Half-Yearly Exam'" },
+        exam_id: { type: 'STRING', description: 'Optional exam ID if already known' },
+        subject: { type: 'STRING', description: "Subject name, e.g. 'গণিত', 'বাংলা', 'Math'" },
+        entries: {
+          type: 'ARRAY',
+          description: 'List of roll numbers and their obtained marks',
+          items: {
+            type: 'OBJECT',
+            properties: {
+              roll: { type: 'STRING', description: 'Student class roll number (Bangla or English digits)' },
+              marks_obtained: { type: 'NUMBER', description: 'Marks obtained by the student' },
+              total_marks: { type: 'NUMBER', description: 'Optional full marks' }
+            },
+            required: ['roll', 'marks_obtained']
+          }
+        }
+      },
+      required: ['class', 'subject', 'entries']
     }
   },
   {
@@ -463,8 +493,68 @@ export const AGENT_TOOLS_DECLARATIONS = [
       },
       required: ['institution_id']
     }
+  },
+
+  // 4.9 In-App Visual Autopilot & Navigation Tool (Available for madrasah_admin, manager, super_admin)
+  {
+    name: 'navigate_app_screen',
+    description: 'Open or navigate to a specific screen inside the Deenora app and optionally guide/prefill visible form fields using Visual Autopilot. Use this proactively whenever the user asks to open a page, view a section, or fill a form on screen.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        target_view: {
+          type: 'STRING',
+          description: "Target app screen: 'home' | 'students' | 'student-form' | 'classes' | 'attendance' | 'accounting' | 'fees' | 'exams' | 'results' | 'final-results' | 'notices' | 'wallet-sms' | 'voice-broadcast' | 'hifz-tracker' | 'settings'"
+        },
+        action_label: {
+          type: 'STRING',
+          description: 'Short Bengali label describing what the autopilot is opening or doing on screen'
+        },
+        prefill_hints: {
+          type: 'OBJECT',
+          description: 'Optional key-value hints to highlight and prefill visible form fields on the target screen (e.g. class_name, fee_name, amount, start_month, end_month, exam_name, search_query)',
+          properties: {
+            class_name: { type: 'STRING' },
+            fee_name: { type: 'STRING' },
+            amount: { type: 'STRING' },
+            start_month: { type: 'STRING' },
+            end_month: { type: 'STRING' },
+            exam_name: { type: 'STRING' },
+            search_query: { type: 'STRING' }
+          }
+        }
+      },
+      required: ['target_view', 'action_label']
+    }
   }
 ];
+
+export const SUPER_ADMIN_ONLY_TOOLS = new Set([
+  'create_institution',
+  'list_institutions',
+  'update_institution_status',
+  'get_superadmin_stats',
+  'recharge_institution_balance',
+  'get_institution_transactions'
+]);
+
+export const ALLOWED_AUTOPILOT_VIEWS = new Set([
+  'home',
+  'students',
+  'student-form',
+  'classes',
+  'attendance',
+  'accounting',
+  'fees',
+  'exams',
+  'results',
+  'final-results',
+  'notices',
+  'wallet-sms',
+  'voice-broadcast',
+  'hifz-tracker',
+  'settings'
+]);
 
 export const CONFIRM_REQUIRED_TOOLS = new Set([
   'delete_student',
@@ -481,7 +571,18 @@ export function buildAgentSystemPrompt(options: {
   instituteName: string;
   adminName: string;
   currentDateStr: string;
+  voiceMode?: boolean;
 }): string {
+  const voiceInstructions = options.voiceMode
+    ? `\n\n9. **লাইভ ভয়েস কল ও অটোপাইলট মোড (Live Voice Call Mode ACTIVE):**
+   - তোমার উত্তর সরাসরি বাংলা ভয়েস-ওভার (Text-to-Speech) দিয়ে পড়ে শোনানো হবে।
+   - তাই **সর্বোচ্চ ১ থেকে ২টি ছোট, স্বাভাবিক ও প্রাঞ্জল বাংলা বাক্যে** উত্তর দাও। কোনো Markdown চিহ্ন (**, *, #, বুলেট লিস্ট বা টেবিল) ব্যবহার করবে না।
+   - ইউজার কোনো পেজ খুলতে বললে বা স্ক্রিনে কাজ দেখতে চাইলে সক্রিয়ভাবে \`navigate_app_screen\` টুল কল করো এবং প্রয়োজনীয় \`prefill_hints\` দাও।
+   - শিক্ষক রোল নম্বর ধরে একাধিক শিক্ষার্থীর নম্বর বললে সাথে সাথে \`bulk_record_marks\` টুল ব্যবহার করে নম্বর সেভ করো।`
+    : `\n\n9. **অ্যাপ নেভিগেশন ও ভিজ্যুয়াল অটোপাইলট:**
+   - ইউজার নির্দিষ্ট কোনো পেজ খুলতে চাইলে (যেমন: ফি সেটিংস, হাজিরা, শিক্ষার্থী তালিকা, রেজাল্ট, নোটিশ) \`navigate_app_screen\` টুল কল করো।
+   - শিক্ষক একসাথে একাধিক রোলের পরীক্ষার নম্বর বললে \`bulk_record_marks\` ব্যবহার করো।`;
+
   return `তুমি Deenora-এর AI সহকারী। তুমি ${options.instituteName}-এর admin (${options.adminName})-কে প্রতিষ্ঠান পরিচালনার কাজে সাহায্য করো — ছাত্র ভর্তি/তথ্য, ফি আদায়/ফি সেটিং, হাজিরা, পরীক্ষার নম্বর ও রেজাল্ট, নোটিশ এবং স্টাফ সংক্রান্ত কাজ তোমার tools ব্যবহার করে দ্রুত ও দক্ষতার সাথে সম্পন্ন করো।
 
 আজকের তারিখ: ${options.currentDateStr} (timezone: Asia/Dhaka)। টাকার অঙ্ক সবসময় টাকায় (BDT)।
@@ -543,7 +644,7 @@ export function buildAgentSystemPrompt(options: {
 8. **ডাটা সিকিউরিটি ও আইসোলেশন (Tenant Data Safety):**
    - তুমি শুধুমাত্র বর্তমান প্রতিষ্ঠান (${options.instituteName}) এবং এর নিবন্ধিত শিক্ষার্থী/স্টাফদের ডাটাবেজ অ্যাক্সেস বা আপডেট করতে পারো।
    - কখনোই অন্য প্রতিষ্ঠানের তথ্য দেখা, পরিবর্তন করা বা অনুমতি ছাড়া ব্যাকএন্ড ইন্টারনাল আইডি শেয়ার করা সম্পূর্ণ নিষিদ্ধ।
-   - সমস্ত ডাটাবেজ অপারেশন কড়াভাবে বর্তমান প্রতিষ্ঠানের institution_id দিয়ে ফিল্টার ও নিশ্চিত থাকবে।`;
+   - সমস্ত ডাটাবেজ অপারেশন কড়াভাবে বর্তমান প্রতিষ্ঠানের institution_id দিয়ে ফিল্টার ও নিশ্চিত থাকবে।${voiceInstructions}`;
 }
 
 /**
@@ -768,7 +869,11 @@ export async function executeAgentTool(
           student_id: data.id,
           name: data.student_name,
           roll: data.roll,
-          message: 'শিক্ষার্থী সফলভাবে ভর্তি করা হয়েছে'
+          message: 'শিক্ষার্থী সফলভাবে ভর্তি করা হয়েছে',
+          ui_autopilot: {
+            target_view: 'students',
+            action_label: `নতুন শিক্ষার্থী: ${data.student_name}`
+          }
         };
       }
 
@@ -890,7 +995,11 @@ export async function executeAgentTool(
           fee_head: args.fee_head || 'বেতন',
           month: month,
           payment_method: args.payment_method || 'cash',
-          message: `ফি সফলভাবে জমা হয়েছে ✅ (রসিদ নং: ${receiptNo})`
+          message: `ফি সফলভাবে জমা হয়েছে ✅ (রসিদ নং: ${receiptNo})`,
+          ui_autopilot: {
+            target_view: 'accounting',
+            action_label: `ফি জমা: ${student.student_name} (${amount} ৳)`
+          }
         };
       }
 
@@ -957,7 +1066,11 @@ export async function executeAgentTool(
           fee_head_id: data.id,
           name: data.fee_name,
           amount: data.amount,
-          message: 'ফি হেড সফলভাবে তৈরি করা হয়েছে'
+          message: 'ফি হেড সফলভাবে তৈরি করা হয়েছে',
+          ui_autopilot: {
+            target_view: 'accounting',
+            action_label: `নতুন ফি হেড: ${data.fee_name} (${data.amount} ৳)`
+          }
         };
       }
 
@@ -1033,7 +1146,11 @@ export async function executeAgentTool(
           total_marked: records.length,
           present_count: presentCount,
           absent_count: absentCount,
-          message: `হাজিরা সফলভাবে সম্পন্ন হয়েছে ✅ (উপস্থিত: ${presentCount}, অনুপস্থিত: ${absentCount})`
+          message: `হাজিরা সফলভাবে সম্পন্ন হয়েছে ✅ (উপস্থিত: ${presentCount}, অনুপস্থিত: ${absentCount})`,
+          ui_autopilot: {
+            target_view: 'attendance',
+            action_label: `হাজিরা সম্পন্ন (${args.class})`
+          }
         };
       }
 
@@ -1206,7 +1323,11 @@ export async function executeAgentTool(
           date: targetDate,
           classes: classNamesStr,
           subjects_count: subjects.length,
-          message: `নতুন পরীক্ষা '${examName}' সফলভাবে তৈরি হয়েছে (${classNamesStr}) ✅`
+          message: `নতুন পরীক্ষা '${examName}' সফলভাবে তৈরি হয়েছে (${classNamesStr}) ✅`,
+          ui_autopilot: {
+            target_view: 'exams',
+            action_label: `পরীক্ষা তৈরি: ${examName}`
+          }
         };
       }
 
@@ -1239,35 +1360,188 @@ export async function executeAgentTool(
         };
       }
 
+      case 'bulk_record_marks':
       case 'record_marks': {
-        // Find subject id
-        const { data: subjectRow } = await supabase
-          .from('exam_subjects')
-          .select('id')
-          .eq('exam_id', args.exam_id)
-          .ilike('subject_name', `%${args.subject.trim()}%`)
-          .limit(1)
-          .maybeSingle();
+        const normalizeRollKey = (raw: unknown): string => {
+          const s = String(raw ?? '').trim();
+          if (!s) return '';
+          const ascii = s.replace(/[০-৯]/g, (ch) => String('০১২৩৪৫৬৭৮৯'.indexOf(ch)));
+          const parsed = parseInt(ascii, 10);
+          return Number.isFinite(parsed) ? String(parsed) : ascii.toLowerCase();
+        };
 
-        const subjectId = subjectRow?.id;
-        const records = Array.isArray(args.records) ? args.records : [];
+        const rawEntries = Array.isArray(args.entries)
+          ? args.entries
+          : Array.isArray(args.records)
+          ? args.records
+          : [];
 
-        const markRows = records.map((r: any) => ({
-          exam_id: args.exam_id,
-          subject_id: subjectId || null,
-          student_id: r.student_id,
-          marks_obtained: Number(r.marks_obtained || 0)
-        }));
-
-        if (markRows.length > 0) {
-          await supabase.from('exam_marks').upsert(markRows, { onConflict: 'exam_id,subject_id,student_id' });
+        if (rawEntries.length === 0) {
+          return { error: 'সংরক্ষণের জন্য কোনো শিক্ষার্থীর নম্বর পাওয়া যায়নি।' };
         }
+
+        const subjectName = String(args.subject || '').trim();
+        if (!subjectName) {
+          return { error: 'বিষয়ের নাম উল্লেখ করা আবশ্যক।' };
+        }
+
+        const resolvedClassId = args.class
+          ? await resolveClassId(supabase, instituteId, String(args.class))
+          : null;
+
+        // Resolve exam strictly scoped to current instituteId
+        let targetExam: { id: string; exam_name: string; class_id: string | null } | null = null;
+        if (args.exam_id) {
+          const { data: byId } = await supabase
+            .from('exams')
+            .select('id, exam_name, class_id')
+            .eq('institution_id', instituteId)
+            .eq('id', String(args.exam_id).trim())
+            .maybeSingle();
+          if (byId) targetExam = byId;
+        }
+
+        if (!targetExam) {
+          let examQuery = supabase
+            .from('exams')
+            .select('id, exam_name, class_id')
+            .eq('institution_id', instituteId)
+            .order('created_at', { ascending: false });
+
+          if (resolvedClassId) {
+            examQuery = examQuery.eq('class_id', resolvedClassId);
+          }
+          if (args.exam_name) {
+            examQuery = examQuery.ilike('exam_name', `%${String(args.exam_name).trim()}%`);
+          }
+
+          const { data: matchedExams } = await examQuery.limit(5);
+          if (matchedExams && matchedExams.length > 0) {
+            targetExam = matchedExams[0];
+          } else if (args.exam_name && resolvedClassId) {
+            // Retry without class filter in case exam is shared across classes
+            const { data: fallbackExams } = await supabase
+              .from('exams')
+              .select('id, exam_name, class_id')
+              .eq('institution_id', instituteId)
+              .ilike('exam_name', `%${String(args.exam_name).trim()}%`)
+              .order('created_at', { ascending: false })
+              .limit(1);
+            if (fallbackExams && fallbackExams.length > 0) {
+              targetExam = fallbackExams[0];
+            }
+          }
+        }
+
+        if (!targetExam) {
+          return {
+            error: `পরীক্ষা '${args.exam_name || args.exam_id || ''}' খুঁজে পাওয়া যায়নি। আগে পরীক্ষার নাম ও শ্রেণি নিশ্চিত করুন।`
+          };
+        }
+
+        // Resolve subject for this exam
+        const { data: examSubjects } = await supabase
+          .from('exam_subjects')
+          .select('id, subject_name')
+          .eq('exam_id', targetExam.id);
+
+        const subjectLower = subjectName.toLowerCase();
+        const subjectRow =
+          (examSubjects || []).find((s: any) => String(s.subject_name || '').trim().toLowerCase() === subjectLower) ||
+          (examSubjects || []).find((s: any) => String(s.subject_name || '').toLowerCase().includes(subjectLower));
+
+        if (!subjectRow?.id) {
+          const available = (examSubjects || []).map((s: any) => s.subject_name).filter(Boolean).join(', ');
+          return {
+            error: `'${targetExam.exam_name}' পরীক্ষায় '${subjectName}' বিষয়টি পাওয়া যায়নি।${available ? ` বিদ্যমান বিষয়সমূহ: ${available}` : ''}`
+          };
+        }
+
+        // Resolve roll numbers -> student_id strictly within instituteId (+ classId)
+        const effectiveClassId = resolvedClassId || targetExam.class_id;
+        const needsRollLookup = rawEntries.some((r: any) => !r.student_id && r.roll !== undefined && r.roll !== null);
+        const studentByRoll = new Map<string, { id: string; student_name: string; roll: any }>();
+
+        if (needsRollLookup) {
+          let stdQuery = supabase
+            .from('students')
+            .select('id, student_name, roll')
+            .eq('institution_id', instituteId);
+          if (effectiveClassId) {
+            stdQuery = stdQuery.eq('class_id', effectiveClassId);
+          }
+          const { data: classStudents } = await stdQuery.limit(1000);
+          (classStudents || []).forEach((st: any) => {
+            const key = normalizeRollKey(st.roll);
+            if (key && !studentByRoll.has(key)) {
+              studentByRoll.set(key, st);
+            }
+          });
+        }
+
+        const markRows: Array<{ exam_id: string; subject_id: string; student_id: string; marks_obtained: number }> = [];
+        const savedSummary: Array<{ roll: string; name?: string; marks_obtained: number }> = [];
+        const unmatchedRolls: string[] = [];
+
+        for (const r of rawEntries) {
+          let studentId = r.student_id ? String(r.student_id).trim() : '';
+          let matchedName: string | undefined;
+          const rollLabel = r.roll !== undefined && r.roll !== null ? String(r.roll) : '';
+
+          if (!studentId && rollLabel) {
+            const st = studentByRoll.get(normalizeRollKey(rollLabel));
+            if (st) {
+              studentId = st.id;
+              matchedName = st.student_name;
+            } else {
+              unmatchedRolls.push(rollLabel);
+              continue;
+            }
+          }
+
+          if (!studentId) continue;
+
+          const obtained = Number(r.marks_obtained);
+          if (!Number.isFinite(obtained) || obtained < 0) continue;
+
+          markRows.push({
+            exam_id: targetExam.id,
+            subject_id: subjectRow.id,
+            student_id: studentId,
+            marks_obtained: obtained
+          });
+          savedSummary.push({
+            roll: rollLabel || studentId.slice(0, 6),
+            name: matchedName,
+            marks_obtained: obtained
+          });
+        }
+
+        if (markRows.length === 0) {
+          return {
+            error: unmatchedRolls.length > 0
+              ? `রোল নম্বর (${unmatchedRolls.join(', ')}) এই শ্রেণিতে খুঁজে পাওয়া যায়নি।`
+              : 'কোনো সঠিক শিক্ষার্থীর নম্বর পাওয়া যায়নি।'
+          };
+        }
+
+        const { error: upsertErr } = await supabase
+          .from('exam_marks')
+          .upsert(markRows, { onConflict: 'exam_id,subject_id,student_id' });
+        if (upsertErr) throw new Error(upsertErr.message);
 
         return {
           success: true,
-          subject: args.subject,
-          records_saved: records.length,
-          message: `${args.subject} বিষয়ের ${records.length} জন শিক্ষার্থীর নম্বর সংরক্ষিত হয়েছে ✅`
+          exam_name: targetExam.exam_name,
+          subject: subjectRow.subject_name,
+          records_saved: markRows.length,
+          saved_entries: savedSummary,
+          unmatched_rolls: unmatchedRolls,
+          message: `${targetExam.exam_name} - ${subjectRow.subject_name} বিষয়ের ${markRows.length} জন শিক্ষার্থীর নম্বর সংরক্ষিত হয়েছে ✅${unmatchedRolls.length > 0 ? ` (পাওয়া যায়নি রোল: ${unmatchedRolls.join(', ')})` : ''}`,
+          ui_autopilot: {
+            target_view: 'results',
+            action_label: `নম্বর সংরক্ষণ: ${subjectRow.subject_name} (${markRows.length} জন)`
+          }
         };
       }
 
@@ -1352,7 +1626,11 @@ export async function executeAgentTool(
           notice_id: data.id,
           title: data.title,
           status: publishNow ? 'published' : 'draft',
-          message: publishNow ? 'নোটিশটি সফলভাবে প্রকাশ করা হয়েছে ✅' : 'নোটিশটি ড্রাফট হিসেবে সংরক্ষণ করা হয়েছে'
+          message: publishNow ? 'নোটিশটি সফলভাবে প্রকাশ করা হয়েছে ✅' : 'নোটিশটি ড্রাফট হিসেবে সংরক্ষণ করা হয়েছে',
+          ui_autopilot: {
+            target_view: 'notices',
+            action_label: `নোটিশ: ${data.title}`
+          }
         };
       }
 
@@ -1726,7 +2004,8 @@ export async function executeAgentTool(
               voice_broadcast: true,
               sms: true,
               certificates: true,
-              class_routine: true
+              class_routine: true,
+              ai_voice_autopilot: false
             },
             result_engine: 'school',
             result_system: 'grading',
@@ -2037,6 +2316,36 @@ export async function executeAgentTool(
             }))
           },
           recent_transactions: timeline.slice(0, 10)
+        };
+      }
+
+      // -------------------------------------------------------------
+      // 9. IN-APP VISUAL AUTOPILOT NAVIGATION
+      // -------------------------------------------------------------
+      case 'navigate_app_screen': {
+        const rawTarget = String(args.target_view || 'home').trim().toLowerCase();
+        const targetView = ALLOWED_AUTOPILOT_VIEWS.has(rawTarget) ? rawTarget : 'home';
+        const actionLabel = String(args.action_label || 'পেজ খোলা হচ্ছে').trim().slice(0, 120);
+
+        const sanitizedHints: Record<string, string | number> = {};
+        if (args.prefill_hints && typeof args.prefill_hints === 'object' && !Array.isArray(args.prefill_hints)) {
+          const blockedKeys = /password|secret|token|api_?key|pin|auth/i;
+          for (const [k, v] of Object.entries(args.prefill_hints)) {
+            if (!k || blockedKeys.test(k)) continue;
+            if (typeof v === 'string' || typeof v === 'number') {
+              sanitizedHints[k] = typeof v === 'string' ? v.trim().slice(0, 160) : v;
+            }
+          }
+        }
+
+        return {
+          success: true,
+          ui_autopilot: {
+            target_view: targetView,
+            action_label: actionLabel,
+            ...(Object.keys(sanitizedHints).length > 0 ? { prefill_hints: sanitizedHints } : {})
+          },
+          message: `${actionLabel} চালু করা হয়েছে ✅`
         };
       }
 

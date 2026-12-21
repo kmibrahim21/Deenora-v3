@@ -3962,7 +3962,8 @@ async function setupInstitution(supabase, userId, body, res) {
         class_routine: true,
         parent_portal: false,
         backup_restore: false,
-        question_bank: false
+        question_bank: false,
+        ai_voice_autopilot: false
       },
       result_engine: 'school',
       result_system: 'grading',

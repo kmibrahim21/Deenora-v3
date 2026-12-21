@@ -183,6 +183,7 @@ export interface Institution {
       hifz_tracker?: boolean;
       hostel_management?: boolean;
       public_website?: boolean;
+      ai_voice_autopilot?: boolean;
     };
     result_engine: 'school' | 'befaq' | 'qawmi_custom';
     class_result_engines?: Record<string, 'gpa' | 'befaq' | 'high_school' | 'school'>;

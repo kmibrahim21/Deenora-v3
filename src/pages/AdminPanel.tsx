@@ -635,7 +635,8 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
     question_bank: false,
     hifz_tracker: false,
     hostel_management: false,
-    public_website: false
+    public_website: false,
+    ai_voice_autopilot: false
   });
   const [editSubscriptionEnd, setEditSubscriptionEnd] = useState('');
   const [editSubscriptionType, setEditSubscriptionType] = useState<'monthly' | 'quarterly' | 'yearly' | 'lifetime'>('monthly');
@@ -761,6 +762,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
       hifz_tracker: false,
       hostel_management: false,
       public_website: false,
+      ai_voice_autopilot: false,
     };
 
     // 10. Ultimate package: Attendance, exam, Accounting, sms, voice, certificate, students photo, ID card, class routine, parent portal, messages
@@ -2587,6 +2589,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
           hifz_tracker: cleanUserModules.hifz_tracker ?? false,
           hostel_management: cleanUserModules.hostel_management ?? false,
           public_website: cleanUserModules.public_website ?? false,
+          ai_voice_autopilot: cleanUserModules.ai_voice_autopilot ?? false,
           ...cleanUserModules
         });
       } else {
@@ -2613,6 +2616,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
           hifz_tracker: false,
           hostel_management: false,
           public_website: false,
+          ai_voice_autopilot: false,
         });
       }
 
@@ -5624,6 +5628,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                                       hifz_tracker: 'Hifz & Sabaq Tracker',
                                       hostel_management: 'Hostel & Residential Management',
                                       public_website: 'Public Website',
+                                      ai_voice_autopilot: 'AI Voice Autopilot',
                                     };
 
                                     return (
