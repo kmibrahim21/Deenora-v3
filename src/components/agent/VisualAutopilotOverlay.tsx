@@ -5,12 +5,14 @@ import { Sparkles, Square, CheckCircle2 } from 'lucide-react';
 export interface AutopilotStep {
   target_view: string;
   action_label: string;
+  click_target?: string;
   prefill_hints?: Record<string, string | number>;
 }
 
 export interface AutopilotPayload {
   target_view: string;
   action_label: string;
+  click_target?: string;
   prefill_hints?: Record<string, string | number>;
   steps?: AutopilotStep[];
 }
@@ -158,6 +160,15 @@ const setNativeInputValue = (
   return true;
 };
 
+const normalizeMatchText = (raw: string): string =>
+  raw
+    .replace(/\u09AF\u09BC/g, 'য়')
+    .replace(/\u09A1\u09BC/g, 'ড়')
+    .replace(/\u09A2\u09BC/g, 'ঢ়')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+
 const findNavElementForView = (targetView: string): HTMLElement | null => {
   const keywords = VIEW_NAV_KEYWORDS[targetView] || [targetView];
   const candidates = Array.from(
@@ -166,13 +177,60 @@ const findNavElementForView = (targetView: string): HTMLElement | null => {
 
   for (const el of candidates) {
     if (!isElementVisible(el)) continue;
-    if (el.closest('[aria-label="Deenora AI Assistant"]')) continue;
-    const text = `${el.textContent || ''} ${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''}`.toLowerCase();
-    if (keywords.some((kw) => text.includes(kw.toLowerCase()))) {
+    if (el.closest('[data-deenora-agent-ui="true"]') || el.closest('[aria-label="Deenora AI Assistant"]')) continue;
+    const text = normalizeMatchText(
+      `${el.textContent || ''} ${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''}`
+    );
+    if (keywords.some((kw) => text.includes(normalizeMatchText(kw)))) {
       return el;
     }
   }
   return null;
+};
+
+const findClickableElementByLabel = (targetLabel: string): HTMLElement | null => {
+  const needle = normalizeMatchText(targetLabel);
+  if (!needle) return null;
+
+  const candidates = Array.from(
+    document.querySelectorAll<HTMLElement>('button, [role="tab"], a')
+  ).filter((el) => {
+    if (!isElementVisible(el)) return false;
+    if (el.closest('[data-deenora-agent-ui="true"]') || el.closest('[aria-label="Deenora AI Assistant"]')) {
+      return false;
+    }
+    if (el instanceof HTMLButtonElement && el.disabled) return false;
+    return true;
+  });
+
+  // Prefer main-content controls over sidebar/nav items when matching in-page tabs/buttons
+  const scoreElement = (el: HTMLElement): number => {
+    const rawText = normalizeMatchText(
+      `${el.textContent || ''} ${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''}`
+    );
+    if (!rawText) return 0;
+
+    const inNav = Boolean(el.closest('nav, aside'));
+    const isTab = el.getAttribute('role') === 'tab';
+
+    if (rawText === needle) return inNav ? 80 : isTab ? 120 : 100;
+    if (rawText.includes(needle)) return inNav ? 40 : isTab ? 90 : 75;
+    if (needle.includes(rawText) && rawText.length >= 3) return inNav ? 25 : 55;
+    return 0;
+  };
+
+  let bestEl: HTMLElement | null = null;
+  let bestScore = 0;
+
+  for (const el of candidates) {
+    const score = scoreElement(el);
+    if (score > bestScore) {
+      bestScore = score;
+      bestEl = el;
+    }
+  }
+
+  return bestEl;
 };
 
 export const VisualAutopilotOverlay: React.FC = () => {
@@ -234,6 +292,7 @@ export const VisualAutopilotOverlay: React.FC = () => {
               {
                 target_view: payload.target_view,
                 action_label: payload.action_label,
+                click_target: payload.click_target,
                 prefill_hints: payload.prefill_hints
               }
             ];
@@ -308,8 +367,55 @@ export const VisualAutopilotOverlay: React.FC = () => {
 
         setHighlight(null);
 
-        // Wait for destination screen to render
-        if (!(await sleep(620, myRunId))) return;
+        // Wait ~520ms for destination screen to render
+        if (!(await sleep(520, myRunId))) return;
+
+        // 2.5 In-Page Tab / Button Clicking when click_target is provided
+        if (step.click_target && step.click_target.trim()) {
+          let targetControl = findClickableElementByLabel(step.click_target);
+          if (!targetControl) {
+            // Brief retry in case destination tabs render asynchronously
+            if (!(await sleep(280, myRunId))) return;
+            targetControl = findClickableElementByLabel(step.click_target);
+          }
+
+          if (targetControl) {
+            setStatusLabel(`${step.click_target} খোলা হচ্ছে`);
+            try {
+              targetControl.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
+            } catch {
+              // Ignore scroll errors
+            }
+            if (!(await sleep(200, myRunId))) return;
+
+            const rect = targetControl.getBoundingClientRect();
+            setCursorPos({
+              x: rect.left + rect.width / 2,
+              y: rect.top + rect.height / 2,
+              clicking: false
+            });
+            setHighlight({
+              left: Math.max(4, rect.left - 4),
+              top: Math.max(4, rect.top - 4),
+              width: rect.width + 8,
+              height: rect.height + 8
+            });
+
+            if (!(await sleep(360, myRunId))) return;
+            setCursorPos((prev) => ({ ...prev, clicking: true }));
+            try {
+              targetControl.click();
+            } catch {
+              // Ignore click error
+            }
+            if (!(await sleep(180, myRunId))) return;
+            setCursorPos((prev) => ({ ...prev, clicking: false }));
+            setHighlight(null);
+
+            // Let tab/modal content settle before optional prefill
+            if (!(await sleep(320, myRunId))) return;
+          }
+        }
 
         // 3. Safely prefill any non-sensitive matched fields (never auto-submit/delete)
         const hints = step.prefill_hints;
@@ -427,7 +533,11 @@ export const VisualAutopilotOverlay: React.FC = () => {
   if (!isActive || typeof document === 'undefined') return null;
 
   return createPortal(
-    <div className="fixed inset-0 z-[9985] pointer-events-none select-none" aria-live="polite">
+    <div
+      className="fixed inset-0 z-[9985] pointer-events-none select-none"
+      data-deenora-agent-ui="true"
+      aria-live="polite"
+    >
       {/* Subtle Clean Target Highlight Ring */}
       {highlight && (
         <div

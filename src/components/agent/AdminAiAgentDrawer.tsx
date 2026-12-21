@@ -15,10 +15,14 @@ import {
   Check,
   Copy,
   Mic,
+  MicOff,
   Plus,
   RotateCcw,
   Maximize2,
-  Minimize2
+  Minimize2,
+  Minus,
+  Volume2,
+  VolumeX
 } from 'lucide-react';
 import { Institution, Profile, Language } from '../../types';
 import { getAuthHeaders } from '../../supabase';
@@ -67,6 +71,110 @@ const getSpeechRecognitionConstructor = (): (new () => SpeechRecognitionInstance
 };
 
 // ========================================================
+// ZERO-DEPENDENCY SUBTLE WEB AUDIO FEEDBACK HELPER
+// ========================================================
+let sharedAudioCtx: AudioContext | null = null;
+
+function playUiTone(kind: 'on' | 'send' | 'done' | 'off'): void {
+  try {
+    if (typeof window === 'undefined') return;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+
+    if (!sharedAudioCtx) {
+      sharedAudioCtx = new AudioCtx();
+    }
+    if (sharedAudioCtx.state === 'suspended') {
+      void sharedAudioCtx.resume();
+    }
+
+    const ctx = sharedAudioCtx;
+    const now = ctx.currentTime;
+
+    const scheduleNote = (freq: number, startOffset: number, duration: number, peakGain = 0.04) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + startOffset);
+      gain.gain.setValueAtTime(0.0001, now + startOffset);
+      gain.gain.linearRampToValueAtTime(peakGain, now + startOffset + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + startOffset + duration);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + startOffset);
+      osc.stop(now + startOffset + duration + 0.01);
+    };
+
+    if (kind === 'on') {
+      scheduleNote(520, 0, 0.09, 0.04);
+      scheduleNote(680, 0.075, 0.11, 0.038);
+    } else if (kind === 'send') {
+      scheduleNote(610, 0, 0.085, 0.035);
+    } else if (kind === 'done') {
+      scheduleNote(660, 0, 0.085, 0.035);
+      scheduleNote(830, 0.07, 0.12, 0.035);
+    } else if (kind === 'off') {
+      scheduleNote(520, 0, 0.09, 0.038);
+      scheduleNote(360, 0.075, 0.12, 0.035);
+    }
+  } catch {
+    // Gracefully ignore audio context restrictions
+  }
+}
+
+// ========================================================
+// VOICE STOP PHRASE DETECTION & TEXT NORMALIZATION
+// ========================================================
+const normalizeBanglaVoiceText = (raw: string): string =>
+  raw
+    .replace(/\u09AF\u09BC/g, 'য়')
+    .replace(/\u09A1\u09BC/g, 'ড়')
+    .replace(/\u09A2\u09BC/g, 'ঢ়')
+    .replace(/[।.,!?;:'"()[\]]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+
+const BANGLA_STOP_PHRASES = [
+  'কাজ শেষ',
+  'অফ থাকো',
+  'বন্ধ করো',
+  'ভয়েস অফ',
+  'থামো',
+  'আর লাগবে না'
+].map(normalizeBanglaVoiceText);
+
+const isStopVoicePhrase = (rawTranscript: string): boolean => {
+  const normalized = normalizeBanglaVoiceText(rawTranscript);
+  if (!normalized) return false;
+
+  for (const phrase of BANGLA_STOP_PHRASES) {
+    if (normalized === phrase || normalized.includes(phrase)) {
+      return true;
+    }
+  }
+
+  // English stop commands with word boundary check so words like "office" do not trigger
+  if (/\b(stop|off)\b/i.test(normalized)) {
+    const wordCount = normalized.split(' ').filter(Boolean).length;
+    if (wordCount <= 3) return true;
+  }
+
+  return false;
+};
+
+const stripMarkdownForSpeech = (raw: string): string =>
+  raw
+    .replace(/[*_`#~>]/g, '')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/\n+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 260);
+
+// ========================================================
 // MESSAGE PAYLOAD INTERFACES
 // ========================================================
 export type MessageType =
@@ -100,12 +208,15 @@ interface AdminAiAgentDrawerProps {
   madrasah: Institution | null;
   profile: Profile | null;
   lang: Language;
+  initialMinimized?: boolean;
+  autoStartVoice?: boolean;
+  onAutoStartConsumed?: () => void;
 }
 
 const EMPTY_SUGGESTIONS = [
   'আজকের ফি কালেকশন কত?',
   'নতুন শিক্ষার্থী ভর্তি করো',
-  'দশম শ্রেণির হাজিরা দেখাও',
+  'হিসাব খুলে ফি সেটিংস দেখাও',
   'আগামীকালের নোটিশ তৈরি করো'
 ];
 
@@ -113,7 +224,10 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
   isOpen,
   onClose,
   madrasah,
-  profile
+  profile,
+  initialMinimized = false,
+  autoStartVoice = false,
+  onAutoStartConsumed
 }) => {
   const isDark = madrasah?.theme === 'dark';
 
@@ -136,7 +250,7 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
 
   const [activeTab, setActiveTab] = useState<'chat' | 'settings'>('chat');
   const [isExpanded, setIsExpanded] = useState(false);
-  const [isDocked, setIsDocked] = useState(false);
+  const [isMinimized, setIsMinimized] = useState(false);
 
   // Chat State
   const [messages, setMessages] = useState<MessagePayload[]>([]);
@@ -146,9 +260,19 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [quotaExceeded, setQuotaExceeded] = useState(false);
 
-  // Voice-to-Text Dictation State (NO TTS, NO auto-send)
-  const [isDictating, setIsDictating] = useState(false);
+  // Continuous Live Voice State
+  const [isLiveVoiceActive, setIsLiveVoiceActive] = useState(false);
+  const [isMicCapturing, setIsMicCapturing] = useState(false);
+  const [voiceModeType, setVoiceModeType] = useState<'handsfree' | 'manual'>('handsfree');
+  const [isSpeakerOn, setIsSpeakerOn] = useState(false); // Default OFF (silent chimes only)
+  const [liveTranscript, setLiveTranscript] = useState('');
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
+
+  // Floating Mini Bubble above Minimized Pill
+  const [miniBubble, setMiniBubble] = useState<{
+    kind: 'reply' | 'status';
+    text: string;
+  } | null>(null);
 
   // Visual Autopilot Status
   const [autopilotRunning, setAutopilotRunning] = useState(false);
@@ -176,11 +300,50 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
   const [confirmingKeyDelete, setConfirmingKeyDelete] = useState(false);
   const [keyFeedback, setKeyFeedback] = useState<{ type: 'success' | 'error'; msg: string } | null>(null);
 
+  // Refs for fresh state inside speech & timer callbacks
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
+  const silenceTimerRef = useRef<number | null>(null);
+  const restartTimerRef = useRef<number | null>(null);
+  const bubbleTimerRef = useRef<number | null>(null);
   const dictationPrefixRef = useRef('');
-  const isDictatingRef = useRef(false);
+  const latestTranscriptRef = useRef('');
+  const inputMessageRef = useRef('');
+  const isLiveVoiceActiveRef = useRef(false);
+  const voiceModeTypeRef = useRef<'handsfree' | 'manual'>('handsfree');
+  const loadingRef = useRef(false);
+  const isSpeakingRef = useRef(false);
+  const isSpeakerOnRef = useRef(false);
+  const isOpenRef = useRef(isOpen);
+  const isMinimizedRef = useRef(isMinimized);
+  const handleSendMessageRef = useRef<
+    (msgText?: string, confirmedCallPayload?: any, opts?: { fromVoice?: boolean }) => Promise<void>
+  >(async () => {});
+
+  useEffect(() => {
+    inputMessageRef.current = inputMessage;
+  }, [inputMessage]);
+
+  useEffect(() => {
+    voiceModeTypeRef.current = voiceModeType;
+  }, [voiceModeType]);
+
+  useEffect(() => {
+    loadingRef.current = loading;
+  }, [loading]);
+
+  useEffect(() => {
+    isSpeakerOnRef.current = isSpeakerOn;
+  }, [isSpeakerOn]);
+
+  useEffect(() => {
+    isOpenRef.current = isOpen;
+  }, [isOpen]);
+
+  useEffect(() => {
+    isMinimizedRef.current = isMinimized;
+  }, [isMinimized]);
 
   // Keep madrasah_admin locked to chat tab
   useEffect(() => {
@@ -189,52 +352,120 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
     }
   }, [isPlatformAdmin, activeTab]);
 
-  // Listen to VisualAutopilotOverlay status
-  useEffect(() => {
-    const handleAutopilotStatus = (event: Event) => {
-      const customEvent = event as CustomEvent<{ active?: boolean; label?: string }>;
-      setAutopilotRunning(Boolean(customEvent.detail?.active));
-      setAutopilotLabel(customEvent.detail?.label || '');
-    };
-    window.addEventListener('deenora:autopilot-status', handleAutopilotStatus);
-    return () => {
-      window.removeEventListener('deenora:autopilot-status', handleAutopilotStatus);
-    };
+  // Helper to show a timed floating mini bubble above the minimized pill
+  const showMiniBubble = useCallback((kind: 'reply' | 'status', text: string, durationMs = 7000) => {
+    const cleaned = text.trim();
+    if (!cleaned) return;
+    if (bubbleTimerRef.current !== null) {
+      window.clearTimeout(bubbleTimerRef.current);
+      bubbleTimerRef.current = null;
+    }
+    setMiniBubble({ kind, text: cleaned });
+    bubbleTimerRef.current = window.setTimeout(() => {
+      setMiniBubble(null);
+      bubbleTimerRef.current = null;
+    }, durationMs);
   }, []);
 
-  // Auto-resize composer textarea (1 to ~5 lines, max 140px)
-  useEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
-  }, [inputMessage, isOpen, isDocked, activeTab]);
+  const clearMiniBubble = useCallback(() => {
+    if (bubbleTimerRef.current !== null) {
+      window.clearTimeout(bubbleTimerRef.current);
+      bubbleTimerRef.current = null;
+    }
+    setMiniBubble(null);
+  }, []);
 
-  const stopDictation = useCallback(() => {
-    isDictatingRef.current = false;
-    setIsDictating(false);
+  // Helper to clear speech timers
+  const clearVoiceTimers = useCallback(() => {
+    if (silenceTimerRef.current !== null) {
+      window.clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
+    if (restartTimerRef.current !== null) {
+      window.clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
+    }
+  }, []);
+
+  // Cancel any optional TTS audio
+  const cancelTts = useCallback(() => {
+    isSpeakingRef.current = false;
+    try {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+    } catch {
+      // Ignore synthesis cancel error
+    }
+  }, []);
+
+  // Stop the underlying SpeechRecognition instance without turning off isLiveVoiceActive
+  const pauseRecognitionOnly = useCallback(() => {
+    clearVoiceTimers();
+    setIsMicCapturing(false);
     if (recognitionRef.current) {
       try {
+        recognitionRef.current.onstart = null;
         recognitionRef.current.onresult = null;
         recognitionRef.current.onerror = null;
         recognitionRef.current.onend = null;
         recognitionRef.current.stop();
       } catch {
-        // Ignore stop error if recognition already ended
+        // Ignore stop errors if already ended
       }
       recognitionRef.current = null;
     }
-  }, []);
+  }, [clearVoiceTimers]);
 
-  const startDictation = useCallback(() => {
-    const SpeechRecognitionCtor = getSpeechRecognitionConstructor();
-    if (!SpeechRecognitionCtor) {
-      setVoiceNotice('এই ব্রাউজারে ভয়েস ডিক্টেশন সমর্থিত নয়। Chrome বা Edge ব্যবহার করুন অথবা টাইপ করুন।');
+  // Completely deactivate Live Voice Mode
+  const deactivateLiveVoice = useCallback(
+    (options?: { playChime?: boolean; noticeText?: string; keepInput?: boolean }) => {
+      const wasActive = isLiveVoiceActiveRef.current;
+      isLiveVoiceActiveRef.current = false;
+      setIsLiveVoiceActive(false);
+      pauseRecognitionOnly();
+      cancelTts();
+      latestTranscriptRef.current = '';
+      setLiveTranscript('');
+
+      if (!options?.keepInput) {
+        setInputMessage('');
+      }
+
+      if (options?.playChime && wasActive) {
+        playUiTone('off');
+      }
+      if (options?.noticeText) {
+        setVoiceNotice(options.noticeText);
+        if (isMinimizedRef.current) {
+          showMiniBubble('status', options.noticeText, 4500);
+        }
+      }
+    },
+    [cancelTts, pauseRecognitionOnly, showMiniBubble]
+  );
+
+  // Spawn / restart browser SpeechRecognition while isLiveVoiceActive is ON
+  const spawnRecognition = useCallback(() => {
+    if (
+      !isLiveVoiceActiveRef.current ||
+      loadingRef.current ||
+      isSpeakingRef.current ||
+      !isOpenRef.current
+    ) {
       return;
     }
 
-    stopDictation();
-    setVoiceNotice(null);
+    const SpeechRecognitionCtor = getSpeechRecognitionConstructor();
+    if (!SpeechRecognitionCtor) {
+      deactivateLiveVoice({
+        noticeText: 'এই ব্রাউজারে ভয়েস সমর্থিত নয়। Chrome বা Edge ব্যবহার করুন অথবা টাইপ করুন।',
+        keepInput: true
+      });
+      return;
+    }
+
+    pauseRecognitionOnly();
 
     try {
       const recognition = new SpeechRecognitionCtor();
@@ -242,15 +473,26 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
       recognition.continuous = true;
       recognition.interimResults = true;
 
-      dictationPrefixRef.current = inputMessage.trimEnd();
+      dictationPrefixRef.current =
+        voiceModeTypeRef.current === 'manual' ? inputMessageRef.current.trimEnd() : '';
+      latestTranscriptRef.current = '';
 
       recognition.onstart = () => {
-        isDictatingRef.current = true;
-        setIsDictating(true);
+        if (!isLiveVoiceActiveRef.current) {
+          try {
+            recognition.stop();
+          } catch {
+            // ignore
+          }
+          return;
+        }
+        setIsMicCapturing(true);
       };
 
       recognition.onresult = (event: SpeechRecognitionEventLike) => {
-        if (!isDictatingRef.current) return;
+        if (!isLiveVoiceActiveRef.current || loadingRef.current || isSpeakingRef.current) {
+          return;
+        }
 
         let sessionFinal = '';
         let sessionInterim = '';
@@ -265,69 +507,283 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
         }
 
         const spokenText = `${sessionFinal}${sessionInterim}`.replace(/\s+/g, ' ').trim();
-        const prefix = dictationPrefixRef.current;
-        const nextText = prefix ? (spokenText ? `${prefix} ${spokenText}` : prefix) : spokenText;
-        setInputMessage(nextText);
+        if (!spokenText) return;
+
+        // Instant Voice Stop Phrase Detection — stops voice mode cleanly without calling API
+        if (isStopVoicePhrase(spokenText)) {
+          deactivateLiveVoice({
+            playChime: true,
+            noticeText: 'ভয়েস মোড বন্ধ করা হয়েছে',
+            keepInput: false
+          });
+          return;
+        }
+
+        latestTranscriptRef.current = spokenText;
+        setLiveTranscript(spokenText);
+
+        if (voiceModeTypeRef.current === 'manual') {
+          const prefix = dictationPrefixRef.current;
+          setInputMessage(prefix ? `${prefix} ${spokenText}` : spokenText);
+        } else {
+          setInputMessage(spokenText);
+        }
+
+        // Hands-Free Auto-Send on ~1400ms natural pause
+        if (voiceModeTypeRef.current === 'handsfree') {
+          if (silenceTimerRef.current !== null) {
+            window.clearTimeout(silenceTimerRef.current);
+          }
+          silenceTimerRef.current = window.setTimeout(() => {
+            silenceTimerRef.current = null;
+            if (!isLiveVoiceActiveRef.current || loadingRef.current || isSpeakingRef.current) {
+              return;
+            }
+            const promptToSend = latestTranscriptRef.current.trim();
+            if (!promptToSend) return;
+
+            if (isStopVoicePhrase(promptToSend)) {
+              deactivateLiveVoice({
+                playChime: true,
+                noticeText: 'ভয়েস মোড বন্ধ করা হয়েছে',
+                keepInput: false
+              });
+              return;
+            }
+
+            pauseRecognitionOnly();
+            latestTranscriptRef.current = '';
+            setLiveTranscript('');
+            setInputMessage('');
+            playUiTone('send');
+            void handleSendMessageRef.current(promptToSend, undefined, { fromVoice: true });
+          }, 1400);
+        }
       };
 
       recognition.onerror = (event: SpeechRecognitionErrorEventLike) => {
-        if (event.error === 'no-speech' || event.error === 'aborted') {
-          stopDictation();
+        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+          deactivateLiveVoice({
+            playChime: true,
+            noticeText: 'মাইক্রোফোন পারমিশন দেওয়া হয়নি। ব্রাউজারের অ্যাড্রেস বার থেকে Microphone Allow করুন।',
+            keepInput: true
+          });
           return;
         }
-        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-          setVoiceNotice('মাইক্রোফোন পারমিশন অনুমতি দেওয়া হয়নি। ব্রাউজারের অ্যাড্রেস বার থেকে Microphone Allow করুন।');
-        } else if (event.error === 'audio-capture') {
-          setVoiceNotice('কোনো মাইক্রোফোন পাওয়া যায়নি। ডিভাইসের মাইক্রোফোন চেক করুন।');
-        } else {
-          setVoiceNotice('ভয়েস ডিক্টেশনে সমস্যা হয়েছে। আবার চেষ্টা করুন।');
+        if (event.error === 'audio-capture') {
+          deactivateLiveVoice({
+            playChime: true,
+            noticeText: 'কোনো মাইক্রোফোন পাওয়া যায়নি। ডিভাইসের মাইক্রোফোন চেক করুন।',
+            keepInput: true
+          });
+          return;
         }
-        stopDictation();
+        // For no-speech / aborted / network: allow onend to cleanly restart if live voice is still active
       };
 
       recognition.onend = () => {
-        isDictatingRef.current = false;
-        setIsDictating(false);
         recognitionRef.current = null;
-        // Leave transcribed text intact inside textarea for review/editing
-        textareaRef.current?.focus();
+        setIsMicCapturing(false);
+
+        // If browser ended recognition prematurely during silence, cleanly auto-restart
+        if (
+          isLiveVoiceActiveRef.current &&
+          !loadingRef.current &&
+          !isSpeakingRef.current &&
+          isOpenRef.current
+        ) {
+          if (restartTimerRef.current !== null) {
+            window.clearTimeout(restartTimerRef.current);
+          }
+          restartTimerRef.current = window.setTimeout(() => {
+            restartTimerRef.current = null;
+            spawnRecognition();
+          }, 260);
+        }
       };
 
       recognitionRef.current = recognition;
       recognition.start();
     } catch {
-      setVoiceNotice('মাইক্রোফোন চালু করা যায়নি। আবার চেষ্টা করুন।');
-      stopDictation();
+      setIsMicCapturing(false);
+      if (isLiveVoiceActiveRef.current && isOpenRef.current) {
+        restartTimerRef.current = window.setTimeout(() => {
+          restartTimerRef.current = null;
+          spawnRecognition();
+        }, 500);
+      }
     }
-  }, [inputMessage, stopDictation]);
+  }, [deactivateLiveVoice, pauseRecognitionOnly]);
 
-  const toggleDictation = useCallback(() => {
-    if (isDictatingRef.current) {
-      stopDictation();
-      textareaRef.current?.focus();
-    } else {
-      startDictation();
+  // Toggle Continuous Live Voice ON / OFF
+  const toggleLiveVoice = useCallback(() => {
+    if (isLiveVoiceActiveRef.current) {
+      deactivateLiveVoice({
+        playChime: true,
+        noticeText: 'ভয়েস মোড বন্ধ করা হয়েছে',
+        keepInput: voiceModeTypeRef.current === 'manual'
+      });
+      return;
     }
-  }, [startDictation, stopDictation]);
 
-  const handleCloseDrawer = useCallback(() => {
-    stopDictation();
-    setIsDocked(false);
-    onClose();
-  }, [onClose, stopDictation]);
+    const SpeechRecognitionCtor = getSpeechRecognitionConstructor();
+    if (!SpeechRecognitionCtor) {
+      const msg = 'এই ব্রাউজারে ভয়েস সমর্থিত নয়। Chrome বা Edge ব্যবহার করুন অথবা টাইপ করুন।';
+      setVoiceNotice(msg);
+      if (isMinimizedRef.current) showMiniBubble('status', msg, 4500);
+      return;
+    }
 
+    setVoiceNotice(null);
+    isLiveVoiceActiveRef.current = true;
+    setIsLiveVoiceActive(true);
+    playUiTone('on');
+    spawnRecognition();
+  }, [deactivateLiveVoice, showMiniBubble, spawnRecognition]);
+
+  // Optional Bangla TTS (strictly OFF by default; pauses mic to prevent echo)
+  const speakConciseReply = useCallback(
+    (rawText: string, onComplete: () => void) => {
+      if (!isSpeakerOnRef.current || typeof window === 'undefined' || !('speechSynthesis' in window)) {
+        onComplete();
+        return;
+      }
+      const cleanText = stripMarkdownForSpeech(rawText);
+      if (!cleanText) {
+        onComplete();
+        return;
+      }
+
+      try {
+        pauseRecognitionOnly();
+        window.speechSynthesis.cancel();
+        const utterance = new SpeechSynthesisUtterance(cleanText);
+        utterance.lang = 'bn-BD';
+        utterance.rate = 1.02;
+
+        const voices = window.speechSynthesis.getVoices();
+        const bnVoice = voices.find((v) => v.lang.toLowerCase().startsWith('bn'));
+        if (bnVoice) utterance.voice = bnVoice;
+
+        isSpeakingRef.current = true;
+        let finished = false;
+        const finish = () => {
+          if (finished) return;
+          finished = true;
+          isSpeakingRef.current = false;
+          onComplete();
+        };
+
+        utterance.onend = finish;
+        utterance.onerror = finish;
+        window.speechSynthesis.speak(utterance);
+
+        // Safety fallback timer in case browser speechSynthesis stalls
+        window.setTimeout(finish, Math.min(18000, Math.max(4000, cleanText.length * 95)));
+      } catch {
+        isSpeakingRef.current = false;
+        onComplete();
+      }
+    },
+    [pauseRecognitionOnly]
+  );
+
+  // Resume listening cleanly after AI reply or autopilot completes
+  const resumeListeningIfActive = useCallback(
+    (delayMs = 350) => {
+      if (!isLiveVoiceActiveRef.current || loadingRef.current || isSpeakingRef.current || !isOpenRef.current) {
+        return;
+      }
+      if (restartTimerRef.current !== null) {
+        window.clearTimeout(restartTimerRef.current);
+      }
+      restartTimerRef.current = window.setTimeout(() => {
+        restartTimerRef.current = null;
+        if (
+          isLiveVoiceActiveRef.current &&
+          !loadingRef.current &&
+          !isSpeakingRef.current &&
+          !recognitionRef.current &&
+          isOpenRef.current
+        ) {
+          spawnRecognition();
+        }
+      }, delayMs);
+    },
+    [spawnRecognition]
+  );
+
+  // Handle opening options from floating button (e.g. direct voice launch)
   useEffect(() => {
-    if (!isOpen) {
-      stopDictation();
-      setIsDocked(false);
+    if (isOpen) {
+      isOpenRef.current = true;
+      if (initialMinimized) {
+        isMinimizedRef.current = true;
+        setIsMinimized(true);
+      }
+      if (autoStartVoice) {
+        if (!isLiveVoiceActiveRef.current) {
+          setVoiceNotice(null);
+          isLiveVoiceActiveRef.current = true;
+          setIsLiveVoiceActive(true);
+          playUiTone('on');
+          spawnRecognition();
+        }
+        onAutoStartConsumed?.();
+      }
+    } else {
+      isOpenRef.current = false;
+      isMinimizedRef.current = false;
+      deactivateLiveVoice({ playChime: false, keepInput: false });
+      clearMiniBubble();
+      setIsMinimized(false);
     }
-  }, [isOpen, stopDictation]);
+  }, [
+    autoStartVoice,
+    clearMiniBubble,
+    deactivateLiveVoice,
+    initialMinimized,
+    isOpen,
+    onAutoStartConsumed,
+    spawnRecognition
+  ]);
 
+  // Listen to VisualAutopilotOverlay status and keep live voice alive after autopilot ends
+  useEffect(() => {
+    const handleAutopilotStatus = (event: Event) => {
+      const customEvent = event as CustomEvent<{ active?: boolean; label?: string }>;
+      const active = Boolean(customEvent.detail?.active);
+      setAutopilotRunning(active);
+      setAutopilotLabel(customEvent.detail?.label || '');
+      if (!active && isLiveVoiceActiveRef.current && !loadingRef.current && !isSpeakingRef.current) {
+        resumeListeningIfActive(300);
+      }
+    };
+    window.addEventListener('deenora:autopilot-status', handleAutopilotStatus);
+    return () => {
+      window.removeEventListener('deenora:autopilot-status', handleAutopilotStatus);
+    };
+  }, [resumeListeningIfActive]);
+
+  // Auto-resize composer textarea (1 to ~5 lines, max 132px)
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 132)}px`;
+  }, [inputMessage, isOpen, isMinimized, activeTab]);
+
+  // Unmount cleanup
   useEffect(() => {
     return () => {
-      stopDictation();
+      isLiveVoiceActiveRef.current = false;
+      pauseRecognitionOnly();
+      cancelTts();
+      if (bubbleTimerRef.current !== null) {
+        window.clearTimeout(bubbleTimerRef.current);
+      }
     };
-  }, [stopDictation]);
+  }, [cancelTts, pauseRecognitionOnly]);
 
   const fetchAgentStatus = useCallback(async () => {
     if (!madrasah?.id || !isAuthorized) return;
@@ -350,10 +806,17 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
   }, [isOpen, madrasah?.id, isAuthorized, fetchAgentStatus]);
 
   useEffect(() => {
-    if (!isDocked && activeTab === 'chat') {
+    if (!isMinimized && activeTab === 'chat') {
       messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
-  }, [messages, loading, isDocked, activeTab]);
+  }, [messages, loading, isMinimized, activeTab]);
+
+  const handleCloseAll = useCallback(() => {
+    deactivateLiveVoice({ playChime: isLiveVoiceActiveRef.current, keepInput: false });
+    clearMiniBubble();
+    setIsMinimized(false);
+    onClose();
+  }, [clearMiniBubble, deactivateLiveVoice, onClose]);
 
   const handleCopy = (id: string, text: string) => {
     navigator.clipboard.writeText(text);
@@ -361,14 +824,38 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
     setTimeout(() => setCopiedId(null), 1800);
   };
 
+  const handleToggleSpeaker = () => {
+    setIsSpeakerOn((prev) => {
+      const next = !prev;
+      if (!next) {
+        cancelTts();
+        resumeListeningIfActive(200);
+      }
+      return next;
+    });
+  };
+
   const handleSendMessage = useCallback(
-    async (msgText?: string, confirmedCallPayload?: any) => {
-      if (isDictatingRef.current) {
-        stopDictation();
+    async (msgText?: string, confirmedCallPayload?: any, opts?: { fromVoice?: boolean }) => {
+      // Pause recognition during API call (do NOT deactivate continuous live voice)
+      pauseRecognitionOnly();
+      cancelTts();
+
+      const textToSend = (msgText !== undefined ? msgText : inputMessageRef.current).trim();
+      if (!textToSend && !confirmedCallPayload) {
+        resumeListeningIfActive(250);
+        return;
       }
 
-      const textToSend = (msgText !== undefined ? msgText : inputMessage).trim();
-      if (!textToSend && !confirmedCallPayload) return;
+      // Guard against stop phrases sent manually/from voice
+      if (opts?.fromVoice && isStopVoicePhrase(textToSend)) {
+        deactivateLiveVoice({
+          playChime: true,
+          noticeText: 'ভয়েস মোড বন্ধ করা হয়েছে',
+          keepInput: false
+        });
+        return;
+      }
 
       const timeNow = new Date().toLocaleTimeString('bn-BD', { hour: '2-digit', minute: '2-digit' });
 
@@ -384,9 +871,13 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
         if (msgText === undefined) {
           setInputMessage('');
         }
+        latestTranscriptRef.current = '';
+        setLiveTranscript('');
       }
 
+      loadingRef.current = true;
       setLoading(true);
+      let replyTextForFeedback = '';
 
       try {
         const historyPayload = messages
@@ -411,7 +902,8 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
             adminName: profile?.full_name || madrasah?.name || 'Admin',
             message: textToSend,
             history: historyPayload,
-            confirmedCall: confirmedCallPayload || null
+            confirmedCall: confirmedCallPayload || null,
+            voiceMode: Boolean(opts?.fromVoice || isLiveVoiceActiveRef.current)
           })
         });
 
@@ -424,6 +916,7 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
             res.status === 502 || res.status === 503 || res.status === 504
               ? 'AI সার্ভার থেকে উত্তর আসতে দেরি হচ্ছে। অনুগ্রহ করে কয়েক সেকেন্ড পর আবার চেষ্টা করুন।'
               : 'সার্ভার থেকে সঠিক উত্তর পাওয়া যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।';
+          replyTextForFeedback = gatewayMsg;
           const parseErrMsg: MessagePayload = {
             id: `err-${Date.now()}`,
             role: 'ai',
@@ -440,6 +933,7 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
           const quotaText = isPlatformAdmin
             ? 'আজকের ফ্রি লিমিট শেষ হয়েছে। সেটিংসে নিজস্ব API Key যুক্ত করে সীমাহীন ব্যবহার করতে পারবেন।'
             : 'আজকের দৈনিক AI ব্যবহারের সীমা শেষ হয়েছে। আগামীকাল আবার চেষ্টা করুন।';
+          replyTextForFeedback = quotaText;
           const quotaMsg: MessagePayload = {
             id: `q-${Date.now()}`,
             role: 'ai',
@@ -455,6 +949,7 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
 
         if (data.confirmation_required) {
           setLastPendingCall(data.confirmation_call);
+          replyTextForFeedback = data.reply || 'নিশ্চিতকরণ প্রয়োজন।';
           aiMsg = {
             id: `c-${Date.now()}`,
             role: 'ai',
@@ -464,6 +959,7 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
             time: timeNow
           };
         } else if (data.type === 'tool_timeline') {
+          replyTextForFeedback = 'কাজের অগ্রগতি আপডেট হয়েছে।';
           aiMsg = {
             id: `t-${Date.now()}`,
             role: 'ai',
@@ -472,6 +968,7 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
             time: timeNow
           };
         } else if (data.type === 'result') {
+          replyTextForFeedback = data.text || data.title || 'কাজটি সম্পন্ন হয়েছে।';
           aiMsg = {
             id: `r-${Date.now()}`,
             role: 'ai',
@@ -482,6 +979,7 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
             time: timeNow
           };
         } else if (data.type === 'clarification') {
+          replyTextForFeedback = data.question || '';
           aiMsg = {
             id: `cl-${Date.now()}`,
             role: 'ai',
@@ -491,29 +989,32 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
             time: timeNow
           };
         } else if (data.type === 'error' || data.error) {
+          replyTextForFeedback = data.message || data.error || 'একটি সমস্যা দেখা দিয়েছে।';
           aiMsg = {
             id: `e-${Date.now()}`,
             role: 'ai',
             type: 'error',
-            message: data.message || data.error || 'একটি সমস্যা দেখা দিয়েছে।',
+            message: replyTextForFeedback,
             time: timeNow
           };
         } else {
+          replyTextForFeedback = data.reply || data.text || 'কাজটি সম্পন্ন হয়েছে।';
           aiMsg = {
             id: `m-${Date.now()}`,
             role: 'ai',
             type: 'text',
-            text: data.reply || data.text || 'কাজটি সম্পন্ন হয়েছে।',
+            text: replyTextForFeedback,
             time: timeNow
           };
         }
 
         setMessages((prev) => [...prev, aiMsg]);
 
-        // Trigger Visual Autopilot & dock into minimal floating pill
+        // Trigger Visual Autopilot & automatically minimize into the Smart Voice Pill Bar
         if (data.autopilot && data.autopilot.target_view) {
           const autopilotPayload: AutopilotPayload = data.autopilot;
-          setIsDocked(true);
+          isMinimizedRef.current = true;
+          setIsMinimized(true);
           window.dispatchEvent(
             new CustomEvent('deenora:run-autopilot', { detail: autopilotPayload })
           );
@@ -524,31 +1025,60 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
         }
       } catch (err) {
         console.error('Agent chat error:', err);
+        replyTextForFeedback = 'সংযোগে সমস্যা হয়েছে। ইন্টারনেট সংযোগ চেক করে আবার চেষ্টা করুন।';
         const errMsg: MessagePayload = {
           id: `err-${Date.now()}`,
           role: 'ai',
           type: 'error',
-          message: 'সংযোগে সমস্যা হয়েছে। ইন্টারনেট সংযোগ চেক করে আবার চেষ্টা করুন।',
+          message: replyTextForFeedback,
           time: timeNow
         };
         setMessages((prev) => [...prev, errMsg]);
       } finally {
+        loadingRef.current = false;
         setLoading(false);
+
+        if (replyTextForFeedback) {
+          if (isMinimizedRef.current) {
+            showMiniBubble('reply', replyTextForFeedback, 7000);
+          }
+
+          if (isSpeakerOnRef.current) {
+            speakConciseReply(replyTextForFeedback, () => {
+              resumeListeningIfActive(320);
+            });
+          } else {
+            if (isLiveVoiceActiveRef.current || opts?.fromVoice) {
+              playUiTone('done');
+            }
+            resumeListeningIfActive(420);
+          }
+        } else {
+          resumeListeningIfActive(420);
+        }
       }
     },
     [
       agentStatus.mode,
+      cancelTts,
+      deactivateLiveVoice,
       fetchAgentStatus,
-      inputMessage,
       isPlatformAdmin,
       madrasah?.id,
       madrasah?.name,
       messages,
+      pauseRecognitionOnly,
       profile?.full_name,
       profile?.institution_id,
-      stopDictation
+      resumeListeningIfActive,
+      showMiniBubble,
+      speakConciseReply
     ]
   );
+
+  useEffect(() => {
+    handleSendMessageRef.current = handleSendMessage;
+  }, [handleSendMessage]);
 
   const handleConfirmAction = () => {
     if (!lastPendingCall) return;
@@ -626,15 +1156,14 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
   };
 
   const handleNewChat = () => {
-    stopDictation();
     setMessages([]);
     setLastPendingCall(null);
     setVoiceNotice(null);
+    clearMiniBubble();
     setActiveTab('chat');
   };
 
   const handleSelectSuggestion = (suggestion: string) => {
-    if (isDictatingRef.current) stopDictation();
     setInputMessage(suggestion);
     requestAnimationFrame(() => {
       textareaRef.current?.focus();
@@ -653,100 +1182,245 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
   if (!isAuthorized || !isOpen) return null;
 
   // ========================================================
-  // COMPACT DOCKED PILL DURING VISUAL AUTOPILOT
+  // VIEW 1: SMART MINIMIZED FLOATING VOICE PILL BAR
   // ========================================================
-  if (isDocked) {
+  if (isMinimized) {
+    const activeBubbleText = liveTranscript.trim()
+      ? liveTranscript.trim()
+      : miniBubble?.text || '';
+    const isShowingLiveSpeech = Boolean(liveTranscript.trim());
+
+    const pillStatusText = loading
+      ? 'কাজ করছে...'
+      : autopilotRunning && autopilotLabel
+        ? autopilotLabel
+        : isLiveVoiceActive
+          ? 'শুনছি — বলুন...'
+          : 'Deenora AI';
+
     return (
-      <div className="fixed bottom-20 sm:bottom-6 left-1/2 -translate-x-1/2 z-[110] max-w-[92vw] animate-in fade-in slide-in-from-bottom-3 duration-150">
+      <div
+        data-deenora-agent-ui="true"
+        className="fixed bottom-20 sm:bottom-5 left-1/2 -translate-x-1/2 z-[110] max-w-[92vw] flex flex-col items-center gap-2 animate-in fade-in slide-in-from-bottom-3 duration-150"
+      >
+        {/* Floating Mini Bubble Above Pill (Live Spoken Words OR Latest Reply for 7s) */}
+        {activeBubbleText && (
+          <div
+            className={`max-w-[88vw] sm:max-w-sm rounded-2xl border shadow-xl px-3.5 py-2.5 text-xs sm:text-[13px] font-solaiman flex items-start gap-2.5 transition-all ${
+              isDark
+                ? 'bg-zinc-900 text-zinc-100 border-zinc-800 shadow-black/50'
+                : 'bg-white text-zinc-900 border-zinc-200 shadow-black/10'
+            }`}
+          >
+            <button
+              type="button"
+              onClick={() => setIsMinimized(false)}
+              className="flex-1 min-w-0 text-left leading-relaxed cursor-pointer"
+              title="চ্যাট খুলুন"
+            >
+              {isShowingLiveSpeech && (
+                <span className="inline-block mr-1.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                  আপনি:
+                </span>
+              )}
+              <span className="line-clamp-3 break-words">{activeBubbleText}</span>
+            </button>
+            {!isShowingLiveSpeech && (
+              <button
+                type="button"
+                onClick={clearMiniBubble}
+                className={`p-1 rounded-full shrink-0 transition-colors cursor-pointer ${
+                  isDark
+                    ? 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800'
+                    : 'text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100'
+                }`}
+                aria-label="Dismiss bubble"
+              >
+                <X size={13} />
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Compact Antigravity / ChatGPT Floating Voice Pill Bar */}
         <div
-          className={`flex items-center gap-2 rounded-full pl-4 pr-2 py-2 shadow-xl text-xs font-medium font-solaiman border ${
-            isDark
-              ? 'bg-zinc-100 text-zinc-900 border-zinc-200 shadow-black/40'
-              : 'bg-zinc-900 text-white border-zinc-800 shadow-black/20'
-          }`}
+          className="bg-zinc-900/95 dark:bg-zinc-900 text-white border border-zinc-700/80 rounded-full px-2.5 py-2 shadow-2xl backdrop-blur-md flex items-center gap-2"
+          role="region"
+          aria-label="Deenora AI Voice Bar"
         >
+          {/* a) Direct Mic ON/OFF Button */}
           <button
             type="button"
-            onClick={() => setIsDocked(false)}
-            className="flex items-center gap-2 min-w-0 cursor-pointer"
-            title="প্যানেল বড় করুন"
+            onClick={toggleLiveVoice}
+            className={`relative min-h-[36px] min-w-[36px] w-9 h-9 rounded-full flex items-center justify-center transition-all cursor-pointer shrink-0 active:scale-95 ${
+              isLiveVoiceActive
+                ? isMicCapturing
+                  ? 'bg-emerald-500 text-white shadow-[0_0_0_4px_rgba(16,185,129,0.28)]'
+                  : 'bg-red-500 text-white shadow-[0_0_0_4px_rgba(239,68,68,0.25)]'
+                : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-200'
+            }`}
+            title={isLiveVoiceActive ? 'ভয়েস বন্ধ করুন' : 'ভয়েস চালু করুন'}
+            aria-label={isLiveVoiceActive ? 'Turn voice off' : 'Turn voice on'}
+            aria-pressed={isLiveVoiceActive}
           >
-            <Sparkles size={14} className="shrink-0" />
-            <span className="truncate max-w-[58vw] sm:max-w-xs">
-              {autopilotRunning && autopilotLabel ? autopilotLabel : 'Deenora AI — প্যানেল খুলুন'}
+            {isLiveVoiceActive && (
+              <span
+                className={`absolute inset-0 rounded-full animate-ping opacity-35 pointer-events-none ${
+                  isMicCapturing ? 'bg-emerald-400' : 'bg-red-400'
+                }`}
+              />
+            )}
+            {isLiveVoiceActive ? <Mic size={16} className="relative z-10" /> : <MicOff size={15} />}
+          </button>
+
+          {/* b) Center Tappable Status / Title Area (expands Popup Modal) */}
+          <button
+            type="button"
+            onClick={() => setIsMinimized(false)}
+            className="min-h-[36px] px-1.5 flex items-center gap-2 min-w-0 cursor-pointer text-left"
+            title="চ্যাট পপআপ খুলুন"
+          >
+            {isLiveVoiceActive && !loading ? (
+              <span className="inline-flex items-end gap-0.5 h-3.5 shrink-0" aria-hidden="true">
+                <span className="w-0.5 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                <span
+                  className="w-0.5 h-3.5 rounded-full bg-emerald-300 animate-pulse"
+                  style={{ animationDelay: '120ms' }}
+                />
+                <span
+                  className="w-0.5 h-2.5 rounded-full bg-emerald-400 animate-pulse"
+                  style={{ animationDelay: '240ms' }}
+                />
+              </span>
+            ) : loading ? (
+              <RefreshCw size={14} className="text-zinc-300 animate-spin shrink-0" />
+            ) : (
+              <Sparkles size={14} className="text-zinc-300 shrink-0" />
+            )}
+
+            <span className="text-xs sm:text-[13px] font-medium font-solaiman truncate max-w-[34vw] sm:max-w-[200px] whitespace-nowrap">
+              {pillStatusText}
             </span>
           </button>
+
+          {/* c) Optional Voice-Over Speaker Toggle (Default OFF) */}
           <button
             type="button"
-            onClick={() => setIsDocked(false)}
-            className={`w-6 h-6 rounded-full flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
-              isDark ? 'hover:bg-zinc-200 text-zinc-700' : 'hover:bg-zinc-800 text-zinc-300'
+            onClick={handleToggleSpeaker}
+            className={`min-h-[36px] min-w-[36px] w-9 h-9 rounded-full flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+              isSpeakerOn
+                ? 'bg-zinc-100 text-zinc-900 hover:bg-white'
+                : 'text-zinc-400 hover:text-white hover:bg-zinc-800'
             }`}
-            title="প্যানেল খুলুন"
+            title={isSpeakerOn ? 'ভয়েস রিপ্লাই মিউট করুন' : 'ভয়েস রিপ্লাই চালু করুন'}
+            aria-label={isSpeakerOn ? 'Mute spoken replies' : 'Unmute spoken replies'}
+            aria-pressed={isSpeakerOn}
+          >
+            {isSpeakerOn ? <Volume2 size={15} /> : <VolumeX size={15} />}
+          </button>
+
+          {/* d) Expand to Popup Modal */}
+          <button
+            type="button"
+            onClick={() => setIsMinimized(false)}
+            className="min-h-[36px] min-w-[36px] w-9 h-9 rounded-full flex items-center justify-center text-zinc-300 hover:text-white hover:bg-zinc-800 transition-colors cursor-pointer shrink-0"
+            title="পপআপ বড় করুন"
             aria-label="Expand Deenora AI"
           >
-            <Maximize2 size={12} />
+            <Maximize2 size={14} />
           </button>
+
+          {/* e) Close (turns off Mic too) */}
           <button
             type="button"
-            onClick={handleCloseDrawer}
-            className={`w-6 h-6 rounded-full flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
-              isDark ? 'hover:bg-zinc-200 text-zinc-700' : 'hover:bg-zinc-800 text-zinc-300'
-            }`}
+            onClick={handleCloseAll}
+            className="min-h-[36px] min-w-[36px] w-9 h-9 rounded-full flex items-center justify-center text-zinc-400 hover:text-white hover:bg-zinc-800 transition-colors cursor-pointer shrink-0"
             title="বন্ধ করুন"
             aria-label="Close Deenora AI"
           >
-            <X size={13} />
+            <X size={15} />
           </button>
         </div>
       </div>
     );
   }
 
+  // ========================================================
+  // VIEW 2: MINIMAL FLOATING POPUP MODAL (MOBILE + DESKTOP)
+  // ========================================================
   const canSend = inputMessage.trim().length > 0 && !loading;
 
   return (
-    <div className="fixed inset-0 z-[100] flex justify-end animate-in fade-in duration-150">
-      {/* Subtle Backdrop */}
+    <div
+      data-deenora-agent-ui="true"
+      className="fixed inset-0 z-[100] animate-in fade-in duration-150"
+    >
+      {/* Subtle Backdrop — clicking outside minimizes so active live voice continues uninterrupted */}
       <div
-        className="fixed inset-0 bg-black/25 backdrop-blur-[2px] transition-opacity cursor-pointer"
-        onClick={handleCloseDrawer}
+        className="fixed inset-0 bg-black/15 transition-opacity cursor-pointer"
+        onClick={() => setIsMinimized(true)}
       />
 
-      {/* Right Slide-Over Panel */}
-      <aside
-        className={`relative z-10 h-[100dvh] w-full flex flex-col border-l shadow-2xl transition-[width] duration-200 ease-out ${
-          isExpanded ? 'sm:w-[680px]' : 'sm:w-[440px]'
+      {/* Responsive Floating Popup Modal */}
+      <section
+        className={`fixed z-10 flex flex-col overflow-hidden border shadow-2xl transition-all duration-200 ease-out inset-x-2 bottom-2 top-auto h-[78dvh] max-h-[82dvh] rounded-3xl ${
+          isExpanded
+            ? 'sm:inset-0 sm:m-auto sm:w-[680px] sm:max-w-[92vw] sm:h-[78vh] sm:max-h-[84vh]'
+            : 'sm:inset-auto sm:bottom-6 sm:right-6 sm:w-[430px] sm:max-w-[92vw] sm:h-[580px] sm:max-h-[82vh]'
         } ${
           isDark
-            ? 'bg-[#111113] text-zinc-100 border-zinc-800'
-            : 'bg-white text-zinc-900 border-zinc-200/80'
+            ? 'bg-[#111113] text-zinc-100 border-zinc-800 shadow-black/60'
+            : 'bg-white text-zinc-900 border-zinc-200/90 shadow-black/15'
         }`}
+        role="dialog"
+        aria-modal="false"
         aria-label="Deenora AI Assistant"
       >
-        {/* Minimal Top Header */}
+        {/* Minimal Popup Header */}
         <header
-          className={`h-14 px-4 border-b flex items-center justify-between shrink-0 ${
+          className={`h-14 px-3.5 sm:px-4 border-b flex items-center justify-between gap-2 shrink-0 ${
             isDark ? 'border-zinc-800/80' : 'border-zinc-100'
           }`}
         >
           <div className="flex items-center gap-2.5 min-w-0">
             <div
-              className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
+              className={`w-7 h-7 rounded-xl flex items-center justify-center shrink-0 ${
                 isDark ? 'bg-zinc-100 text-zinc-900' : 'bg-zinc-900 text-white'
               }`}
             >
               <Sparkles size={14} />
             </div>
-            <h2 className="text-sm font-semibold tracking-tight truncate">Deenora AI</h2>
+            <div className="min-w-0">
+              <h2 className="text-sm font-semibold tracking-tight truncate">Deenora AI</h2>
+            </div>
           </div>
 
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex items-center gap-0.5 shrink-0">
+            {/* Optional Speaker Toggle (Default OFF) */}
+            <button
+              type="button"
+              onClick={handleToggleSpeaker}
+              className={`min-h-[36px] min-w-[36px] w-9 h-9 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+                isSpeakerOn
+                  ? isDark
+                    ? 'bg-zinc-100 text-zinc-900'
+                    : 'bg-zinc-900 text-white'
+                  : isDark
+                    ? 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800'
+                    : 'text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100'
+              }`}
+              title={isSpeakerOn ? 'ভয়েস রিপ্লাই বন্ধ করুন' : 'ভয়েস রিপ্লাই চালু করুন'}
+              aria-label={isSpeakerOn ? 'Mute spoken replies' : 'Unmute spoken replies'}
+              aria-pressed={isSpeakerOn}
+            >
+              {isSpeakerOn ? <Volume2 size={15} /> : <VolumeX size={15} />}
+            </button>
+
             {/* New Chat */}
             <button
               type="button"
               onClick={handleNewChat}
-              className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+              className={`min-h-[36px] min-w-[36px] w-9 h-9 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
                 isDark
                   ? 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800'
                   : 'text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100'
@@ -757,17 +1431,32 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
               <Plus size={16} />
             </button>
 
-            {/* Expand / Collapse Desktop Width */}
+            {/* Minimize to Smart Voice Pill Bar */}
             <button
               type="button"
-              onClick={() => setIsExpanded((prev) => !prev)}
-              className={`hidden sm:flex w-8 h-8 rounded-lg items-center justify-center transition-colors cursor-pointer ${
+              onClick={() => setIsMinimized(true)}
+              className={`min-h-[36px] min-w-[36px] w-9 h-9 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
                 isDark
                   ? 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800'
                   : 'text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100'
               }`}
-              title={isExpanded ? 'স্বাভাবিক প্রস্থ' : 'বড় করুন'}
-              aria-label={isExpanded ? 'Collapse width' : 'Expand width'}
+              title="মিনিমাইজ করুন"
+              aria-label="Minimize to floating pill"
+            >
+              <Minus size={16} />
+            </button>
+
+            {/* Expand / Restore Centered Modal (Desktop) */}
+            <button
+              type="button"
+              onClick={() => setIsExpanded((prev) => !prev)}
+              className={`hidden sm:flex min-h-[36px] min-w-[36px] w-9 h-9 rounded-xl items-center justify-center transition-colors cursor-pointer ${
+                isDark
+                  ? 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800'
+                  : 'text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100'
+              }`}
+              title={isExpanded ? 'স্বাভাবিক সাইজ' : 'বড় করুন'}
+              aria-label={isExpanded ? 'Restore popup size' : 'Expand popup'}
             >
               {isExpanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
             </button>
@@ -777,7 +1466,7 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
               <button
                 type="button"
                 onClick={() => setActiveTab((prev) => (prev === 'settings' ? 'chat' : 'settings'))}
-                className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+                className={`min-h-[36px] min-w-[36px] w-9 h-9 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
                   activeTab === 'settings'
                     ? isDark
                       ? 'bg-zinc-100 text-zinc-900'
@@ -793,11 +1482,11 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
               </button>
             )}
 
-            {/* Close */}
+            {/* Close Completely */}
             <button
               type="button"
-              onClick={handleCloseDrawer}
-              className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+              onClick={handleCloseAll}
+              className={`min-h-[36px] min-w-[36px] w-9 h-9 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
                 isDark
                   ? 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800'
                   : 'text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100'
@@ -810,7 +1499,7 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
           </div>
         </header>
 
-        {/* Quota Notice (Inline minimal bar) */}
+        {/* Quota Notice */}
         {quotaExceeded && activeTab === 'chat' && (
           <div
             className={`px-4 py-2 border-b text-xs font-solaiman flex items-center justify-between gap-2 shrink-0 ${
@@ -829,35 +1518,35 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
         {activeTab === 'chat' && (
           <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
             {/* Message Stream */}
-            <div className="flex-1 overflow-y-auto px-4 sm:px-5 py-5 space-y-6">
+            <div className="flex-1 overflow-y-auto px-4 sm:px-5 py-4 space-y-5">
               {/* Clean Empty State */}
               {messages.length === 0 && (
-                <div className="min-h-full flex flex-col items-center justify-center py-8 px-2 text-center">
+                <div className="min-h-full flex flex-col items-center justify-center py-6 px-2 text-center">
                   <div
-                    className={`w-10 h-10 rounded-2xl flex items-center justify-center mb-4 ${
+                    className={`w-10 h-10 rounded-2xl flex items-center justify-center mb-3.5 ${
                       isDark ? 'bg-zinc-800/80 text-zinc-200' : 'bg-zinc-100 text-zinc-800'
                     }`}
                   >
                     <Sparkles size={18} />
                   </div>
-                  <h3 className="text-lg font-semibold font-solaiman tracking-tight">
+                  <h3 className="text-base sm:text-lg font-semibold font-solaiman tracking-tight">
                     কীভাবে সাহায্য করতে পারি?
                   </h3>
                   <p
-                    className={`text-xs font-solaiman mt-1.5 ${
+                    className={`text-xs font-solaiman mt-1 ${
                       isDark ? 'text-zinc-400' : 'text-zinc-500'
                     }`}
                   >
-                    বাংলায় লিখুন অথবা মাইক অন করে বলুন
+                    লিখুন অথবা মাইক অন করে হ্যান্ডস-ফ্রি বাংলায় বলুন
                   </p>
 
-                  <div className="mt-7 grid grid-cols-1 gap-2 w-full max-w-sm">
+                  <div className="mt-5 grid grid-cols-1 gap-2 w-full max-w-sm">
                     {EMPTY_SUGGESTIONS.map((item) => (
                       <button
                         key={item}
                         type="button"
                         onClick={() => handleSelectSuggestion(item)}
-                        className={`rounded-xl border px-3.5 py-2.5 text-[13px] font-solaiman text-left transition-colors cursor-pointer ${
+                        className={`min-h-[38px] rounded-xl border px-3.5 py-2 text-[13px] font-solaiman text-left transition-colors cursor-pointer ${
                           isDark
                             ? 'border-zinc-800 hover:bg-zinc-800/60 text-zinc-300'
                             : 'border-zinc-200/80 hover:bg-zinc-50 text-zinc-700'
@@ -876,7 +1565,7 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
                   return (
                     <div key={m.id} className="flex justify-end">
                       <div
-                        className={`max-w-[82%] rounded-2xl px-4 py-2.5 text-[14px] leading-relaxed font-solaiman whitespace-pre-wrap ${
+                        className={`max-w-[84%] rounded-2xl px-3.5 py-2.5 text-[14px] leading-relaxed font-solaiman whitespace-pre-wrap ${
                           isDark ? 'bg-zinc-800 text-zinc-100' : 'bg-zinc-100 text-zinc-900'
                         }`}
                       >
@@ -887,8 +1576,7 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
                 }
 
                 return (
-                  <div key={m.id} className="flex items-start gap-3">
-                    {/* Minimal 24px Monochrome AI Icon */}
+                  <div key={m.id} className="flex items-start gap-2.5">
                     <div
                       className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 mt-0.5 border ${
                         isDark
@@ -911,7 +1599,7 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
                             {m.text}
                           </div>
                           {m.text && (
-                            <div className="mt-1.5 flex items-center">
+                            <div className="mt-1 flex items-center">
                               <button
                                 type="button"
                                 onClick={() => handleCopy(m.id, m.text!)}
@@ -988,7 +1676,7 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
                               type="button"
                               onClick={handleConfirmAction}
                               disabled={loading}
-                              className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-40 ${
+                              className={`min-h-[36px] rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-40 ${
                                 isDark
                                   ? 'bg-zinc-100 text-zinc-900 hover:bg-white'
                                   : 'bg-zinc-900 text-white hover:bg-zinc-800'
@@ -1000,7 +1688,7 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
                               type="button"
                               onClick={handleCancelAction}
                               disabled={loading}
-                              className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                              className={`min-h-[36px] rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
                                 isDark
                                   ? 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800'
                                   : 'text-zinc-600 hover:text-zinc-900 hover:bg-zinc-200/70'
@@ -1063,7 +1751,7 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
                                 key={opt.id}
                                 type="button"
                                 onClick={() => void handleSendMessage(opt.label)}
-                                className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                                className={`min-h-[36px] rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
                                   isDark
                                     ? 'border-zinc-700 bg-zinc-800/80 hover:bg-zinc-100 hover:text-zinc-900 text-zinc-200'
                                     : 'border-zinc-300 bg-white hover:bg-zinc-900 hover:text-white text-zinc-800'
@@ -1096,7 +1784,7 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
                                 const lastUserText = messages.filter((msg) => msg.role === 'user').slice(-1)[0]?.text;
                                 if (lastUserText) void handleSendMessage(lastUserText);
                               }}
-                              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                              className={`min-h-[36px] inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
                                 isDark
                                   ? 'bg-zinc-100 text-zinc-900 hover:bg-white'
                                   : 'bg-zinc-900 text-white hover:bg-zinc-800'
@@ -1115,7 +1803,7 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
 
               {/* Minimal Inline Thinking Dots */}
               {loading && (
-                <div className="flex items-center gap-3">
+                <div className="flex items-center gap-2.5">
                   <div
                     className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 border ${
                       isDark
@@ -1142,8 +1830,8 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
               <div ref={messagesEndRef} />
             </div>
 
-            {/* Unified ChatGPT / Antigravity Composer */}
-            <div className="p-3 sm:p-4 shrink-0">
+            {/* Unified Antigravity / ChatGPT Composer with Hands-Free / Manual Mode */}
+            <div className="p-3 sm:p-3.5 shrink-0">
               {voiceNotice && (
                 <div
                   className={`mb-2 px-3 py-2 rounded-xl border text-xs font-solaiman flex items-center justify-between gap-2 ${
@@ -1156,7 +1844,7 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
                   <button
                     type="button"
                     onClick={() => setVoiceNotice(null)}
-                    className="p-0.5 opacity-70 hover:opacity-100 cursor-pointer"
+                    className="p-1 opacity-70 hover:opacity-100 cursor-pointer shrink-0"
                     aria-label="Dismiss notice"
                   >
                     <X size={13} />
@@ -1165,10 +1853,14 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
               )}
 
               <div
-                className={`rounded-2xl border px-3.5 pt-3 pb-2.5 shadow-2xs transition-all ${
-                  isDark
-                    ? 'border-zinc-800 bg-zinc-900 focus-within:border-zinc-600'
-                    : 'border-zinc-200 bg-zinc-50/80 focus-within:border-zinc-400 focus-within:bg-white'
+                className={`rounded-2xl border px-3.5 pt-2.5 pb-2 shadow-2xs transition-all ${
+                  isLiveVoiceActive
+                    ? isDark
+                      ? 'border-emerald-500/50 bg-zinc-900'
+                      : 'border-emerald-500/60 bg-white'
+                    : isDark
+                      ? 'border-zinc-800 bg-zinc-900 focus-within:border-zinc-600'
+                      : 'border-zinc-200 bg-zinc-50/80 focus-within:border-zinc-400 focus-within:bg-white'
                 }`}
               >
                 <textarea
@@ -1176,15 +1868,22 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
                   rows={1}
                   value={inputMessage}
                   onChange={(e) => {
-                    if (isDictatingRef.current) {
-                      stopDictation();
+                    if (silenceTimerRef.current !== null) {
+                      window.clearTimeout(silenceTimerRef.current);
+                      silenceTimerRef.current = null;
                     }
                     setInputMessage(e.target.value);
                   }}
                   onKeyDown={handleComposerKeyDown}
-                  placeholder="যেকোনো কাজের নির্দেশ লিখুন বা মাইকে বলুন..."
+                  placeholder={
+                    isLiveVoiceActive
+                      ? voiceModeType === 'handsfree'
+                        ? 'শুনছি — কথা বলুন (থামাতে "কাজ শেষ" বলুন)...'
+                        : 'শুনছি — বলা শেষে সেন্ড চাপুন...'
+                      : 'যেকোনো নির্দেশ লিখুন বা মাইকে বলুন...'
+                  }
                   disabled={loading}
-                  className={`w-full max-h-[140px] bg-transparent outline-none resize-none text-[14px] leading-6 font-solaiman ${
+                  className={`w-full max-h-[132px] bg-transparent outline-none resize-none text-[14px] leading-6 font-solaiman ${
                     isDark
                       ? 'text-zinc-100 placeholder:text-zinc-500'
                       : 'text-zinc-900 placeholder:text-zinc-400'
@@ -1192,50 +1891,88 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
                 />
 
                 <div className="flex items-center justify-between gap-2 pt-2">
-                  {/* Left: Dictation Indicator or Quiet Helper */}
-                  <div className="min-w-0 flex-1">
-                    {isDictating ? (
-                      <div className="inline-flex items-center gap-2 text-[11.5px] font-solaiman text-red-600 dark:text-red-400 truncate">
-                        <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse shrink-0" />
-                        <span className="truncate">শুনছি... বলা শেষে টেক্সট দেখে সেন্ড করুন</span>
-                      </div>
-                    ) : (
-                      <span
-                        className={`text-[11px] font-solaiman truncate block ${
-                          isDark ? 'text-zinc-500' : 'text-zinc-400'
+                  {/* Left: Segmented Hands-Free / Manual Toggle + Live Voice Status */}
+                  <div className="min-w-0 flex items-center gap-2 flex-1 overflow-hidden">
+                    <div
+                      className={`inline-flex items-center p-0.5 rounded-lg border shrink-0 ${
+                        isDark ? 'bg-zinc-950/70 border-zinc-800' : 'bg-zinc-100 border-zinc-200/80'
+                      }`}
+                      role="group"
+                      aria-label="Voice send mode"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setVoiceModeType('handsfree')}
+                        className={`px-2 py-1 rounded-md text-[11px] font-medium font-solaiman transition-colors cursor-pointer whitespace-nowrap ${
+                          voiceModeType === 'handsfree'
+                            ? isDark
+                              ? 'bg-zinc-800 text-zinc-100 shadow-xs'
+                              : 'bg-white text-zinc-900 shadow-xs'
+                            : isDark
+                              ? 'text-zinc-400 hover:text-zinc-200'
+                              : 'text-zinc-500 hover:text-zinc-800'
                         }`}
                       >
-                        Enter চাপলে সেন্ড হবে
+                        হ্যান্ডস-ফ্রি
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (silenceTimerRef.current !== null) {
+                            window.clearTimeout(silenceTimerRef.current);
+                            silenceTimerRef.current = null;
+                          }
+                          setVoiceModeType('manual');
+                        }}
+                        className={`px-2 py-1 rounded-md text-[11px] font-medium font-solaiman transition-colors cursor-pointer whitespace-nowrap ${
+                          voiceModeType === 'manual'
+                            ? isDark
+                              ? 'bg-zinc-800 text-zinc-100 shadow-xs'
+                              : 'bg-white text-zinc-900 shadow-xs'
+                            : isDark
+                              ? 'text-zinc-400 hover:text-zinc-200'
+                              : 'text-zinc-500 hover:text-zinc-800'
+                        }`}
+                      >
+                        ম্যানুয়াল
+                      </button>
+                    </div>
+
+                    {isLiveVoiceActive && (
+                      <span className="text-[11px] font-solaiman text-emerald-600 dark:text-emerald-400 truncate">
+                        {loading ? 'কাজ করছে...' : 'লাইভ শুনছি'}
                       </span>
                     )}
                   </div>
 
-                  {/* Right: Mic Toggle + Send Button */}
+                  {/* Right: Live Mic Toggle + Send Button */}
                   <div className="flex items-center gap-1.5 shrink-0">
                     <button
                       type="button"
-                      onClick={toggleDictation}
+                      onClick={toggleLiveVoice}
                       disabled={loading}
-                      className={`w-8 h-8 rounded-full flex items-center justify-center transition-all cursor-pointer disabled:opacity-40 ${
-                        isDictating
-                          ? isDark
-                            ? 'bg-red-500/20 text-red-400 ring-1 ring-red-500/30 animate-pulse'
-                            : 'bg-red-500/10 text-red-600 ring-1 ring-red-500/30 animate-pulse'
+                      className={`relative min-h-[36px] min-w-[36px] w-9 h-9 rounded-full flex items-center justify-center transition-all cursor-pointer disabled:opacity-40 active:scale-95 ${
+                        isLiveVoiceActive
+                          ? 'bg-emerald-600 text-white shadow-[0_0_0_3px_rgba(16,185,129,0.22)] hover:bg-emerald-500'
                           : isDark
                             ? 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800'
                             : 'text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/70'
                       }`}
-                      title={isDictating ? 'ডিক্টেশন থামান' : 'মাইক অন করে বলুন'}
-                      aria-label={isDictating ? 'Stop voice dictation' : 'Start voice dictation'}
+                      title={isLiveVoiceActive ? 'ভয়েস বন্ধ করুন' : 'লাইভ ভয়েস চালু করুন'}
+                      aria-label={isLiveVoiceActive ? 'Stop live voice' : 'Start live voice'}
+                      aria-pressed={isLiveVoiceActive}
                     >
-                      <Mic size={16} />
+                      {isLiveVoiceActive && (
+                        <span className="absolute inset-0 rounded-full bg-emerald-400 animate-ping opacity-30 pointer-events-none" />
+                      )}
+                      <Mic size={16} className="relative z-10" />
                     </button>
 
                     <button
                       type="button"
                       onClick={() => void handleSendMessage()}
                       disabled={!canSend}
-                      className={`w-8 h-8 rounded-full flex items-center justify-center transition-all shrink-0 ${
+                      className={`min-h-[36px] min-w-[36px] w-9 h-9 rounded-full flex items-center justify-center transition-all shrink-0 ${
                         canSend
                           ? isDark
                             ? 'bg-zinc-100 text-zinc-900 hover:bg-white cursor-pointer active:scale-95'
@@ -1297,14 +2034,14 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
                         type="button"
                         onClick={handleDeleteApiKey}
                         disabled={keySaveLoading}
-                        className="px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold cursor-pointer"
+                        className="min-h-[36px] px-3 py-1 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold cursor-pointer"
                       >
                         নিশ্চিত মুছুন
                       </button>
                       <button
                         type="button"
                         onClick={() => setConfirmingKeyDelete(false)}
-                        className={`px-2.5 py-1 rounded-lg text-xs font-medium cursor-pointer ${
+                        className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-medium cursor-pointer ${
                           isDark ? 'bg-zinc-800 text-zinc-300' : 'bg-zinc-200 text-zinc-700'
                         }`}
                       >
@@ -1316,7 +2053,7 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
                       type="button"
                       onClick={() => setConfirmingKeyDelete(true)}
                       disabled={keySaveLoading}
-                      className="p-2 rounded-lg text-red-500 hover:bg-red-500/10 transition-colors cursor-pointer"
+                      className="min-h-[36px] min-w-[36px] p-2 rounded-lg text-red-500 hover:bg-red-500/10 transition-colors cursor-pointer flex items-center justify-center"
                       title="Key মুছুন"
                     >
                       <Trash2 size={15} />
@@ -1372,7 +2109,7 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowKeyText((prev) => !prev)}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 cursor-pointer p-1"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 cursor-pointer p-1.5"
                   aria-label="Toggle API key visibility"
                 >
                   {showKeyText ? <EyeOff size={14} /> : <Eye size={14} />}
@@ -1394,7 +2131,7 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
                 type="button"
                 onClick={handleSaveApiKey}
                 disabled={keySaveLoading || !inputApiKey.trim()}
-                className={`w-full py-2 px-3.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 ${
+                className={`min-h-[38px] w-full py-2 px-3.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 ${
                   isDark
                     ? 'bg-zinc-100 text-zinc-900 hover:bg-white'
                     : 'bg-zinc-900 text-white hover:bg-zinc-800'
@@ -1435,7 +2172,7 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
             </div>
           </div>
         )}
-      </aside>
+      </section>
     </div>
   );
 };

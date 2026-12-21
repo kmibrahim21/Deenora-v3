@@ -537,6 +537,10 @@ export const AGENT_TOOLS_DECLARATIONS = [
         search_query: {
           type: 'STRING',
           description: 'Optional search text to prefill'
+        },
+        click_target: {
+          type: 'STRING',
+          description: "Optional visible tab or button label on the page to click after opening, e.g. 'ফি সেটিংস', 'লেনদেন', 'ইতিহাস', 'দান ও অনুদান', 'শিক্ষক বেতন', 'রিপোর্ট ডাউনলোড'"
         }
       },
       required: ['target_view', 'action_label']
@@ -589,13 +593,12 @@ export function buildAgentSystemPrompt(options: {
   voiceMode?: boolean;
 }): string {
   const voiceInstructions = options.voiceMode
-    ? `\n\n9. **লাইভ ভয়েস কল ও অটোপাইলট মোড (Live Voice Call Mode ACTIVE):**
-   - তোমার উত্তর সরাসরি বাংলা ভয়েস-ওভার (Text-to-Speech) দিয়ে পড়ে শোনানো হবে।
-   - তাই **সর্বোচ্চ ১ থেকে ২টি ছোট, স্বাভাবিক ও প্রাঞ্জল বাংলা বাক্যে** উত্তর দাও। কোনো Markdown চিহ্ন (**, *, #, বুলেট লিস্ট বা টেবিল) ব্যবহার করবে না।
-   - ইউজার কোনো পেজ খুলতে বললে বা স্ক্রিনে কাজ দেখতে চাইলে সক্রিয়ভাবে \`navigate_app_screen\` টুল কল করো এবং প্রয়োজনীয় \`prefill_hints\` দাও।
+    ? `\n\n9. **লাইভ ভয়েস ও অটোপাইলট মোড (Live Voice Mode ACTIVE):**
+   - **সর্বোচ্চ ১ থেকে ২টি ছোট, স্বাভাবিক ও প্রাঞ্জল বাংলা বাক্যে** উত্তর দাও। কোনো Markdown চিহ্ন (**, *, #, বুলেট লিস্ট বা টেবিল) ব্যবহার করবে না।
+   - ইউজার কোনো পেজ বা কোনো পেজের ভেতরের ট্যাব/বাটন খুলতে চাইলে সক্রিয়ভাবে \`navigate_app_screen\` টুল কল করো — মেইন স্ক্রিন পরিবর্তনের জন্য \`target_view\`, পেজের ভেতরের ট্যাব বা বাটন ক্লিক করতে \`click_target\` (যেমন: 'ফি সেটিংস', 'লেনদেন', 'ইতিহাস', 'দান ও অনুদান', 'শিক্ষক বেতন', 'রিপোর্ট ডাউনলোড'), এবং ফর্মের তথ্য বসাতে ফ্ল্যাট অপশনাল প্যারামিটার (\`class_name\`, \`student_name\`, \`fee_name\`, \`amount\`, \`exam_name\`, \`search_query\`) দাও।
    - শিক্ষক রোল নম্বর ধরে একাধিক শিক্ষার্থীর নম্বর বললে সাথে সাথে \`bulk_record_marks\` টুল ব্যবহার করে নম্বর সেভ করো।`
     : `\n\n9. **অ্যাপ নেভিগেশন ও ভিজ্যুয়াল অটোপাইলট:**
-   - ইউজার নির্দিষ্ট কোনো পেজ খুলতে চাইলে (যেমন: ফি সেটিংস, হাজিরা, শিক্ষার্থী তালিকা, রেজাল্ট, নোটিশ) \`navigate_app_screen\` টুল কল করো।
+   - ইউজার নির্দিষ্ট কোনো পেজ বা পেজের ভেতরের কোনো ট্যাব/বাটন খুলতে চাইলে (যেমন: ফি সেটিংস, লেনদেন, ইতিহাস, দান ও অনুদান, শিক্ষক বেতন, হাজিরা, শিক্ষার্থী তালিকা, রেজাল্ট, নোটিশ) \`navigate_app_screen\` টুল কল করো — মেইন স্ক্রিনের জন্য \`target_view\` এবং ইন-পেজ ট্যাব/বাটন ক্লিক করার জন্য \`click_target\` ব্যবহার করো।
    - শিক্ষক একসাথে একাধিক রোলের পরীক্ষার নম্বর বললে \`bulk_record_marks\` ব্যবহার করো।`;
 
   return `তুমি Deenora-এর AI সহকারী। তুমি ${options.instituteName}-এর admin (${options.adminName})-কে প্রতিষ্ঠান পরিচালনার কাজে সাহায্য করো — ছাত্র ভর্তি/তথ্য, ফি আদায়/ফি সেটিং, হাজিরা, পরীক্ষার নম্বর ও রেজাল্ট, নোটিশ এবং স্টাফ সংক্রান্ত কাজ তোমার tools ব্যবহার করে দ্রুত ও দক্ষতার সাথে সম্পন্ন করো।
@@ -2377,11 +2380,17 @@ export async function executeAgentTool(
           }
         }
 
+        const clickTarget =
+          typeof args.click_target === 'string' && args.click_target.trim()
+            ? args.click_target.trim().slice(0, 120)
+            : undefined;
+
         return {
           success: true,
           ui_autopilot: {
             target_view: targetView,
             action_label: actionLabel,
+            ...(clickTarget ? { click_target: clickTarget } : {}),
             ...(Object.keys(sanitizedHints).length > 0 ? { prefill_hints: sanitizedHints } : {})
           },
           message: `${actionLabel} চালু করা হয়েছে ✅`
