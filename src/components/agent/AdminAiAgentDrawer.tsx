@@ -271,11 +271,15 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
       };
 
       recognition.onerror = (event: SpeechRecognitionErrorEventLike) => {
+        if (event.error === 'no-speech' || event.error === 'aborted') {
+          stopDictation();
+          return;
+        }
         if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-          setVoiceNotice('মাইক্রোফোনের অনুমতি পাওয়া যায়নি। ব্রাউজার সেটিংস থেকে অনুমতি দিন।');
+          setVoiceNotice('মাইক্রোফোন পারমিশন অনুমতি দেওয়া হয়নি। ব্রাউজারের অ্যাড্রেস বার থেকে Microphone Allow করুন।');
         } else if (event.error === 'audio-capture') {
           setVoiceNotice('কোনো মাইক্রোফোন পাওয়া যায়নি। ডিভাইসের মাইক্রোফোন চেক করুন।');
-        } else if (event.error !== 'no-speech' && event.error !== 'aborted') {
+        } else {
           setVoiceNotice('ভয়েস ডিক্টেশনে সমস্যা হয়েছে। আবার চেষ্টা করুন।');
         }
         stopDictation();
@@ -411,7 +415,25 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
           })
         });
 
-        const data = await res.json();
+        const rawText = await res.text();
+        let data: any = null;
+        try {
+          data = rawText ? JSON.parse(rawText) : {};
+        } catch {
+          const gatewayMsg =
+            res.status === 502 || res.status === 503 || res.status === 504
+              ? 'AI সার্ভার থেকে উত্তর আসতে দেরি হচ্ছে। অনুগ্রহ করে কয়েক সেকেন্ড পর আবার চেষ্টা করুন।'
+              : 'সার্ভার থেকে সঠিক উত্তর পাওয়া যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।';
+          const parseErrMsg: MessagePayload = {
+            id: `err-${Date.now()}`,
+            role: 'ai',
+            type: 'error',
+            message: gatewayMsg,
+            time: timeNow
+          };
+          setMessages((prev) => [...prev, parseErrMsg]);
+          return;
+        }
 
         if (res.status === 429 || data.error === 'QUOTA_EXCEEDED') {
           setQuotaExceeded(true);

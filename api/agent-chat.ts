@@ -40,119 +40,396 @@ function getDhakaDate(): string {
 }
 
 /**
- * Convert Gemini-style tool schema types (OBJECT/STRING/NUMBER/ARRAY/BOOLEAN) to JSON Schema lowercase for Groq fallback
+ * Hard timeout wrapper so slow upstream SDK retries never hang Vercel functions
  */
-function toOpenAiSchema(schema: any): any {
-  if (!schema || typeof schema !== 'object') return schema;
-  const out: any = {};
+function withTimeout<T>(promise: Promise<T>, ms: number, label = 'Operation'): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`${label} timed out after ${ms}ms`));
+    }, ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+/**
+ * Recursively convert Gemini uppercase tool schemas to standard lowercase OpenAI/Groq JSON Schema
+ */
+function toOpenAiJsonSchema(schema: any): any {
+  if (Array.isArray(schema)) {
+    return schema.map((item) => toOpenAiJsonSchema(item));
+  }
+  if (!schema || typeof schema !== 'object') {
+    return schema;
+  }
+
+  const GEMINI_ONLY_KEYS = new Set(['nullable', 'propertyOrdering', 'example']);
+  const out: Record<string, any> = {};
+
   for (const [k, v] of Object.entries(schema)) {
+    if (GEMINI_ONLY_KEYS.has(k) || v === undefined) continue;
+
     if (k === 'type' && typeof v === 'string') {
       out.type = v.toLowerCase();
-    } else if (k === 'properties' && v && typeof v === 'object') {
+    } else if (k === 'properties' && v && typeof v === 'object' && !Array.isArray(v)) {
       const props: Record<string, any> = {};
       for (const [pk, pv] of Object.entries(v as Record<string, any>)) {
-        props[pk] = toOpenAiSchema(pv);
+        props[pk] = toOpenAiJsonSchema(pv);
       }
       out.properties = props;
     } else if (k === 'items') {
-      out.items = toOpenAiSchema(v);
+      out.items = toOpenAiJsonSchema(v);
+    } else if (v && typeof v === 'object') {
+      out[k] = toOpenAiJsonSchema(v);
     } else {
       out[k] = v;
     }
   }
+
+  if (!out.type && out.properties) {
+    out.type = 'object';
+  }
   return out;
 }
 
+function buildConfirmationPrompt(toolName: string, toolArgs: Record<string, any>): string {
+  if (toolName === 'record_fee_payment') {
+    return `ফি জমা দেওয়ার নিশ্চিতকরণ:\nটাকার পরিমাণ: ${toolArgs.amount} টাকা\nফি টাইপ: ${toolArgs.fee_head || 'মাসিক বেতন'}\nপেমেন্ট মেথড: ${toolArgs.payment_method || 'নগদ'}\n\nটাকা জমা করবো?`;
+  }
+  if (toolName === 'delete_student') {
+    return `⚠️ সতর্কবার্তা: আপনি কি এই শিক্ষার্থীকে স্থায়ীভাবে ডিলিট করতে চান?\n\nডিলিট করবো?`;
+  }
+  if (toolName === 'delete_notice') {
+    return `⚠️ সতর্কবার্তা: নোটিশটি মুছে ফেলতে চান? ডিলিট করবো?`;
+  }
+  if (toolName === 'publish_result') {
+    return `পরীক্ষার ফলাফল অভিভাবক ও শিক্ষার্থীদের জন্য উন্মুক্ত (Publish) করতে চান? করবো?`;
+  }
+  return `এই কাজটি সম্পাদন করতে নিশ্চিত করুন। করবো?`;
+}
+
 /**
- * Optional Groq fallback via standard fetch when Gemini returns 429/503 and GROQ_API_KEY is configured
+ * Single Groq chat/completions request with 12s AbortController timeout & 429 retry on llama-3.1-8b-instant
  */
-async function generateWithGroqFallback(requestOptions: any) {
-  const groqKey = (process.env.GROQ_API_KEY || '').trim();
-  if (!groqKey) return null;
-
-  const messages: any[] = [];
-  if (requestOptions?.config?.systemInstruction) {
-    messages.push({ role: 'system', content: String(requestOptions.config.systemInstruction) });
+async function callGroqApiOnce(
+  groqKey: string,
+  payload: {
+    messages: any[];
+    tools?: any[];
+    tool_choice?: string;
+    temperature?: number;
+    max_tokens?: number;
   }
+): Promise<any> {
+  const groqModels = ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'];
+  let lastErr: any = null;
 
-  const rawContents = Array.isArray(requestOptions?.contents) ? requestOptions.contents : [];
-  for (const item of rawContents) {
-    const parts = Array.isArray(item?.parts) ? item.parts : [];
-    const role = item?.role === 'model' ? 'assistant' : 'user';
-    const textChunks: string[] = [];
-    for (const p of parts) {
-      if (p?.text) {
-        textChunks.push(String(p.text));
-      } else if (p?.functionCall) {
-        textChunks.push(`[Tool Call: ${p.functionCall.name}(${JSON.stringify(p.functionCall.args || {})})]`);
-      } else if (p?.functionResponse) {
-        textChunks.push(`[Tool Result (${p.functionResponse.name}): ${JSON.stringify(p.functionResponse.response?.result ?? p.functionResponse.response ?? {})}]`);
+  for (let idx = 0; idx < groqModels.length; idx++) {
+    const model = groqModels[idx];
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+
+    try {
+      const resp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${groqKey}`
+        },
+        body: JSON.stringify({
+          model,
+          messages: payload.messages,
+          temperature: payload.temperature ?? 0.2,
+          max_tokens: payload.max_tokens ?? 700,
+          ...(payload.tools && payload.tools.length > 0
+            ? { tools: payload.tools, tool_choice: payload.tool_choice || 'auto' }
+            : {})
+        }),
+        signal: controller.signal
+      });
+
+      clearTimeout(timer);
+
+      if (resp.status === 429 && idx === 0) {
+        const errText = await resp.text().catch(() => '');
+        console.warn(`[agent-chat] Groq ${model} returned 429, retrying with ${groqModels[1]}: ${errText.slice(0, 120)}`);
+        continue;
       }
-    }
-    if (textChunks.length > 0) {
-      messages.push({ role, content: textChunks.join('\n') });
+
+      if (!resp.ok) {
+        const errText = await resp.text().catch(() => '');
+        throw new Error(`Groq ${model} HTTP ${resp.status}: ${errText.slice(0, 200)}`);
+      }
+
+      return await resp.json();
+    } catch (err: any) {
+      clearTimeout(timer);
+      lastErr = err;
+      const isAbort = err?.name === 'AbortError' || String(err?.message || '').includes('aborted');
+      if (isAbort) {
+        lastErr = new Error(`Groq ${model} timed out after 12000ms`);
+      }
+      if (idx === 0 && (String(err?.message || '').includes('429') || isAbort)) {
+        console.warn(`[agent-chat] Groq ${model} failed (${summarizeModelError(lastErr)}), retrying with ${groqModels[1]}...`);
+        continue;
+      }
+      break;
     }
   }
 
-  const declarations = requestOptions?.config?.tools?.[0]?.functionDeclarations;
-  const groqBody: any = {
-    model: 'llama-3.3-70b-versatile',
-    messages,
-    temperature: 0.25,
-    max_tokens: 700
+  throw lastErr;
+}
+
+/**
+ * Full Groq multi-round function-calling engine mirroring Gemini tool execution, confirmation, audit, and autopilot
+ */
+async function callGroqWithTools(params: {
+  groqKey: string;
+  systemPrompt: string;
+  history: any[];
+  message: string;
+  toolDeclarations: any[];
+  instituteId: string;
+  userRole: string;
+  adminId: string;
+  keyMode: string;
+  supabase: any;
+}): Promise<{
+  reply: string;
+  executed_tools?: number;
+  confirmation_required?: boolean;
+  confirmation_call?: { name: string; args: Record<string, any>; id?: string };
+  autopilot?: {
+    target_view: string;
+    action_label: string;
+    prefill_hints?: Record<string, string | number>;
+    steps: Array<{
+      target_view: string;
+      action_label: string;
+      prefill_hints?: Record<string, string | number>;
+    }>;
   };
+}> {
+  const {
+    groqKey,
+    systemPrompt,
+    history,
+    message,
+    toolDeclarations,
+    instituteId,
+    userRole,
+    adminId,
+    keyMode,
+    supabase
+  } = params;
 
-  if (Array.isArray(declarations) && declarations.length > 0) {
-    groqBody.tools = declarations.map((decl: any) => ({
-      type: 'function',
-      function: {
-        name: decl.name,
-        description: decl.description || '',
-        parameters: toOpenAiSchema(decl.parameters || { type: 'object', properties: {} })
+  const openAiMessages: any[] = [{ role: 'system', content: systemPrompt }];
+
+  if (Array.isArray(history)) {
+    history.slice(-10).forEach((h: any) => {
+      const rawRole = String(h.role || '').toLowerCase();
+      const role = rawRole === 'ai' || rawRole === 'assistant' || rawRole === 'model' ? 'assistant' : 'user';
+      const text = String(h.text || h.content || h.message || h.summary || '').trim();
+      if (text) {
+        openAiMessages.push({ role, content: text });
       }
-    }));
-    groqBody.tool_choice = 'auto';
+    });
   }
 
-  const resp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${groqKey}`
-    },
-    body: JSON.stringify(groqBody)
-  });
+  openAiMessages.push({ role: 'user', content: String(message) });
 
-  if (!resp.ok) {
-    const errText = await resp.text().catch(() => '');
-    throw new Error(`Groq fallback HTTP ${resp.status}: ${errText.slice(0, 200)}`);
-  }
+  const openAiTools = (toolDeclarations || []).map((decl: any) => ({
+    type: 'function',
+    function: {
+      name: decl.name,
+      description: decl.description || '',
+      parameters: toOpenAiJsonSchema(decl.parameters || { type: 'object', properties: {} })
+    }
+  }));
 
-  const json: any = await resp.json();
-  const choiceMsg = json?.choices?.[0]?.message || {};
-  const rawToolCalls = Array.isArray(choiceMsg.tool_calls) ? choiceMsg.tool_calls : [];
+  let executedToolsCount = 0;
+  const autopilotSteps: Array<{
+    target_view: string;
+    action_label: string;
+    prefill_hints?: Record<string, string | number>;
+  }> = [];
 
-  const functionCalls = rawToolCalls
-    .map((tc: any) => {
-      let parsedArgs: any = {};
+  let finalText = '';
+
+  for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
+    const json = await callGroqApiOnce(groqKey, {
+      messages: openAiMessages,
+      tools: round < MAX_TOOL_ROUNDS ? openAiTools : undefined,
+      tool_choice: round < MAX_TOOL_ROUNDS ? 'auto' : undefined,
+      temperature: 0.2,
+      max_tokens: 700
+    });
+
+    const choiceMsg = json?.choices?.[0]?.message || {};
+    const toolCalls = Array.isArray(choiceMsg.tool_calls) ? choiceMsg.tool_calls : [];
+
+    if (toolCalls.length === 0 || round === MAX_TOOL_ROUNDS) {
+      finalText = typeof choiceMsg.content === 'string' ? choiceMsg.content.trim() : '';
+      break;
+    }
+
+    // Record assistant tool_calls message
+    openAiMessages.push({
+      role: 'assistant',
+      content: choiceMsg.content || null,
+      tool_calls: toolCalls
+    });
+
+    for (const tc of toolCalls) {
+      const toolName = String(tc?.function?.name || '').trim();
+      let parsedArgs: Record<string, any> = {};
       try {
         parsedArgs = tc?.function?.arguments ? JSON.parse(tc.function.arguments) : {};
       } catch {
         parsedArgs = {};
       }
-      return {
-        id: tc.id,
-        name: tc?.function?.name,
-        args: parsedArgs
-      };
-    })
-    .filter((fc: any) => Boolean(fc.name));
+
+      if (!toolName) continue;
+
+      if (userRole === 'madrasah_admin' && SUPER_ADMIN_ONLY_TOOLS.has(toolName)) {
+        return {
+          reply: 'দুঃখিত, এই প্ল্যাটফর্ম অপারেশনটি শুধুমাত্র সুপার অ্যাডমিনের জন্য সংরক্ষিত।'
+        };
+      }
+
+      if (CONFIRM_REQUIRED_TOOLS.has(toolName)) {
+        return {
+          confirmation_required: true,
+          confirmation_call: {
+            name: toolName,
+            args: parsedArgs,
+            id: tc.id
+          },
+          reply: buildConfirmationPrompt(toolName, parsedArgs)
+        };
+      }
+
+      const toolResult = await executeAgentTool(toolName, parsedArgs, instituteId, userRole);
+      executedToolsCount++;
+
+      if (toolResult?.ui_autopilot && toolResult.ui_autopilot.target_view) {
+        autopilotSteps.push(toolResult.ui_autopilot);
+      }
+
+      await recordAuditAction(supabase, {
+        institute_id: instituteId,
+        admin_id: adminId,
+        tool_name: toolName,
+        params: parsedArgs,
+        result_summary: JSON.stringify(toolResult).slice(0, 300),
+        mode: `${keyMode}:groq`
+      });
+
+      openAiMessages.push({
+        role: 'tool',
+        tool_call_id: tc.id,
+        name: toolName,
+        content: JSON.stringify(toolResult)
+      });
+    }
+  }
+
+  const latestAutopilot =
+    autopilotSteps.length > 0
+      ? { ...autopilotSteps[autopilotSteps.length - 1], steps: autopilotSteps }
+      : undefined;
 
   return {
-    text: typeof choiceMsg.content === 'string' ? choiceMsg.content : '',
-    functionCalls: functionCalls.length > 0 ? functionCalls : undefined,
-    candidates: []
+    reply: finalText || (latestAutopilot ? 'আপনাকে সংশ্লিষ্ট পেজে নিয়ে যাচ্ছি।' : 'কাজটি সম্পন্ন হয়েছে ✅'),
+    executed_tools: executedToolsCount,
+    ...(latestAutopilot ? { autopilot: latestAutopilot } : {})
   };
+}
+
+/**
+ * Last-resort zero-failure local autopilot detector for clear Bangla/English page navigation requests
+ */
+function detectLocalAutopilotIntent(rawMessage: string): { target_view: string; action_label: string } | null {
+  const text = String(rawMessage || '').trim().toLowerCase();
+  if (!text) return null;
+
+  const rules: Array<{ target_view: string; action_label: string; patterns: RegExp[] }> = [
+    {
+      target_view: 'final-results',
+      action_label: 'ফাইনাল রেজাল্ট পেজ খোলা হচ্ছে',
+      patterns: [/ফাইনাল\s*রেজাল্ট/i, /বার্ষিক\s*ফলাফল/i, /final[\s-]*results?/i, /combined\s*result/i]
+    },
+    {
+      target_view: 'student-form',
+      action_label: 'নতুন শিক্ষার্থী ভর্তি ফর্ম খোলা হচ্ছে',
+      patterns: [/নতুন\s*(ছাত্র|শিক্ষার্থী)/i, /ভর্তি/i, /add\s*student/i, /new\s*student/i, /admission/i]
+    },
+    {
+      target_view: 'voice-broadcast',
+      action_label: 'ভয়েস ব্রডকাস্ট পেজ খোলা হচ্ছে',
+      patterns: [/ভয়েস\s*ব্রডকাস্ট/i, /voice[\s-]*broadcast/i]
+    },
+    {
+      target_view: 'wallet-sms',
+      action_label: 'এসএমএস ওয়ালেট পেজ খোলা হচ্ছে',
+      patterns: [/এসএমএস/i, /\bsms\b/i, /ওয়ালেট/i]
+    },
+    {
+      target_view: 'hifz-tracker',
+      action_label: 'হিফজ ট্র্যাকার খোলা হচ্ছে',
+      patterns: [/হিফজ/i, /\bhifz\b/i]
+    },
+    {
+      target_view: 'accounting',
+      action_label: 'হিসাব ও ফি পেজ খোলা হচ্ছে',
+      patterns: [/হিসাব/i, /অ্যাকাউন্টিং/i, /ফি/i, /বেতন/i, /accounting/i, /\bfees?\b/i]
+    },
+    {
+      target_view: 'attendance',
+      action_label: 'হাজিরা পেজ খোলা হচ্ছে',
+      patterns: [/হাজিরা/i, /উপস্থিতি/i, /attendance/i]
+    },
+    {
+      target_view: 'exams',
+      action_label: 'পরীক্ষা ও রেজাল্ট পেজ খোলা হচ্ছে',
+      patterns: [/পরীক্ষা/i, /রেজাল্ট/i, /ফলাফল/i, /\bexams?\b/i, /\bresults?\b/i]
+    },
+    {
+      target_view: 'notices',
+      action_label: 'নোটিশ ও মেসেজ পেজ খোলা হচ্ছে',
+      patterns: [/নোটিশ/i, /মেসেজ/i, /বার্তা/i, /\bnotices?\b/i, /\bmessages?\b/i]
+    },
+    {
+      target_view: 'classes',
+      action_label: 'শ্রেণি ও ক্লাস তালিকা খোলা হচ্ছে',
+      patterns: [/শ্রেণি/i, /শ্রেণী/i, /ক্লাস/i, /জামাত/i, /\bclass(es)?\b/i]
+    },
+    {
+      target_view: 'students',
+      action_label: 'শিক্ষার্থী তালিকা খোলা হচ্ছে',
+      patterns: [/ছাত্র/i, /শিক্ষার্থী/i, /স্টুডেন্ট/i, /\bstudents?\b/i]
+    },
+    {
+      target_view: 'settings',
+      action_label: 'সেটিংস পেজ খোলা হচ্ছে',
+      patterns: [/সেটিংস/i, /প্রোফাইল/i, /\bsettings?\b/i]
+    }
+  ];
+
+  for (const rule of rules) {
+    if (rule.patterns.some((rx) => rx.test(text))) {
+      return { target_view: rule.target_view, action_label: rule.action_label };
+    }
+  }
+  return null;
 }
 
 function sanitizeErrorSnippet(raw: string): string {
@@ -170,14 +447,17 @@ function summarizeModelError(err: any): string {
   const upper = rawMsg.toUpperCase();
 
   let reason = '';
-  if (upper.includes('API_KEY_INVALID') || upper.includes('INVALID API KEY')) reason = 'API_KEY_INVALID';
+  if (upper.includes('TIMED OUT') || upper.includes('TIMEOUT') || upper.includes('ABORT')) reason = 'TIMEOUT';
+  else if (upper.includes('API_KEY_INVALID') || upper.includes('INVALID API KEY')) reason = 'API_KEY_INVALID';
   else if (upper.includes('PERMISSION_DENIED')) reason = 'PERMISSION_DENIED';
   else if (upper.includes('RESOURCE_EXHAUSTED') || upper.includes('QUOTA')) reason = 'RESOURCE_EXHAUSTED';
   else if (upper.includes('UNAVAILABLE') || upper.includes('HIGH DEMAND') || upper.includes('OVERLOADED')) reason = 'UNAVAILABLE';
   else if (upper.includes('NOT_FOUND')) reason = 'NOT_FOUND';
   else if (upper.includes('INTERNAL')) reason = 'INTERNAL';
 
-  const statusMatch = String(status).match(/\b(400|401|403|404|429|500|502|503|504)\b/) || rawMsg.match(/\b(400|401|403|404|429|500|502|503|504)\b/);
+  const statusMatch =
+    String(status).match(/\b(400|401|403|404|429|500|502|503|504)\b/) ||
+    rawMsg.match(/\b(400|401|403|404|429|500|502|503|504)\b/);
   const codeStr = statusMatch ? statusMatch[1] : '';
 
   if (codeStr && reason) return `${codeStr} ${reason}`;
@@ -187,83 +467,33 @@ function summarizeModelError(err: any): string {
 }
 
 /**
- * Safe generation helper: gemini-2.5-flash -> gemini-2.5-flash-lite -> gemini-2.0-flash -> gemini-flash-latest -> optional Groq fallback
+ * Fast Gemini generation helper: hard 7s per-model timeout across 2 fast active models
  */
-async function generateContentSafe(
-  ai: GoogleGenAI,
-  requestOptions: any,
-  options: { allowGroqFallback?: boolean } = {}
-) {
-  const { allowGroqFallback = true } = options;
-  const models = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash', 'gemini-flash-latest'];
+async function generateContentSafe(ai: GoogleGenAI, requestOptions: any) {
+  const models = ['gemini-2.5-flash', 'gemini-2.0-flash'];
   const attempts: string[] = [];
   let lastError: any = null;
 
   for (const model of models) {
-    let shouldStopChain = false;
-
-    for (let tryIndex = 0; tryIndex < 2; tryIndex++) {
-      try {
-        const res = await ai.models.generateContent({
+    try {
+      const res = await withTimeout(
+        ai.models.generateContent({
           ...requestOptions,
           model
-        });
-        return res;
-      } catch (err: any) {
-        lastError = err;
-        const msg = String(err?.message || err);
-        const lowerMsg = msg.toLowerCase();
-        const is503OrUnavailable =
-          msg.includes('503') ||
-          lowerMsg.includes('unavailable');
-
-        if (is503OrUnavailable && tryIndex === 0) {
-          console.warn(`[agent-chat] Model ${model} returned 503/UNAVAILABLE, retrying once in 700ms...`);
-          await new Promise((resolve) => setTimeout(resolve, 700));
-          continue;
-        }
-
-        const shortReason = summarizeModelError(err);
-        attempts.push(`${model}: ${shortReason}`);
-
-        const isRetryable =
-          msg.includes('503') ||
-          msg.includes('500') ||
-          lowerMsg.includes('high demand') ||
-          lowerMsg.includes('unavailable') ||
-          lowerMsg.includes('internal') ||
-          msg.includes('429') ||
-          lowerMsg.includes('resource_exhausted') ||
-          msg.includes('404') ||
-          lowerMsg.includes('not_found') ||
-          lowerMsg.includes('overloaded');
-
-        if (isRetryable) {
-          console.warn(`[agent-chat] Model ${model} failed (${shortReason}), falling back to next model...`);
-        } else {
-          shouldStopChain = true;
-        }
-        break;
-      }
+        }),
+        7000,
+        model
+      );
+      return res;
+    } catch (err: any) {
+      lastError = err;
+      const shortReason = summarizeModelError(err);
+      attempts.push(`${model}: ${shortReason}`);
+      console.warn(`[agent-chat] Gemini ${model} failed (${shortReason}), moving to next model...`);
     }
-
-    if (shouldStopChain) break;
   }
 
   console.error('[agent-chat] All Gemini models failed:', attempts.join(' | '));
-
-  if (allowGroqFallback && process.env.GROQ_API_KEY) {
-    try {
-      console.warn('[agent-chat] Attempting Groq fallback (llama-3.3-70b-versatile)...');
-      const groqRes = await generateWithGroqFallback(requestOptions);
-      if (groqRes) return groqRes;
-    } catch (groqErr: any) {
-      const groqReason = summarizeModelError(groqErr);
-      attempts.push(`groq: ${groqReason}`);
-      console.error('[agent-chat] Groq fallback also failed:', groqReason);
-    }
-  }
-
   if (lastError && typeof lastError === 'object') {
     (lastError as any).agentAttempts = attempts;
   }
@@ -664,10 +894,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(400).json({ error: 'সঠিক Gemini API Key দিন' });
     }
 
-    // Verify key with Gemini test call using stable fallback chain
+    // Verify key with Gemini test call using stable 7s fallback chain
     try {
-      const testAi = new GoogleGenAI({ apiKey: cleanedKey });
-      await generateContentSafe(testAi, { contents: 'ping' }, { allowGroqFallback: false });
+      const testAi = new GoogleGenAI({ apiKey: cleanedKey, httpOptions: { timeout: 7000 } });
+      await generateContentSafe(testAi, { contents: 'ping' });
     } catch (testErr: any) {
       console.error('Gemini Key verification failed:', testErr);
       return res.status(400).json({
@@ -811,7 +1041,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       };
     }
 
-    // Dual-mode Key resolution
+    // Dual-mode Key resolution (allow Groq-only execution if GEMINI_API_KEY is missing while GROQ_API_KEY is set)
+    const groqKey = (process.env.GROQ_API_KEY || '').trim();
     const keyResolution = await getKeyForInstitute(supabase, institute);
     if (keyResolution.error === 'QUOTA_EXCEEDED') {
       return res.status(200).json({
@@ -820,9 +1051,24 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       });
     }
 
-    if (keyResolution.error || !keyResolution.key) {
+    const hasGeminiKey = Boolean(keyResolution.key && !keyResolution.error);
+    if (!hasGeminiKey && !groqKey) {
+      const localNav = detectLocalAutopilotIntent(String(message || ''));
+      if (localNav) {
+        return res.status(200).json({
+          reply: 'আপনাকে সংশ্লিষ্ট পেজে নিয়ে যাচ্ছি।',
+          autopilot: {
+            target_view: localNav.target_view,
+            action_label: localNav.action_label,
+            prefill_hints: {}
+          }
+        });
+      }
       return res.status(500).json({
-        reply: 'AI সেবা সাময়িকভাবে অনুপলব্ধ। অনুগ্রহ করে কিছু সময় পর চেষ্টা করুন।'
+        type: 'error',
+        reply: 'AI সেবা সাময়িকভাবে অনুপলব্ধ। অনুগ্রহ করে কিছু সময় পর চেষ্টা করুন।',
+        message: 'AI সেবা সাময়িকভাবে অনুপলব্ধ। অনুগ্রহ করে কিছু সময় পর চেষ্টা করুন।',
+        errorCode: 'AI_KEY_NOT_CONFIGURED'
       });
     }
 
@@ -835,8 +1081,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         ? AGENT_TOOLS_DECLARATIONS.filter((decl) => !SUPER_ADMIN_ONLY_TOOLS.has(decl.name))
         : AGENT_TOOLS_DECLARATIONS;
 
-    // Initialize Gemini AI with active key
-    const ai = new GoogleGenAI({ apiKey: keyResolution.key });
+    // Initialize Gemini AI only when a Gemini key is available (hard 7s HTTP timeout)
+    const ai = hasGeminiKey
+      ? new GoogleGenAI({ apiKey: keyResolution.key!, httpOptions: { timeout: 7000 } })
+      : null;
+
     const systemPrompt = buildAgentSystemPrompt({
       instituteName: institute.name || 'প্রতিষ্ঠানের নাম',
       adminName: adminName,
@@ -870,25 +1119,43 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         await incrementSharedUsage(supabase, institute.id, institute);
       }
 
-      // Format clean feedback with Gemini
-      const followupResponse = await generateContentSafe(ai, {
-        contents: [
-          {
-            role: 'user',
-            parts: [{ text: `Admin বলেছে 'হ্যাঁ' এবং কাজটি সম্পন্ন হয়েছে। Tool: ${confirmedCall.name}, Tool Result: ${JSON.stringify(toolResult)}। এডমিনকে বাংলায় সংক্ষেপে নিশ্চিত করো কাজ হয়ে গেছে এবং মূল তথ্য দাও।` }]
-          }
-        ],
-        config: {
-          systemInstruction: systemPrompt
+      const confirmInstruction = `Admin বলেছে 'হ্যাঁ' এবং কাজটি সম্পন্ন হয়েছে। Tool: ${confirmedCall.name}, Tool Result: ${JSON.stringify(toolResult)}। এডমিনকে বাংলায় সংক্ষেপে নিশ্চিত করো কাজ হয়ে গেছে এবং মূল তথ্য দাও।`;
+      let replyText = '';
+
+      if (ai) {
+        try {
+          const followupResponse = await generateContentSafe(ai, {
+            contents: [{ role: 'user', parts: [{ text: confirmInstruction }] }],
+            config: { systemInstruction: systemPrompt }
+          });
+          replyText = followupResponse.text || '';
+        } catch (err) {
+          console.warn('[agent-chat] Gemini confirmation summary failed, checking Groq fallback...');
         }
-      });
+      }
+
+      if (!replyText && groqKey) {
+        try {
+          const groqJson = await callGroqApiOnce(groqKey, {
+            messages: [
+              { role: 'system', content: systemPrompt },
+              { role: 'user', content: confirmInstruction }
+            ],
+            temperature: 0.2,
+            max_tokens: 400
+          });
+          replyText = String(groqJson?.choices?.[0]?.message?.content || '').trim();
+        } catch {
+          replyText = '';
+        }
+      }
 
       const confirmAutopilot = toolResult?.ui_autopilot
         ? { ...toolResult.ui_autopilot, steps: [toolResult.ui_autopilot] }
         : undefined;
 
       return res.status(200).json({
-        reply: followupResponse.text || 'কাজটি সফলভাবে সম্পন্ন হয়েছে ✅',
+        reply: replyText || 'কাজটি সফলভাবে সম্পন্ন হয়েছে ✅',
         tool_executed: confirmedCall.name,
         result: toolResult,
         ...(confirmAutopilot ? { autopilot: confirmAutopilot } : {})
@@ -896,158 +1163,195 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     // ------------------------------------------------------------------------
-    // CASE 2: REGULAR CHAT MESSAGE WITH GEMINI FUNCTION CALLING LOOP
+    // CASE 2: REGULAR CHAT MESSAGE — GEMINI (7s/model) -> GROQ TOOLS -> LOCAL AUTOPILOT
     // ------------------------------------------------------------------------
-    // Prepare contents array
-    const contents: any[] = [];
+    let geminiError: any = null;
 
-    // Append history
-    if (Array.isArray(history)) {
-      history.slice(-10).forEach((h: any) => {
-        const rawRole = String(h.role || '').toLowerCase();
-        const role = (rawRole === 'ai' || rawRole === 'assistant' || rawRole === 'model') ? 'model' : 'user';
-        const text = String(h.text || h.content || h.message || h.summary || '').trim();
-        if (text) {
-          contents.push({
-            role,
-            parts: [{ text }]
+    if (ai) {
+      try {
+        const contents: any[] = [];
+
+        if (Array.isArray(history)) {
+          history.slice(-10).forEach((h: any) => {
+            const rawRole = String(h.role || '').toLowerCase();
+            const role = rawRole === 'ai' || rawRole === 'assistant' || rawRole === 'model' ? 'model' : 'user';
+            const text = String(h.text || h.content || h.message || h.summary || '').trim();
+            if (text) {
+              contents.push({
+                role,
+                parts: [{ text }]
+              });
+            }
           });
         }
-      });
-    }
 
-    // Append current user message
-    contents.push({
-      role: 'user',
-      parts: [{ text: String(message) }]
-    });
-
-    let currentResponse = await generateContentSafe(ai, {
-      contents,
-      config: {
-        systemInstruction: systemPrompt,
-        tools: [{
-          functionDeclarations: roleScopedToolDeclarations as any
-        }]
-      }
-    });
-
-    let executedToolsCount = 0;
-    const autopilotSteps: Array<{
-      target_view: string;
-      action_label: string;
-      prefill_hints?: Record<string, string | number>;
-    }> = [];
-
-    // Tool execution loop (up to MAX_TOOL_ROUNDS)
-    for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-      const functionCalls = currentResponse.functionCalls;
-      if (!functionCalls || functionCalls.length === 0) {
-        break;
-      }
-
-      const call = functionCalls[0]; // Process primary call
-      const toolName = call.name;
-      const toolArgs = call.args || {};
-
-      if (userRole === 'madrasah_admin' && SUPER_ADMIN_ONLY_TOOLS.has(toolName)) {
-        return res.status(200).json({
-          reply: 'দুঃখিত, এই প্ল্যাটফর্ম অপারেশনটি শুধুমাত্র সুপার অ্যাডমিনের জন্য সংরক্ষিত।'
-        });
-      }
-
-      // Check if confirmation is required
-      if (CONFIRM_REQUIRED_TOOLS.has(toolName)) {
-        // Build clear Bangla confirmation prompt
-        let confirmText = '';
-        if (toolName === 'record_fee_payment') {
-          confirmText = `ফি জমা দেওয়ার নিশ্চিতকরণ:\nটাকার পরিমাণ: ${toolArgs.amount} টাকা\nফি টাইপ: ${toolArgs.fee_head || 'মাসিক বেতন'}\nপেমেন্ট মেথড: ${toolArgs.payment_method || 'নগদ'}\n\nটাকা জমা করবো?`;
-        } else if (toolName === 'delete_student') {
-          confirmText = `⚠️ সতর্কবার্তা: আপনি কি এই শিক্ষার্থীকে স্থায়ীভাবে ডিলিট করতে চান?\n\nডিলিট করবো?`;
-        } else if (toolName === 'delete_notice') {
-          confirmText = `⚠️ সতর্কবার্তা: নোটিশটি মুছে ফেলতে চান? ডিলিট করবো?`;
-        } else if (toolName === 'publish_result') {
-          confirmText = `পরীক্ষার ফলাফল অভিভাবক ও শিক্ষার্থীদের জন্য উন্মুক্ত (Publish) করতে চান? করবো?`;
-        } else {
-          confirmText = `এই কাজটি সম্পাদন করতে নিশ্চিত করুন। করবো?`;
-        }
-
-        return res.status(200).json({
-          confirmation_required: true,
-          confirmation_call: {
-            name: toolName,
-            args: toolArgs,
-            id: call.id
-          },
-          reply: confirmText
-        });
-      }
-
-      // Execute tool
-      const toolResult = await executeAgentTool(toolName, toolArgs, institute.id, userRole);
-      executedToolsCount++;
-
-      if (toolResult?.ui_autopilot && toolResult.ui_autopilot.target_view) {
-        autopilotSteps.push(toolResult.ui_autopilot);
-      }
-
-      await recordAuditAction(supabase, {
-        institute_id: institute.id,
-        admin_id: adminId,
-        tool_name: toolName,
-        params: toolArgs,
-        result_summary: JSON.stringify(toolResult).slice(0, 300),
-        mode: keyResolution.mode
-      });
-
-      // Append assistant's functionCall and tool's response to contents
-      if (currentResponse.candidates?.[0]?.content) {
-        contents.push(currentResponse.candidates[0].content);
-      } else {
         contents.push({
-          role: 'model',
-          parts: [{ functionCall: call }]
+          role: 'user',
+          parts: [{ text: String(message) }]
         });
-      }
 
-      contents.push({
-        role: 'user',
-        parts: [
-          {
-            functionResponse: {
-              name: toolName,
-              response: { result: toolResult }
-            }
+        let currentResponse = await generateContentSafe(ai, {
+          contents,
+          config: {
+            systemInstruction: systemPrompt,
+            tools: [{
+              functionDeclarations: roleScopedToolDeclarations as any
+            }]
           }
-        ]
-      });
+        });
 
-      // Call Gemini again with the tool result
-      currentResponse = await generateContentSafe(ai, {
-        contents,
-        config: {
-          systemInstruction: systemPrompt,
-          tools: [{
-            functionDeclarations: roleScopedToolDeclarations as any
-          }]
+        let executedToolsCount = 0;
+        const autopilotSteps: Array<{
+          target_view: string;
+          action_label: string;
+          prefill_hints?: Record<string, string | number>;
+        }> = [];
+
+        for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+          const functionCalls = currentResponse.functionCalls;
+          if (!functionCalls || functionCalls.length === 0) {
+            break;
+          }
+
+          const call = functionCalls[0];
+          const toolName = call.name;
+          const toolArgs = call.args || {};
+
+          if (userRole === 'madrasah_admin' && SUPER_ADMIN_ONLY_TOOLS.has(toolName)) {
+            return res.status(200).json({
+              reply: 'দুঃখিত, এই প্ল্যাটফর্ম অপারেশনটি শুধুমাত্র সুপার অ্যাডমিনের জন্য সংরক্ষিত।'
+            });
+          }
+
+          if (CONFIRM_REQUIRED_TOOLS.has(toolName)) {
+            return res.status(200).json({
+              confirmation_required: true,
+              confirmation_call: {
+                name: toolName,
+                args: toolArgs,
+                id: call.id
+              },
+              reply: buildConfirmationPrompt(toolName, toolArgs)
+            });
+          }
+
+          const toolResult = await executeAgentTool(toolName, toolArgs, institute.id, userRole);
+          executedToolsCount++;
+
+          if (toolResult?.ui_autopilot && toolResult.ui_autopilot.target_view) {
+            autopilotSteps.push(toolResult.ui_autopilot);
+          }
+
+          await recordAuditAction(supabase, {
+            institute_id: institute.id,
+            admin_id: adminId,
+            tool_name: toolName,
+            params: toolArgs,
+            result_summary: JSON.stringify(toolResult).slice(0, 300),
+            mode: keyResolution.mode
+          });
+
+          if (currentResponse.candidates?.[0]?.content) {
+            contents.push(currentResponse.candidates[0].content);
+          } else {
+            contents.push({
+              role: 'model',
+              parts: [{ functionCall: call }]
+            });
+          }
+
+          contents.push({
+            role: 'user',
+            parts: [
+              {
+                functionResponse: {
+                  name: toolName,
+                  response: { result: toolResult }
+                }
+              }
+            ]
+          });
+
+          currentResponse = await generateContentSafe(ai, {
+            contents,
+            config: {
+              systemInstruction: systemPrompt,
+              tools: [{
+                functionDeclarations: roleScopedToolDeclarations as any
+              }]
+            }
+          });
+        }
+
+        if (keyResolution.mode === 'shared' && executedToolsCount > 0) {
+          await incrementSharedUsage(supabase, institute.id, institute);
+        }
+
+        const finalReply = currentResponse.text || 'কাজটি সম্পন্ন হয়েছে ✅';
+        const latestAutopilot =
+          autopilotSteps.length > 0
+            ? { ...autopilotSteps[autopilotSteps.length - 1], steps: autopilotSteps }
+            : undefined;
+
+        return res.status(200).json({
+          reply: finalReply,
+          executed_tools: executedToolsCount,
+          ...(latestAutopilot ? { autopilot: latestAutopilot } : {})
+        });
+      } catch (err: any) {
+        geminiError = err;
+        console.warn('[agent-chat] Gemini path failed, attempting Groq tool-calling fallback...');
+      }
+    }
+
+    // Fallback 1: Full Groq function-calling engine (12s AbortController timeout, 429 retry on llama-3.1-8b-instant)
+    if (groqKey) {
+      try {
+        const groqResult = await callGroqWithTools({
+          groqKey,
+          systemPrompt,
+          history,
+          message: String(message),
+          toolDeclarations: roleScopedToolDeclarations,
+          instituteId: institute.id,
+          userRole,
+          adminId,
+          keyMode: keyResolution.mode,
+          supabase
+        });
+
+        if (keyResolution.mode === 'shared' && (groqResult.executed_tools || 0) > 0) {
+          await incrementSharedUsage(supabase, institute.id, institute);
+        }
+
+        return res.status(200).json(groqResult);
+      } catch (groqErr: any) {
+        const groqSummary = summarizeModelError(groqErr);
+        console.error('[agent-chat] Groq tool-calling engine failed:', groqSummary);
+        if (geminiError && typeof geminiError === 'object') {
+          const prev = Array.isArray((geminiError as any).agentAttempts) ? (geminiError as any).agentAttempts : [];
+          (geminiError as any).agentAttempts = [...prev, `groq: ${groqSummary}`];
+        } else {
+          geminiError = groqErr;
+        }
+      }
+    }
+
+    // Fallback 2 (Last Resort): Instant zero-failure local autopilot navigation
+    const localNav = detectLocalAutopilotIntent(String(message || ''));
+    if (localNav) {
+      console.warn(`[agent-chat] Both LLMs unavailable; executing local autopilot fallback -> ${localNav.target_view}`);
+      return res.status(200).json({
+        reply: 'আপনাকে সংশ্লিষ্ট পেজে নিয়ে যাচ্ছি।',
+        autopilot: {
+          target_view: localNav.target_view,
+          action_label: localNav.action_label,
+          prefill_hints: {}
         }
       });
     }
 
-    if (keyResolution.mode === 'shared' && executedToolsCount > 0) {
-      await incrementSharedUsage(supabase, institute.id, institute);
-    }
-
-    const finalReply = currentResponse.text || 'কাজটি সম্পন্ন হয়েছে ✅';
-    const latestAutopilot = autopilotSteps.length > 0
-      ? { ...autopilotSteps[autopilotSteps.length - 1], steps: autopilotSteps }
-      : undefined;
-
-    return res.status(200).json({
-      reply: finalReply,
-      executed_tools: executedToolsCount,
-      ...(latestAutopilot ? { autopilot: latestAutopilot } : {})
-    });
+    throw geminiError || new Error('All AI providers unavailable');
 
   } catch (error: any) {
     const rawErrText = sanitizeErrorSnippet(String(error?.message || error || ''));
