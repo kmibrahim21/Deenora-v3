@@ -158,15 +158,15 @@ async function callGroqApiOnce(
 
       clearTimeout(timer);
 
-      if (resp.status === 429 && idx === 0) {
-        const errText = await resp.text().catch(() => '');
-        console.warn(`[agent-chat] Groq ${model} returned 429, retrying with ${groqModels[1]}: ${errText.slice(0, 120)}`);
-        continue;
-      }
-
       if (!resp.ok) {
         const errText = await resp.text().catch(() => '');
-        throw new Error(`Groq ${model} HTTP ${resp.status}: ${errText.slice(0, 200)}`);
+        const httpErr = new Error(`Groq ${model} HTTP ${resp.status}: ${errText.slice(0, 200)}`);
+        if (idx === 0) {
+          console.warn(`[agent-chat] Groq ${model} returned HTTP ${resp.status}, retrying with ${groqModels[1]}...`);
+          lastErr = httpErr;
+          continue;
+        }
+        throw httpErr;
       }
 
       return await resp.json();
@@ -177,7 +177,7 @@ async function callGroqApiOnce(
       if (isAbort) {
         lastErr = new Error(`Groq ${model} timed out after 12000ms`);
       }
-      if (idx === 0 && (String(err?.message || '').includes('429') || isAbort)) {
+      if (idx === 0) {
         console.warn(`[agent-chat] Groq ${model} failed (${summarizeModelError(lastErr)}), retrying with ${groqModels[1]}...`);
         continue;
       }
@@ -355,11 +355,25 @@ async function callGroqWithTools(params: {
 }
 
 /**
- * Last-resort zero-failure local autopilot detector for clear Bangla/English page navigation requests
+ * Last-resort zero-failure local autopilot detector — ONLY for explicit navigation/action requests
+ * Never hijacks data/count questions (কত, কয়জন, মোট, হিসাব বলো, ?)
  */
 function detectLocalAutopilotIntent(rawMessage: string): { target_view: string; action_label: string } | null {
   const text = String(rawMessage || '').trim().toLowerCase();
   if (!text) return null;
+
+  // Never hijack data/summary questions into page navigation
+  const dataQuestionRegex = /(\?|কত|কয়জন|কয়জন|মোট|হিসাব\s*বলো|তথ্য\s*দাও|রিপোর্ট\s*বলো|how\s+many|how\s+much|total\b)/i;
+  if (dataQuestionRegex.test(text)) {
+    return null;
+  }
+
+  // Require an explicit navigation or form-opening action verb
+  const navActionVerbRegex =
+    /(যাও|নিয়ে\s*যাও|নিয়ে\s*যাও|চলো|খোলো|খুলে\s*দাও|ওপেন|পেজে|ফর্ম|ভর্তি\s*করো|তৈরি\s*করো|সেটিং|\bgo\s*to\b|\bopen\b|\bnavigate\b)/i;
+  if (!navActionVerbRegex.test(text)) {
+    return null;
+  }
 
   const rules: Array<{ target_view: string; action_label: string; patterns: RegExp[] }> = [
     {
@@ -467,10 +481,10 @@ function summarizeModelError(err: any): string {
 }
 
 /**
- * Fast Gemini generation helper: hard 7s per-model timeout across 2 fast active models
+ * Fast Gemini generation helper: hard 6s per-model timeout across active production models
  */
 async function generateContentSafe(ai: GoogleGenAI, requestOptions: any) {
-  const models = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+  const models = ['gemini-2.5-flash-lite', 'gemini-flash-latest', 'gemini-2.5-flash'];
   const attempts: string[] = [];
   let lastError: any = null;
 
@@ -481,7 +495,7 @@ async function generateContentSafe(ai: GoogleGenAI, requestOptions: any) {
           ...requestOptions,
           model
         }),
-        7000,
+        6000,
         model
       );
       return res;
@@ -894,9 +908,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(400).json({ error: 'সঠিক Gemini API Key দিন' });
     }
 
-    // Verify key with Gemini test call using stable 7s fallback chain
+    // Verify key with Gemini test call using stable 6s fallback chain
     try {
-      const testAi = new GoogleGenAI({ apiKey: cleanedKey, httpOptions: { timeout: 7000 } });
+      const testAi = new GoogleGenAI({ apiKey: cleanedKey, httpOptions: { timeout: 6000 } });
       await generateContentSafe(testAi, { contents: 'ping' });
     } catch (testErr: any) {
       console.error('Gemini Key verification failed:', testErr);
@@ -1081,9 +1095,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         ? AGENT_TOOLS_DECLARATIONS.filter((decl) => !SUPER_ADMIN_ONLY_TOOLS.has(decl.name))
         : AGENT_TOOLS_DECLARATIONS;
 
-    // Initialize Gemini AI only when a Gemini key is available (hard 7s HTTP timeout)
+    // Initialize Gemini AI only when a Gemini key is available (hard 6s HTTP timeout)
     const ai = hasGeminiKey
-      ? new GoogleGenAI({ apiKey: keyResolution.key!, httpOptions: { timeout: 7000 } })
+      ? new GoogleGenAI({ apiKey: keyResolution.key!, httpOptions: { timeout: 6000 } })
       : null;
 
     const systemPrompt = buildAgentSystemPrompt({
