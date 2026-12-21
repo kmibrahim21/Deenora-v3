@@ -10,7 +10,7 @@ import SmartResultAnalytics from '../../../../components/SmartResultAnalytics';
 import FinalResults from './FinalResults';
 import { generateSeatPlanPDF, generateResultPDF, generateClassResultPDF, generateExamRoutinePDF, generateMassMarksheetPDF } from '../../../../utils/pdfGenerator';
 import { generateAdmitCardPDF } from '../../../../utils/admitCardGenerator';
-import { getComponentPassMark, resolvePassMark, hasHighSchoolComponentFailure, getHighSchoolComponentFailureDetails, getCombinedComponentFailureDetails, getSubjectGradeAndPoint } from '../../../../utils/resultCalculations';
+import { getComponentPassMark, resolvePassMark, hasHighSchoolComponentFailure, getHighSchoolComponentFailureDetails, getCombinedComponentFailureDetails, getSubjectGradeAndPoint, getOptionalBonusMarks } from '../../../../utils/resultCalculations';
 
 import ExamSettingsModal from '../../ExamSettingsModal';
 import { SmartDatePicker } from '../../../../components/common/SmartDatePicker';
@@ -1504,7 +1504,11 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
               combinedFailed = true;
             }
 
-            if (combinedObtained < getComponentPassMark(combinedFull)) combinedFailed = true;
+            const combinedPassMark = pairedSubjects.reduce(
+              (sum, pSub) => sum + resolvePassMark(pSub.pass_marks, pSub.full_marks || 100),
+              0
+            );
+            if (combinedObtained < combinedPassMark) combinedFailed = true;
 
             const pct = (combinedObtained / combinedFull) * 100;
             const { gpa: gpStr } = getGradeInfo(pct, !combinedFailed);
@@ -1516,9 +1520,7 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
               totalMarks += combinedObtained;
               totalPossible += combinedFull;
             } else if (optTotalMode === 'bonus_above_40') {
-              const passMarks = resolvePassMark(sub.pass_marks, combinedFull);
-              const bonus = Math.max(0, combinedObtained - passMarks);
-              totalMarks += bonus;
+              totalMarks += getOptionalBonusMarks(combinedObtained, combinedFull);
             }
 
             if (isSubOptionalForStudent) {
@@ -1554,8 +1556,7 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
               totalMarks += score;
               totalPossible += full;
             } else if (optTotalMode === 'bonus_above_40') {
-              const bonus = Math.max(0, score - pass);
-              totalMarks += bonus;
+              totalMarks += getOptionalBonusMarks(score, full);
             }
 
             if (resultSystem === 'grading_optional' || resultSystem === 'high_school') {
@@ -1782,8 +1783,12 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
           combinedFailed = true;
         }
 
-        // Combined pass check (33% of total)
-        if (combinedObtained < getComponentPassMark(combinedFull)) combinedFailed = true;
+        // Combined pass check using sum of each paired paper's resolved pass mark
+        const combinedPassMark = pairedSubjects.reduce(
+          (sum, pSub) => sum + resolvePassMark(pSub.pass_marks, pSub.full_marks || 100),
+          0
+        );
+        if (combinedObtained < combinedPassMark) combinedFailed = true;
 
         const pct = (combinedObtained / combinedFull) * 100;
         const { gpa: gpStr } = getGradeInfo(pct, !combinedFailed);
@@ -1795,9 +1800,7 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
           totalMarks += combinedObtained;
           totalPossible += combinedFull;
         } else if (optTotalMode === 'bonus_above_40') {
-          const passMarks = resolvePassMark(s.pass_marks, combinedFull);
-          const bonus = Math.max(0, combinedObtained - passMarks);
-          totalMarks += bonus;
+          totalMarks += getOptionalBonusMarks(combinedObtained, combinedFull);
         }
         
         if (isSubOptionalForStudent) {
@@ -1835,8 +1838,7 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
           totalMarks += obtained;
           totalPossible += full;
         } else if (optTotalMode === 'bonus_above_40') {
-          const bonus = Math.max(0, obtained - pass);
-          totalMarks += bonus;
+          totalMarks += getOptionalBonusMarks(obtained, full);
         }
 
         if (resultSystem === 'grading_optional' || resultSystem === 'high_school') {
@@ -2545,31 +2547,92 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
 
   const buildPreparedMarksForStudent = (studentId: string, examId?: string, examClassId?: string) => {
     const studentMarks = marksData[studentId] || {};
+
+    // Pre-compute paired subject group outcomes (parent + children via pair_with_id)
+    const pairedOutcomeBySubjectId = new Map<
+      string,
+      {
+        grade: string;
+        gpa: string;
+        compFailure: { cqFailed: boolean; mcqFailed: boolean; practicalFailed: boolean; anyFailed: boolean };
+      }
+    >();
+
+    subjects.forEach(parent => {
+      if (parent.pair_with_id) return;
+      const children = subjects.filter(child => child.pair_with_id === parent.id);
+      if (children.length === 0) return;
+
+      const pairedSubjects = [parent, ...children];
+      const combinedObtained = pairedSubjects.reduce(
+        (sum, pSub) => sum + parseFloat(studentMarks[pSub.id] || '0'),
+        0
+      );
+      const combinedFull = pairedSubjects.reduce(
+        (sum, pSub) => sum + (pSub.full_marks || 100),
+        0
+      );
+      const combinedPassMark = pairedSubjects.reduce(
+        (sum, pSub) => sum + resolvePassMark(pSub.pass_marks, pSub.full_marks || 100),
+        0
+      );
+      const pairedMarks = pairedSubjects.map(pSub => ({
+        cq: studentMarks[`${pSub.id}_cq`],
+        mcq: studentMarks[`${pSub.id}_mcq`],
+        practical: studentMarks[`${pSub.id}_practical`]
+      }));
+
+      const combinedCompFailure = resultSystem === 'high_school'
+        ? getCombinedComponentFailureDetails(pairedSubjects, pairedMarks)
+        : { cqFailed: false, mcqFailed: false, practicalFailed: false, anyFailed: false };
+
+      const combinedFailed = combinedObtained < combinedPassMark || combinedCompFailure.anyFailed;
+      const combinedPct = combinedFull > 0 ? (combinedObtained / combinedFull) * 100 : 0;
+      const combinedGrade = getSubjectGradeAndPoint(combinedPct, !combinedFailed);
+
+      pairedSubjects.forEach(pSub => {
+        pairedOutcomeBySubjectId.set(pSub.id, {
+          grade: combinedGrade.grade,
+          gpa: combinedGrade.gpa,
+          compFailure: combinedCompFailure
+        });
+      });
+    });
+
     return subjects.map(s => {
       const obtained = parseFloat(studentMarks[s.id] || '0');
       const full = s.full_marks || 100;
       const pass = resolvePassMark(s.pass_marks, full);
       const pct = full > 0 ? (obtained / full) * 100 : 0;
-      let hasFailedSub = obtained < pass;
 
-      const compFailure = resultSystem === 'high_school'
-        ? getHighSchoolComponentFailureDetails(s, {
-            cq: studentMarks[`${s.id}_cq`],
-            mcq: studentMarks[`${s.id}_mcq`],
-            practical: studentMarks[`${s.id}_practical`]
-          })
-        : { cqFailed: false, mcqFailed: false, practicalFailed: false, anyFailed: false };
+      const pairedOutcome = pairedOutcomeBySubjectId.get(s.id);
 
-      if (compFailure.anyFailed) {
-        hasFailedSub = true;
+      let subGrade: { grade: string; gpa: string };
+      let compFailure: { cqFailed: boolean; mcqFailed: boolean; practicalFailed: boolean; anyFailed: boolean };
+
+      if (pairedOutcome) {
+        subGrade = { grade: pairedOutcome.grade, gpa: pairedOutcome.gpa };
+        compFailure = pairedOutcome.compFailure;
+      } else {
+        let hasFailedSub = obtained < pass;
+        compFailure = resultSystem === 'high_school'
+          ? getHighSchoolComponentFailureDetails(s, {
+              cq: studentMarks[`${s.id}_cq`],
+              mcq: studentMarks[`${s.id}_mcq`],
+              practical: studentMarks[`${s.id}_practical`]
+            })
+          : { cqFailed: false, mcqFailed: false, practicalFailed: false, anyFailed: false };
+
+        if (compFailure.anyFailed) {
+          hasFailedSub = true;
+        }
+        subGrade = getSubjectGradeAndPoint(pct, !hasFailedSub);
       }
 
       const classHighest = Object.keys(marksData || {}).reduce((max, stdId) => {
         const markVal = parseFloat(marksData[stdId]?.[s.id] || '0');
         return markVal > max ? markVal : max;
       }, 0);
-
-      const subGrade = getSubjectGradeAndPoint(pct, !hasFailedSub);
 
       return {
         id: s.id,

@@ -3,11 +3,11 @@ import fs from 'fs';
 import path from 'path';
 import { getSupabaseAdmin } from '../lib/supabase-admin.js';
 import {
-  getComponentPassMark,
   resolvePassMark,
   hasHighSchoolComponentFailure,
   getCombinedComponentFailureDetails,
   getSubjectGradeAndPoint,
+  getOptionalBonusMarks,
 } from '../src/utils/resultCalculations.js';
 
 const supabase = getSupabaseAdmin();
@@ -230,7 +230,11 @@ function evaluatePublicStudentMarks(params: {
         }
       }
 
-      const combinedPassMark = getComponentPassMark(combinedFull);
+      const pairedSubjects = [sub, ...children];
+      const combinedPassMark = pairedSubjects.reduce(
+        (sum, pSub) => sum + resolvePassMark(pSub.pass_marks, pSub.full_marks || 100),
+        0
+      );
       if (combinedObtained < combinedPassMark) {
         combinedFailed = true;
       }
@@ -247,8 +251,7 @@ function evaluatePublicStudentMarks(params: {
         totalMarks += combinedObtained;
         totalPossible += combinedFull;
       } else if (optTotalMode === 'bonus_above_40') {
-        const passMarks = resolvePassMark(sub.pass_marks, combinedFull);
-        totalMarks += Math.max(0, combinedObtained - passMarks);
+        totalMarks += getOptionalBonusMarks(combinedObtained, combinedFull);
       }
 
       if (resultSystem === 'grading_optional' || resultSystem === 'high_school') {
@@ -307,7 +310,7 @@ function evaluatePublicStudentMarks(params: {
         totalMarks += score;
         totalPossible += full;
       } else if (optTotalMode === 'bonus_above_40') {
-        totalMarks += Math.max(0, score - pass);
+        totalMarks += getOptionalBonusMarks(score, full);
       }
 
       if (resultSystem === 'grading_optional' || resultSystem === 'high_school') {

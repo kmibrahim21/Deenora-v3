@@ -7,7 +7,7 @@ import { generateFinalResultPDF, generateFinalIndividualResultPDF, generateFinal
 import { sortMadrasahClasses } from 'pages/Classes';
 import { FileText } from 'lucide-react';
 import { fetchAllPaginated } from '../../../../utils/paginatedQuery';
-import { resolvePassMark, getSubjectGradeAndPoint, getHighSchoolComponentFailureDetails } from '../../../../utils/resultCalculations';
+import { resolvePassMark, getSubjectGradeAndPoint, getHighSchoolComponentFailureDetails, getOptionalBonusMarks } from '../../../../utils/resultCalculations';
 
 interface FinalResultsProps {
   lang: Language;
@@ -306,12 +306,12 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
           fetchAllPaginated(() =>
             supabase
               .from('exam_marks')
-              .select('*, exam_subjects(id, subject_name, full_marks, pass_marks, cq_full_marks, mcq_full_marks, practical_full_marks, cq_pass_marks, mcq_pass_marks, practical_pass_marks, is_optional)')
+              .select('*, exam_subjects(id, subject_name, full_marks, pass_marks, cq_full_marks, mcq_full_marks, practical_full_marks, cq_pass_marks, mcq_pass_marks, practical_pass_marks, is_optional, pair_with_id)')
               .eq('exam_id', config.exam_id)
           ),
           supabase
             .from('exam_subjects')
-            .select('id, subject_name, full_marks, pass_marks, cq_full_marks, mcq_full_marks, practical_full_marks, cq_pass_marks, mcq_pass_marks, practical_pass_marks, is_optional')
+            .select('id, subject_name, full_marks, pass_marks, cq_full_marks, mcq_full_marks, practical_full_marks, cq_pass_marks, mcq_pass_marks, practical_pass_marks, is_optional, pair_with_id')
             .eq('exam_id', config.exam_id)
         ]);
         
@@ -346,6 +346,37 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
       const subjectList = Array.from(uniqueSubjects.values());
       setSubjects(subjectList);
 
+      // Build cross-term paired subject mapping by normalized subject name (childKey -> parentKey)
+      const childKeyToParentKey = new Map<string, string>();
+      const parentKeyToChildKeys = new Map<string, Set<string>>();
+      examsData.forEach(e => {
+        const examSubById = new Map<string, any>();
+        (e.subjects || []).forEach((s: any) => {
+          if (s?.id) examSubById.set(String(s.id), s);
+        });
+        (e.marks || []).forEach((m: any) => {
+          if (m?.exam_subjects?.id && !examSubById.has(String(m.exam_subjects.id))) {
+            examSubById.set(String(m.exam_subjects.id), m.exam_subjects);
+          }
+        });
+        examSubById.forEach((s: any) => {
+          if (!s?.pair_with_id) return;
+          const parent = examSubById.get(String(s.pair_with_id));
+          if (!parent) return;
+          const childKey = normalizeSubjectKey(s.subject_name);
+          const parentKey = normalizeSubjectKey(parent.subject_name);
+          if (!childKey || !parentKey || childKey === parentKey) return;
+          if (!uniqueSubjects.has(childKey) || !uniqueSubjects.has(parentKey)) return;
+          if (!childKeyToParentKey.has(childKey) && !childKeyToParentKey.has(parentKey)) {
+            childKeyToParentKey.set(childKey, parentKey);
+            if (!parentKeyToChildKeys.has(parentKey)) {
+              parentKeyToChildKeys.set(parentKey, new Set<string>());
+            }
+            parentKeyToChildKeys.get(parentKey)!.add(childKey);
+          }
+        });
+      });
+
       const roundOne = (n: number) => Math.round(n * 10) / 10;
       const formatCleanMark = (n: number) => {
         const r = roundOne(n);
@@ -364,6 +395,27 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
 
         let pointsSum = 0;
         let numMainSubjects = 0;
+        const optTotalMode = currentConfig?.optional_subject_total_mode || 'include';
+
+        // Pass 1: Compute per-subject weighted marks and component totals (transparent per-paper display)
+        const perSubjectStats = new Map<string, {
+          sub: string;
+          subKey: string;
+          weightedSum: number;
+          subjectMaxMarks: number;
+          subjectPassMarks: number;
+          weightedCq: number;
+          weightedMcq: number;
+          weightedPractical: number;
+          weightedCqPass: number;
+          weightedMcqPass: number;
+          weightedPracticalPass: number;
+          hasAnyCq: boolean;
+          hasAnyMcq: boolean;
+          hasAnyPractical: boolean;
+          isOptional: boolean;
+          subTerms: any[];
+        }>();
 
         subjectList.forEach(sub => {
           const subKey = normalizeSubjectKey(sub);
@@ -413,7 +465,7 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
             const weightFactor = exam.weight / 100;
             const maxContribution = fullMarks * weightFactor;
             const passContribution = passMarks * weightFactor;
-            
+
             subjectMaxMarks += maxContribution;
             subjectPassMarks += passContribution;
 
@@ -421,8 +473,8 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
             if (Number(subDef.mcq_pass_marks || 0) > 0) weightedMcqPass += Number(subDef.mcq_pass_marks) * weightFactor;
             if (Number(subDef.practical_pass_marks || 0) > 0) weightedPracticalPass += Number(subDef.practical_pass_marks) * weightFactor;
 
-            const markEntry = exam.marks.find((m: any) => 
-              m.student_id === student.id && 
+            const markEntry = exam.marks.find((m: any) =>
+              m.student_id === student.id &&
               (m.subject_id === subDef.id || normalizeSubjectKey(m.exam_subjects?.subject_name) === subKey)
             );
 
@@ -444,7 +496,7 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
                 weightedPractical += (parseFloat(markEntry.practical_marks) || 0) * weightFactor;
               }
             }
-            
+
             const contribution = obtained * weightFactor;
             weightedSum += contribution;
 
@@ -457,88 +509,141 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
             });
           });
 
-          const isOptionalEffectively = isOptional && (resultSystem === 'grading_optional' || resultSystem === 'high_school');
+          const cleanWeighted = formatCleanMark(weightedSum);
+          studentMarks[sub] = cleanWeighted;
+          termBreakdown[sub] = subTerms;
+
+          perSubjectStats.set(subKey, {
+            sub,
+            subKey,
+            weightedSum,
+            subjectMaxMarks,
+            subjectPassMarks,
+            weightedCq,
+            weightedMcq,
+            weightedPractical,
+            weightedCqPass,
+            weightedMcqPass,
+            weightedPracticalPass,
+            hasAnyCq,
+            hasAnyMcq,
+            hasAnyPractical,
+            isOptional,
+            subTerms
+          });
+        });
+
+        // Pass 2: Evaluate pass/fail, combined component checks, GPA, and totals (evaluating paired subjects as ONE combined subject)
+        const processedKeys = new Set<string>();
+
+        subjectList.forEach(sub => {
+          const subKey = normalizeSubjectKey(sub);
+          if (processedKeys.has(subKey)) return;
+
+          const parentKeyForChild = childKeyToParentKey.get(subKey);
+          if (parentKeyForChild && perSubjectStats.has(parentKeyForChild)) {
+            // Child paper will be evaluated together with its parent paper
+            return;
+          }
+
+          const parentStats = perSubjectStats.get(subKey);
+          if (!parentStats) return;
+
+          const childKeys = Array.from(parentKeyToChildKeys.get(subKey) || []).filter(
+            ck => perSubjectStats.has(ck) && !processedKeys.has(ck)
+          );
+          const groupItems = [parentStats, ...childKeys.map(ck => perSubjectStats.get(ck)!)];
+
+          const groupWeightedSum = groupItems.reduce((sum, item) => sum + item.weightedSum, 0);
+          const groupMaxMarks = groupItems.reduce((sum, item) => sum + item.subjectMaxMarks, 0);
+          const groupPassMarks = groupItems.reduce((sum, item) => sum + item.subjectPassMarks, 0);
+          const groupCq = groupItems.reduce((sum, item) => sum + item.weightedCq, 0);
+          const groupMcq = groupItems.reduce((sum, item) => sum + item.weightedMcq, 0);
+          const groupPractical = groupItems.reduce((sum, item) => sum + item.weightedPractical, 0);
+          const groupCqPass = groupItems.reduce((sum, item) => sum + item.weightedCqPass, 0);
+          const groupMcqPass = groupItems.reduce((sum, item) => sum + item.weightedMcqPass, 0);
+          const groupPracticalPass = groupItems.reduce((sum, item) => sum + item.weightedPracticalPass, 0);
+          const groupIsOptional = groupItems.some(item => item.isOptional);
+
+          const isOptionalEffectively = groupIsOptional && (resultSystem === 'grading_optional' || resultSystem === 'high_school');
           let subGrade = 'F';
           let subGp = '0.00';
           const compFail = resultSystem === 'high_school'
             ? getHighSchoolComponentFailureDetails(
                 {
-                  cq_pass_marks: weightedCqPass > 0 ? weightedCqPass : null,
-                  mcq_pass_marks: weightedMcqPass > 0 ? weightedMcqPass : null,
-                  practical_pass_marks: weightedPracticalPass > 0 ? weightedPracticalPass : null
+                  cq_pass_marks: groupCqPass > 0 ? groupCqPass : null,
+                  mcq_pass_marks: groupMcqPass > 0 ? groupMcqPass : null,
+                  practical_pass_marks: groupPracticalPass > 0 ? groupPracticalPass : null
                 },
                 {
-                  cq: weightedCq,
-                  mcq: weightedMcq,
-                  practical: weightedPractical
+                  cq: groupCq,
+                  mcq: groupMcq,
+                  practical: groupPractical
                 }
               )
             : { cqFailed: false, mcqFailed: false, practicalFailed: false, anyFailed: false };
 
           let failedCombined = false;
 
-          if (subjectMaxMarks > 0) {
-            const pct = (weightedSum / subjectMaxMarks) * 100;
-            failedCombined = weightedSum < subjectPassMarks || compFail.anyFailed;
-            
+          if (groupMaxMarks > 0) {
+            const pct = (groupWeightedSum / groupMaxMarks) * 100;
+            failedCombined = groupWeightedSum < groupPassMarks || compFail.anyFailed;
+
             if (!isOptionalEffectively && failedCombined) {
-                hasFailedAny = true;
+              hasFailedAny = true;
             }
 
             const gradeRes = getSubjectGradeAndPoint(pct, !failedCombined);
             subGrade = gradeRes.grade;
             subGp = gradeRes.gpa;
             const gp = parseFloat(subGp);
-            
+
             if (resultSystem === 'grading_optional' || resultSystem === 'high_school') {
-                if (isOptional) {
-                    if (gp > 2) pointsSum += (gp - 2);
-                } else {
-                    pointsSum += gp;
-                    numMainSubjects++;
-                }
-            } else {
+              if (groupIsOptional) {
+                if (gp > 2) pointsSum += (gp - 2);
+              } else {
                 pointsSum += gp;
                 numMainSubjects++;
+              }
+            } else {
+              pointsSum += gp;
+              numMainSubjects++;
             }
           }
 
-          const cleanWeighted = formatCleanMark(weightedSum);
-          studentMarks[sub] = cleanWeighted;
-          subjectDetails[sub] = {
-            full_marks: roundOne(subjectMaxMarks > 0 ? subjectMaxMarks : 100),
-            pass_marks: roundOne(subjectMaxMarks > 0 ? subjectPassMarks : 33),
-            marks_obtained: cleanWeighted,
-            cq_marks: hasAnyCq || weightedCqPass > 0 ? formatCleanMark(weightedCq) : null,
-            mcq_marks: hasAnyMcq || weightedMcqPass > 0 ? formatCleanMark(weightedMcq) : null,
-            practical_marks: hasAnyPractical || weightedPracticalPass > 0 ? formatCleanMark(weightedPractical) : null,
-            cq_pass_marks: weightedCqPass > 0 ? roundOne(weightedCqPass) : null,
-            mcq_pass_marks: weightedMcqPass > 0 ? roundOne(weightedMcqPass) : null,
-            practical_pass_marks: weightedPracticalPass > 0 ? roundOne(weightedPracticalPass) : null,
-            cq_failed: compFail.cqFailed,
-            mcq_failed: compFail.mcqFailed,
-            practical_failed: compFail.practicalFailed,
-            failed: failedCombined,
-            grade: subGrade,
-            grade_point: subGp,
-            is_optional: isOptionalEffectively
-          };
-          termBreakdown[sub] = subTerms;
-          const optTotalMode = currentConfig?.optional_subject_total_mode || 'include';
+          groupItems.forEach(item => {
+            subjectDetails[item.sub] = {
+              full_marks: roundOne(item.subjectMaxMarks > 0 ? item.subjectMaxMarks : 100),
+              pass_marks: roundOne(item.subjectMaxMarks > 0 ? item.subjectPassMarks : 33),
+              marks_obtained: formatCleanMark(item.weightedSum),
+              cq_marks: item.hasAnyCq || item.weightedCqPass > 0 ? formatCleanMark(item.weightedCq) : null,
+              mcq_marks: item.hasAnyMcq || item.weightedMcqPass > 0 ? formatCleanMark(item.weightedMcq) : null,
+              practical_marks: item.hasAnyPractical || item.weightedPracticalPass > 0 ? formatCleanMark(item.weightedPractical) : null,
+              cq_pass_marks: item.weightedCqPass > 0 ? roundOne(item.weightedCqPass) : null,
+              mcq_pass_marks: item.weightedMcqPass > 0 ? roundOne(item.weightedMcqPass) : null,
+              practical_pass_marks: item.weightedPracticalPass > 0 ? roundOne(item.weightedPracticalPass) : null,
+              cq_failed: compFail.cqFailed,
+              mcq_failed: compFail.mcqFailed,
+              practical_failed: compFail.practicalFailed,
+              failed: failedCombined,
+              grade: subGrade,
+              grade_point: subGp,
+              is_optional: isOptionalEffectively
+            };
+            processedKeys.add(item.subKey);
+          });
 
           if (isOptionalEffectively) {
             if (optTotalMode === 'bonus_above_40') {
-              const passPart = subjectPassMarks || 40;
-              const bonus = Math.max(0, weightedSum - passPart);
-              totalWeightedSum += bonus;
+              totalWeightedSum += getOptionalBonusMarks(groupWeightedSum, groupMaxMarks);
             } else if (optTotalMode === 'include') {
-              totalWeightedSum += weightedSum;
-              overallMaxMarks += subjectMaxMarks;
+              totalWeightedSum += groupWeightedSum;
+              overallMaxMarks += groupMaxMarks;
             }
             // default 'exclude': do not add 4th subject to totalWeightedSum or overallMaxMarks
           } else {
-            totalWeightedSum += weightedSum;
-            overallMaxMarks += subjectMaxMarks;
+            totalWeightedSum += groupWeightedSum;
+            overallMaxMarks += groupMaxMarks;
           }
         });
 

@@ -114,6 +114,12 @@ export const getCombinedComponentFailureDetails = (
   };
 };
 
+export const getOptionalBonusMarks = (obtained: number, fullMarks: number): number => {
+  const safeFull = Number(fullMarks) > 0 ? Number(fullMarks) : 100;
+  const safeObtained = Number(obtained) || 0;
+  return Math.max(0, safeObtained - safeFull * 0.4);
+};
+
 export const getSubjectGradeAndPoint = (
   scorePercentage: number,
   passed: boolean
