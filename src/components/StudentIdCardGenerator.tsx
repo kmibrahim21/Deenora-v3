@@ -1299,7 +1299,7 @@ const StudentIdCardGenerator: React.FC<StudentIdCardGeneratorProps> = ({
                 <div className="my-1 flex flex-col items-center w-full">
                   <div className="p-1.5 bg-white rounded-xl shadow-[0_2px_8px_rgba(0,0,0,0.08)] border border-slate-100 inline-block mb-1">
                     <QRCode
-                      value={madrasah ? `Name: ${madrasah.name}\nAddress: ${madrasah.address || ''}\nMobile: ${madrasah.phone || ''}\nStudent: ${currentRenderStudent.student_name} (${currentRenderStudent.registration_number || currentRenderStudent.roll || ''})` : `ID:${currentRenderStudent.id}`}
+                      value={madrasah ? `Name: ${madrasah.name}\nAddress: ${madrasah.address || ''}\nMobile: ${madrasah.phone || ''}\nStudent: ${currentRenderStudent.student_name} (${currentRenderStudent.registration_number || currentRenderStudent.roll || ''})\nDNRA_ID:${currentRenderStudent.id}` : `DNRA_ID:${currentRenderStudent.id}`}
                       size={designSettings.qrSize || 60}
                     />
                   </div>

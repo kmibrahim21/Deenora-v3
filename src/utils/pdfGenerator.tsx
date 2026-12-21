@@ -23,6 +23,7 @@ import { NoticePDFTemplate } from '../components/pdf/NoticePDFTemplate';
 import { SyllabusPDFTemplate } from '../components/pdf/SyllabusPDFTemplate';
 import { DiaryPDFTemplate } from '../components/pdf/DiaryPDFTemplate';
 import { VoucherTemplate, VoucherEntryInput } from '../components/pdf/VoucherTemplate';
+import { DailyClosingTemplate, DailyClosingSummaryData } from '../components/pdf/DailyClosingTemplate';
 import {
     MonthlyPayrollSheetPageTemplate,
     TeacherPayslipTemplate,
@@ -1846,6 +1847,121 @@ export const generateVoucherPDF_Universal = async (
         doc.addImage(imgData, imageFormat, 0, 0, pageWidth, drawHeight, undefined, 'FAST');
 
         await saveJsPdf(doc, voucherFileName);
+        onProgress?.(100);
+    } finally {
+        try {
+            root.unmount();
+        } catch {}
+        if (document.body.contains(container)) {
+            document.body.removeChild(container);
+        }
+    }
+};
+
+// --- DAILY CASH-CLOSING REPORT PDF GENERATOR ---
+export const generateDailyClosingPDF_Universal = async (
+    madrasah: any,
+    summaryData: DailyClosingSummaryData,
+    lang: 'bn' | 'en' = 'bn',
+    onProgress?: (progress: number) => void
+) => {
+    onProgress?.(10);
+    const preparedMadrasah = await prepareMarksheetMadrasah(madrasah);
+    const safeDateFile = (summaryData?.date || new Date().toISOString().split('T')[0]).replace(/[^0-9-]/g, '');
+    const closingFileName = `Daily_Cash_Closing_${safeDateFile}.pdf`;
+
+    const container = document.createElement('div');
+    container.style.position = 'fixed';
+    container.style.left = '-9999px';
+    container.style.top = '0';
+    container.style.background = '#ffffff';
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    try {
+        await new Promise<void>((resolve) => {
+            root.render(
+                <div id="daily-closing-pdf-wrapper">
+                    <DailyClosingTemplate
+                        madrasah={preparedMadrasah}
+                        data={summaryData}
+                        lang={lang}
+                    />
+                </div>
+            );
+            setTimeout(resolve, 400);
+        });
+        await waitForElementReady(container, 350);
+        onProgress?.(35);
+
+        const wrapper = container.querySelector('#daily-closing-pdf-wrapper');
+        if (wrapper) {
+            try {
+                const fullHtml = wrapHtmlForPdf(wrapper.innerHTML, closingFileName, 'portrait');
+                const serverSuccess = await downloadServerPdf({
+                    html: fullHtml,
+                    format: 'a4',
+                    orientation: 'portrait',
+                    entity_type: 'daily_cash_closing',
+                    entity_id: `daily_closing_${(madrasah?.id || 'inst').replace(/[^a-zA-Z0-9_-]/g, '_')}_${safeDateFile}`,
+                    filename: closingFileName,
+                });
+                if (serverSuccess) {
+                    onProgress?.(100);
+                    return;
+                }
+            } catch (serverErr) {
+                console.warn('Server daily closing PDF failed, using client fallback:', serverErr);
+            }
+        }
+
+        const closingEl = (wrapper?.firstElementChild || container.firstElementChild) as HTMLElement;
+        if (!closingEl) {
+            throw new Error('Daily closing template element not found.');
+        }
+
+        const naturalHeight = Math.max(1080, closingEl.scrollHeight || 1080);
+        let imgData: string;
+        let imageFormat: 'PNG' | 'JPEG' = 'PNG';
+        try {
+            imgData = await toPng(closingEl, {
+                pixelRatio: 2.5,
+                backgroundColor: '#ffffff',
+                width: 794,
+                height: naturalHeight,
+                skipFonts: true,
+                fontEmbedCSS: solaimanLipiFontEmbedCSS,
+            });
+        } catch {
+            imageFormat = 'JPEG';
+            imgData = await toJpeg(closingEl, {
+                pixelRatio: 2,
+                quality: 0.94,
+                backgroundColor: '#ffffff',
+                width: 794,
+                height: naturalHeight,
+                skipFonts: true,
+                fontEmbedCSS: solaimanLipiFontEmbedCSS,
+            });
+        }
+
+        onProgress?.(80);
+        const doc = new jsPDF('p', 'mm', 'a4');
+        const pageWidth = doc.internal.pageSize.getWidth();
+        const pageHeight = doc.internal.pageSize.getHeight();
+        const imgHeightMm = (naturalHeight * pageWidth) / 794;
+
+        if (imgHeightMm <= pageHeight) {
+            doc.addImage(imgData, imageFormat, 0, 0, pageWidth, imgHeightMm, undefined, 'FAST');
+        } else {
+            // Fit proportionally onto a single A4 page when slightly taller
+            const scale = pageHeight / imgHeightMm;
+            const fitWidth = pageWidth * scale;
+            const offsetX = (pageWidth - fitWidth) / 2;
+            doc.addImage(imgData, imageFormat, offsetX, 0, fitWidth, pageHeight, undefined, 'FAST');
+        }
+
+        await saveJsPdf(doc, closingFileName);
         onProgress?.(100);
     } finally {
         try {

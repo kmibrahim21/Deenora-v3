@@ -178,6 +178,7 @@ export interface Institution {
       internet_voice_call?: boolean;
       backup_restore?: boolean;
       biometric_device_sync?: boolean;
+      qr_attendance?: boolean;
       question_bank?: boolean;
       hifz_tracker?: boolean;
       hostel_management?: boolean;

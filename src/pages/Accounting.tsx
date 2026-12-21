@@ -2,7 +2,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { supabase } from 'supabase';
 import { Institution, LedgerEntry, Language, UserRole, Class, Profile, AcademicYear } from 'types';
-import { Calculator, Plus, ArrowUpCircle, ArrowDownCircle, Loader2, Save, X, DollarSign, Tag, FileText, RefreshCw, Bell, Heart, Users, BarChart3, AlertCircle, Trash2, Filter, ChevronDown, Check, Database, CheckCircle2, Clock, Calendar, Settings, Edit2, Download, Hash } from 'lucide-react';
+import { Calculator, Plus, ArrowUpCircle, ArrowDownCircle, Loader2, Save, X, DollarSign, Tag, FileText, RefreshCw, Bell, Heart, Users, BarChart3, AlertCircle, Trash2, Filter, ChevronDown, Check, Database, CheckCircle2, Clock, Calendar, Settings, Edit2, Download, Hash, ClipboardCheck, MessageCircle, Wallet } from 'lucide-react';
 import SmartFeeAnalytics from 'components/SmartFeeAnalytics';
 import { SchoolFeeEngine, clearGlobalSchoolFeeCache } from 'components/finance/SchoolFeeEngine';
 import { QawmiFeeEngine, clearGlobalQawmiFeeCache } from 'components/finance/QawmiFeeEngine';
@@ -17,7 +17,8 @@ import { SmartDatePicker } from 'components/common/SmartDatePicker';
 import Donations from 'pages/Donations';
 import { TeacherPayrollManager } from 'components/finance/TeacherPayrollManager';
 import { extractVoucherNo, stripVoucherTag, appendVoucherTag } from '../utils/voucherHelper';
-import { generateVoucherPDF_Universal } from '../utils/pdfGenerator';
+import { generateVoucherPDF_Universal, generateDailyClosingPDF_Universal } from '../utils/pdfGenerator';
+import { DailyClosingSummaryData } from '../components/pdf/DailyClosingTemplate';
 
 type AccountingTab = 'overview' | 'ledger' | 'automation' | 'fees' | 'donations' | 'payroll' | 'sms' | 'summary' | 'structures' | 'add-ledger';
 
@@ -230,6 +231,9 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
   const [draftEntries, setDraftEntries] = useState<Record<string, DraftEntryValue>>({});
   const [voucherNo, setVoucherNo] = useState('');
   const [downloadingVoucherId, setDownloadingVoucherId] = useState<string | null>(null);
+  const [showDailyClosingModal, setShowDailyClosingModal] = useState(false);
+  const [dailyClosingDate, setDailyClosingDate] = useState<string>(() => getTodayDateString());
+  const [isDownloadingClosingPdf, setIsDownloadingClosingPdf] = useState(false);
   const [toast, setToast] = useState<{ show: boolean; message: string; type: 'success' | 'error' }>({
     show: false,
     message: '',
@@ -238,6 +242,195 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
 
   const showToast = (message: string, toastType: 'success' | 'error' = 'success') => {
     setToast({ show: true, message, type: toastType });
+  };
+
+  const dailyClosingData = useMemo<DailyClosingSummaryData>(() => {
+    const roundMoney = (val: number) => Math.round((Number(val) || 0) * 100) / 100;
+    const targetDate = String(dailyClosingDate || getTodayDateString()).slice(0, 10);
+
+    let studentFees = 0;
+    let studentFeeCount = 0;
+    let donations = 0;
+    let donationCount = 0;
+    let otherIncome = 0;
+    let otherIncomeCount = 0;
+    let totalIncome = 0;
+    let incomeCount = 0;
+    let totalExpense = 0;
+    let expenseCount = 0;
+
+    const incomeCatMap = new Map<string, { category: string; amount: number; count: number }>();
+    const expenseCatMap = new Map<string, { category: string; amount: number; count: number }>();
+
+    ledger.forEach((entry) => {
+      const entryDate = String(entry.transaction_date || '').slice(0, 10);
+      if (entryDate !== targetDate) return;
+
+      const amount = Number(entry.amount) || 0;
+      const rawDesc = String(entry.description || '');
+      const cleanCat = stripVoucherTag(String(entry.category || '')).trim();
+      const catLower = cleanCat.toLowerCase();
+
+      if (entry.type === 'income') {
+        totalIncome = roundMoney(totalIncome + amount);
+        incomeCount += 1;
+
+        const isDonation =
+          catLower === 'donation' ||
+          catLower === 'donations' ||
+          /\[DONATION:[^\]]+\]/i.test(rawDesc);
+
+        const isStudentFee =
+          !isDonation &&
+          (cleanCat === 'Student Fee' ||
+            cleanCat.includes('Fee') ||
+            cleanCat.includes('ফি') ||
+            cleanCat.includes('ভর্তি') ||
+            cleanCat.includes('Admission') ||
+            rawDesc.includes('FEE_ID:') ||
+            (rawDesc.includes('(') && rawDesc.includes('|') && rawDesc.includes(')')));
+
+        if (isStudentFee) {
+          studentFees = roundMoney(studentFees + amount);
+          studentFeeCount += 1;
+        } else if (isDonation) {
+          donations = roundMoney(donations + amount);
+          donationCount += 1;
+        } else {
+          otherIncome = roundMoney(otherIncome + amount);
+          otherIncomeCount += 1;
+        }
+
+        let displayCat = cleanCat;
+        if (isDonation && (!displayCat || catLower === 'donation' || catLower === 'donations')) {
+          displayCat = lang === 'bn' ? 'দান ও সাদাকা' : 'Donations';
+        } else if (isStudentFee && (!displayCat || displayCat === 'Student Fee')) {
+          displayCat = lang === 'bn' ? 'শিক্ষার্থী ফি / বেতন আদায়' : 'Student Fees';
+        } else if (!displayCat) {
+          displayCat = lang === 'bn' ? 'অন্যান্য আয়' : 'Other Income';
+        }
+
+        const key = displayCat.toLowerCase();
+        const prev = incomeCatMap.get(key);
+        if (prev) {
+          prev.amount = roundMoney(prev.amount + amount);
+          prev.count += 1;
+        } else {
+          incomeCatMap.set(key, { category: displayCat, amount: roundMoney(amount), count: 1 });
+        }
+      } else {
+        totalExpense = roundMoney(totalExpense + amount);
+        expenseCount += 1;
+
+        const displayCat = cleanCat || (lang === 'bn' ? 'অন্যান্য ব্যয়' : 'Other Expense');
+        const key = displayCat.toLowerCase();
+        const prev = expenseCatMap.get(key);
+        if (prev) {
+          prev.amount = roundMoney(prev.amount + amount);
+          prev.count += 1;
+        } else {
+          expenseCatMap.set(key, { category: displayCat, amount: roundMoney(amount), count: 1 });
+        }
+      }
+    });
+
+    const incomeCategories = Array.from(incomeCatMap.values()).sort((a, b) => b.amount - a.amount);
+    const expenseCategories = Array.from(expenseCatMap.values()).sort((a, b) => b.amount - a.amount);
+    const netCash = roundMoney(totalIncome - totalExpense);
+
+    return {
+      date: targetDate,
+      studentFees,
+      studentFeeCount,
+      donations,
+      donationCount,
+      otherIncome,
+      otherIncomeCount,
+      totalIncome,
+      incomeCount,
+      totalExpense,
+      expenseCount,
+      netCash,
+      totalTransactions: incomeCount + expenseCount,
+      incomeCategories,
+      expenseCategories,
+      academicYearName: activeYear?.year_name || undefined,
+    };
+  }, [ledger, dailyClosingDate, lang, activeYear?.year_name]);
+
+  const formatClosingMoney = (val: number) => {
+    const safe = Number(val) || 0;
+    const isNeg = safe < 0;
+    const abs = Math.abs(Math.round(safe * 100) / 100);
+    const hasDec = Math.abs(abs - Math.round(abs)) > 0.001;
+    const formatted = abs.toLocaleString(lang === 'bn' ? 'bn-BD' : 'en-IN', {
+      minimumFractionDigits: hasDec ? 2 : 0,
+      maximumFractionDigits: 2,
+    });
+    return `${isNeg ? '-' : ''}৳${formatted}`;
+  };
+
+  const dailyClosingWhatsappUrl = useMemo(() => {
+    const instName = madrasah?.name || (lang === 'bn' ? 'প্রতিষ্ঠান' : 'Institution');
+    const d = dailyClosingData;
+    const formattedDateText = (() => {
+      const parts = String(d.date || '').split('-');
+      if (parts.length !== 3) return d.date;
+      return `${parts[2]}/${parts[1]}/${parts[0]}`;
+    })();
+
+    const lines =
+      lang === 'bn'
+        ? [
+            `*${instName}*`,
+            `দৈনিক ক্যাশ-ক্লোজিং রিপোর্ট`,
+            `তারিখ: ${formattedDateText}`,
+            `------------------------`,
+            `শিক্ষার্থী ফি / বেতন আদায়: ${formatClosingMoney(d.studentFees)}`,
+            `দান ও সাদাকা: ${formatClosingMoney(d.donations)}`,
+            `অন্যান্য আয়: ${formatClosingMoney(d.otherIncome)}`,
+            `------------------------`,
+            `*মোট আয়:* ${formatClosingMoney(d.totalIncome)}`,
+            `*মোট ব্যয়:* ${formatClosingMoney(d.totalExpense)}`,
+            `*দিনের শেষে হাতে নগদ:* ${formatClosingMoney(d.netCash)}`,
+            `মোট লেনদেন: ${d.totalTransactions.toLocaleString('bn-BD')} টি`,
+          ]
+        : [
+            `*${instName}*`,
+            `Daily Cash-Closing Report`,
+            `Date: ${formattedDateText}`,
+            `------------------------`,
+            `Student Fees: ${formatClosingMoney(d.studentFees)}`,
+            `Donations: ${formatClosingMoney(d.donations)}`,
+            `Other Income: ${formatClosingMoney(d.otherIncome)}`,
+            `------------------------`,
+            `*Total Income:* ${formatClosingMoney(d.totalIncome)}`,
+            `*Total Expense:* ${formatClosingMoney(d.totalExpense)}`,
+            `*Net Cash in Hand:* ${formatClosingMoney(d.netCash)}`,
+            `Total Transactions: ${d.totalTransactions}`,
+          ];
+
+    return `https://wa.me/?text=${encodeURIComponent(lines.join('\n'))}`;
+  }, [madrasah?.name, dailyClosingData, lang]);
+
+  const handleDownloadDailyClosingPdf = async () => {
+    if (!madrasah) return;
+    setIsDownloadingClosingPdf(true);
+    try {
+      await generateDailyClosingPDF_Universal(madrasah, dailyClosingData, lang);
+      showToast(
+        lang === 'bn' ? 'দৈনিক ক্যাশ-ক্লোজিং PDF ডাউনলোড সম্পন্ন হয়েছে' : 'Daily Cash-Closing PDF downloaded',
+        'success'
+      );
+    } catch (err) {
+      console.error('Daily closing PDF error:', err);
+      showToast(
+        lang === 'bn' ? 'PDF তৈরি করতে সমস্যা হয়েছে, আবার চেষ্টা করুন' : 'Failed to generate PDF, please try again',
+        'error'
+      );
+    } finally {
+      setIsDownloadingClosingPdf(false);
+    }
   };
 
   useEffect(() => {
@@ -1312,7 +1505,21 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
             <p className="text-[10px] text-slate-400 font-bold uppercase tracking-wider mt-1">{lang === 'bn' ? 'অ্যাকাউন্টিং এবং ফি' : 'Accounting & Fees'}</p>
           </div>
         </div>
-        <div className="flex gap-2">
+        <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowDailyClosingModal(true)}
+              className={`px-3 sm:px-3.5 h-10 rounded-2xl shadow-sm flex items-center justify-center gap-1.5 active:scale-95 transition-all text-[11px] sm:text-xs font-black border font-noto ${
+                isDark
+                  ? 'bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border-emerald-500/30'
+                  : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-200'
+              }`}
+              title={lang === 'bn' ? 'দৈনিক ক্যাশ-ক্লোজিং রিপোর্ট' : 'Daily Cash Closing Report'}
+            >
+              <ClipboardCheck size={16} className="shrink-0" />
+              <span className="sm:hidden">{lang === 'bn' ? 'ক্যাশ-ক্লোজিং' : 'Closing'}</span>
+              <span className="hidden sm:inline">{lang === 'bn' ? 'দৈনিক ক্যাশ-ক্লোজিং' : 'Daily Cash Closing'}</span>
+            </button>
             <button 
               onClick={() => fetchData()} 
               className={`w-10 h-10 rounded-2xl border flex items-center justify-center active:scale-95 transition-all shadow-sm ${isDark ? 'bg-slate-800 text-slate-400 border-slate-700' : 'bg-white text-slate-400 border-slate-200'} ${loading ? 'animate-spin' : ''}`}
@@ -2708,6 +2915,409 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
                   })
                 )}
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Daily Cash-Closing Report Modal */}
+      {showDailyClosingModal && (
+        <div
+          onClick={() => setShowDailyClosingModal(false)}
+          className="fixed inset-0 z-[120] bg-slate-950/65 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-200"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full sm:max-w-2xl max-h-[92vh] rounded-t-3xl sm:rounded-3xl border shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom-4 sm:zoom-in-95 duration-200 ${
+              isDark
+                ? 'bg-slate-900 border-slate-700 text-slate-100'
+                : 'bg-white border-slate-200 text-slate-900'
+            }`}
+          >
+            {/* Modal Header */}
+            <div
+              className={`px-5 py-4 border-b flex items-center justify-between gap-3 shrink-0 ${
+                isDark ? 'border-slate-800 bg-slate-900/95' : 'border-slate-100 bg-slate-50/70'
+              }`}
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div
+                  className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
+                    isDark
+                      ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/25'
+                      : 'bg-emerald-100 text-emerald-700 border border-emerald-200'
+                  }`}
+                >
+                  <ClipboardCheck size={20} />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-base font-black font-noto leading-tight truncate">
+                    {lang === 'bn' ? 'দৈনিক ক্যাশ-ক্লোজিং রিপোর্ট' : 'Daily Cash-Closing Report'}
+                  </h2>
+                  <p className={`text-[11px] font-medium truncate mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                    {lang === 'bn'
+                      ? isMadrasah
+                        ? 'মুহতামিম ও হিসাবরক্ষকের জন্য দৈনিক নগদ সারসংক্ষেপ'
+                        : 'প্রধান শিক্ষক ও হিসাবরক্ষকের জন্য দৈনিক নগদ সারসংক্ষেপ'
+                      : 'Daily Cash Summary for Principal / Muhtamim'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowDailyClosingModal(false)}
+                className={`w-9 h-9 rounded-xl flex items-center justify-center transition-colors shrink-0 ${
+                  isDark
+                    ? 'bg-slate-800 text-slate-400 hover:text-slate-200 hover:bg-slate-700'
+                    : 'bg-white text-slate-400 hover:text-slate-700 border border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {/* Modal Scrollable Body */}
+            <div className="flex-1 overflow-y-auto p-5 space-y-5">
+              {/* Date Picker + Transaction Count Bar */}
+              <div
+                className={`p-3.5 rounded-2xl border flex flex-col sm:flex-row sm:items-end gap-3 ${
+                  isDark ? 'bg-slate-800/60 border-slate-700/80' : 'bg-slate-50 border-slate-200/80'
+                }`}
+              >
+                <div className="flex-1">
+                  <SmartDatePicker
+                    value={dailyClosingDate}
+                    onChange={(val) => setDailyClosingDate(val)}
+                    label={lang === 'bn' ? 'রিপোর্টের তারিখ নির্বাচন করুন' : 'Select Closing Date'}
+                    lang={lang}
+                    isDark={isDark}
+                  />
+                </div>
+                <div className="flex items-center justify-between sm:flex-col sm:items-end gap-1.5 sm:pb-1">
+                  {dailyClosingDate !== getTodayDateString() && (
+                    <button
+                      type="button"
+                      onClick={() => setDailyClosingDate(getTodayDateString())}
+                      className={`px-3 py-1.5 rounded-xl text-[11px] font-black transition-colors ${
+                        isDark
+                          ? 'bg-blue-500/20 text-blue-300 hover:bg-blue-500/30'
+                          : 'bg-blue-50 text-[#2563EB] hover:bg-blue-100 border border-blue-200'
+                      }`}
+                    >
+                      {lang === 'bn' ? 'আজকের তারিখ' : 'Today'}
+                    </button>
+                  )}
+                  <span
+                    className={`px-3 py-1.5 rounded-xl text-[11px] font-black font-noto border ${
+                      isDark
+                        ? 'bg-slate-900 border-slate-700 text-slate-300'
+                        : 'bg-white border-slate-200 text-slate-700'
+                    }`}
+                  >
+                    {lang === 'bn'
+                      ? `মোট লেনদেন: ${dailyClosingData.totalTransactions.toLocaleString('bn-BD')} টি`
+                      : `Transactions: ${dailyClosingData.totalTransactions}`}
+                  </span>
+                </div>
+              </div>
+
+              {/* Net Cash in Hand Hero Card */}
+              <div
+                className={`rounded-2xl p-4 sm:p-5 border-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                  dailyClosingData.netCash >= 0
+                    ? isDark
+                      ? 'bg-emerald-950/40 border-emerald-500/40'
+                      : 'bg-emerald-50/80 border-emerald-200'
+                    : isDark
+                    ? 'bg-rose-950/40 border-rose-500/40'
+                    : 'bg-rose-50/80 border-rose-200'
+                }`}
+              >
+                <div className="flex items-center gap-3">
+                  <div
+                    className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${
+                      dailyClosingData.netCash >= 0
+                        ? isDark
+                          ? 'bg-emerald-500/20 text-emerald-400'
+                          : 'bg-emerald-600 text-white'
+                        : isDark
+                        ? 'bg-rose-500/20 text-rose-400'
+                        : 'bg-rose-600 text-white'
+                    }`}
+                  >
+                    <Wallet size={20} />
+                  </div>
+                  <div>
+                    <div
+                      className={`text-xs font-black font-noto ${
+                        dailyClosingData.netCash >= 0
+                          ? isDark
+                            ? 'text-emerald-300'
+                            : 'text-emerald-800'
+                          : isDark
+                          ? 'text-rose-300'
+                          : 'text-rose-800'
+                      }`}
+                    >
+                      {lang === 'bn' ? 'দিনের শেষে হাতে নগদ / নেট ব্যালেন্স' : 'Net Cash in Hand (End of Day)'}
+                    </div>
+                    <div className={`text-[11px] font-medium mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
+                      {lang === 'bn' ? 'মোট আয় − মোট ব্যয়' : 'Total Income − Total Expense'}
+                    </div>
+                  </div>
+                </div>
+                <div
+                  className={`text-2xl sm:text-3xl font-black font-mono tracking-tight ${
+                    dailyClosingData.netCash >= 0
+                      ? isDark
+                        ? 'text-emerald-400'
+                        : 'text-emerald-700'
+                      : isDark
+                      ? 'text-rose-400'
+                      : 'text-rose-700'
+                  }`}
+                >
+                  {formatClosingMoney(dailyClosingData.netCash)}
+                </div>
+              </div>
+
+              {/* Total Income & Total Expense Cards */}
+              <div className="grid grid-cols-2 gap-3">
+                <div
+                  className={`rounded-2xl p-3.5 border ${
+                    isDark
+                      ? 'bg-slate-800/70 border-slate-700/80'
+                      : 'bg-white border-slate-200 shadow-xs'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className={`text-[11px] font-black font-noto ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                      {lang === 'bn' ? 'মোট আয়' : 'Total Income'}
+                    </span>
+                    <ArrowUpCircle size={16} className="text-emerald-500 shrink-0" />
+                  </div>
+                  <div className="text-lg sm:text-xl font-black font-mono text-emerald-600 dark:text-emerald-400 mt-1">
+                    {formatClosingMoney(dailyClosingData.totalIncome)}
+                  </div>
+                  <div className="text-[10px] text-slate-400 font-bold mt-0.5">
+                    {lang === 'bn'
+                      ? `${dailyClosingData.incomeCount.toLocaleString('bn-BD')} টি আয়ের এন্ট্রি`
+                      : `${dailyClosingData.incomeCount} income entries`}
+                  </div>
+                </div>
+
+                <div
+                  className={`rounded-2xl p-3.5 border ${
+                    isDark
+                      ? 'bg-slate-800/70 border-slate-700/80'
+                      : 'bg-white border-slate-200 shadow-xs'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className={`text-[11px] font-black font-noto ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                      {lang === 'bn' ? 'মোট ব্যয়' : 'Total Expense'}
+                    </span>
+                    <ArrowDownCircle size={16} className="text-rose-500 shrink-0" />
+                  </div>
+                  <div className="text-lg sm:text-xl font-black font-mono text-rose-600 dark:text-rose-400 mt-1">
+                    {formatClosingMoney(dailyClosingData.totalExpense)}
+                  </div>
+                  <div className="text-[10px] text-slate-400 font-bold mt-0.5">
+                    {lang === 'bn'
+                      ? `${dailyClosingData.expenseCount.toLocaleString('bn-BD')} টি ব্যয়ের এন্ট্রি`
+                      : `${dailyClosingData.expenseCount} expense entries`}
+                  </div>
+                </div>
+              </div>
+
+              {/* 3 Core Income Sources */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div
+                  className={`rounded-2xl p-3 border ${
+                    isDark ? 'bg-slate-800/50 border-slate-700/70' : 'bg-blue-50/50 border-blue-100'
+                  }`}
+                >
+                  <div className={`text-[11px] font-black font-noto ${isDark ? 'text-blue-300' : 'text-blue-800'}`}>
+                    {lang === 'bn' ? 'শিক্ষার্থী ফি / বেতন আদায়' : 'Student Fees'}
+                  </div>
+                  <div className={`text-base font-black font-mono mt-1 ${isDark ? 'text-slate-100' : 'text-slate-900'}`}>
+                    {formatClosingMoney(dailyClosingData.studentFees)}
+                  </div>
+                  <div className="text-[10px] text-slate-400 font-semibold mt-0.5">
+                    {lang === 'bn'
+                      ? `${dailyClosingData.studentFeeCount.toLocaleString('bn-BD')} টি`
+                      : `${dailyClosingData.studentFeeCount} entries`}
+                  </div>
+                </div>
+
+                <div
+                  className={`rounded-2xl p-3 border ${
+                    isDark ? 'bg-slate-800/50 border-slate-700/70' : 'bg-teal-50/50 border-teal-100'
+                  }`}
+                >
+                  <div className={`text-[11px] font-black font-noto ${isDark ? 'text-teal-300' : 'text-teal-800'}`}>
+                    {lang === 'bn' ? 'দান ও সাদাকা' : 'Donations'}
+                  </div>
+                  <div className={`text-base font-black font-mono mt-1 ${isDark ? 'text-slate-100' : 'text-slate-900'}`}>
+                    {formatClosingMoney(dailyClosingData.donations)}
+                  </div>
+                  <div className="text-[10px] text-slate-400 font-semibold mt-0.5">
+                    {lang === 'bn'
+                      ? `${dailyClosingData.donationCount.toLocaleString('bn-BD')} টি`
+                      : `${dailyClosingData.donationCount} entries`}
+                  </div>
+                </div>
+
+                <div
+                  className={`rounded-2xl p-3 border ${
+                    isDark ? 'bg-slate-800/50 border-slate-700/70' : 'bg-amber-50/50 border-amber-100'
+                  }`}
+                >
+                  <div className={`text-[11px] font-black font-noto ${isDark ? 'text-amber-300' : 'text-amber-800'}`}>
+                    {lang === 'bn' ? 'অন্যান্য আয়' : 'Other Income'}
+                  </div>
+                  <div className={`text-base font-black font-mono mt-1 ${isDark ? 'text-slate-100' : 'text-slate-900'}`}>
+                    {formatClosingMoney(dailyClosingData.otherIncome)}
+                  </div>
+                  <div className="text-[10px] text-slate-400 font-semibold mt-0.5">
+                    {lang === 'bn'
+                      ? `${dailyClosingData.otherIncomeCount.toLocaleString('bn-BD')} টি`
+                      : `${dailyClosingData.otherIncomeCount} entries`}
+                  </div>
+                </div>
+              </div>
+
+              {/* Category-wise Mini Breakdown */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                {/* Income Categories */}
+                <div
+                  className={`rounded-2xl border overflow-hidden ${
+                    isDark ? 'bg-slate-800/40 border-slate-700/80' : 'bg-white border-slate-200'
+                  }`}
+                >
+                  <div
+                    className={`px-3.5 py-2.5 border-b flex items-center justify-between ${
+                      isDark
+                        ? 'bg-emerald-500/10 border-slate-700/80 text-emerald-300'
+                        : 'bg-emerald-50/80 border-emerald-100 text-emerald-800'
+                    }`}
+                  >
+                    <span className="text-xs font-black font-noto">
+                      {lang === 'bn' ? 'খাতওয়ারি আয়' : 'Income by Category'}
+                    </span>
+                    <span className="text-[11px] font-mono font-black">
+                      {formatClosingMoney(dailyClosingData.totalIncome)}
+                    </span>
+                  </div>
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-52 overflow-y-auto">
+                    {dailyClosingData.incomeCategories.length === 0 ? (
+                      <div className="px-3.5 py-6 text-center text-xs text-slate-400 font-noto">
+                        {lang === 'bn' ? 'এই তারিখে কোনো আয় নেই' : 'No income recorded'}
+                      </div>
+                    ) : (
+                      dailyClosingData.incomeCategories.map((item) => (
+                        <div key={item.category} className="px-3.5 py-2.5 flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold font-noto truncate">{item.category}</div>
+                            <div className="text-[10px] text-slate-400">
+                              {lang === 'bn'
+                                ? `${item.count.toLocaleString('bn-BD')} টি এন্ট্রি`
+                                : `${item.count} ${item.count === 1 ? 'entry' : 'entries'}`}
+                            </div>
+                          </div>
+                          <span className="text-xs font-mono font-black text-emerald-600 dark:text-emerald-400 shrink-0">
+                            {formatClosingMoney(item.amount)}
+                          </span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+
+                {/* Expense Categories */}
+                <div
+                  className={`rounded-2xl border overflow-hidden ${
+                    isDark ? 'bg-slate-800/40 border-slate-700/80' : 'bg-white border-slate-200'
+                  }`}
+                >
+                  <div
+                    className={`px-3.5 py-2.5 border-b flex items-center justify-between ${
+                      isDark
+                        ? 'bg-rose-500/10 border-slate-700/80 text-rose-300'
+                        : 'bg-rose-50/80 border-rose-100 text-rose-800'
+                    }`}
+                  >
+                    <span className="text-xs font-black font-noto">
+                      {lang === 'bn' ? 'খাতওয়ারি ব্যয়' : 'Expense by Category'}
+                    </span>
+                    <span className="text-[11px] font-mono font-black">
+                      {formatClosingMoney(dailyClosingData.totalExpense)}
+                    </span>
+                  </div>
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-52 overflow-y-auto">
+                    {dailyClosingData.expenseCategories.length === 0 ? (
+                      <div className="px-3.5 py-6 text-center text-xs text-slate-400 font-noto">
+                        {lang === 'bn' ? 'এই তারিখে কোনো ব্যয় নেই' : 'No expenses recorded'}
+                      </div>
+                    ) : (
+                      dailyClosingData.expenseCategories.map((item) => (
+                        <div key={item.category} className="px-3.5 py-2.5 flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold font-noto truncate">{item.category}</div>
+                            <div className="text-[10px] text-slate-400">
+                              {lang === 'bn'
+                                ? `${item.count.toLocaleString('bn-BD')} টি এন্ট্রি`
+                                : `${item.count} ${item.count === 1 ? 'entry' : 'entries'}`}
+                            </div>
+                          </div>
+                          <span className="text-xs font-mono font-black text-rose-600 dark:text-rose-400 shrink-0">
+                            {formatClosingMoney(item.amount)}
+                          </span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Modal Footer: 2 Action Buttons */}
+            <div
+              className={`px-5 py-4 border-t flex flex-col sm:flex-row gap-2.5 shrink-0 ${
+                isDark ? 'border-slate-800 bg-slate-900/95' : 'border-slate-100 bg-slate-50/70'
+              }`}
+            >
+              <button
+                type="button"
+                disabled={isDownloadingClosingPdf}
+                onClick={handleDownloadDailyClosingPdf}
+                className="flex-1 h-11 px-4 rounded-2xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-60 text-white font-black text-xs font-noto flex items-center justify-center gap-2 shadow-sm active:scale-[0.98] transition-all cursor-pointer"
+              >
+                {isDownloadingClosingPdf ? (
+                  <Loader2 size={16} className="animate-spin" />
+                ) : (
+                  <Download size={16} />
+                )}
+                <span>
+                  {isDownloadingClosingPdf
+                    ? lang === 'bn'
+                      ? 'PDF তৈরি হচ্ছে...'
+                      : 'Generating PDF...'
+                    : lang === 'bn'
+                    ? 'PDF ডাউনলোড'
+                    : 'Download Daily Closing PDF'}
+                </span>
+              </button>
+
+              <a
+                href={dailyClosingWhatsappUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex-1 h-11 px-4 rounded-2xl bg-[#16A34A] hover:bg-[#15803D] text-white font-black text-xs font-noto flex items-center justify-center gap-2 shadow-sm active:scale-[0.98] transition-all"
+              >
+                <MessageCircle size={16} />
+                <span>{lang === 'bn' ? 'WhatsApp-এ পাঠান' : 'Share via WhatsApp'}</span>
+              </a>
             </div>
           </div>
         </div>

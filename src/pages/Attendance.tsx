@@ -2,7 +2,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { supabase, smsApi, getAuthHeaders } from 'supabase';
 import { Institution, Class, Student, Language, Attendance as AttendanceType, Profile } from 'types';
-import { ClipboardList, Users, CheckCircle, XCircle, Clock, Loader2, ArrowLeft, ChevronDown, Save, Calendar, BarChart3, Send, AlertTriangle, FileText, CheckCircle2, AlertCircle, RefreshCw, Settings, TrendingDown, Info, Plus, Trash2, MessageSquare, Download, Phone, CalendarOff, Search, LayoutGrid, ListFilter, Trophy, Copy, Laptop, Cpu, Upload, HardDrive, Wifi, PhoneCall } from 'lucide-react';
+import { ClipboardList, Users, CheckCircle, XCircle, Clock, Loader2, ArrowLeft, ChevronDown, Save, Calendar, BarChart3, Send, AlertTriangle, FileText, CheckCircle2, AlertCircle, RefreshCw, Settings, TrendingDown, Info, Plus, Trash2, MessageSquare, Download, Phone, CalendarOff, Search, LayoutGrid, ListFilter, Trophy, Copy, Laptop, Cpu, Upload, HardDrive, Wifi, PhoneCall, QrCode } from 'lucide-react';
 import { getBengaliDate, getHijriDate, getEventsForDate, getTodayDateString, getTodayMonthString } from '../utils/calendarUtils';
 import { sortMadrasahClasses } from 'pages/Classes';
 import { t } from 'translations';
@@ -30,6 +30,7 @@ import VoiceTemplatePickerModal from '../components/voice/VoiceTemplatePickerMod
 import { DEFAULT_GLOBAL_SMS_TEMPLATES } from '../constants/defaultSmsTemplates';
 import { ShortcodeService } from 'services/ShortcodeService';
 import { getSmsLengthInfo } from 'utils/smsUtils';
+import { QrAttendanceScannerModal } from '../components/attendance/QrAttendanceScannerModal';
 
 interface AttendanceProps {
   lang: Language;
@@ -82,6 +83,17 @@ const findMatchingAttendance = (records: any[], studentId: string, currentSessio
 const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId, profile, activeYear, triggerRefresh }) => {
   const isTeacher = profile?.role === 'teacher';
   const canManageAttendance = !isTeacher || profile?.permissions?.can_manage_attendance;
+  const qrAttendanceEnabled = useMemo(() => {
+    let cfg: any = madrasah?.config_json;
+    if (typeof cfg === 'string') {
+      try {
+        cfg = JSON.parse(cfg);
+      } catch {
+        cfg = {};
+      }
+    }
+    return cfg?.modules?.qr_attendance === true;
+  }, [madrasah?.config_json]);
   const isDark = madrasah?.theme === 'dark';
 
   if (!canManageAttendance) {
@@ -258,6 +270,7 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
   
   // Biometric Machine Modal States (Isolated per Brand)
   const [showBiometricModal, setShowBiometricModal] = useState(false);
+  const [showQrScannerModal, setShowQrScannerModal] = useState(false);
   const [biometricBrandTab, setBiometricBrandTab] = useState<'zkteco' | 'vnotify' | 'hikvision'>('zkteco');
   const [zkSubTab, setZkSubTab] = useState<'adms' | 'non_adms'>('adms');
   const [agentDeviceIp, setAgentDeviceIp] = useState('192.168.0.201');
@@ -2578,6 +2591,22 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
           <h1 className={`text-xl font-black font-noto ${isDark ? 'text-slate-100' : 'text-[#1E293B]'}`}>{t('attendance_daily', lang)}</h1>
         </div>
         <div className="flex items-center gap-2">
+          {canManageAttendance && qrAttendanceEnabled && (
+            <button
+              type="button"
+              onClick={() => setShowQrScannerModal(true)}
+              title={lang === 'bn' ? 'QR স্ক্যান হাজিরা' : 'QR Scan Attendance'}
+              className={`px-3 h-10 rounded-xl flex items-center justify-center gap-1.5 active:scale-95 transition-all text-xs font-black font-noto border shadow-xs ${
+                isDark
+                  ? 'bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border-emerald-500/30'
+                  : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-200'
+              }`}
+            >
+              <QrCode size={16} className="shrink-0" />
+              <span className="sm:hidden">{lang === 'bn' ? 'QR হাজিরা' : 'QR Scan'}</span>
+              <span className="hidden sm:inline">{lang === 'bn' ? 'QR স্ক্যান হাজিরা' : 'QR Scan Attendance'}</span>
+            </button>
+          )}
           <button 
             onClick={() => setShowBiometricModal(true)} 
             title={lang === 'bn' ? 'বায়োমেট্রিক মেশিন সেটিং' : 'Biometric Machine Setup'}
@@ -5089,6 +5118,44 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
         isDark={isDark}
         onlyApproved
       />
+
+      {canManageAttendance && qrAttendanceEnabled && (
+        <QrAttendanceScannerModal
+          isOpen={showQrScannerModal}
+          onClose={() => setShowQrScannerModal(false)}
+          madrasah={madrasah}
+          selectedDate={date}
+          activeSession={selectedSession}
+          sessions={sessions}
+          activeYearId={activeYear?.id || madrasah?.config_json?.active_academic_year_id || null}
+          userId={userId}
+          classes={classes}
+          lang={lang}
+          isDark={isDark}
+          allowedClassIds={
+            profile?.role === 'teacher' &&
+            Array.isArray(profile?.permissions?.allowed_classes) &&
+            profile.permissions.allowed_classes.length > 0
+              ? profile.permissions.allowed_classes
+              : undefined
+          }
+          onAttendanceUpdated={async () => {
+            await requestManager.invalidatePattern('attendance');
+            await requestManager.invalidatePattern('fetch:attendance');
+            if (madrasah?.id) {
+              await requestManager.invalidatePattern(`stats:${madrasah.id}`);
+            }
+            if (selectedClass) {
+              if (activeTab === 'daily') {
+                await fetchStudents(selectedClass.id);
+              } else {
+                await fetchReport(selectedClass.id);
+              }
+            }
+            triggerRefresh?.();
+          }}
+        />
+      )}
     </div>
   );
 };
