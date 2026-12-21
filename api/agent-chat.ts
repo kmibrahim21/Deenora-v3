@@ -155,6 +155,37 @@ async function generateWithGroqFallback(requestOptions: any) {
   };
 }
 
+function sanitizeErrorSnippet(raw: string): string {
+  return raw
+    .replace(/AIza[0-9A-Za-z_-]{10,}/g, '[REDACTED_KEY]')
+    .replace(/gsk_[0-9A-Za-z_-]{10,}/g, '[REDACTED_KEY]')
+    .replace(/(api[_-]?key|key|token)\s*[:=]\s*[^\s&"',}]+/gi, '$1=[REDACTED]')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function summarizeModelError(err: any): string {
+  const status = err?.status || err?.code || '';
+  const rawMsg = sanitizeErrorSnippet(String(err?.message || err || 'UNKNOWN_ERROR'));
+  const upper = rawMsg.toUpperCase();
+
+  let reason = '';
+  if (upper.includes('API_KEY_INVALID') || upper.includes('INVALID API KEY')) reason = 'API_KEY_INVALID';
+  else if (upper.includes('PERMISSION_DENIED')) reason = 'PERMISSION_DENIED';
+  else if (upper.includes('RESOURCE_EXHAUSTED') || upper.includes('QUOTA')) reason = 'RESOURCE_EXHAUSTED';
+  else if (upper.includes('UNAVAILABLE') || upper.includes('HIGH DEMAND') || upper.includes('OVERLOADED')) reason = 'UNAVAILABLE';
+  else if (upper.includes('NOT_FOUND')) reason = 'NOT_FOUND';
+  else if (upper.includes('INTERNAL')) reason = 'INTERNAL';
+
+  const statusMatch = String(status).match(/\b(400|401|403|404|429|500|502|503|504)\b/) || rawMsg.match(/\b(400|401|403|404|429|500|502|503|504)\b/);
+  const codeStr = statusMatch ? statusMatch[1] : '';
+
+  if (codeStr && reason) return `${codeStr} ${reason}`;
+  if (codeStr) return `${codeStr} ${rawMsg.slice(0, 60)}`;
+  if (reason) return reason;
+  return rawMsg.slice(0, 80);
+}
+
 /**
  * Safe generation helper: gemini-2.5-flash -> gemini-2.5-flash-lite -> gemini-2.0-flash -> gemini-flash-latest -> optional Groq fallback
  */
@@ -165,48 +196,77 @@ async function generateContentSafe(
 ) {
   const { allowGroqFallback = true } = options;
   const models = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash', 'gemini-flash-latest'];
+  const attempts: string[] = [];
   let lastError: any = null;
 
   for (const model of models) {
-    try {
-      const res = await ai.models.generateContent({
-        ...requestOptions,
-        model
-      });
-      return res;
-    } catch (err: any) {
-      lastError = err;
-      const msg = String(err?.message || err);
-      const lowerMsg = msg.toLowerCase();
-      const isRetryable =
-        msg.includes('503') ||
-        msg.includes('500') ||
-        lowerMsg.includes('high demand') ||
-        lowerMsg.includes('unavailable') ||
-        lowerMsg.includes('internal') ||
-        msg.includes('429') ||
-        lowerMsg.includes('resource_exhausted') ||
-        msg.includes('404') ||
-        lowerMsg.includes('not_found') ||
-        lowerMsg.includes('overloaded');
-      if (isRetryable) {
-        console.warn(`Model ${model} unavailable (${msg.slice(0, 140)}), falling back to next model...`);
-        continue;
+    let shouldStopChain = false;
+
+    for (let tryIndex = 0; tryIndex < 2; tryIndex++) {
+      try {
+        const res = await ai.models.generateContent({
+          ...requestOptions,
+          model
+        });
+        return res;
+      } catch (err: any) {
+        lastError = err;
+        const msg = String(err?.message || err);
+        const lowerMsg = msg.toLowerCase();
+        const is503OrUnavailable =
+          msg.includes('503') ||
+          lowerMsg.includes('unavailable');
+
+        if (is503OrUnavailable && tryIndex === 0) {
+          console.warn(`[agent-chat] Model ${model} returned 503/UNAVAILABLE, retrying once in 700ms...`);
+          await new Promise((resolve) => setTimeout(resolve, 700));
+          continue;
+        }
+
+        const shortReason = summarizeModelError(err);
+        attempts.push(`${model}: ${shortReason}`);
+
+        const isRetryable =
+          msg.includes('503') ||
+          msg.includes('500') ||
+          lowerMsg.includes('high demand') ||
+          lowerMsg.includes('unavailable') ||
+          lowerMsg.includes('internal') ||
+          msg.includes('429') ||
+          lowerMsg.includes('resource_exhausted') ||
+          msg.includes('404') ||
+          lowerMsg.includes('not_found') ||
+          lowerMsg.includes('overloaded');
+
+        if (isRetryable) {
+          console.warn(`[agent-chat] Model ${model} failed (${shortReason}), falling back to next model...`);
+        } else {
+          shouldStopChain = true;
+        }
+        break;
       }
-      break;
     }
+
+    if (shouldStopChain) break;
   }
+
+  console.error('[agent-chat] All Gemini models failed:', attempts.join(' | '));
 
   if (allowGroqFallback && process.env.GROQ_API_KEY) {
     try {
-      console.warn('All Gemini models failed, attempting Groq fallback (llama-3.3-70b-versatile)...');
+      console.warn('[agent-chat] Attempting Groq fallback (llama-3.3-70b-versatile)...');
       const groqRes = await generateWithGroqFallback(requestOptions);
       if (groqRes) return groqRes;
-    } catch (groqErr) {
-      console.error('Groq fallback also failed:', groqErr);
+    } catch (groqErr: any) {
+      const groqReason = summarizeModelError(groqErr);
+      attempts.push(`groq: ${groqReason}`);
+      console.error('[agent-chat] Groq fallback also failed:', groqReason);
     }
   }
 
+  if (lastError && typeof lastError === 'object') {
+    (lastError as any).agentAttempts = attempts;
+  }
   throw lastError;
 }
 
@@ -990,33 +1050,83 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     });
 
   } catch (error: any) {
-    console.error('Agent chat API error:', error);
-    const errText = String(error?.message || error || '');
-    const lowerErr = errText.toLowerCase();
-    const isTemporarilyBusy =
-      errText.includes('503') ||
-      errText.includes('429') ||
-      lowerErr.includes('high demand') ||
-      lowerErr.includes('unavailable') ||
-      lowerErr.includes('overloaded') ||
-      lowerErr.includes('resource_exhausted');
+    const rawErrText = sanitizeErrorSnippet(String(error?.message || error || ''));
+    const attemptSummary = Array.isArray(error?.agentAttempts) ? error.agentAttempts.join(' | ') : '';
+    const diagnosticText = `${rawErrText} ${attemptSummary}`.trim();
+    const lowerErr = diagnosticText.toLowerCase();
 
-    if (isTemporarilyBusy) {
+    console.error('[agent-chat] API error:', sanitizeErrorSnippet(diagnosticText));
+
+    // 1. Invalid / unauthorized API key
+    if (
+      diagnosticText.includes('403') ||
+      diagnosticText.includes('401') ||
+      lowerErr.includes('api_key_invalid') ||
+      lowerErr.includes('invalid api key') ||
+      lowerErr.includes('permission_denied')
+    ) {
+      const keyErrMsg = 'Gemini API Key সঠিক নয় বা অনুমতি নেই।';
+      return res.status(502).json({
+        type: 'error',
+        reply: keyErrMsg,
+        message: keyErrMsg,
+        error: 'API_KEY_INVALID',
+        errorCode: 'API_KEY_INVALID'
+      });
+    }
+
+    // 2. Upstream quota / rate limit exhausted
+    if (
+      diagnosticText.includes('429') ||
+      lowerErr.includes('resource_exhausted') ||
+      lowerErr.includes('quota')
+    ) {
+      const quotaErrMsg = 'Gemini API-এর কোটা/লিমিট শেষ হয়ে গেছে। অনুগ্রহ করে কিছুক্ষণ পর চেষ্টা করুন অথবা নতুন API Key যুক্ত করুন।';
+      return res.status(503).json({
+        type: 'error',
+        reply: quotaErrMsg,
+        message: quotaErrMsg,
+        error: 'GEMINI_QUOTA_EXCEEDED',
+        errorCode: 'GEMINI_QUOTA_EXCEEDED'
+      });
+    }
+
+    // 3. Temporary overload / 503 unavailable
+    if (
+      diagnosticText.includes('503') ||
+      lowerErr.includes('unavailable') ||
+      lowerErr.includes('high demand') ||
+      lowerErr.includes('overloaded')
+    ) {
       const busyMsg = 'AI সার্ভার এখন ব্যস্ত আছে, অনুগ্রহ করে ১০–১৫ সেকেন্ড পর আবার চেষ্টা করুন।';
       return res.status(503).json({
         type: 'error',
         reply: busyMsg,
         message: busyMsg,
-        error: 'AI_SERVICE_BUSY'
+        error: 'AI_SERVICE_UNAVAILABLE',
+        errorCode: 'AI_SERVICE_UNAVAILABLE'
       });
     }
+
+    // 4. Other unexpected error with safe, short errorCode
+    const statusMatch = diagnosticText.match(/\b(400|404|408|500|502|504)\b/);
+    const derivedCode = statusMatch
+      ? `AI_HTTP_${statusMatch[1]}`
+      : lowerErr.includes('not_found')
+        ? 'AI_MODEL_NOT_FOUND'
+        : lowerErr.includes('timeout') || lowerErr.includes('abort')
+          ? 'AI_TIMEOUT'
+          : lowerErr.includes('fetch') || lowerErr.includes('network')
+            ? 'AI_NETWORK_ERROR'
+            : 'AGENT_INTERNAL_ERROR';
 
     const fallbackMsg = 'দুঃখিত, নির্দেশটি কার্যকর করার সময় একটি সমস্যা দেখা দিয়েছে। অনুগ্রহ করে পুনরায় চেষ্টা করুন।';
     return res.status(500).json({
       type: 'error',
       reply: fallbackMsg,
       message: fallbackMsg,
-      error: 'AGENT_INTERNAL_ERROR'
+      error: derivedCode,
+      errorCode: derivedCode
     });
   }
 }
