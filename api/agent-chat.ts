@@ -156,10 +156,15 @@ async function generateWithGroqFallback(requestOptions: any) {
 }
 
 /**
- * Safe generation helper: gemini-2.5-flash -> gemini-2.0-flash -> gemini-flash-latest -> optional Groq fallback
+ * Safe generation helper: gemini-2.5-flash -> gemini-2.5-flash-lite -> gemini-2.0-flash -> gemini-flash-latest -> optional Groq fallback
  */
-async function generateContentSafe(ai: GoogleGenAI, requestOptions: any) {
-  const models = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-flash-latest'];
+async function generateContentSafe(
+  ai: GoogleGenAI,
+  requestOptions: any,
+  options: { allowGroqFallback?: boolean } = {}
+) {
+  const { allowGroqFallback = true } = options;
+  const models = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash', 'gemini-flash-latest'];
   let lastError: any = null;
 
   for (const model of models) {
@@ -172,24 +177,27 @@ async function generateContentSafe(ai: GoogleGenAI, requestOptions: any) {
     } catch (err: any) {
       lastError = err;
       const msg = String(err?.message || err);
+      const lowerMsg = msg.toLowerCase();
       const isRetryable =
         msg.includes('503') ||
         msg.includes('500') ||
-        msg.includes('high demand') ||
-        msg.includes('UNAVAILABLE') ||
-        msg.includes('INTERNAL') ||
+        lowerMsg.includes('high demand') ||
+        lowerMsg.includes('unavailable') ||
+        lowerMsg.includes('internal') ||
         msg.includes('429') ||
+        lowerMsg.includes('resource_exhausted') ||
         msg.includes('404') ||
-        msg.includes('NOT_FOUND');
+        lowerMsg.includes('not_found') ||
+        lowerMsg.includes('overloaded');
       if (isRetryable) {
-        console.warn(`Model ${model} unavailable (${msg.slice(0, 120)}), falling back to next model...`);
+        console.warn(`Model ${model} unavailable (${msg.slice(0, 140)}), falling back to next model...`);
         continue;
       }
       break;
     }
   }
 
-  if (process.env.GROQ_API_KEY) {
+  if (allowGroqFallback && process.env.GROQ_API_KEY) {
     try {
       console.warn('All Gemini models failed, attempting Groq fallback (llama-3.3-70b-versatile)...');
       const groqRes = await generateWithGroqFallback(requestOptions);
@@ -596,13 +604,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(400).json({ error: 'সঠিক Gemini API Key দিন' });
     }
 
-    // Verify key with Gemini test call
+    // Verify key with Gemini test call using stable fallback chain
     try {
       const testAi = new GoogleGenAI({ apiKey: cleanedKey });
-      await testAi.models.generateContent({
-        model: 'gemini-2.5-flash',
-        contents: 'ping'
-      });
+      await generateContentSafe(testAi, { contents: 'ping' }, { allowGroqFallback: false });
     } catch (testErr: any) {
       console.error('Gemini Key verification failed:', testErr);
       return res.status(400).json({
@@ -986,9 +991,32 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   } catch (error: any) {
     console.error('Agent chat API error:', error);
+    const errText = String(error?.message || error || '');
+    const lowerErr = errText.toLowerCase();
+    const isTemporarilyBusy =
+      errText.includes('503') ||
+      errText.includes('429') ||
+      lowerErr.includes('high demand') ||
+      lowerErr.includes('unavailable') ||
+      lowerErr.includes('overloaded') ||
+      lowerErr.includes('resource_exhausted');
+
+    if (isTemporarilyBusy) {
+      const busyMsg = 'AI সার্ভার এখন ব্যস্ত আছে, অনুগ্রহ করে ১০–১৫ সেকেন্ড পর আবার চেষ্টা করুন।';
+      return res.status(503).json({
+        type: 'error',
+        reply: busyMsg,
+        message: busyMsg,
+        error: 'AI_SERVICE_BUSY'
+      });
+    }
+
+    const fallbackMsg = 'দুঃখিত, নির্দেশটি কার্যকর করার সময় একটি সমস্যা দেখা দিয়েছে। অনুগ্রহ করে পুনরায় চেষ্টা করুন।';
     return res.status(500).json({
-      reply: 'দুঃখিত, নির্দেশটি কার্যকর করার সময় একটি সমস্যা দেখা দিয়েছে। অনুগ্রহ করে পুনরায় চেষ্টা করুন।',
-      error: error?.message || String(error)
+      type: 'error',
+      reply: fallbackMsg,
+      message: fallbackMsg,
+      error: 'AGENT_INTERNAL_ERROR'
     });
   }
 }
