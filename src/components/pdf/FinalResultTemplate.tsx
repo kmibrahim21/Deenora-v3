@@ -99,7 +99,9 @@ export const FinalResultTemplate: React.FC<FinalResultProps> = ({ title, classNa
   const useCompactBreakdown = includeBreakdown && subjectCount >= 8;
   const maxTermRows = termLegendItems.length || 2;
 
-  const ROWS_PER_PAGE = includeBreakdown ? (maxTermRows >= 3 ? 6 : 7) : 10;
+  const ROWS_PER_PAGE = includeBreakdown
+    ? (maxTermRows >= 4 ? 7 : maxTermRows === 3 ? 8 : 10)
+    : 15;
   const totalPages = Math.ceil(students.length / ROWS_PER_PAGE) || 1;
 
   // Deterministic pixel widths for fixed columns so table-fixed strictly fits 100% of page width
@@ -212,16 +214,16 @@ export const FinalResultTemplate: React.FC<FinalResultProps> = ({ title, classNa
                 <tbody className="divide-y divide-slate-200">
                   {pageData.map((std, idx) => (
                     <tr key={std.id || idx} className={idx % 2 === 0 ? 'bg-white' : 'bg-slate-50/50'}>
-                      <td className={`px-0.5 py-1.5 text-center font-mono font-bold text-slate-900 border-r border-slate-200 ${isDense ? 'text-[11px]' : 'text-[12.5px]'}`}>
+                      <td className={`px-0.5 py-1 text-center font-mono font-bold text-slate-900 border-r border-slate-200 ${isDense ? 'text-[11px]' : 'text-[12.5px]'}`}>
                         {std.roll ? toBnNum(std.roll) : '-'}
                       </td>
-                      <td className={`px-1.5 py-1.5 font-bold text-slate-900 border-r border-slate-200 break-words leading-snug ${isUltraDense ? 'text-[10px]' : isDense ? 'text-[10.5px]' : 'text-[11.5px]'}`}>
+                      <td className={`px-1.5 py-1 font-bold text-slate-900 border-r border-slate-200 break-words leading-tight ${isUltraDense ? 'text-[10px]' : isDense ? 'text-[10.5px]' : 'text-[11.5px]'}`}>
                         {std.student_name}
                       </td>
                       {subjects.map(sub => (
-                        <td key={sub} className={`${isDense ? 'px-1 py-1' : 'px-1.5 py-1'} text-center font-mono text-slate-900 border-r border-slate-200 align-middle overflow-hidden`}>
+                        <td key={sub} className={`${isDense ? 'px-1 py-0.5' : 'px-1.5 py-1'} text-center font-mono text-slate-900 border-r border-slate-200 align-middle overflow-hidden`}>
                           {includeBreakdown && std.termBreakdown?.[sub] ? (
-                            <div className={`${isUltraDense ? 'text-[7.5px]' : 'text-[8.5px]'} space-y-0.5 py-0.5`}>
+                            <div className={`${isUltraDense ? 'text-[7.5px]' : 'text-[8.5px]'} space-y-0.5`}>
                               {std.termBreakdown[sub].map((tb: any, i: number) => (
                                 <div key={i} className={`flex justify-between items-center ${isUltraDense ? 'text-[7px]' : 'text-[8px]'} text-slate-600 gap-0.5 font-mono leading-tight`}>
                                   {useCompactBreakdown ? (
