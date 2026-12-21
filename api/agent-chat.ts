@@ -156,12 +156,11 @@ async function generateWithGroqFallback(requestOptions: any) {
 }
 
 /**
- * Safe generation helper: gemini-3.1-flash-lite -> gemini-2.5-flash -> gemini-flash-latest -> optional Groq fallback
+ * Safe generation helper: gemini-2.5-flash -> gemini-2.0-flash -> gemini-flash-latest -> optional Groq fallback
  */
 async function generateContentSafe(ai: GoogleGenAI, requestOptions: any) {
-  const models = ['gemini-3.1-flash-lite', 'gemini-2.5-flash', 'gemini-flash-latest'];
+  const models = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-flash-latest'];
   let lastError: any = null;
-  let hadRetryableError = false;
 
   for (const model of models) {
     try {
@@ -175,25 +174,24 @@ async function generateContentSafe(ai: GoogleGenAI, requestOptions: any) {
       const msg = String(err?.message || err);
       const isRetryable =
         msg.includes('503') ||
+        msg.includes('500') ||
         msg.includes('high demand') ||
         msg.includes('UNAVAILABLE') ||
+        msg.includes('INTERNAL') ||
         msg.includes('429') ||
         msg.includes('404') ||
         msg.includes('NOT_FOUND');
       if (isRetryable) {
-        if (msg.includes('503') || msg.includes('429') || msg.includes('UNAVAILABLE') || msg.includes('high demand')) {
-          hadRetryableError = true;
-        }
-        console.warn(`Model ${model} unavailable, falling back to next model...`);
+        console.warn(`Model ${model} unavailable (${msg.slice(0, 120)}), falling back to next model...`);
         continue;
       }
-      throw err;
+      break;
     }
   }
 
-  if (hadRetryableError && process.env.GROQ_API_KEY) {
+  if (process.env.GROQ_API_KEY) {
     try {
-      console.warn('All Gemini models returned 429/503, attempting Groq fallback...');
+      console.warn('All Gemini models failed, attempting Groq fallback (llama-3.3-70b-versatile)...');
       const groqRes = await generateWithGroqFallback(requestOptions);
       if (groqRes) return groqRes;
     } catch (groqErr) {
@@ -489,6 +487,7 @@ async function resolveAuthorizedInstituteId(
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   const url = new URL(req.url || '', `http://${req.headers.host || 'localhost'}`);
   const pathname = url.pathname;
+  const routeParam = String(req.query?.route || url.searchParams.get('route') || '').toLowerCase();
 
   const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
   if (origin && isTrustedOrigin(origin, req.headers.host)) {
@@ -517,7 +516,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   // --------------------------------------------------------------------------
   // ROUTE A: SETTINGS - GET STATUS (Key status, quota info)
   // --------------------------------------------------------------------------
-  if ((pathname.includes('status') || pathname.includes('/settings/status')) && req.method === 'GET') {
+  if ((routeParam === 'settings_status' || pathname.includes('status')) && req.method === 'GET') {
     const rawRequestedId =
       (req.query?.instituteId as string) ||
       url.searchParams.get('instituteId') ||
@@ -579,7 +578,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   // --------------------------------------------------------------------------
   // ROUTE B: SETTINGS - SAVE & VERIFY CUSTOM KEY (BYOK)
   // --------------------------------------------------------------------------
-  if ((pathname.includes('key') || pathname.includes('/settings/key')) && req.method === 'POST') {
+  if ((routeParam === 'settings_key' || pathname.includes('/key') || pathname.endsWith('key')) && req.method === 'POST') {
     if (agentAuth.role === 'madrasah_admin') {
       return res.status(403).json({
         error: 'FORBIDDEN',
@@ -648,7 +647,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   // --------------------------------------------------------------------------
   // ROUTE C: SETTINGS - REMOVE CUSTOM KEY
   // --------------------------------------------------------------------------
-  if ((pathname.includes('key') || pathname.includes('/settings/key')) && req.method === 'DELETE') {
+  if ((routeParam === 'settings_key' || pathname.includes('/key') || pathname.endsWith('key')) && req.method === 'DELETE') {
     if (agentAuth.role === 'madrasah_admin') {
       return res.status(403).json({
         error: 'FORBIDDEN',

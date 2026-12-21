@@ -134,6 +134,22 @@
       "destination": "/api/iclock.ts"
     },
     {
+      "source": "/api/agent/chat",
+      "destination": "/api/agent-chat.ts?route=chat"
+    },
+    {
+      "source": "/api/agent/settings/status",
+      "destination": "/api/agent-chat.ts?route=settings_status"
+    },
+    {
+      "source": "/api/agent/settings/key",
+      "destination": "/api/agent-chat.ts?route=settings_key"
+    },
+    {
+      "source": "/api/agent/settings/:subpath*",
+      "destination": "/api/agent-chat.ts?route=settings_:subpath*"
+    },
+    {
       "source": "/api/agent/:path*",
       "destination": "/api/agent.ts"
     },
@@ -223,6 +239,9 @@
       "maxDuration": 60
     },
     "api/awaj.ts": {
+      "maxDuration": 60
+    },
+    "api/agent-chat.ts": {
       "maxDuration": 60
     }
   },
