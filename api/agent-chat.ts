@@ -480,30 +480,135 @@ function summarizeModelError(err: any): string {
   return rawMsg.slice(0, 80);
 }
 
+const ACTIVE_GEMINI_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-3.8-flash',
+  'gemini-flash-latest'
+];
+
+let discoveredFlashModel: string | null = null;
+
+async function discoverAvailableFlashModel(
+  ai: GoogleGenAI,
+  alreadyTried: Set<string>
+): Promise<string | null> {
+  try {
+    const pager = await withTimeout(ai.models.list(), 5000, 'models.list');
+    const excludedTokens = ['tts', 'image', 'audio', 'embedding'];
+
+    for await (const modelInfo of pager) {
+      const rawName = String((modelInfo as any)?.name || '').trim();
+      if (!rawName) continue;
+      const cleanName = rawName.replace(/^models\//i, '');
+      const lowerName = cleanName.toLowerCase();
+
+      if (!lowerName.includes('flash')) continue;
+      if (excludedTokens.some((tok) => lowerName.includes(tok))) continue;
+      if (alreadyTried.has(cleanName)) continue;
+
+      const supportedActions = (modelInfo as any)?.supportedActions;
+      if (
+        Array.isArray(supportedActions) &&
+        supportedActions.length > 0 &&
+        !supportedActions.some((a: any) => String(a).toLowerCase().includes('generatecontent'))
+      ) {
+        continue;
+      }
+
+      return cleanName;
+    }
+  } catch (listErr: any) {
+    console.warn('[agent-chat] Dynamic model discovery failed:', summarizeModelError(listErr));
+  }
+  return null;
+}
+
 /**
- * Fast Gemini generation helper: hard 6s per-model timeout across active production models
+ * Fast Gemini generation helper: 8s per-model Promise.race timeout across ACTIVE_GEMINI_MODELS
+ * with self-healing dynamic model discovery on 404/NOT_FOUND
  */
 async function generateContentSafe(ai: GoogleGenAI, requestOptions: any) {
-  const models = ['gemini-2.5-flash-lite', 'gemini-flash-latest', 'gemini-2.5-flash'];
+  const candidateModels = discoveredFlashModel
+    ? [discoveredFlashModel, ...ACTIVE_GEMINI_MODELS.filter((m) => m !== discoveredFlashModel)]
+    : [...ACTIVE_GEMINI_MODELS];
+
+  const triedModels = new Set<string>();
   const attempts: string[] = [];
   let lastError: any = null;
+  let sawNotFound = false;
 
-  for (const model of models) {
+  for (const model of candidateModels) {
+    triedModels.add(model);
     try {
-      const res = await withTimeout(
+      const res = await Promise.race([
         ai.models.generateContent({
           ...requestOptions,
           model
         }),
-        6000,
-        model
-      );
+        new Promise<never>((_, reject) => {
+          setTimeout(() => reject(new Error(`${model} timed out after 8000ms`)), 8000);
+        })
+      ]);
       return res;
     } catch (err: any) {
       lastError = err;
+      const msg = String(err?.message || err);
+      const upperMsg = msg.toUpperCase();
       const shortReason = summarizeModelError(err);
       attempts.push(`${model}: ${shortReason}`);
-      console.warn(`[agent-chat] Gemini ${model} failed (${shortReason}), moving to next model...`);
+
+      if (msg.includes('404') || upperMsg.includes('NOT_FOUND')) {
+        sawNotFound = true;
+        if (discoveredFlashModel === model) {
+          discoveredFlashModel = null;
+        }
+      }
+
+      const isFallbackError =
+        msg.includes('404') ||
+        upperMsg.includes('NOT_FOUND') ||
+        msg.includes('429') ||
+        upperMsg.includes('RESOURCE_EXHAUSTED') ||
+        msg.includes('500') ||
+        msg.includes('503') ||
+        upperMsg.includes('UNAVAILABLE') ||
+        upperMsg.includes('HIGH DEMAND') ||
+        upperMsg.includes('OVERLOADED') ||
+        upperMsg.includes('TIMED OUT') ||
+        upperMsg.includes('TIMEOUT');
+
+      if (isFallbackError) {
+        console.warn(`[agent-chat] Gemini ${model} failed (${shortReason}), moving to next model...`);
+        continue;
+      }
+
+      // Stop early on hard auth errors (401/403/API_KEY_INVALID)
+      break;
+    }
+  }
+
+  // Self-healing dynamic model discovery when all listed models failed with 404/NOT_FOUND
+  if (sawNotFound) {
+    const discovered = await discoverAvailableFlashModel(ai, triedModels);
+    if (discovered) {
+      console.warn(`[agent-chat] Discovered active flash model via models.list(): ${discovered}`);
+      try {
+        const res = await Promise.race([
+          ai.models.generateContent({
+            ...requestOptions,
+            model: discovered
+          }),
+          new Promise<never>((_, reject) => {
+            setTimeout(() => reject(new Error(`${discovered} timed out after 8000ms`)), 8000);
+          })
+        ]);
+        discoveredFlashModel = discovered;
+        return res;
+      } catch (discErr: any) {
+        lastError = discErr;
+        attempts.push(`${discovered} (discovered): ${summarizeModelError(discErr)}`);
+      }
     }
   }
 
@@ -908,9 +1013,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(400).json({ error: 'সঠিক Gemini API Key দিন' });
     }
 
-    // Verify key with Gemini test call using stable 6s fallback chain
+    // Verify key with Gemini test call using active Gemini 3 fallback chain (8s timeout)
     try {
-      const testAi = new GoogleGenAI({ apiKey: cleanedKey, httpOptions: { timeout: 6000 } });
+      const testAi = new GoogleGenAI({ apiKey: cleanedKey, httpOptions: { timeout: 8000 } });
       await generateContentSafe(testAi, { contents: 'ping' });
     } catch (testErr: any) {
       console.error('Gemini Key verification failed:', testErr);
@@ -1095,9 +1200,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         ? AGENT_TOOLS_DECLARATIONS.filter((decl) => !SUPER_ADMIN_ONLY_TOOLS.has(decl.name))
         : AGENT_TOOLS_DECLARATIONS;
 
-    // Initialize Gemini AI only when a Gemini key is available (hard 6s HTTP timeout)
+    // Initialize Gemini AI only when a Gemini key is available (hard 8s HTTP timeout)
     const ai = hasGeminiKey
-      ? new GoogleGenAI({ apiKey: keyResolution.key!, httpOptions: { timeout: 6000 } })
+      ? new GoogleGenAI({ apiKey: keyResolution.key!, httpOptions: { timeout: 8000 } })
       : null;
 
     const systemPrompt = buildAgentSystemPrompt({
