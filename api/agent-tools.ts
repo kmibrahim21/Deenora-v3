@@ -399,7 +399,9 @@ export const AGENT_TOOLS_DECLARATIONS = [
     description: 'List all academic classes of the institution with their IDs, names, sort orders, and student counts.',
     parameters: {
       type: 'OBJECT',
-      properties: {}
+      properties: {
+        search: { type: 'STRING', description: 'Optional class name filter' }
+      }
     }
   },
   {
@@ -466,7 +468,9 @@ export const AGENT_TOOLS_DECLARATIONS = [
     description: 'Super Admin tool: View global system platform statistics (total institutions, total students, total active users, global balances).',
     parameters: {
       type: 'OBJECT',
-      properties: {}
+      properties: {
+        scope: { type: 'STRING', description: 'Optional stats scope, e.g. all' }
+      }
     }
   },
   {
@@ -504,24 +508,35 @@ export const AGENT_TOOLS_DECLARATIONS = [
       properties: {
         target_view: {
           type: 'STRING',
-          description: "Target app screen: 'home' | 'students' | 'student-form' | 'classes' | 'attendance' | 'accounting' | 'fees' | 'exams' | 'results' | 'final-results' | 'notices' | 'wallet-sms' | 'voice-broadcast' | 'hifz-tracker' | 'settings'"
+          description: "Target screen: 'home', 'students', 'student-form', 'classes', 'attendance', 'accounting', 'fees', 'exams', 'results', 'final-results', 'notices', 'wallet-sms', 'voice-broadcast', 'hifz-tracker', or 'settings'"
         },
         action_label: {
           type: 'STRING',
-          description: 'Short Bengali label describing what the autopilot is opening or doing on screen'
+          description: 'Short Bengali label describing what screen is opening'
         },
-        prefill_hints: {
-          type: 'OBJECT',
-          description: 'Optional key-value hints to highlight and prefill visible form fields on the target screen (e.g. class_name, fee_name, amount, start_month, end_month, exam_name, search_query)',
-          properties: {
-            class_name: { type: 'STRING' },
-            fee_name: { type: 'STRING' },
-            amount: { type: 'STRING' },
-            start_month: { type: 'STRING' },
-            end_month: { type: 'STRING' },
-            exam_name: { type: 'STRING' },
-            search_query: { type: 'STRING' }
-          }
+        class_name: {
+          type: 'STRING',
+          description: 'Optional class name to prefill'
+        },
+        student_name: {
+          type: 'STRING',
+          description: 'Optional student name to prefill'
+        },
+        fee_name: {
+          type: 'STRING',
+          description: 'Optional fee title to prefill'
+        },
+        amount: {
+          type: 'STRING',
+          description: 'Optional amount in BDT to prefill'
+        },
+        exam_name: {
+          type: 'STRING',
+          description: 'Optional exam name to prefill'
+        },
+        search_query: {
+          type: 'STRING',
+          description: 'Optional search text to prefill'
         }
       },
       required: ['target_view', 'action_label']
@@ -2328,13 +2343,37 @@ export async function executeAgentTool(
         const actionLabel = String(args.action_label || 'পেজ খোলা হচ্ছে').trim().slice(0, 120);
 
         const sanitizedHints: Record<string, string | number> = {};
+        const blockedKeys = /password|secret|token|api_?key|pin|auth/i;
+
+        // Backward-compatible: preserve any legacy nested prefill_hints object if supplied
         if (args.prefill_hints && typeof args.prefill_hints === 'object' && !Array.isArray(args.prefill_hints)) {
-          const blockedKeys = /password|secret|token|api_?key|pin|auth/i;
           for (const [k, v] of Object.entries(args.prefill_hints)) {
             if (!k || blockedKeys.test(k)) continue;
-            if (typeof v === 'string' || typeof v === 'number') {
-              sanitizedHints[k] = typeof v === 'string' ? v.trim().slice(0, 160) : v;
+            if (typeof v === 'string' && v.trim()) {
+              sanitizedHints[k] = v.trim().slice(0, 160);
+            } else if (typeof v === 'number' && Number.isFinite(v)) {
+              sanitizedHints[k] = v;
             }
+          }
+        }
+
+        // Pack flat optional parameters into ui_autopilot.prefill_hints
+        const flatHintKeys = [
+          'class_name',
+          'student_name',
+          'fee_name',
+          'amount',
+          'exam_name',
+          'search_query',
+          'start_month',
+          'end_month'
+        ];
+        for (const key of flatHintKeys) {
+          const val = args[key];
+          if (typeof val === 'string' && val.trim()) {
+            sanitizedHints[key] = val.trim().slice(0, 160);
+          } else if (typeof val === 'number' && Number.isFinite(val)) {
+            sanitizedHints[key] = val;
           }
         }
 

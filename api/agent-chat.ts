@@ -100,6 +100,106 @@ function toOpenAiJsonSchema(schema: any): any {
   return out;
 }
 
+/**
+ * Recursively sanitize Gemini FunctionDeclaration parameter schemas:
+ * strips unsupported keys (`additionalProperties`, `$schema`, `default`) and ensures
+ * every OBJECT schema has non-empty `properties` so Gemini v1beta never rejects with 400.
+ */
+function sanitizeGeminiSchema(schema: any): any {
+  if (Array.isArray(schema)) {
+    return schema.map((item) => sanitizeGeminiSchema(item));
+  }
+  if (!schema || typeof schema !== 'object') {
+    return schema;
+  }
+
+  const DISALLOWED_KEYS = new Set(['additionalProperties', '$schema', 'default']);
+  const out: Record<string, any> = {};
+
+  for (const [k, v] of Object.entries(schema)) {
+    if (DISALLOWED_KEYS.has(k) || v === undefined) continue;
+
+    if (k === 'properties' && v && typeof v === 'object' && !Array.isArray(v)) {
+      const props: Record<string, any> = {};
+      for (const [pk, pv] of Object.entries(v as Record<string, any>)) {
+        props[pk] = sanitizeGeminiSchema(pv);
+      }
+      out.properties = props;
+    } else if (k === 'items') {
+      out.items = sanitizeGeminiSchema(v);
+    } else if (v && typeof v === 'object') {
+      out[k] = sanitizeGeminiSchema(v);
+    } else {
+      out[k] = v;
+    }
+  }
+
+  const isObjectType = typeof out.type === 'string' && out.type.toUpperCase() === 'OBJECT';
+  if (isObjectType) {
+    if (!out.properties || typeof out.properties !== 'object' || Object.keys(out.properties).length === 0) {
+      out.properties = {
+        _unused: { type: 'STRING', description: 'Optional parameter' }
+      };
+    }
+  }
+
+  return out;
+}
+
+function sanitizeGeminiTools(decls: any[]): any[] {
+  return decls.map((decl) => {
+    const cleanDecl: Record<string, any> = {
+      name: decl.name,
+      description: decl.description
+    };
+    if (decl.parameters) {
+      cleanDecl.parameters = sanitizeGeminiSchema(decl.parameters);
+    }
+    return cleanDecl;
+  });
+}
+
+/**
+ * Ensure Gemini `contents` always starts with role 'user' and strictly alternates user/model turns
+ * by dropping leading model turns and merging consecutive same-role entries with '\n'.
+ */
+function normalizeGeminiContents(history: any, currentMessage: string): Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> {
+  const normalized: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
+
+  if (Array.isArray(history)) {
+    for (const h of history.slice(-10)) {
+      const rawRole = String(h?.role || '').toLowerCase();
+      const role: 'user' | 'model' =
+        rawRole === 'ai' || rawRole === 'assistant' || rawRole === 'model' ? 'model' : 'user';
+      const text = String(h?.text || h?.content || h?.message || h?.summary || '').trim();
+      if (!text) continue;
+
+      if (normalized.length === 0 && role === 'model') {
+        continue;
+      }
+
+      const last = normalized[normalized.length - 1];
+      if (last && last.role === role) {
+        last.parts[0].text = `${last.parts[0].text}\n${text}`;
+      } else {
+        normalized.push({ role, parts: [{ text }] });
+      }
+    }
+  }
+
+  const userText = String(currentMessage || '').trim();
+  if (userText) {
+    const last = normalized[normalized.length - 1];
+    if (last && last.role === 'user') {
+      last.parts[0].text = `${last.parts[0].text}\n${userText}`;
+    } else {
+      normalized.push({ role: 'user', parts: [{ text: userText }] });
+    }
+  }
+
+  return normalized;
+}
+
 function buildConfirmationPrompt(toolName: string, toolArgs: Record<string, any>): string {
   if (toolName === 'record_fee_payment') {
     return `ফি জমা দেওয়ার নিশ্চিতকরণ:\nটাকার পরিমাণ: ${toolArgs.amount} টাকা\nফি টাইপ: ${toolArgs.fee_head || 'মাসিক বেতন'}\nপেমেন্ট মেথড: ${toolArgs.payment_method || 'নগদ'}\n\nটাকা জমা করবো?`;
@@ -1013,9 +1113,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(400).json({ error: 'সঠিক Gemini API Key দিন' });
     }
 
-    // Verify key with Gemini test call using active Gemini 3 fallback chain (8s timeout)
+    // Verify key with Gemini test call using active Gemini 3 fallback chain (8s JS Promise.race timeout)
     try {
-      const testAi = new GoogleGenAI({ apiKey: cleanedKey, httpOptions: { timeout: 8000 } });
+      const testAi = new GoogleGenAI({ apiKey: cleanedKey });
       await generateContentSafe(testAi, { contents: 'ping' });
     } catch (testErr: any) {
       console.error('Gemini Key verification failed:', testErr);
@@ -1200,9 +1300,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         ? AGENT_TOOLS_DECLARATIONS.filter((decl) => !SUPER_ADMIN_ONLY_TOOLS.has(decl.name))
         : AGENT_TOOLS_DECLARATIONS;
 
-    // Initialize Gemini AI only when a Gemini key is available (hard 8s HTTP timeout)
+    // Initialize Gemini AI only when a Gemini key is available (8s timeout enforced via JS Promise.race)
     const ai = hasGeminiKey
-      ? new GoogleGenAI({ apiKey: keyResolution.key!, httpOptions: { timeout: 8000 } })
+      ? new GoogleGenAI({ apiKey: keyResolution.key! })
       : null;
 
     const systemPrompt = buildAgentSystemPrompt({
@@ -1288,33 +1388,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     if (ai) {
       try {
-        const contents: any[] = [];
-
-        if (Array.isArray(history)) {
-          history.slice(-10).forEach((h: any) => {
-            const rawRole = String(h.role || '').toLowerCase();
-            const role = rawRole === 'ai' || rawRole === 'assistant' || rawRole === 'model' ? 'model' : 'user';
-            const text = String(h.text || h.content || h.message || h.summary || '').trim();
-            if (text) {
-              contents.push({
-                role,
-                parts: [{ text }]
-              });
-            }
-          });
-        }
-
-        contents.push({
-          role: 'user',
-          parts: [{ text: String(message) }]
-        });
+        const sanitizedGeminiTools = sanitizeGeminiTools(roleScopedToolDeclarations);
+        const contents: any[] = normalizeGeminiContents(history, String(message));
 
         let currentResponse = await generateContentSafe(ai, {
           contents,
           config: {
             systemInstruction: systemPrompt,
             tools: [{
-              functionDeclarations: roleScopedToolDeclarations as any
+              functionDeclarations: sanitizedGeminiTools
             }]
           }
         });
@@ -1396,7 +1478,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             config: {
               systemInstruction: systemPrompt,
               tools: [{
-                functionDeclarations: roleScopedToolDeclarations as any
+                functionDeclarations: sanitizedGeminiTools
               }]
             }
           });
