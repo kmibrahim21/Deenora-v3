@@ -104,6 +104,13 @@ const getDefaultAdmissionConfig = (lang: AdmissionFormLang = 'bn', madrasahName?
   }
 });
 
+const normalizeLegacyHeadings = (headings: AdmissionFormConfig['sectionHeadings']): AdmissionFormConfig['sectionHeadings'] => ({
+  ...headings,
+  financialInfo: headings.financialInfo === 'ভর্তি ফি ও হিসাব সংক্রান্ত তথ্য'
+    ? 'সেশন ফি ও হিসাব সংক্রান্ত তথ্য'
+    : headings.financialInfo,
+});
+
 const loadSavedConfig = (lang: AdmissionFormLang, madrasah: Institution | null): AdmissionFormConfig => {
   const defaults = getDefaultAdmissionConfig(lang, madrasah?.name);
   try {
@@ -113,7 +120,7 @@ const loadSavedConfig = (lang: AdmissionFormLang, madrasah: Institution | null):
         ...defaults,
         ...dbConfig,
         layoutMode: dbConfig.layoutMode === '2-page' ? '2-page' : '1-page',
-        sectionHeadings: { ...defaults.sectionHeadings, ...(dbConfig.sectionHeadings || {}) },
+        sectionHeadings: normalizeLegacyHeadings({ ...defaults.sectionHeadings, ...(dbConfig.sectionHeadings || {}) }),
         fieldVisibility: { ...defaults.fieldVisibility, ...(dbConfig.fieldVisibility || {}) },
         signatureLabels: { ...defaults.signatureLabels, ...(dbConfig.signatureLabels || {}) },
       };
@@ -127,7 +134,7 @@ const loadSavedConfig = (lang: AdmissionFormLang, madrasah: Institution | null):
         ...defaults,
         ...parsed,
         layoutMode: parsed.layoutMode === '2-page' ? '2-page' : '1-page',
-        sectionHeadings: { ...defaults.sectionHeadings, ...(parsed.sectionHeadings || {}) },
+        sectionHeadings: normalizeLegacyHeadings({ ...defaults.sectionHeadings, ...(parsed.sectionHeadings || {}) }),
         fieldVisibility: { ...defaults.fieldVisibility, ...(parsed.fieldVisibility || {}) },
         signatureLabels: { ...defaults.signatureLabels, ...(parsed.signatureLabels || {}) },
       };

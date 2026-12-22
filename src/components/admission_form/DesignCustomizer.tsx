@@ -105,7 +105,7 @@ const DesignCustomizer: React.FC<Props> = ({
     permanentAddress: { bn: 'স্থায়ী ঠিকানা (Permanent Address)', en: 'Permanent Address' },
     previousInstitution: { bn: 'পূর্ববর্তী প্রতিষ্ঠান ও শ্রেণি', en: 'Previous Institution & Class' },
     tcNumber: { bn: 'ছাড়পত্র / টিসি নম্বর (TC No)', en: 'TC Number' },
-    financialInfo: { bn: 'ভর্তি ফি, মাসিক বেতন ও রসিদ নম্বর', en: 'Admission Fee, Monthly Fee & Receipt' },
+    financialInfo: { bn: 'সেশন ফি, মাসিক বেতন ও রসিদ নম্বর', en: 'Session Fee, Monthly Fee & Receipt' },
     documentsChecklist: { bn: 'প্রয়োজনীয় নথিপত্র চেকলিস্ট', en: 'Document Verification Checklist' },
     officeUseBox: { bn: 'অফিস অনুমোদন বক্স (Office Use Box)', en: 'Office Use Box' },
   };
@@ -367,7 +367,7 @@ const DesignCustomizer: React.FC<Props> = ({
             { key: 'studentInfo' as const, labelBn: '১. শিক্ষার্থীর তথ্য', labelEn: '1. Student Info' },
             { key: 'parentInfo' as const, labelBn: '২. পিতামাতা ও অভিভাবকের তথ্য', labelEn: '2. Parent Info' },
             { key: 'addressInfo' as const, labelBn: '৩. ঠিকানা ও পূর্ববর্তী প্রতিষ্ঠান', labelEn: '3. Address & History' },
-            { key: 'financialInfo' as const, labelBn: '৪. ভর্তি ফি ও হিসাব', labelEn: '4. Fees & Financials' },
+            { key: 'financialInfo' as const, labelBn: '৪. সেশন ফি ও হিসাব', labelEn: '4. Fees & Financials' },
             { key: 'documentsInfo' as const, labelBn: '৫. প্রয়োজনীয় নথিপত্র চেকলিস্ট', labelEn: '5. Documents Checklist' },
             { key: 'rulesHeading' as const, labelBn: '৬. সাধারণ নিয়মাবলি শিরোনাম', labelEn: '6. Rules Heading' },
             { key: 'declaration' as const, labelBn: '৭. অঙ্গীকারনামা শিরোনাম', labelEn: '7. Undertaking Heading' },
