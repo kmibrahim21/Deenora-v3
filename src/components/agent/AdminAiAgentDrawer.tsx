@@ -264,7 +264,14 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
   const [isLiveVoiceActive, setIsLiveVoiceActive] = useState(false);
   const [isMicCapturing, setIsMicCapturing] = useState(false);
   const [voiceModeType, setVoiceModeType] = useState<'handsfree' | 'manual'>('handsfree');
-  const [isSpeakerOn, setIsSpeakerOn] = useState(false); // Default OFF (silent chimes only)
+  const [isVoiceOverEnabled, setIsVoiceOverEnabled] = useState<boolean>(() => {
+    try {
+      if (typeof window === 'undefined') return true;
+      return window.localStorage.getItem('deenora_ai_voiceover') !== 'false';
+    } catch {
+      return true;
+    }
+  });
   const [liveTranscript, setLiveTranscript] = useState('');
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
 
@@ -314,7 +321,12 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
   const voiceModeTypeRef = useRef<'handsfree' | 'manual'>('handsfree');
   const loadingRef = useRef(false);
   const isSpeakingRef = useRef(false);
-  const isSpeakerOnRef = useRef(false);
+  const isVoiceOverEnabledRef = useRef(isVoiceOverEnabled);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioUrlRef = useRef<string | null>(null);
+  const ttsAbortRef = useRef<AbortController | null>(null);
+  const ttsSafetyTimerRef = useRef<number | null>(null);
+  const ttsPlaybackIdRef = useRef(0);
   const isOpenRef = useRef(isOpen);
   const isMinimizedRef = useRef(isMinimized);
   const handleSendMessageRef = useRef<
@@ -334,8 +346,8 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
   }, [loading]);
 
   useEffect(() => {
-    isSpeakerOnRef.current = isSpeakerOn;
-  }, [isSpeakerOn]);
+    isVoiceOverEnabledRef.current = isVoiceOverEnabled;
+  }, [isVoiceOverEnabled]);
 
   useEffect(() => {
     isOpenRef.current = isOpen;
@@ -387,15 +399,40 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
     }
   }, []);
 
-  // Cancel any optional TTS audio
-  const cancelTts = useCallback(() => {
+  // Stop any active or in-flight Cloud Bengali TTS playback immediately
+  const stopCloudAudio = useCallback(() => {
+    ttsPlaybackIdRef.current += 1;
     isSpeakingRef.current = false;
-    try {
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
+
+    if (ttsSafetyTimerRef.current !== null) {
+      window.clearTimeout(ttsSafetyTimerRef.current);
+      ttsSafetyTimerRef.current = null;
+    }
+    if (ttsAbortRef.current) {
+      try {
+        ttsAbortRef.current.abort();
+      } catch {
+        // Ignore abort errors
       }
-    } catch {
-      // Ignore synthesis cancel error
+      ttsAbortRef.current = null;
+    }
+    if (audioRef.current) {
+      try {
+        audioRef.current.onended = null;
+        audioRef.current.onerror = null;
+        audioRef.current.pause();
+        audioRef.current.currentTime = 0;
+      } catch {
+        // Ignore audio pause errors
+      }
+    }
+    if (audioUrlRef.current) {
+      try {
+        URL.revokeObjectURL(audioUrlRef.current);
+      } catch {
+        // Ignore revoke errors
+      }
+      audioUrlRef.current = null;
     }
   }, []);
 
@@ -424,7 +461,7 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
       isLiveVoiceActiveRef.current = false;
       setIsLiveVoiceActive(false);
       pauseRecognitionOnly();
-      cancelTts();
+      stopCloudAudio();
       latestTranscriptRef.current = '';
       setLiveTranscript('');
 
@@ -442,7 +479,7 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
         }
       }
     },
-    [cancelTts, pauseRecognitionOnly, showMiniBubble]
+    [stopCloudAudio, pauseRecognitionOnly, showMiniBubble]
   );
 
   // Spawn / restart browser SpeechRecognition while isLiveVoiceActive is ON
@@ -529,11 +566,17 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
           setInputMessage(spokenText);
         }
 
-        // Hands-Free Auto-Send on ~1400ms natural pause
+        // Snappy Hands-Free Auto-Send: 750ms after finalized phrase, 1100ms while interim-only
         if (voiceModeTypeRef.current === 'handsfree') {
           if (silenceTimerRef.current !== null) {
             window.clearTimeout(silenceTimerRef.current);
           }
+          const lastIdx = event.results.length - 1;
+          const isFinalUtterance =
+            (lastIdx >= 0 && Boolean(event.results[lastIdx]?.isFinal)) ||
+            (sessionFinal.trim().length > 0 && sessionInterim.trim().length === 0);
+          const pauseDelayMs = isFinalUtterance ? 750 : 1100;
+
           silenceTimerRef.current = window.setTimeout(() => {
             silenceTimerRef.current = null;
             if (!isLiveVoiceActiveRef.current || loadingRef.current || isSpeakingRef.current) {
@@ -557,7 +600,7 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
             setInputMessage('');
             playUiTone('send');
             void handleSendMessageRef.current(promptToSend, undefined, { fromVoice: true });
-          }, 1400);
+          }, pauseDelayMs);
         }
       };
 
@@ -615,8 +658,10 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
     }
   }, [deactivateLiveVoice, pauseRecognitionOnly]);
 
-  // Toggle Continuous Live Voice ON / OFF
+  // Toggle Continuous Live Voice ON / OFF (immediately stops any Cloud TTS playback)
   const toggleLiveVoice = useCallback(() => {
+    stopCloudAudio();
+
     if (isLiveVoiceActiveRef.current) {
       deactivateLiveVoice({
         playChime: true,
@@ -639,53 +684,104 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
     setIsLiveVoiceActive(true);
     playUiTone('on');
     spawnRecognition();
-  }, [deactivateLiveVoice, showMiniBubble, spawnRecognition]);
+  }, [deactivateLiveVoice, showMiniBubble, spawnRecognition, stopCloudAudio]);
 
-  // Optional Bangla TTS (strictly OFF by default; pauses mic to prevent echo)
-  const speakConciseReply = useCallback(
-    (rawText: string, onComplete: () => void) => {
-      if (!isSpeakerOnRef.current || typeof window === 'undefined' || !('speechSynthesis' in window)) {
+  // Native Bengali Cloud TTS playback via /api/agent/tts (pauses mic while speaking to prevent echo)
+  const playCloudBengaliTts = useCallback(
+    async (rawText: string, onComplete: () => void) => {
+      if (!isVoiceOverEnabledRef.current || typeof window === 'undefined') {
         onComplete();
         return;
       }
+
       const cleanText = stripMarkdownForSpeech(rawText);
       if (!cleanText) {
         onComplete();
         return;
       }
 
-      try {
-        pauseRecognitionOnly();
-        window.speechSynthesis.cancel();
-        const utterance = new SpeechSynthesisUtterance(cleanText);
-        utterance.lang = 'bn-BD';
-        utterance.rate = 1.02;
+      stopCloudAudio();
+      pauseRecognitionOnly();
 
-        const voices = window.speechSynthesis.getVoices();
-        const bnVoice = voices.find((v) => v.lang.toLowerCase().startsWith('bn'));
-        if (bnVoice) utterance.voice = bnVoice;
+      const myPlaybackId = ++ttsPlaybackIdRef.current;
+      isSpeakingRef.current = true;
 
-        isSpeakingRef.current = true;
-        let finished = false;
-        const finish = () => {
-          if (finished) return;
-          finished = true;
+      let finished = false;
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        if (ttsSafetyTimerRef.current !== null) {
+          window.clearTimeout(ttsSafetyTimerRef.current);
+          ttsSafetyTimerRef.current = null;
+        }
+        if (ttsPlaybackIdRef.current === myPlaybackId) {
           isSpeakingRef.current = false;
+          if (audioUrlRef.current) {
+            try {
+              URL.revokeObjectURL(audioUrlRef.current);
+            } catch {
+              // ignore
+            }
+            audioUrlRef.current = null;
+          }
           onComplete();
-        };
+        }
+      };
 
-        utterance.onend = finish;
-        utterance.onerror = finish;
-        window.speechSynthesis.speak(utterance);
+      try {
+        const controller = new AbortController();
+        ttsAbortRef.current = controller;
 
-        // Safety fallback timer in case browser speechSynthesis stalls
-        window.setTimeout(finish, Math.min(18000, Math.max(4000, cleanText.length * 95)));
+        const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+        const res = await fetch('/api/agent/tts', {
+          method: 'POST',
+          headers,
+          signal: controller.signal,
+          body: JSON.stringify({
+            text: cleanText,
+            instituteId: madrasah?.id || profile?.institution_id
+          })
+        });
+
+        if (ttsPlaybackIdRef.current !== myPlaybackId) {
+          return;
+        }
+
+        if (!res.ok) {
+          finish();
+          return;
+        }
+
+        const blob = await res.blob();
+        if (ttsPlaybackIdRef.current !== myPlaybackId || !blob || blob.size === 0) {
+          finish();
+          return;
+        }
+
+        const objectUrl = URL.createObjectURL(blob);
+        audioUrlRef.current = objectUrl;
+
+        if (!audioRef.current) {
+          audioRef.current = new Audio();
+        }
+        const audio = audioRef.current;
+        audio.onended = finish;
+        audio.onerror = finish;
+        audio.src = objectUrl;
+        audio.playbackRate = 1.08;
+
+        // Safety fallback timer in case browser suspends playback without firing onended
+        ttsSafetyTimerRef.current = window.setTimeout(
+          finish,
+          Math.min(24000, Math.max(6000, cleanText.length * 120))
+        );
+
+        await audio.play();
       } catch {
-        isSpeakingRef.current = false;
-        onComplete();
+        finish();
       }
     },
-    [pauseRecognitionOnly]
+    [madrasah?.id, pauseRecognitionOnly, profile?.institution_id, stopCloudAudio]
   );
 
   // Resume listening cleanly after AI reply or autopilot completes
@@ -778,12 +874,12 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
     return () => {
       isLiveVoiceActiveRef.current = false;
       pauseRecognitionOnly();
-      cancelTts();
+      stopCloudAudio();
       if (bubbleTimerRef.current !== null) {
         window.clearTimeout(bubbleTimerRef.current);
       }
     };
-  }, [cancelTts, pauseRecognitionOnly]);
+  }, [stopCloudAudio, pauseRecognitionOnly]);
 
   const fetchAgentStatus = useCallback(async () => {
     if (!madrasah?.id || !isAuthorized) return;
@@ -825,10 +921,15 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
   };
 
   const handleToggleSpeaker = () => {
-    setIsSpeakerOn((prev) => {
+    setIsVoiceOverEnabled((prev) => {
       const next = !prev;
+      try {
+        window.localStorage.setItem('deenora_ai_voiceover', String(next));
+      } catch {
+        // Ignore storage quota errors
+      }
       if (!next) {
-        cancelTts();
+        stopCloudAudio();
         resumeListeningIfActive(200);
       }
       return next;
@@ -839,7 +940,7 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
     async (msgText?: string, confirmedCallPayload?: any, opts?: { fromVoice?: boolean }) => {
       // Pause recognition during API call (do NOT deactivate continuous live voice)
       pauseRecognitionOnly();
-      cancelTts();
+      stopCloudAudio();
 
       const textToSend = (msgText !== undefined ? msgText : inputMessageRef.current).trim();
       if (!textToSend && !confirmedCallPayload) {
@@ -1010,6 +1111,15 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
 
         setMessages((prev) => [...prev, aiMsg]);
 
+        // Notify the app to refresh cached data immediately when the AI mutates database records
+        if (data.data_changed === true || Number(data.executed_tools || 0) > 0) {
+          window.dispatchEvent(
+            new CustomEvent('deenora:data-mutated', {
+              detail: { instituteId: madrasah?.id || profile?.institution_id }
+            })
+          );
+        }
+
         // Trigger Visual Autopilot & automatically minimize into the Smart Voice Pill Bar
         if (data.autopilot && data.autopilot.target_view) {
           const autopilotPayload: AutopilotPayload = data.autopilot;
@@ -1043,24 +1153,23 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
             showMiniBubble('reply', replyTextForFeedback, 7000);
           }
 
-          if (isSpeakerOnRef.current) {
-            speakConciseReply(replyTextForFeedback, () => {
-              resumeListeningIfActive(320);
+          if (isVoiceOverEnabledRef.current) {
+            void playCloudBengaliTts(replyTextForFeedback, () => {
+              resumeListeningIfActive(220);
             });
           } else {
             if (isLiveVoiceActiveRef.current || opts?.fromVoice) {
               playUiTone('done');
             }
-            resumeListeningIfActive(420);
+            resumeListeningIfActive(320);
           }
         } else {
-          resumeListeningIfActive(420);
+          resumeListeningIfActive(320);
         }
       }
     },
     [
       agentStatus.mode,
-      cancelTts,
       deactivateLiveVoice,
       fetchAgentStatus,
       isPlatformAdmin,
@@ -1068,11 +1177,12 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
       madrasah?.name,
       messages,
       pauseRecognitionOnly,
+      playCloudBengaliTts,
       profile?.full_name,
       profile?.institution_id,
       resumeListeningIfActive,
       showMiniBubble,
-      speakConciseReply
+      stopCloudAudio
     ]
   );
 
@@ -1303,20 +1413,20 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
             </span>
           </button>
 
-          {/* c) Optional Voice-Over Speaker Toggle (Default OFF) */}
+          {/* c) Native Bengali Cloud Voice-Over Toggle (Default ON) */}
           <button
             type="button"
             onClick={handleToggleSpeaker}
             className={`min-h-[36px] min-w-[36px] w-9 h-9 rounded-full flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
-              isSpeakerOn
+              isVoiceOverEnabled
                 ? 'bg-zinc-100 text-zinc-900 hover:bg-white'
                 : 'text-zinc-400 hover:text-white hover:bg-zinc-800'
             }`}
-            title={isSpeakerOn ? 'ভয়েস রিপ্লাই মিউট করুন' : 'ভয়েস রিপ্লাই চালু করুন'}
-            aria-label={isSpeakerOn ? 'Mute spoken replies' : 'Unmute spoken replies'}
-            aria-pressed={isSpeakerOn}
+            title={isVoiceOverEnabled ? 'ভয়েস রিপ্লাই মিউট করুন' : 'ভয়েস রিপ্লাই চালু করুন'}
+            aria-label={isVoiceOverEnabled ? 'Mute spoken replies' : 'Unmute spoken replies'}
+            aria-pressed={isVoiceOverEnabled}
           >
-            {isSpeakerOn ? <Volume2 size={15} /> : <VolumeX size={15} />}
+            {isVoiceOverEnabled ? <Volume2 size={15} /> : <VolumeX size={15} />}
           </button>
 
           {/* d) Expand to Popup Modal */}
@@ -1396,12 +1506,12 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
           </div>
 
           <div className="flex items-center gap-0.5 shrink-0">
-            {/* Optional Speaker Toggle (Default OFF) */}
+            {/* Native Bengali Cloud Voice-Over Toggle (Default ON) */}
             <button
               type="button"
               onClick={handleToggleSpeaker}
               className={`min-h-[36px] min-w-[36px] w-9 h-9 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
-                isSpeakerOn
+                isVoiceOverEnabled
                   ? isDark
                     ? 'bg-zinc-100 text-zinc-900'
                     : 'bg-zinc-900 text-white'
@@ -1409,11 +1519,11 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
                     ? 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800'
                     : 'text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100'
               }`}
-              title={isSpeakerOn ? 'ভয়েস রিপ্লাই বন্ধ করুন' : 'ভয়েস রিপ্লাই চালু করুন'}
-              aria-label={isSpeakerOn ? 'Mute spoken replies' : 'Unmute spoken replies'}
-              aria-pressed={isSpeakerOn}
+              title={isVoiceOverEnabled ? 'ভয়েস রিপ্লাই বন্ধ করুন' : 'ভয়েস রিপ্লাই চালু করুন'}
+              aria-label={isVoiceOverEnabled ? 'Mute spoken replies' : 'Unmute spoken replies'}
+              aria-pressed={isVoiceOverEnabled}
             >
-              {isSpeakerOn ? <Volume2 size={15} /> : <VolumeX size={15} />}
+              {isVoiceOverEnabled ? <Volume2 size={15} /> : <VolumeX size={15} />}
             </button>
 
             {/* New Chat */}

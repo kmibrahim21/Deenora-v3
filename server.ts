@@ -145,8 +145,13 @@ async function startServer() {
     await runHandler(path.join(__dirname, 'api', 'awaj.ts'), req, res);
   });
 
-  // Specific Routes for Agent (Admin AI Agent Chat, Settings & Gateway)
+  // Specific Routes for Agent (Admin AI Agent Chat, TTS, Settings & Gateway)
   app.use('/api/agent/chat', async (req, res) => {
+    await runHandler(path.join(__dirname, 'api', 'agent-chat.ts'), req, res);
+  });
+
+  app.use('/api/agent/tts', async (req, res) => {
+    req.query = { ...req.query, route: 'tts' };
     await runHandler(path.join(__dirname, 'api', 'agent-chat.ts'), req, res);
   });
 
@@ -155,7 +160,7 @@ async function startServer() {
   });
 
   app.use('/api/agent', async (req, res) => {
-    if (req.url?.includes('/chat') || req.url?.includes('/settings')) {
+    if (req.url?.includes('/chat') || req.url?.includes('/settings') || req.url?.includes('/tts')) {
       await runHandler(path.join(__dirname, 'api', 'agent-chat.ts'), req, res);
     } else {
       await runHandler(path.join(__dirname, 'api', 'agent.ts'), req, res);

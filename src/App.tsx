@@ -382,11 +382,42 @@ const AuthenticatedApp: React.FC = () => {
       }
     };
 
+    const handleAgentDataMutated = async () => {
+      try {
+        const patterns = [
+          'stats:',
+          'fetch:',
+          'fetch_all:',
+          'structures:',
+          'structures_full:',
+          'dashboard_',
+          'students',
+          'classes',
+          'exams',
+          'notices',
+          'ledger',
+          'transactions'
+        ];
+        const targetInstId = madrasah?.id || profile?.institution_id;
+        if (targetInstId) {
+          patterns.push(`institution:${targetInstId}`);
+        }
+        await Promise.allSettled(patterns.map((p) => requestManager.invalidatePattern(p)));
+      } catch (err) {
+        console.warn('[App] AI agent cache invalidation notice:', err);
+      } finally {
+        setDataVersion((prev) => prev + 1);
+        refreshMadrasah();
+      }
+    };
+
     window.addEventListener("deenora:navigate-view", handleAutopilotNavigate);
+    window.addEventListener("deenora:data-mutated", handleAgentDataMutated);
     return () => {
       window.removeEventListener("deenora:navigate-view", handleAutopilotNavigate);
+      window.removeEventListener("deenora:data-mutated", handleAgentDataMutated);
     };
-  }, [canUseAiAgent, selectedClass, resolveAccountViewForRole]);
+  }, [canUseAiAgent, selectedClass, resolveAccountViewForRole, madrasah?.id, profile?.institution_id, refreshMadrasah]);
 
   // Self-heal missing config_json.active_academic_year_id when an active row exists in academic_years
   const healedAcademicYearRef = useRef<Set<string>>(new Set());

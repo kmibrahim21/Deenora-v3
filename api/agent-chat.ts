@@ -356,9 +356,11 @@ async function callGroqWithTools(params: {
   }));
 
   let executedToolsCount = 0;
+  let anyDataChanged = false;
   const autopilotSteps: Array<{
     target_view: string;
     action_label: string;
+    click_target?: string;
     prefill_hints?: Record<string, string | number>;
   }> = [];
 
@@ -419,19 +421,35 @@ async function callGroqWithTools(params: {
 
       const toolResult = await executeAgentTool(toolName, parsedArgs, instituteId, userRole);
       executedToolsCount++;
+      if (toolResult?.data_changed) anyDataChanged = true;
 
       if (toolResult?.ui_autopilot && toolResult.ui_autopilot.target_view) {
         autopilotSteps.push(toolResult.ui_autopilot);
       }
 
-      await recordAuditAction(supabase, {
+      // Non-blocking audit log
+      void recordAuditAction(supabase, {
         institute_id: instituteId,
         admin_id: adminId,
         tool_name: toolName,
         params: parsedArgs,
         result_summary: JSON.stringify(toolResult).slice(0, 300),
         mode: `${keyMode}:groq`
-      });
+      }).catch(() => {});
+
+      // Single-round direct_reply short-circuit — skip slow 2nd LLM call
+      if (typeof toolResult?.direct_reply === 'string' && toolResult.direct_reply.trim() && toolCalls.length === 1) {
+        const directAutopilot =
+          autopilotSteps.length > 0
+            ? { ...autopilotSteps[autopilotSteps.length - 1], steps: autopilotSteps }
+            : undefined;
+        return {
+          reply: toolResult.direct_reply.trim(),
+          executed_tools: executedToolsCount,
+          data_changed: anyDataChanged,
+          ...(directAutopilot ? { autopilot: directAutopilot } : {})
+        };
+      }
 
       openAiMessages.push({
         role: 'tool',
@@ -450,8 +468,253 @@ async function callGroqWithTools(params: {
   return {
     reply: finalText || (latestAutopilot ? 'আপনাকে সংশ্লিষ্ট পেজে নিয়ে যাচ্ছি।' : 'কাজটি সম্পন্ন হয়েছে ✅'),
     executed_tools: executedToolsCount,
+    data_changed: anyDataChanged,
     ...(latestAutopilot ? { autopilot: latestAutopilot } : {})
   };
+}
+
+/**
+ * Clean text for Cloud Bengali TTS: strip emojis, markdown, and trim to <= 240 chars
+ */
+function cleanTextForTts(raw: string): string {
+  const noEmojis = String(raw || '')
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE00}-\u{FE0F}\u{200D}]/gu, '')
+    .replace(/[✅⚠️❌✔️✨📌📍🔔💡🎉👍🙏]/g, '')
+    .replace(/[*_`#~>]/g, '')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/৳\s*/g, 'টাকা ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (noEmojis.length <= 240) return noEmojis;
+  const cut = noEmojis.slice(0, 240);
+  const lastBreak = Math.max(cut.lastIndexOf('।'), cut.lastIndexOf('.'), cut.lastIndexOf(' '));
+  return (lastBreak > 120 ? cut.slice(0, lastBreak + 1) : cut).trim();
+}
+
+function splitTtsChunks(text: string, maxLen = 170): string[] {
+  const chunks: string[] = [];
+  const sentences = text
+    .split(/(?<=[।.?!])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  let current = '';
+  for (const sentence of sentences) {
+    if (sentence.length > maxLen) {
+      if (current) {
+        chunks.push(current);
+        current = '';
+      }
+      const words = sentence.split(/\s+/);
+      let part = '';
+      for (const word of words) {
+        if ((part ? `${part} ${word}` : word).length <= maxLen) {
+          part = part ? `${part} ${word}` : word;
+        } else {
+          if (part) chunks.push(part);
+          part = word.slice(0, maxLen);
+        }
+      }
+      if (part) chunks.push(part);
+      continue;
+    }
+
+    const candidate = current ? `${current} ${sentence}` : sentence;
+    if (candidate.length <= maxLen) {
+      current = candidate;
+    } else {
+      if (current) chunks.push(current);
+      current = sentence;
+    }
+  }
+  if (current) chunks.push(current);
+  return chunks.length > 0 ? chunks : [text.slice(0, maxLen)];
+}
+
+function wrapPcmAsWav(pcm: Buffer, sampleRate = 24000, numChannels = 1, bitsPerSample = 16): Buffer {
+  const byteRate = (sampleRate * numChannels * bitsPerSample) / 8;
+  const blockAlign = (numChannels * bitsPerSample) / 8;
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + pcm.length, 4);
+  header.write('WAVE', 8);
+  header.write('fmt ', 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20); // PCM
+  header.writeUInt16LE(numChannels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(byteRate, 28);
+  header.writeUInt16LE(blockAlign, 32);
+  header.writeUInt16LE(bitsPerSample, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(pcm.length, 40);
+  return Buffer.concat([header, pcm]);
+}
+
+/**
+ * 0.15s Fast-Path for pure navigation / in-page tab commands (skips LLM completely)
+ */
+function detectFastPathNavigation(
+  rawMessage: string
+): { reply: string; autopilot: { target_view: string; action_label: string; click_target?: string } } | null {
+  const text = String(rawMessage || '')
+    .replace(/\u09AF\u09BC/g, 'য়')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+
+  if (!text || text.length > 90) return null;
+
+  // Never hijack numeric/amount commands, questions, or DB creation/mutation requests
+  if (/[0-9০-৯]|টাকা|৳/.test(text)) return null;
+  if (/(\?|কত|কয়জন|মোট|হিসাব\s*বলো|তথ্য\s*দাও|রিপোর্ট\s*বলো|তালিকা\s*বলো|কে\s*কে|how\s+many|how\s+much|\btotal\b)/i.test(text)) {
+    return null;
+  }
+  if (/(ভর্তি\s*করো|তৈরি\s*করো|বানাও|সেট\s*করো|সেটিং\s*করো|জমা\s*করো|যোগ\s*করো|লিখে\s*রাখো|হিসাবভুক্ত|মুছে|ডিলিট|আপডেট|এডিট|প্রকাশ\s*করো|দাও\s*তো)/i.test(text)) {
+    return null;
+  }
+
+  // Must express an explicit navigation / opening verb
+  const hasNavVerb = /(যাও|নিয়ে\s*যাও|খোলো|খুলে\s*দাও|ওপেন|চলো|দেখাও|\bgo\s*to\b|\bopen\b|\bnavigate\b)/i.test(text);
+  if (!hasNavVerb) return null;
+
+  const fastRules: Array<{
+    target_view: string;
+    action_label: string;
+    click_target?: string;
+    reply: string;
+    patterns: RegExp[];
+  }> = [
+    {
+      target_view: 'accounting',
+      action_label: 'ফি সেটিংস খুলছি',
+      click_target: 'ফি সেটিংস',
+      reply: 'ফি সেটিংস খুলে দিচ্ছি।',
+      patterns: [/ফি\s*সেটিং/i, /fee\s*settings?/i]
+    },
+    {
+      target_view: 'accounting',
+      action_label: 'দান ও অনুদান খুলছি',
+      click_target: 'দান ও অনুদান',
+      reply: 'দান ও অনুদান অংশ খুলে দিচ্ছি।',
+      patterns: [/দান/i, /অনুদান/i, /donation/i]
+    },
+    {
+      target_view: 'accounting',
+      action_label: 'শিক্ষক বেতন খুলছি',
+      click_target: 'শিক্ষক বেতন',
+      reply: 'শিক্ষক বেতন অংশ খুলে দিচ্ছি।',
+      patterns: [/শিক্ষক\s*বেতন/i, /স্টাফ\s*বেতন/i, /payroll/i, /salary/i]
+    },
+    {
+      target_view: 'accounting',
+      action_label: 'লেনদেন খুলছি',
+      click_target: 'লেনদেন',
+      reply: 'লেনদেন অংশ খুলে দিচ্ছি।',
+      patterns: [/লেনদেন/i, /transactions?/i]
+    },
+    {
+      target_view: 'accounting',
+      action_label: 'লেনদেনের ইতিহাস খুলছি',
+      click_target: 'ইতিহাস',
+      reply: 'ইতিহাস অংশ খুলে দিচ্ছি।',
+      patterns: [/ইতিহাস/i, /history/i]
+    },
+    {
+      target_view: 'accounting',
+      action_label: 'হিসাব পেজ খুলছি',
+      reply: 'হিসাব পেজে নিয়ে যাচ্ছি।',
+      patterns: [/হিসাব/i, /অ্যাকাউন্টিং/i, /accounting/i, /\bfees?\b/i]
+    },
+    {
+      target_view: 'final-results',
+      action_label: 'ফাইনাল রেজাল্ট খুলছি',
+      reply: 'ফাইনাল রেজাল্ট পেজে নিয়ে যাচ্ছি।',
+      patterns: [/ফাইনাল\s*রেজাল্ট/i, /বার্ষিক\s*ফলাফল/i, /final[\s-]*results?/i]
+    },
+    {
+      target_view: 'student-form',
+      action_label: 'ভর্তি ফর্ম খুলছি',
+      reply: 'নতুন শিক্ষার্থী ভর্তি ফর্ম খুলে দিচ্ছি।',
+      patterns: [/ভর্তি/i, /নতুন\s*(শিক্ষার্থী|ছাত্র)/i, /admission/i]
+    },
+    {
+      target_view: 'voice-broadcast',
+      action_label: 'ভয়েস ব্রডকাস্ট খুলছি',
+      reply: 'ভয়েস ব্রডকাস্ট পেজে নিয়ে যাচ্ছি।',
+      patterns: [/ভয়েস\s*ব্রডকাস্ট/i, /voice[\s-]*broadcast/i]
+    },
+    {
+      target_view: 'wallet-sms',
+      action_label: 'এসএমএস ওয়ালেট খুলছি',
+      reply: 'এসএমএস পেজে নিয়ে যাচ্ছি।',
+      patterns: [/এসএমএস/i, /\bsms\b/i, /ওয়ালেট/i]
+    },
+    {
+      target_view: 'hifz-tracker',
+      action_label: 'হিফজ ট্র্যাকার খুলছি',
+      reply: 'হিফজ ট্র্যাকার খুলে দিচ্ছি।',
+      patterns: [/হিফজ/i, /হিফয/i, /\bhifz\b/i]
+    },
+    {
+      target_view: 'home',
+      action_label: 'ড্যাশবোর্ড খুলছি',
+      reply: 'ড্যাশবোর্ডে নিয়ে যাচ্ছি।',
+      patterns: [/ড্যাশবোর্ড/i, /হোম/i, /\bhome\b/i, /\bdashboard\b/i]
+    },
+    {
+      target_view: 'attendance',
+      action_label: 'হাজিরা পেজ খুলছি',
+      reply: 'হাজিরা পেজে নিয়ে যাচ্ছি।',
+      patterns: [/হাজিরা/i, /উপস্থিতি/i, /attendance/i]
+    },
+    {
+      target_view: 'exams',
+      action_label: 'পরীক্ষা পেজ খুলছি',
+      reply: 'পরীক্ষা পেজে নিয়ে যাচ্ছি।',
+      patterns: [/পরীক্ষা/i, /রেজাল্ট/i, /ফলাফল/i, /\bexams?\b/i, /\bresults?\b/i]
+    },
+    {
+      target_view: 'notices',
+      action_label: 'নোটিশ পেজ খুলছি',
+      reply: 'নোটিশ পেজে নিয়ে যাচ্ছি।',
+      patterns: [/নোটিশ/i, /মেসেজ/i, /\bnotices?\b/i]
+    },
+    {
+      target_view: 'classes',
+      action_label: 'ক্লাস তালিকা খুলছি',
+      reply: 'ক্লাস তালিকায় নিয়ে যাচ্ছি।',
+      patterns: [/ক্লাস/i, /শ্রেণি/i, /শ্রেণী/i, /জামাত/i, /\bclass(es)?\b/i]
+    },
+    {
+      target_view: 'students',
+      action_label: 'শিক্ষার্থী তালিকা খুলছি',
+      reply: 'শিক্ষার্থী তালিকায় নিয়ে যাচ্ছি।',
+      patterns: [/শিক্ষার্থী/i, /ছাত্র/i, /স্টুডেন্ট/i, /\bstudents?\b/i]
+    },
+    {
+      target_view: 'settings',
+      action_label: 'সেটিংস পেজ খুলছি',
+      reply: 'সেটিংস পেজে নিয়ে যাচ্ছি।',
+      patterns: [/সেটিংস/i, /প্রোফাইল/i, /\bsettings?\b/i]
+    }
+  ];
+
+  for (const rule of fastRules) {
+    if (rule.patterns.some((rx) => rx.test(text))) {
+      return {
+        reply: rule.reply,
+        autopilot: {
+          target_view: rule.target_view,
+          action_label: rule.action_label,
+          ...(rule.click_target ? { click_target: rule.click_target } : {})
+        }
+      };
+    }
+  }
+
+  return null;
 }
 
 /**
@@ -724,7 +987,8 @@ async function generateContentSafe(ai: GoogleGenAI, requestOptions: any) {
  */
 async function getKeyForInstitute(
   supabase: any,
-  institute: any
+  institute: any,
+  prefetchedUsed?: number | null
 ): Promise<{ key?: string; mode: 'byok' | 'shared'; error?: string; used?: number }> {
   const encryptedKey =
     institute.custom_gemini_key_encrypted ||
@@ -737,25 +1001,28 @@ async function getKeyForInstitute(
     }
   }
 
-  // Shared mode: check daily quota
+  // Shared mode: check daily quota (reuse prefetched count when available)
   const today = getDhakaDate();
   let used = 0;
 
-  try {
-    const { data: usageRow } = await supabase
-      .from('agent_usage')
-      .select('requests')
-      .eq('institute_id', institute.id)
-      .eq('usage_date', today)
-      .maybeSingle();
+  if (typeof prefetchedUsed === 'number' && Number.isFinite(prefetchedUsed)) {
+    used = prefetchedUsed;
+  } else {
+    try {
+      const { data: usageRow } = await supabase
+        .from('agent_usage')
+        .select('requests')
+        .eq('institute_id', institute.id)
+        .eq('usage_date', today)
+        .maybeSingle();
 
-    if (usageRow) {
-      used = Number(usageRow.requests || 0);
+      if (usageRow) {
+        used = Number(usageRow.requests || 0);
+      }
+    } catch {
+      const fallbackUsage = (institute.config_json as any)?.agent_usage?.[today] || 0;
+      used = fallbackUsage;
     }
-  } catch {
-    // Fallback: check config_json
-    const fallbackUsage = (institute.config_json as any)?.agent_usage?.[today] || 0;
-    used = fallbackUsage;
   }
 
   if (used >= SHARED_DAILY_CAP) {
@@ -1031,6 +1298,94 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   // --------------------------------------------------------------------------
+  // ROUTE 0: NATIVE BENGALI CLOUD TTS - POST /api/agent/tts
+  // --------------------------------------------------------------------------
+  if (routeParam === 'tts' || pathname.endsWith('/tts')) {
+    if (req.method !== 'POST') {
+      return res.status(405).json({ error: 'Method Not Allowed' });
+    }
+
+    const rawText = typeof req.body?.text === 'string' ? req.body.text : '';
+    const cleaned = cleanTextForTts(rawText);
+    if (!cleaned) {
+      return res.status(400).json({ error: 'TTS text is required' });
+    }
+
+    // 1. Primary Ultra-Fast (~200ms) Native Bengali MP3 stream
+    try {
+      const chunks = splitTtsChunks(cleaned, 170);
+      const mp3Buffers = await Promise.all(
+        chunks.map(async (chunk) => {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 3500);
+          try {
+            const ttsUrl = `https://translate.googleapis.com/translate_tts?ie=UTF-8&client=tw-ob&tl=bn&q=${encodeURIComponent(chunk)}`;
+            const upstream = await fetch(ttsUrl, {
+              method: 'GET',
+              headers: { 'User-Agent': 'Mozilla/5.0' },
+              signal: controller.signal
+            });
+            clearTimeout(timer);
+            if (!upstream.ok) {
+              throw new Error(`Translate TTS HTTP ${upstream.status}`);
+            }
+            const arrBuf = await upstream.arrayBuffer();
+            if (!arrBuf || arrBuf.byteLength === 0) {
+              throw new Error('Empty MP3 chunk');
+            }
+            return Buffer.from(arrBuf);
+          } catch (chunkErr) {
+            clearTimeout(timer);
+            throw chunkErr;
+          }
+        })
+      );
+
+      const finalMp3 = Buffer.concat(mp3Buffers);
+      if (finalMp3.length > 0) {
+        res.setHeader('Content-Type', 'audio/mpeg');
+        res.setHeader('Cache-Control', 'no-store');
+        return res.status(200).send(finalMp3);
+      }
+    } catch (primaryTtsErr: any) {
+      console.warn('[agent-tts] Primary Bengali MP3 failed, trying Gemini neural TTS backup:', summarizeModelError(primaryTtsErr));
+    }
+
+    // 2. Backup Studio Neural TTS (gemini-3.8-flash-lite-tts, 24kHz 16-bit mono PCM -> WAV)
+    try {
+      const geminiKey = (process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY || '').trim();
+      if (geminiKey) {
+        const ttsAi = new GoogleGenAI({ apiKey: geminiKey });
+        const ttsRes: any = await withTimeout(
+          ttsAi.models.generateContent({
+            model: 'gemini-3.8-flash-lite-tts',
+            contents: [{ role: 'user', parts: [{ text: cleaned }] }],
+            config: {
+              responseModalities: ['AUDIO']
+            } as any
+          }),
+          6000,
+          'gemini-3.8-flash-lite-tts'
+        );
+
+        const parts = ttsRes?.candidates?.[0]?.content?.parts || [];
+        const audioPart = parts.find((p: any) => p?.inlineData?.data);
+        if (audioPart?.inlineData?.data) {
+          const pcmBuffer = Buffer.from(audioPart.inlineData.data, 'base64');
+          const wavBuffer = wrapPcmAsWav(pcmBuffer, 24000, 1, 16);
+          res.setHeader('Content-Type', 'audio/wav');
+          res.setHeader('Cache-Control', 'no-store');
+          return res.status(200).send(wavBuffer);
+        }
+      }
+    } catch (backupTtsErr: any) {
+      console.warn('[agent-tts] Backup Gemini TTS failed:', summarizeModelError(backupTtsErr));
+    }
+
+    return res.status(503).json({ error: 'TTS_UNAVAILABLE' });
+  }
+
+  // --------------------------------------------------------------------------
   // ROUTE A: SETTINGS - GET STATUS (Key status, quota info)
   // --------------------------------------------------------------------------
   if ((routeParam === 'settings_status' || pathname.includes('status')) && req.method === 'GET') {
@@ -1223,6 +1578,19 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(400).json({ error: 'বার্তা বা কনফার্মেশন প্রদান করুন' });
     }
 
+    // 0.15s Fast-Path for Pure Navigation / In-Page Tab Commands (zero LLM latency!)
+    if (!confirmedCall && typeof message === 'string') {
+      const fastNav = detectFastPathNavigation(message);
+      if (fastNav) {
+        return res.status(200).json({
+          reply: fastNav.reply,
+          executed_tools: 1,
+          data_changed: false,
+          autopilot: fastNav.autopilot
+        });
+      }
+    }
+
     // Identity and role are strictly derived from the verified Supabase JWT + DB
     const adminId = agentAuth.userId!;
     const userRole = agentAuth.role!;
@@ -1231,15 +1599,34 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       (typeof req.headers['x-institute-id'] === 'string' ? req.headers['x-institute-id'] : '');
     let instituteId = await resolveAuthorizedInstituteId(supabase, agentAuth, rawRequestedInstId);
 
-    // Resolve institution from database using final verified instituteId
+    // Parallel context load: fetch institution details and daily agent_usage concurrently
+    const todayStr = getDhakaDate();
     let institute: any = null;
+    let prefetchedUsed: number | null = null;
+
     if (instituteId && instituteId !== 'system_super_admin') {
-      const { data: inst } = await supabase
-        .from('institutions')
-        .select('id, name, address, phone, email, config_json, is_active, status')
-        .eq('id', instituteId)
-        .maybeSingle();
-      institute = inst;
+      const [instRes, usageRes] = await Promise.allSettled([
+        supabase
+          .from('institutions')
+          .select('id, name, address, phone, email, config_json, is_active, status')
+          .eq('id', instituteId)
+          .maybeSingle(),
+        supabase
+          .from('agent_usage')
+          .select('requests')
+          .eq('institute_id', instituteId)
+          .eq('usage_date', todayStr)
+          .maybeSingle()
+      ]);
+
+      if (instRes.status === 'fulfilled') {
+        institute = instRes.value.data;
+      }
+      if (usageRes.status === 'fulfilled' && usageRes.value.data) {
+        prefetchedUsed = Number(usageRes.value.data.requests || 0);
+      } else if (usageRes.status === 'fulfilled' && !usageRes.value.error) {
+        prefetchedUsed = 0;
+      }
     }
 
     if (!institute) {
@@ -1260,9 +1647,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       };
     }
 
-    // Dual-mode Key resolution (allow Groq-only execution if GEMINI_API_KEY is missing while GROQ_API_KEY is set)
+    // Dual-mode Key resolution (reuses prefetched daily usage count)
     const groqKey = (process.env.GROQ_API_KEY || '').trim();
-    const keyResolution = await getKeyForInstitute(supabase, institute);
+    const keyResolution = await getKeyForInstitute(supabase, institute, prefetchedUsed);
     if (keyResolution.error === 'QUOTA_EXCEEDED') {
       return res.status(200).json({
         error: 'QUOTA_EXCEEDED',
@@ -1292,7 +1679,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     const adminName = agentAuth.fullName || bodyAdminName || institute.name || 'Admin';
-    const todayStr = getDhakaDate();
 
     // Filter tools strictly by role so madrasah_admin never sees or invokes Super Admin platform tools
     const roleScopedToolDeclarations =
@@ -1325,17 +1711,35 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
       const toolResult = await executeAgentTool(confirmedCall.name, confirmedCall.args, institute.id, userRole);
 
-      await recordAuditAction(supabase, {
-        institute_id: institute.id,
-        admin_id: adminId,
-        tool_name: confirmedCall.name,
-        params: confirmedCall.args,
-        result_summary: JSON.stringify(toolResult).slice(0, 300),
-        mode: keyResolution.mode
-      });
+      // Non-blocking audit & usage tracking
+      void Promise.allSettled([
+        recordAuditAction(supabase, {
+          institute_id: institute.id,
+          admin_id: adminId,
+          tool_name: confirmedCall.name,
+          params: confirmedCall.args,
+          result_summary: JSON.stringify(toolResult).slice(0, 300),
+          mode: keyResolution.mode
+        }),
+        ...(keyResolution.mode === 'shared'
+          ? [incrementSharedUsage(supabase, institute.id, institute)]
+          : [])
+      ]);
 
-      if (keyResolution.mode === 'shared') {
-        await incrementSharedUsage(supabase, institute.id, institute);
+      const confirmAutopilot = toolResult?.ui_autopilot
+        ? { ...toolResult.ui_autopilot, steps: [toolResult.ui_autopilot] }
+        : undefined;
+
+      // Single-round direct_reply short-circuit for confirmed actions too
+      if (typeof toolResult?.direct_reply === 'string' && toolResult.direct_reply.trim()) {
+        return res.status(200).json({
+          reply: toolResult.direct_reply.trim(),
+          tool_executed: confirmedCall.name,
+          executed_tools: 1,
+          data_changed: Boolean(toolResult?.data_changed ?? true),
+          result: toolResult,
+          ...(confirmAutopilot ? { autopilot: confirmAutopilot } : {})
+        });
       }
 
       const confirmInstruction = `Admin বলেছে 'হ্যাঁ' এবং কাজটি সম্পন্ন হয়েছে। Tool: ${confirmedCall.name}, Tool Result: ${JSON.stringify(toolResult)}। এডমিনকে বাংলায় সংক্ষেপে নিশ্চিত করো কাজ হয়ে গেছে এবং মূল তথ্য দাও।`;
@@ -1369,20 +1773,18 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         }
       }
 
-      const confirmAutopilot = toolResult?.ui_autopilot
-        ? { ...toolResult.ui_autopilot, steps: [toolResult.ui_autopilot] }
-        : undefined;
-
       return res.status(200).json({
         reply: replyText || 'কাজটি সফলভাবে সম্পন্ন হয়েছে ✅',
         tool_executed: confirmedCall.name,
+        executed_tools: 1,
+        data_changed: Boolean(toolResult?.data_changed ?? true),
         result: toolResult,
         ...(confirmAutopilot ? { autopilot: confirmAutopilot } : {})
       });
     }
 
     // ------------------------------------------------------------------------
-    // CASE 2: REGULAR CHAT MESSAGE — GEMINI (7s/model) -> GROQ TOOLS -> LOCAL AUTOPILOT
+    // CASE 2: REGULAR CHAT MESSAGE — GEMINI (8s/model) -> GROQ TOOLS -> LOCAL AUTOPILOT
     // ------------------------------------------------------------------------
     let geminiError: any = null;
 
@@ -1402,9 +1804,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         });
 
         let executedToolsCount = 0;
+        let anyDataChanged = false;
         const autopilotSteps: Array<{
           target_view: string;
           action_label: string;
+          click_target?: string;
           prefill_hints?: Record<string, string | number>;
         }> = [];
 
@@ -1438,19 +1842,39 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
           const toolResult = await executeAgentTool(toolName, toolArgs, institute.id, userRole);
           executedToolsCount++;
+          if (toolResult?.data_changed) anyDataChanged = true;
 
           if (toolResult?.ui_autopilot && toolResult.ui_autopilot.target_view) {
             autopilotSteps.push(toolResult.ui_autopilot);
           }
 
-          await recordAuditAction(supabase, {
+          // Non-blocking audit log
+          void recordAuditAction(supabase, {
             institute_id: institute.id,
             admin_id: adminId,
             tool_name: toolName,
             params: toolArgs,
             result_summary: JSON.stringify(toolResult).slice(0, 300),
             mode: keyResolution.mode
-          });
+          }).catch(() => {});
+
+          // Single-round direct_reply short-circuit: skip slow 2nd LLM roundtrip!
+          if (typeof toolResult?.direct_reply === 'string' && toolResult.direct_reply.trim()) {
+            if (keyResolution.mode === 'shared' && executedToolsCount > 0) {
+              void incrementSharedUsage(supabase, institute.id, institute).catch(() => {});
+            }
+            const directAutopilot =
+              autopilotSteps.length > 0
+                ? { ...autopilotSteps[autopilotSteps.length - 1], steps: autopilotSteps }
+                : undefined;
+
+            return res.status(200).json({
+              reply: toolResult.direct_reply.trim(),
+              executed_tools: executedToolsCount,
+              data_changed: anyDataChanged || Boolean(toolResult.data_changed),
+              ...(directAutopilot ? { autopilot: directAutopilot } : {})
+            });
+          }
 
           if (currentResponse.candidates?.[0]?.content) {
             contents.push(currentResponse.candidates[0].content);
@@ -1485,7 +1909,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         }
 
         if (keyResolution.mode === 'shared' && executedToolsCount > 0) {
-          await incrementSharedUsage(supabase, institute.id, institute);
+          void incrementSharedUsage(supabase, institute.id, institute).catch(() => {});
         }
 
         const finalReply = currentResponse.text || 'কাজটি সম্পন্ন হয়েছে ✅';
@@ -1497,6 +1921,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return res.status(200).json({
           reply: finalReply,
           executed_tools: executedToolsCount,
+          data_changed: anyDataChanged,
           ...(latestAutopilot ? { autopilot: latestAutopilot } : {})
         });
       } catch (err: any) {
@@ -1522,7 +1947,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         });
 
         if (keyResolution.mode === 'shared' && (groqResult.executed_tools || 0) > 0) {
-          await incrementSharedUsage(supabase, institute.id, institute);
+          void incrementSharedUsage(supabase, institute.id, institute).catch(() => {});
         }
 
         return res.status(200).json(groqResult);

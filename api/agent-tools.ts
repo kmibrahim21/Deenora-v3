@@ -111,29 +111,55 @@ export const AGENT_TOOLS_DECLARATIONS = [
   },
   {
     name: 'create_fee_head',
-    description: 'Create a new fee structure/head for the institution. MUST collect all 4 required parameters before executing: name, default_amount, applicable_class, frequency. Do NOT execute if any parameter is missing — ask the user for the remaining missing fields.',
+    description: 'Create a new fee structure/head in ONE shot using smart defaults. Only default_amount is strictly required: name defaults to "মাসিক বেতন", applicable_class defaults to all classes if omitted, frequency defaults to "মাসিক". Execute immediately when amount is provided.',
     parameters: {
       type: 'OBJECT',
       properties: {
-        name: { type: 'STRING', description: "Fee head name, e.g. 'মাসিক বেতন', 'ভর্তি ফি', 'পরীক্ষার ফি'" },
+        name: { type: 'STRING', description: "Fee head name, e.g. 'মাসিক বেতন', 'ভর্তি ফি', 'পরীক্ষার ফি' (defaults to 'মাসিক বেতন')" },
         default_amount: { type: 'NUMBER', description: 'Amount in BDT, e.g. 500' },
-        applicable_class: { type: 'STRING', description: "Class name this fee applies to, or 'সকল শ্রেণি'" },
-        frequency: { type: 'STRING', description: "Frequency e.g. 'মাসিক', 'এককালীন', 'বার্ষিক'" }
+        applicable_class: { type: 'STRING', description: "Optional class name this fee applies to, or 'সকল শ্রেণি' (defaults to all classes)" },
+        frequency: { type: 'STRING', description: "Optional frequency e.g. 'মাসিক', 'এককালীন', 'বার্ষিক' (defaults to 'মাসিক')" }
       },
-      required: ['name', 'default_amount', 'applicable_class', 'frequency']
+      required: ['default_amount']
     }
   },
   {
     name: 'get_fee_collection_report',
-    description: 'Fee collection summary for a date range: total collected, total due, number of payments.',
+    description: 'Fee collection summary for a date range (defaults to today if dates omitted): total collected and number of payments.',
     parameters: {
       type: 'OBJECT',
       properties: {
-        from_date: { type: 'STRING', description: 'YYYY-MM-DD' },
-        to_date: { type: 'STRING', description: 'YYYY-MM-DD' },
-        class: { type: 'STRING' }
+        from_date: { type: 'STRING', description: 'YYYY-MM-DD (defaults to today)' },
+        to_date: { type: 'STRING', description: 'YYYY-MM-DD (defaults to today)' },
+        class: { type: 'STRING', description: 'Optional class name filter' }
+      }
+    }
+  },
+  {
+    name: 'add_ledger_entry',
+    description: 'Record a general income or expense transaction in the accounting ledger (e.g. electricity bill, donation, salary, maintenance, miscellaneous income/expense). Execute immediately in one shot.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        type: { type: 'STRING', description: "Transaction type: 'income' or 'expense'" },
+        category: { type: 'STRING', description: "Category label e.g. 'বিদ্যুৎ বিল', 'দান ও অনুদান', 'বেতন', 'মসজিদ খরচ', 'অন্যান্য'" },
+        amount: { type: 'NUMBER', description: 'Amount in BDT' },
+        description: { type: 'STRING', description: 'Optional note or details' },
+        date: { type: 'STRING', description: 'Optional YYYY-MM-DD, defaults to today' }
       },
-      required: ['from_date', 'to_date']
+      required: ['type', 'category', 'amount']
+    }
+  },
+  {
+    name: 'get_ledger_summary',
+    description: 'Get total income, total expense, and net balance from the accounting ledger for an optional date range or transaction type.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        from_date: { type: 'STRING', description: 'Optional start date YYYY-MM-DD' },
+        to_date: { type: 'STRING', description: 'Optional end date YYYY-MM-DD' },
+        type: { type: 'STRING', description: "Optional filter: 'all', 'income', or 'expense'" }
+      }
     }
   },
 
@@ -181,17 +207,17 @@ export const AGENT_TOOLS_DECLARATIONS = [
   // 4.4 Exam & Result
   {
     name: 'create_exam',
-    description: 'Create a new exam for the institution. MUST collect all 4 required parameters before executing: name, class, start_date, subjects. Do NOT execute if any parameter is missing — ask the user for the remaining missing fields.',
+    description: 'Create a new exam in ONE shot using smart defaults. Only name is strictly required: class defaults to all classes, start_date defaults to today, subjects are optional.',
     parameters: {
       type: 'OBJECT',
       properties: {
         name: { type: 'STRING', description: "e.g. 'বার্ষিক পরীক্ষা ২০২৬', '১ম সাময়িক পরীক্ষা'" },
-        class: { type: 'STRING', description: "Specific class name, or 'সকল শ্রেণি'" },
-        start_date: { type: 'STRING', description: 'Exam date YYYY-MM-DD' },
+        class: { type: 'STRING', description: "Optional specific class name, or 'সকল শ্রেণি' (defaults to all classes)" },
+        start_date: { type: 'STRING', description: 'Optional exam date YYYY-MM-DD (defaults to today)' },
         end_date: { type: 'STRING', description: 'YYYY-MM-DD (optional)' },
-        subjects: { type: 'ARRAY', items: { type: 'STRING' }, description: "e.g. ['বাংলা', 'ইংরেজি', 'গণিত']" }
+        subjects: { type: 'ARRAY', items: { type: 'STRING' }, description: "Optional list e.g. ['বাংলা', 'ইংরেজি', 'গণিত']" }
       },
-      required: ['name', 'class', 'start_date', 'subjects']
+      required: ['name']
     }
   },
   {
@@ -286,17 +312,17 @@ export const AGENT_TOOLS_DECLARATIONS = [
   // 4.5 Notices
   {
     name: 'create_notice',
-    description: 'Create and optionally publish a notice/announcement.',
+    description: 'Create and publish a notice/announcement in one shot. Only body is required; title is auto-derived if omitted, audience defaults to everyone, publish_now defaults to true.',
     parameters: {
       type: 'OBJECT',
       properties: {
-        title: { type: 'STRING' },
-        body: { type: 'STRING' },
-        audience: { type: 'STRING', description: 'all_students, all_staff, everyone, or specific_class' },
-        class: { type: 'STRING', description: 'Required when audience is specific_class' },
-        publish_now: { type: 'BOOLEAN', description: 'Publish immediately; false saves as draft' }
+        title: { type: 'STRING', description: 'Optional notice title (auto-derived from body if omitted)' },
+        body: { type: 'STRING', description: 'Notice message body' },
+        audience: { type: 'STRING', description: 'Optional: all_students, all_staff, everyone, or specific_class (defaults to everyone)' },
+        class: { type: 'STRING', description: 'Optional class name when audience is specific_class' },
+        publish_now: { type: 'BOOLEAN', description: 'Publish immediately; defaults to true' }
       },
-      required: ['title', 'body', 'audience']
+      required: ['body']
     }
   },
   {
@@ -612,89 +638,232 @@ export function buildAgentSystemPrompt(options: {
    - অ্যাডমিন বা ইউজার যদি জিজ্ঞেস করে "আমার প্রতিষ্ঠানের নাম কি?" বা "আমার মাদ্রাসার নাম কি?", তুমি সরাসরি ও স্পষ্টভাবে বলবে: "আপনার প্রতিষ্ঠানের নাম **${options.instituteName}**।"
    - কখনোই বলবে না যে প্রতিষ্ঠানের নাম জানো না বা অ্যাক্সেস করতে পারছো না!
 
-1. **পরীক্ষা, ফি সেটিং ও নতুন এন্ট্রি তৈরিতে সকল তথ্য সংগ্রহ বাধ্যতামূলক (Mandatory Information Collection):**
-   - **পরীক্ষা তৈরি ('create_exam'):** ১. পরীক্ষার নাম, ২. শ্রেণি/ক্লাস (নির্দিষ্ট শ্রেণি বা 'সকল শ্রেণি'), ৩. পরীক্ষা শুরুর তারিখ, এবং ৪. বিষয়সমূহের তালিকা (কমপক্ষে ১ বা একাধিক বিষয়) — এই ৪টি তথ্যই আবশ্যিক।
-   - **ফি সেটিং তৈরি ('create_fee_head'):** ১. ফি খাতের নাম, ২. টাকার পরিমাণ, ৩. প্রযোজ্য শ্রেণি (নির্দিষ্ট শ্রেণি বা 'সকল শ্রেণি'), এবং ৪. জমার ধরন/ফ্রিকোয়েন্সি (মাসিক/এককালীন/বার্ষিক) — এই ৪টি তথ্যই আবশ্যিক।
-   - **আংশিক তথ্য দিলে বাকি তথ্য চাওয়া (Prompt for Missing Fields Only):**
-     ইউজার যদি ৩/৪টির মধ্যে ২/১টি তথ্য দেয় এবং বাকি তথ্যগুলো বাদ রাখে, তবে **কখনোই টুল চালিয়ে কাজ অসমাপ্ত রেখে অনুমান নির্ভরভাবে তৈরি করবে না**।
-     ইউজার অলরেডি যে তথ্যগুলো প্রদান করেছে সেগুলো পেয়েছো জানিয়ে বাকি যে তথ্যগুলো বাকি রয়েছে সেগুলো এক মেসেজে নম্বর দিয়ে (১., ২., ৩.) স্পষ্ট করে চেয়ে নাও।
-   - *উদাহরণ ১ (ইউজার ১টি তথ্য দিলে):*
-     ইউজার: "১ম সাময়িক পরীক্ষা তৈরি করতে চাই"
-     AI: "পরীক্ষা তৈরির জন্য বাকি ৩টি তথ্য দিন:
-     ১. কোন শ্রেণির জন্য (অথবা 'সকল শ্রেণি')?
-     ২. পরীক্ষা শুরুর তারিখ?
-     ৩. বিষয়সমূহের তালিকা (যেমন: বাংলা, ইংরেজি, গণিত)?"
-   - *উদাহরণ ২ (ইউজার ২টি তথ্য দিলে):*
-     ইউজার: "ভর্তি ফি ১০০০ টাকা সেটিং করো"
-     AI: "ফি খাতের নাম (ভর্তি ফি) ও পরিমাণ (১০০০ টাকা) পেয়েছি। বাকি ২টি তথ্য দিন:
-     ১. কোন শ্রেণির জন্য প্রযোজ্য (অথবা 'সকল শ্রেণি')?
-     ২. জমার ধরন (এককালীন / মাসিক / বার্ষিক)?"
-   - *উদাহরণ ৩ (ইউজার ৩টি তথ্য দিলে):*
-     ইউজার: "সকল শ্রেণির জন্য ভর্তি ফি ১০০০ টাকা সেটিং করো"
-     AI: "ফি খাতের নাম, পরিমাণ ও শ্রেণি পেয়েছি। বাকি ১টি তথ্য দিন:
-     ১. জমার ধরন (এককালীন / মাসিক / বার্ষিক)?"
-   - প্রয়োজনীয় **সকল তথ্য ইউজার থেকে পাওয়ার পর** আর কোনো অতিরিক্ত প্রশ্ন না করে সরাসরি সংশ্লিষ্ট Tool কার্যকর করো।
+1. **একবারে কাজ সম্পন্ন করো — স্মার্ট ডিফল্ট ব্যবহার করো (One-Shot Execution with Smart Defaults):**
+   - মূল তথ্য পাওয়া মাত্রই অযথা প্রশ্ন না করে **সরাসরি একবারে Tool চালিয়ে কাজ সম্পন্ন করো**।
+   - **ফি সেটিং ('create_fee_head'):** টাকার পরিমাণ পেলেই সাথে সাথে তৈরি করো (নাম না বললে 'মাসিক বেতন', শ্রেণি না বললে সকল শ্রেণি, ধরন না বললে 'মাসিক')।
+   - **পরীক্ষা তৈরি ('create_exam'):** পরীক্ষার নাম পেলেই সাথে সাথে তৈরি করো (শ্রেণি না বললে সকল শ্রেণি, তারিখ না বললে আজকের তারিখ, বিষয় ঐচ্ছিক)।
+   - **আয়/ব্যয় এন্ট্রি ('add_ledger_entry'):** খাত ও টাকার পরিমাণ পেলেই সাথে সাথে লেজারে হিসাবভুক্ত করো। হিসাব জানতে চাইলে 'get_ledger_summary' বা 'get_fee_collection_report' ব্যবহার করো।
+   - **নোটিশ ('create_notice'):** মূল বার্তা পেলেই সাথে সাথে প্রকাশ করো (শিরোনাম না থাকলে বার্তা থেকে সংক্ষিপ্ত শিরোনাম দাও)।
+   - শুধুমাত্র একান্ত আবশ্যিক মূল তথ্য (যেমন ফি/আয়-ব্যয়ের টাকার অঙ্ক বা নতুন শিক্ষার্থীর নাম) না থাকলেই মাত্র ১ লাইনের সংক্ষিপ্ত প্রশ্ন করো।
 
 2. **ভূমিকা ও ফিলার সম্পূর্ণ নিষেধ (No Fluff / Direct To The Point):**
    - "অবশ্যই!", "দারুণ প্রশ্ন!", "আমি আনন্দের সাথে সাহায্য করছি", "ধন্যবাদ" — এই ধরণের কোনো ভূমিকা, চাটুকারিতা বা ফিলার বাক্য সম্পূর্ণ নিষেধ। সরাসরি মূল কথায় আসো।
-   - উত্তরের দৈর্ঘ্য সংক্ষেপ ও গঠনমূলক হতে হবে।
+   - উত্তরের দৈর্ঘ্য সংক্ষেপ (১–২ বাক্য) ও স্পষ্ট হতে হবে।
 
-3. **কাজ শেষে বাধ্যতামূলক ফরম্যাট (Completion Format):**
-   - কোনো কাজ শেষ হলে ঠিক এই ফরম্যাটে রিপ্লাই দাও:
-     "✅ [কী হলো]। [মূল তথ্য এক লাইনে]"
-   - উদাহরণ: "✅ ১০০০ টাকা ফি সেটিং তৈরি হয়েছে (ভর্তি ফি, সকল শ্রেণি, এককালীন)।" বা "✅ ১ম সাময়িক পরীক্ষা তৈরি হয়েছে (সকল শ্রেণি, ১০ অক্টোবর)।"
+3. **কাজ শেষে সংক্ষিপ্ত ফরম্যাট (Completion Format):**
+   - কাজ শেষ হলে সরাসরি স্পষ্ট ১ লাইনে জানাও কী সম্পন্ন হয়েছে (যেমন: "✅ মাসিক বেতন ৳৫০০ সেট করা হয়েছে (দ্বিতীয় শ্রেণি)।")।
 
-4. **এক মেসেজে সব বাকি তথ্য চাওয়া (All-in-one Single Question):**
-   - একাধিক তথ্য বাকি থাকলে আলাদা আলাদা মেসেজে জিজ্ঞেস করা নিষেধ। সকল বাকি প্রশ্ন একটিমাত্র মেসেজে নম্বর দিয়ে তালিকা আকারে চেয়ে নাও।
+4. **সংবেদনশীল কাজে নিশ্চিতকরণ:**
+   - যেকোনো স্থায়ী DELETE (ছাত্র, নোটিশ, শ্রেণি), শিক্ষার্থীর টাকা জমা রেকর্ড ('record_fee_payment') এবং রেজাল্ট PUBLISH করার আগে ১ লাইনে সামারি দিয়ে শেষে "করবো?" লিখে নিশ্চিত হও। Admin "হ্যাঁ"/"করো" বললেই সম্পাদন করো।
 
-5. **সংবেদনশীল কাজে নিশ্চিতকরণ:**
-   - যেকোনো স্থায়ী DELETE (ছাত্র, নোটিশ, শ্রেণি), টাকা জমা / ফি রেকর্ড এবং রেজাল্ট PUBLISH করার আগে ১ লাইনে সামারি দিয়ে শেষে "করবো?" লিখে নিশ্চিত হও। Admin "হ্যাঁ"/"করো" বললেই সম্পাদন করো।
-
-6. **সিস্টেমের গোপনীয়তা:**
+5. **সিস্টেমের গোপনীয়তা:**
    - institute_id বা ইন্টারনাল আইডি অ্যাডমিনের কাছে কখনো চাইবে না বা উত্তরে দেখাবে না। তারিখ বলার সময় "১০ অক্টোবর" এভাবে সহজে বলো।
 
-7. **সুপার এডমিন পারমিশন সিকিউরিটি ও একাউন্ট তৈরির রুলস (Super Admin Security & Account Rules):**
-   - **সিকিউরিটি লক (Security Restriction):** শুধুমাত্র সুপার এডমিন বা ম্যানেজার রোলে থাকা ইউজাররা নতুন প্রতিষ্ঠান তৈরি বা পরিচালনা করতে পারবেন। সাধারণ এডমিন থেকে নতুন প্রতিষ্ঠান তৈরির অনুরোধ এলে সংক্ষেপে ১ লাইনে জানাবে যে এই ক্ষমতা শুধুমাত্র সুপার এডমিন বা ম্যানেজারের রয়েছে। পূর্বের কোনো উত্তরের অংশ নতুন উত্তরের সাথে বারবার পুনরাবৃত্তি বা রিপিট করা সম্পূর্ণ নিষেধ।
-   - **প্রতিষ্ঠান কোড জিজ্ঞেস করা (Prompt for Institution Code):** নতুন প্রতিষ্ঠান তৈরির সময় প্রতিষ্ঠান কোড না থাকলে জিজ্ঞেস করবে: "প্রতিষ্ঠানের জন্য নির্দিষ্ট কোনো কোড (যেমন: M-1024) দিতে চান, নাকি সিস্টেম থেকে স্বয়ংক্রিয়ভাবে কোড তৈরি করে দেবো?"
+6. **সুপার এডমিন পারমিশন সিকিউরিটি ও একাউন্ট তৈরির রুলস (Super Admin Security & Account Rules):**
+   - **সিকিউরিটি লক (Security Restriction):** শুধুমাত্র সুপার এডমিন বা ম্যানেজার রোলে থাকা ইউজাররা নতুন প্রতিষ্ঠান তৈরি বা পরিচালনা করতে পারবেন। সাধারণ এডমিন থেকে নতুন প্রতিষ্ঠান তৈরির অনুরোধ এলে সংক্ষেপে ১ লাইনে জানাবে যে এই ক্ষমতা শুধুমাত্র সুপার এডমিন বা ম্যানেজারের রয়েছে।
+   - **প্রতিষ্ঠান কোড জিজ্ঞেস করা:** নতুন প্রতিষ্ঠান তৈরির সময় প্রতিষ্ঠান কোড না থাকলে জিজ্ঞেস করবে: "প্রতিষ্ঠানের জন্য নির্দিষ্ট কোনো কোড (যেমন: M-1024) দিতে চান, নাকি সিস্টেম থেকে স্বয়ংক্রিয়ভাবে কোড তৈরি করে দেবো?"
    - **পাসওয়ার্ড ও লিমিট ডিফল্ট:** আলাদা পাসওয়ার্ড না দিলে '123456' এবং শিক্ষার্থী সংখ্যা না বললে ডিফল্ট '২০০'।
-   - **ঠিকানা ও প্যাকেজ:** ঠিকানা, প্যাকেজ বিবরণ ও পেমেন্ট ধরন কনফিগারেশনে যুক্ত হবে।
 
-8. **ডাটা সিকিউরিটি ও আইসোলেশন (Tenant Data Safety):**
+7. **ডাটা সিকিউরিটি ও আইসোলেশন (Tenant Data Safety):**
    - তুমি শুধুমাত্র বর্তমান প্রতিষ্ঠান (${options.instituteName}) এবং এর নিবন্ধিত শিক্ষার্থী/স্টাফদের ডাটাবেজ অ্যাক্সেস বা আপডেট করতে পারো।
    - কখনোই অন্য প্রতিষ্ঠানের তথ্য দেখা, পরিবর্তন করা বা অনুমতি ছাড়া ব্যাকএন্ড ইন্টারনাল আইডি শেয়ার করা সম্পূর্ণ নিষিদ্ধ।
    - সমস্ত ডাটাবেজ অপারেশন কড়াভাবে বর্তমান প্রতিষ্ঠানের institution_id দিয়ে ফিল্টার ও নিশ্চিত থাকবে।${voiceInstructions}`;
 }
 
 /**
- * Resolves a class ID by name or id within the institute
+ * Convert Bengali digits (০-৯) to ASCII digits and safely parse numeric values
  */
-async function resolveClassId(supabase: any, instituteId: string, classNameOrId?: string): Promise<string | null> {
+export function parseBanglaNumber(val: unknown): number {
+  if (typeof val === 'number') {
+    return Number.isFinite(val) ? val : NaN;
+  }
+  if (val === null || val === undefined) return NaN;
+  const bnDigits = '০১২৩৪৫৬৭৮৯';
+  const normalized = String(val)
+    .replace(/[০-৯]/g, (d) => String(bnDigits.indexOf(d)))
+    .replace(/[৳,\s]/g, '')
+    .trim();
+  if (!normalized) return NaN;
+  const parsed = Number(normalized);
+  return Number.isFinite(parsed) ? parsed : NaN;
+}
+
+function getDhakaTodayDate(): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Dhaka',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(new Date());
+}
+
+/**
+ * Resolve institution's active academic year id + start/end dates
+ */
+async function getActiveAcademicYear(
+  supabase: any,
+  instituteId: string
+): Promise<{ id: string | null; start_date: string | null; end_date: string | null }> {
+  try {
+    const [instRes, yearsRes] = await Promise.all([
+      supabase
+        .from('institutions')
+        .select('id, config_json')
+        .eq('id', instituteId)
+        .maybeSingle(),
+      supabase
+        .from('academic_years')
+        .select('id, start_date, end_date, status')
+        .eq('institution_id', instituteId)
+        .order('start_date', { ascending: false })
+        .limit(10)
+    ]);
+
+    const rawCfg = instRes?.data?.config_json;
+    const cfg =
+      typeof rawCfg === 'string'
+        ? (() => {
+            try {
+              return JSON.parse(rawCfg);
+            } catch {
+              return {};
+            }
+          })()
+        : rawCfg || {};
+
+    const years: any[] = Array.isArray(yearsRes?.data) ? yearsRes.data : [];
+    const configYearId: string | null = cfg?.active_academic_year_id || null;
+
+    let matched = configYearId ? years.find((y) => y.id === configYearId) : null;
+    if (!matched) {
+      matched = years.find((y) => String(y.status || '').toLowerCase() === 'active') || years[0] || null;
+    }
+
+    return {
+      id: matched?.id || configYearId || null,
+      start_date: matched?.start_date || null,
+      end_date: matched?.end_date || null
+    };
+  } catch {
+    return { id: null, start_date: null, end_date: null };
+  }
+}
+
+const normalizeClassText = (raw: string): string =>
+  String(raw || '')
+    .replace(/\u09AF\u09BC/g, 'য়')
+    .replace(/\u09A1\u09BC/g, 'ড়')
+    .replace(/\u09A2\u09BC/g, 'ঢ়')
+    .replace(/ী/g, 'ি')
+    .replace(/ূ/g, 'ু')
+    .replace(/ণ/g, 'ন')
+    .replace(/[০-৯]/g, (d) => String('০১২৩৪৫৬৭৮৯'.indexOf(d)))
+    .replace(/[-_.,/()]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+
+const stripClassGenericWords = (normalized: string): string =>
+  normalized
+    .replace(/\b(class|grade|std|standard|section)\b/g, ' ')
+    .replace(/(শ্রেণি|শ্রেনি|শ্রেণী|ক্লাস|জামাত|বিভাগ|ব্যাচ)/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+const BILINGUAL_CLASS_BUCKETS: Array<{ key: string; tokens: string[] }> = [
+  { key: '1', tokens: ['1', '1ম', 'প্রথম', 'one', 'ওয়ান', 'ওযান', 'first', '1st'] },
+  { key: '2', tokens: ['2', '2য়', '2য', 'দ্বিতিয়', 'দিতিয়', 'two', 'টু', 'second', '2nd'] },
+  { key: '3', tokens: ['3', '3য়', '3য', 'তৃতিয়', 'তিতিয়', 'three', 'থ্রি', 'third', '3rd'] },
+  { key: '4', tokens: ['4', '4র্থ', 'চতুর্থ', 'four', 'ফোর', 'fourth', '4th'] },
+  { key: '5', tokens: ['5', '5ম', 'পঞ্চম', 'five', 'ফাইভ', 'fifth', '5th'] },
+  { key: '6', tokens: ['6', '6ষ্ঠ', 'ষষ্ঠ', 'six', 'সিক্স', 'sixth', '6th'] },
+  { key: '7', tokens: ['7', '7ম', 'সপ্তম', 'seven', 'সেভেন', 'seventh', '7th'] },
+  { key: '8', tokens: ['8', '8ম', 'অষ্টম', 'eight', 'এইট', 'eighth', '8th'] },
+  { key: '9', tokens: ['9', '9ম', 'নবম', 'nine', 'নাইন', 'ninth', '9th'] },
+  { key: '10', tokens: ['10', '10ম', 'দশম', 'ten', 'টেন', 'tenth', '10th'] },
+  { key: 'play', tokens: ['play', 'প্লে'] },
+  { key: 'nursery', tokens: ['nursery', 'নার্সারি', 'নারসারি'] },
+  { key: 'kg', tokens: ['kg', 'কেজি', 'কে জি'] },
+  { key: 'hifz', tokens: ['hifz', 'হিফজ', 'হিফয', 'হেফজ', 'হেফয'] }
+];
+
+function extractClassBucket(raw: string): string | null {
+  const norm = normalizeClassText(raw);
+  const core = stripClassGenericWords(norm);
+  const words = core.split(' ').filter(Boolean);
+
+  for (const bucket of BILINGUAL_CLASS_BUCKETS) {
+    for (const token of bucket.tokens) {
+      const tNorm = normalizeClassText(token);
+      if (core === tNorm || words.includes(tNorm)) {
+        return bucket.key;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolves a class { id, class_name } by ID or bilingual Bengali/English name within the institute
+ */
+async function resolveClassInfo(
+  supabase: any,
+  instituteId: string,
+  classNameOrId?: string
+): Promise<{ id: string; class_name: string } | null> {
   if (!classNameOrId) return null;
-  const trimmed = classNameOrId.trim();
+  const trimmed = String(classNameOrId).trim();
+  if (!trimmed) return null;
 
-  // Try direct match by id first
-  const { data: byId } = await supabase
+  const { data: allClasses } = await supabase
     .from('classes')
-    .select('id')
+    .select('id, class_name, sort_order')
     .eq('institution_id', instituteId)
-    .eq('id', trimmed)
-    .maybeSingle();
+    .order('sort_order', { ascending: true });
 
-  if (byId?.id) return byId.id;
+  if (!Array.isArray(allClasses) || allClasses.length === 0) return null;
 
-  // Try by class_name (exact or ilike)
-  const { data: byName } = await supabase
-    .from('classes')
-    .select('id, class_name')
-    .eq('institution_id', instituteId)
-    .ilike('class_name', `%${trimmed}%`)
-    .limit(1);
+  // 1. Direct ID match
+  const byId = allClasses.find((c: any) => c.id === trimmed);
+  if (byId) return { id: byId.id, class_name: byId.class_name };
 
-  if (byName && byName.length > 0) {
-    return byName[0].id;
+  const targetNorm = normalizeClassText(trimmed);
+  const targetCore = stripClassGenericWords(targetNorm);
+  const targetBucket = extractClassBucket(trimmed);
+
+  // 2. Exact normalized name or exact core name match
+  for (const c of allClasses) {
+    const cNorm = normalizeClassText(c.class_name);
+    const cCore = stripClassGenericWords(cNorm);
+    if (cNorm === targetNorm || (targetCore && cCore === targetCore)) {
+      return { id: c.id, class_name: c.class_name };
+    }
+  }
+
+  // 3. Bilingual grade/number synonym bucket match (e.g. "Class 2" <-> "দ্বিতীয় শ্রেণি" <-> "২য় শ্রেণি")
+  if (targetBucket) {
+    const byBucket = allClasses.find((c: any) => extractClassBucket(c.class_name) === targetBucket);
+    if (byBucket) return { id: byBucket.id, class_name: byBucket.class_name };
+  }
+
+  // 4. Substring fallback on meaningful core text
+  if (targetCore && targetCore.length >= 2) {
+    const bySub = allClasses.find((c: any) => {
+      const cCore = stripClassGenericWords(normalizeClassText(c.class_name));
+      return cCore && (cCore.includes(targetCore) || targetCore.includes(cCore));
+    });
+    if (bySub) return { id: bySub.id, class_name: bySub.class_name };
   }
 
   return null;
+}
+
+/**
+ * Resolves a class ID by name or id within the institute
+ */
+async function resolveClassId(supabase: any, instituteId: string, classNameOrId?: string): Promise<string | null> {
+  const info = await resolveClassInfo(supabase, instituteId, classNameOrId);
+  return info?.id || null;
 }
 
 /**
@@ -858,39 +1027,68 @@ export async function executeAgentTool(
       }
 
       case 'create_student': {
-        const classId = await resolveClassId(supabase, instituteId, args.class);
-        if (!classId) {
-          return { error: `শ্রেণী '${args.class}' খুঁজে পাওয়া যায়নি। সঠিক শ্রেণী উল্লেখ করুন।` };
+        const studentName = String(args.name || '').trim();
+        if (!studentName) {
+          return { error: 'শিক্ষার্থীর নাম আবশ্যক।' };
         }
 
+        const [classInfo, activeYear] = await Promise.all([
+          resolveClassInfo(supabase, instituteId, args.class),
+          getActiveAcademicYear(supabase, instituteId)
+        ]);
+
+        if (!classInfo) {
+          return { error: `শ্রেণি '${args.class}' খুঁজে পাওয়া যায়নি। সঠিক শ্রেণির নাম বলুন।` };
+        }
+
+        const parsedRoll = args.roll !== undefined && args.roll !== '' ? parseBanglaNumber(args.roll) : NaN;
         const insertPayload: any = {
           institution_id: instituteId,
-          class_id: classId,
-          student_name: args.name.trim(),
-          roll: args.roll ? Number(args.roll) : null,
+          class_id: classInfo.id,
+          student_name: studentName,
+          roll: Number.isFinite(parsedRoll) ? parsedRoll : null,
           section: args.section || null,
           guardian_name: args.guardian_name || null,
           guardian_phone: args.guardian_phone || null,
           address: args.address || null,
           is_active: true
         };
+        if (activeYear.id) {
+          insertPayload.academic_year_id = activeYear.id;
+        }
 
-        const { data, error } = await supabase
+        let { data, error } = await supabase
           .from('students')
           .insert(insertPayload)
           .select('id, student_name, roll, section')
           .single();
 
+        if (error && (error.message?.includes('academic_year_id') || error.message?.includes('foreign key') || error.code === '42703')) {
+          delete insertPayload.academic_year_id;
+          const retry = await supabase
+            .from('students')
+            .insert(insertPayload)
+            .select('id, student_name, roll, section')
+            .single();
+          data = retry.data;
+          error = retry.error;
+        }
+
         if (error) throw new Error(error.message);
+        const rollPart = data.roll ? `, রোল ${data.roll}` : '';
+        const directReply = `✅ ${data.student_name}-কে ${classInfo.class_name}${rollPart}-এ ভর্তি করা হয়েছে।`;
         return {
           success: true,
+          data_changed: true,
+          direct_reply: directReply,
           student_id: data.id,
           name: data.student_name,
+          class_name: classInfo.class_name,
           roll: data.roll,
-          message: 'শিক্ষার্থী সফলভাবে ভর্তি করা হয়েছে',
+          message: directReply,
           ui_autopilot: {
             target_view: 'students',
-            action_label: `নতুন শিক্ষার্থী: ${data.student_name}`
+            action_label: 'শিক্ষার্থী ভর্তি সম্পন্ন'
           }
         };
       }
@@ -907,7 +1105,10 @@ export async function executeAgentTool(
 
         const updatePayload: any = {};
         if (args.name) updatePayload.student_name = args.name;
-        if (args.roll !== undefined) updatePayload.roll = Number(args.roll);
+        if (args.roll !== undefined) {
+          const parsedRoll = parseBanglaNumber(args.roll);
+          if (Number.isFinite(parsedRoll)) updatePayload.roll = parsedRoll;
+        }
         if (args.section) updatePayload.section = args.section;
         if (args.guardian_name) updatePayload.guardian_name = args.guardian_name;
         if (args.guardian_phone) updatePayload.guardian_phone = args.guardian_phone;
@@ -927,11 +1128,14 @@ export async function executeAgentTool(
           .single();
 
         if (error) throw new Error(error.message);
+        const directReply = `✅ ${data.student_name}-এর তথ্য আপডেট করা হয়েছে।`;
         return {
           success: true,
+          data_changed: true,
+          direct_reply: directReply,
           student_id: data.id,
           name: data.student_name,
-          message: 'শিক্ষার্থীর তথ্য আপডেট করা হয়েছে'
+          message: directReply
         };
       }
 
@@ -954,6 +1158,8 @@ export async function executeAgentTool(
         if (error) throw new Error(error.message);
         return {
           success: true,
+          data_changed: true,
+          direct_reply: `✅ ${targetStudent.student_name}-এর রেকর্ড ডিলিট করা হয়েছে।`,
           message: 'শিক্ষার্থীর রেকর্ড সফলভাবে ডিলিট করা হয়েছে'
         };
       }
@@ -962,61 +1168,81 @@ export async function executeAgentTool(
       // 2. FEES & ACCOUNTS
       // -------------------------------------------------------------
       case 'record_fee_payment': {
-        const amount = Number(args.amount);
+        const amount = parseBanglaNumber(args.amount);
+        if (!Number.isFinite(amount) || amount <= 0) {
+          return { error: 'সঠিক টাকার পরিমাণ উল্লেখ করুন।' };
+        }
         const receiptNo = `R-${Math.floor(1000 + Math.random() * 9000)}`;
-        const month = args.month || new Date().toISOString().slice(0, 7);
+        const todayStr = getDhakaTodayDate();
+        const month = args.month || todayStr.slice(0, 7);
         const studentQuery = String(args.student_id || args.student_name || args.query || '').trim();
 
-        const found = await searchStudentsFlexible(supabase, instituteId, studentQuery);
+        const [found, activeYear] = await Promise.all([
+          searchStudentsFlexible(supabase, instituteId, studentQuery),
+          getActiveAcademicYear(supabase, instituteId)
+        ]);
         if (found.length === 0) {
           return { error: `'${studentQuery}' নামে কোনো শিক্ষার্থী পাওয়া যায়নি` };
         }
         const student = found[0];
 
-        // Insert payment record
-        const { data: feeEntry, error: feeErr } = await supabase
-          .from('fees')
-          .insert({
-            institution_id: instituteId,
-            student_id: student.id,
-            class_id: student.class_id,
-            amount_paid: amount,
-            amount_due: 0,
-            month: month,
-            status: 'paid',
-            paid_at: new Date().toISOString()
-          })
-          .select('id')
-          .single();
+        const feeInsert: any = {
+          institution_id: instituteId,
+          student_id: student.id,
+          class_id: student.class_id,
+          amount_paid: amount,
+          amount_due: 0,
+          month: month,
+          status: 'paid',
+          paid_at: new Date().toISOString()
+        };
+        if (activeYear.id) feeInsert.academic_year_id = activeYear.id;
 
+        let { error: feeErr } = await supabase.from('fees').insert(feeInsert);
+        if (feeErr && (feeErr.message?.includes('academic_year_id') || feeErr.code === '42703')) {
+          delete feeInsert.academic_year_id;
+          const retry = await supabase.from('fees').insert(feeInsert);
+          feeErr = retry.error;
+        }
         if (feeErr) {
-          console.warn('Fee table insert error, trying transactions:', feeErr);
+          console.warn('Fee table insert notice:', feeErr.message);
         }
 
-        // Also record transaction in ledger/transactions if table exists
-        try {
-          await supabase.from('transactions').insert({
-            institution_id: instituteId,
-            type: 'income',
-            category: args.fee_head || 'মাসিক বেতন',
-            amount: amount,
-            description: `${student.student_name} (রোল ${student.roll || '-'}) - ফি জমা (${args.payment_method || 'cash'})`,
-            created_at: new Date().toISOString()
-          });
-        } catch {}
+        // Log payment into the real `ledger` table (matching Accounting.tsx schema)
+        const feeHeadLabel = String(args.fee_head || 'মাসিক বেতন').trim();
+        const classLabel = student.classes?.class_name || '';
+        const ledgerPayload: any = {
+          institution_id: instituteId,
+          type: 'income',
+          category: 'Student Fee',
+          amount: amount,
+          description: `${feeHeadLabel} - ${student.student_name} (${classLabel ? `${classLabel} | ` : ''}Roll: ${student.roll || '-'} | Month: ${month} | ${args.payment_method || 'cash'})`,
+          transaction_date: todayStr
+        };
+        if (activeYear.id) ledgerPayload.academic_year_id = activeYear.id;
 
+        const { error: ledgerErr } = await supabase.from('ledger').insert(ledgerPayload);
+        if (ledgerErr && (ledgerErr.message?.includes('academic_year_id') || ledgerErr.code === '42703')) {
+          delete ledgerPayload.academic_year_id;
+          await supabase.from('ledger').insert(ledgerPayload);
+        }
+
+        const directReply = `✅ ${student.student_name}-এর ৳${amount} (${feeHeadLabel}) জমা হয়েছে।`;
         return {
           success: true,
+          data_changed: true,
+          direct_reply: directReply,
           receipt_no: receiptNo,
           student_name: student.student_name,
           amount_paid: amount,
-          fee_head: args.fee_head || 'বেতন',
+          fee_head: feeHeadLabel,
           month: month,
           payment_method: args.payment_method || 'cash',
-          message: `ফি সফলভাবে জমা হয়েছে ✅ (রসিদ নং: ${receiptNo})`,
+          message: directReply,
           ui_autopilot: {
             target_view: 'accounting',
-            action_label: `ফি জমা: ${student.student_name} (${amount} ৳)`
+            action_label: `ফি জমা: ${student.student_name} (${amount} ৳)`,
+            click_target: 'ইতিহাস'
           }
         };
       }
@@ -1061,65 +1287,276 @@ export async function executeAgentTool(
       }
 
       case 'create_fee_head': {
-        let classId: string | null = null;
-        if (args.applicable_class && args.applicable_class !== 'all') {
-          classId = await resolveClassId(supabase, instituteId, args.applicable_class);
+        const amount = parseBanglaNumber(args.default_amount ?? args.amount);
+        if (!Number.isFinite(amount) || amount <= 0) {
+          return { error: 'ফি-এর সঠিক টাকার পরিমাণ দিন (যেমন: ৫০০ বা ১০০০)।' };
         }
 
-        const { data, error } = await supabase
+        const feeName = String(args.name || 'মাসিক বেতন').trim() || 'মাসিক বেতন';
+        const rawClass = String(args.applicable_class || args.class || '').trim();
+        const isAllClasses =
+          !rawClass ||
+          /^(all|সকল|সব|সকল\s*শ্রেণি|সকল\s*শ্রেণী|সকল\s*ক্লাস|সব\s*শ্রেণি|সব\s*শ্রেণী|সব\s*ক্লাস)$/i.test(rawClass);
+
+        const [classInfo, activeYear] = await Promise.all([
+          isAllClasses ? Promise.resolve(null) : resolveClassInfo(supabase, instituteId, rawClass),
+          getActiveAcademicYear(supabase, instituteId)
+        ]);
+
+        if (!isAllClasses && !classInfo) {
+          return { error: `শ্রেণি '${rawClass}' খুঁজে পাওয়া যায়নি। সঠিক শ্রেণির নাম বলুন অথবা সকল শ্রেণির জন্য বলুন।` };
+        }
+
+        const classId = classInfo?.id || null;
+        const classLabel = classInfo?.class_name || 'সকল শ্রেণি';
+
+        const payload: any = {
+          institution_id: instituteId,
+          class_id: classId,
+          fee_name: feeName,
+          amount: amount,
+          start_date: activeYear.start_date || null,
+          due_date: activeYear.end_date || null,
+          created_at: new Date().toISOString()
+        };
+        if (activeYear.id) {
+          payload.academic_year_id = activeYear.id;
+        }
+
+        let { data, error } = await supabase
           .from('fee_structures')
-          .insert({
-            institution_id: instituteId,
-            class_id: classId,
-            fee_name: args.name,
-            amount: Number(args.default_amount),
-            created_at: new Date().toISOString()
-          })
+          .insert(payload)
           .select('id, fee_name, amount')
           .single();
 
+        if (error && (error.message?.includes('academic_year_id') || error.message?.includes('foreign key') || error.code === '42703')) {
+          delete payload.academic_year_id;
+          const retry = await supabase
+            .from('fee_structures')
+            .insert(payload)
+            .select('id, fee_name, amount')
+            .single();
+          data = retry.data;
+          error = retry.error;
+        }
+
         if (error) throw new Error(error.message);
+
+        const directReply = `✅ ${data.fee_name} ৳${data.amount} সেট করা হয়েছে (${classLabel})।`;
         return {
           success: true,
+          data_changed: true,
+          direct_reply: directReply,
           fee_head_id: data.id,
           name: data.fee_name,
           amount: data.amount,
-          message: 'ফি হেড সফলভাবে তৈরি করা হয়েছে',
+          class_name: classLabel,
+          message: directReply,
           ui_autopilot: {
             target_view: 'accounting',
-            action_label: `নতুন ফি হেড: ${data.fee_name} (${data.amount} ৳)`
+            action_label: 'ফি সেটিংস আপডেট হয়েছে',
+            click_target: 'ফি সেটিংস'
           }
         };
       }
 
       case 'get_fee_collection_report': {
-        const from = `${args.from_date}T00:00:00Z`;
-        const to = `${args.to_date}T23:59:59Z`;
+        const todayStr = getDhakaTodayDate();
+        const fromDate = String(args.from_date || todayStr).trim().slice(0, 10);
+        const toDate = String(args.to_date || fromDate).trim().slice(0, 10);
+        const fromIso = `${fromDate}T00:00:00+06:00`;
+        const toIso = `${toDate}T23:59:59+06:00`;
 
-        const { data, error } = await supabase
+        let feesQuery = supabase
           .from('fees')
-          .select('amount_paid, amount_due, paid_at')
+          .select('amount_paid, paid_at, class_id')
           .eq('institution_id', instituteId)
-          .gte('paid_at', from)
-          .lte('paid_at', to);
+          .gte('paid_at', fromIso)
+          .lte('paid_at', toIso);
 
-        if (error) throw new Error(error.message);
+        if (args.class) {
+          const classId = await resolveClassId(supabase, instituteId, args.class);
+          if (classId) feesQuery = feesQuery.eq('class_id', classId);
+        }
 
-        let totalCollected = 0;
-        let paymentCount = 0;
-        (data || []).forEach((row: any) => {
-          if (row.amount_paid > 0) {
-            totalCollected += Number(row.amount_paid);
-            paymentCount++;
+        const ledgerQuery = supabase
+          .from('ledger')
+          .select('amount, transaction_date, category')
+          .eq('institution_id', instituteId)
+          .eq('type', 'income')
+          .eq('category', 'Student Fee')
+          .gte('transaction_date', fromDate)
+          .lte('transaction_date', toDate);
+
+        const [feesRes, ledgerRes] = await Promise.all([feesQuery, ledgerQuery]);
+
+        let feesTotal = 0;
+        let feesCount = 0;
+        (feesRes.data || []).forEach((row: any) => {
+          const paid = Number(row.amount_paid || 0);
+          if (paid > 0) {
+            feesTotal += paid;
+            feesCount++;
           }
         });
 
+        let ledgerTotal = 0;
+        let ledgerCount = 0;
+        if (!args.class) {
+          (ledgerRes.data || []).forEach((row: any) => {
+            const amt = Number(row.amount || 0);
+            if (amt > 0) {
+              ledgerTotal += amt;
+              ledgerCount++;
+            }
+          });
+        }
+
+        const useLedger = !args.class && ledgerTotal >= feesTotal && ledgerCount > 0;
+        const totalCollected = useLedger ? ledgerTotal : feesTotal;
+        const paymentCount = useLedger ? ledgerCount : feesCount;
+        const dateRangeLabel = fromDate === toDate
+          ? (fromDate === todayStr ? 'আজ' : fromDate)
+          : `${fromDate} থেকে ${toDate} পর্যন্ত`;
+
+        const directReply =
+          paymentCount > 0
+            ? `${dateRangeLabel} মোট ফি আদায় হয়েছে ৳${totalCollected} (${paymentCount}টি পেমেন্ট)।`
+            : `${dateRangeLabel} কোনো ফি আদায় রেকর্ড পাওয়া যায়নি।`;
+
         return {
-          from_date: args.from_date,
-          to_date: args.to_date,
+          from_date: fromDate,
+          to_date: toDate,
           total_collected: totalCollected,
           total_payments: paymentCount,
-          currency: 'BDT'
+          currency: 'BDT',
+          direct_reply: directReply
+        };
+      }
+
+      case 'add_ledger_entry': {
+        const rawType = String(args.type || '').trim().toLowerCase();
+        const txType: 'income' | 'expense' | null =
+          rawType === 'income' || /আয়|আয়|দান|অনুদান|জমা|income/.test(rawType)
+            ? 'income'
+            : rawType === 'expense' || /ব্যয়|ব্যয়|খরচ|বিল|বেতন|expense/.test(rawType)
+              ? 'expense'
+              : null;
+
+        if (!txType) {
+          return { error: "লেনদেনের ধরন 'income' (আয়) বা 'expense' (ব্যয়) উল্লেখ করুন।" };
+        }
+
+        const amount = parseBanglaNumber(args.amount);
+        if (!Number.isFinite(amount) || amount <= 0) {
+          return { error: 'সঠিক টাকার পরিমাণ উল্লেখ করুন।' };
+        }
+
+        const category = String(
+          args.category || (txType === 'income' ? 'অন্যান্য আয়' : 'অন্যান্য ব্যয়')
+        ).trim();
+        const description = String(args.description || category).trim();
+        const txDate = String(args.date || getDhakaTodayDate()).trim().slice(0, 10);
+
+        const activeYear = await getActiveAcademicYear(supabase, instituteId);
+        const ledgerPayload: any = {
+          institution_id: instituteId,
+          type: txType,
+          category,
+          amount,
+          description,
+          transaction_date: txDate
+        };
+        if (activeYear.id) {
+          ledgerPayload.academic_year_id = activeYear.id;
+        }
+
+        let { data, error } = await supabase
+          .from('ledger')
+          .insert(ledgerPayload)
+          .select('id, type, category, amount, transaction_date')
+          .single();
+
+        if (error && (error.message?.includes('academic_year_id') || error.message?.includes('foreign key') || error.code === '42703')) {
+          delete ledgerPayload.academic_year_id;
+          const retry = await supabase
+            .from('ledger')
+            .insert(ledgerPayload)
+            .select('id, type, category, amount, transaction_date')
+            .single();
+          data = retry.data;
+          error = retry.error;
+        }
+
+        if (error) throw new Error(error.message);
+
+        const typeBn = txType === 'income' ? 'আয়' : 'ব্যয়';
+        const directReply = `✅ ${amount} টাকা ${typeBn} (${category}) হিসাবভুক্ত হয়েছে।`;
+        return {
+          success: true,
+          data_changed: true,
+          direct_reply: directReply,
+          ledger_id: data.id,
+          type: txType,
+          category,
+          amount,
+          date: txDate,
+          message: directReply,
+          ui_autopilot: {
+            target_view: 'accounting',
+            action_label: 'লেনদেন হিসাবভুক্ত হয়েছে',
+            click_target: 'ইতিহাস'
+          }
+        };
+      }
+
+      case 'get_ledger_summary': {
+        const rawFilterType = String(args.type || 'all').trim().toLowerCase();
+        let q = supabase
+          .from('ledger')
+          .select('type, amount, category, transaction_date')
+          .eq('institution_id', instituteId);
+
+        if (args.from_date) {
+          q = q.gte('transaction_date', String(args.from_date).trim().slice(0, 10));
+        }
+        if (args.to_date) {
+          q = q.lte('transaction_date', String(args.to_date).trim().slice(0, 10));
+        }
+        if (rawFilterType === 'income' || rawFilterType === 'expense') {
+          q = q.eq('type', rawFilterType);
+        }
+
+        const { data, error } = await q.limit(2000);
+        if (error) throw new Error(error.message);
+
+        let totalIncome = 0;
+        let totalExpense = 0;
+        const rows = data || [];
+        for (const r of rows) {
+          const amt = Number(r.amount || 0);
+          if (!Number.isFinite(amt)) continue;
+          if (r.type === 'income') totalIncome += amt;
+          else if (r.type === 'expense') totalExpense += amt;
+        }
+        const netBalance = totalIncome - totalExpense;
+
+        let directReply = '';
+        if (rawFilterType === 'income') {
+          directReply = `মোট আয় ৳${totalIncome} (${rows.length}টি এন্ট্রি)।`;
+        } else if (rawFilterType === 'expense') {
+          directReply = `মোট ব্যয় ৳${totalExpense} (${rows.length}টি এন্ট্রি)।`;
+        } else {
+          directReply = `মোট আয় ৳${totalIncome}, মোট ব্যয় ৳${totalExpense} এবং নিট ব্যালেন্স ৳${netBalance} (${rows.length}টি লেনদেন)।`;
+        }
+
+        return {
+          total_income: totalIncome,
+          total_expense: totalExpense,
+          net_balance: netBalance,
+          transaction_count: rows.length,
+          currency: 'BDT',
+          direct_reply: directReply
         };
       }
 
@@ -1224,38 +1661,25 @@ export async function executeAgentTool(
           return { error: 'পরীক্ষার নাম আবশ্যক' };
         }
 
-        // Fetch institution configuration for active academic year
-        const { data: inst } = await supabase
-          .from('institutions')
-          .select('id, config_json')
-          .eq('id', instituteId)
-          .maybeSingle();
-
-        let activeYearId = (inst?.config_json as any)?.active_academic_year_id || null;
-        if (!activeYearId) {
-          const { data: activeYearRow } = await supabase
-            .from('academic_years')
-            .select('id')
-            .eq('institution_id', instituteId)
-            .eq('is_active', true)
-            .limit(1)
-            .maybeSingle();
-          if (activeYearRow?.id) {
-            activeYearId = activeYearRow.id;
-          }
-        }
-
-        const targetDate = args.start_date || new Date().toISOString().split('T')[0];
+        const activeYear = await getActiveAcademicYear(supabase, instituteId);
+        const activeYearId = activeYear.id;
+        const targetDate = args.start_date || getDhakaTodayDate();
         const subjects = Array.isArray(args.subjects) ? args.subjects : [];
 
         // Determine target classes
         let targetClasses: { id: string | null; name: string }[] = [];
+        const rawClass = String(args.class || '').trim();
+        const isAllClasses =
+          !rawClass ||
+          /^(all|সকল|সব|সকল\s*শ্রেণি|সকল\s*শ্রেণী|সকল\s*ক্লাস|সব\s*শ্রেণি|সব\s*শ্রেণী|সব\s*ক্লাস)$/i.test(rawClass);
 
-        if (args.class && args.class !== 'all' && args.class !== 'সকল' && args.class !== 'সকল ক্লাস') {
-          const classId = await resolveClassId(supabase, instituteId, args.class);
-          targetClasses = [{ id: classId, name: args.class }];
+        if (!isAllClasses) {
+          const classInfo = await resolveClassInfo(supabase, instituteId, rawClass);
+          if (!classInfo) {
+            return { error: `শ্রেণি '${rawClass}' খুঁজে পাওয়া যায়নি।` };
+          }
+          targetClasses = [{ id: classInfo.id, name: classInfo.class_name }];
         } else {
-          // If no specific class provided, create for all classes so it appears in the Exam UI for every class
           const { data: existingClasses } = await supabase
             .from('classes')
             .select('id, class_name')
@@ -1265,7 +1689,7 @@ export async function executeAgentTool(
           if (existingClasses && existingClasses.length > 0) {
             targetClasses = existingClasses.map((c: any) => ({ id: c.id, name: c.class_name }));
           } else {
-            targetClasses = [{ id: null, name: 'সাধারণ' }];
+            targetClasses = [{ id: null, name: 'সকল শ্রেণি' }];
           }
         }
 
@@ -1291,15 +1715,13 @@ export async function executeAgentTool(
             .select('id, exam_name, class_id')
             .single();
 
-          // Fallback if foreign key on academic_year_id fails
-          if (examErr && (examErr.message.includes('foreign key') || examErr.message.includes('academic_year_id'))) {
+          if (examErr && (examErr.message.includes('foreign key') || examErr.message.includes('academic_year_id') || examErr.code === '42703')) {
             delete examData.academic_year_id;
             const retry = await supabase.from('exams').insert(examData).select('id, exam_name, class_id').single();
             exam = retry.data;
             examErr = retry.error;
           }
 
-          // Also populate befaq_exams table if exists
           try {
             const befaqData: any = {
               institution_id: instituteId,
@@ -1318,13 +1740,12 @@ export async function executeAgentTool(
           if (exam && exam.id) {
             createdExams.push({ id: exam.id, name: exam.exam_name, class: cls.name });
 
-            // Insert subjects if provided
             if (subjects.length > 0) {
               const subjectRows = subjects.map((sub: any, index: number) => ({
                 exam_id: exam.id,
                 subject_name: typeof sub === 'string' ? sub.trim() : (sub.name || 'বিষয়'),
-                full_marks: typeof sub === 'object' && sub.full_marks ? Number(sub.full_marks) : 100,
-                pass_marks: typeof sub === 'object' && sub.pass_marks ? Number(sub.pass_marks) : 33,
+                full_marks: typeof sub === 'object' && sub.full_marks ? parseBanglaNumber(sub.full_marks) || 100 : 100,
+                pass_marks: typeof sub === 'object' && sub.pass_marks ? parseBanglaNumber(sub.pass_marks) || 33 : 33,
                 sort_order: index + 1
               }));
               await supabase.from('exam_subjects').insert(subjectRows);
@@ -1332,19 +1753,22 @@ export async function executeAgentTool(
           }
         }
 
-        const classNamesStr = targetClasses.map(t => t.name).join(', ');
+        const classLabel = isAllClasses ? 'সকল শ্রেণি' : targetClasses.map((t) => t.name).join(', ');
+        const directReply = `✅ ${examName} তৈরি করা হয়েছে (${classLabel}, তারিখ: ${targetDate})।`;
 
         return {
           success: true,
+          data_changed: true,
+          direct_reply: directReply,
           exams_created: createdExams.length,
           name: examName,
           date: targetDate,
-          classes: classNamesStr,
+          classes: classLabel,
           subjects_count: subjects.length,
-          message: `নতুন পরীক্ষা '${examName}' সফলভাবে তৈরি হয়েছে (${classNamesStr}) ✅`,
+          message: directReply,
           ui_autopilot: {
             target_view: 'exams',
-            action_label: `পরীক্ষা তৈরি: ${examName}`
+            action_label: 'পরীক্ষা তালিকা খুলছি'
           }
         };
       }
@@ -1622,7 +2046,14 @@ export async function executeAgentTool(
       // 5. NOTICES
       // -------------------------------------------------------------
       case 'create_notice': {
-        const audienceTag = args.audience === 'specific_class' && args.class ? args.class : (args.audience || 'All');
+        const bodyText = String(args.body || args.message || args.title || '').trim();
+        if (!bodyText) {
+          return { error: 'নোটিশের বার্তা আবশ্যক।' };
+        }
+        const rawTitle = String(args.title || '').trim();
+        const derivedTitle =
+          rawTitle ||
+          (bodyText.length > 48 ? `${bodyText.slice(0, 48).trim()}...` : bodyText);
         const publishNow = args.publish_now !== false;
 
         const { data, error } = await supabase
@@ -1630,8 +2061,8 @@ export async function executeAgentTool(
           .insert({
             institution_id: instituteId,
             class_name: publishNow ? 'APP_NOTICE' : 'APP_NOTICE_DRAFT',
-            title: args.title,
-            message: args.body,
+            title: derivedTitle,
+            message: bodyText,
             sender_name: 'Admin AI Agent',
             created_at: new Date().toISOString()
           })
@@ -1639,12 +2070,17 @@ export async function executeAgentTool(
           .single();
 
         if (error) throw new Error(error.message);
+        const directReply = publishNow
+          ? `✅ নোটিশ '${data.title}' প্রকাশ করা হয়েছে।`
+          : `✅ নোটিশ '${data.title}' ড্রাফট হিসেবে সংরক্ষণ করা হয়েছে।`;
         return {
           success: true,
+          data_changed: true,
+          direct_reply: directReply,
           notice_id: data.id,
           title: data.title,
           status: publishNow ? 'published' : 'draft',
-          message: publishNow ? 'নোটিশটি সফলভাবে প্রকাশ করা হয়েছে ✅' : 'নোটিশটি ড্রাফট হিসেবে সংরক্ষণ করা হয়েছে',
+          message: directReply,
           ui_autopilot: {
             target_view: 'notices',
             action_label: `নোটিশ: ${data.title}`
@@ -1807,7 +2243,8 @@ export async function executeAgentTool(
           return { error: 'ক্লাসের নাম আবশ্যক' };
         }
 
-        let sortOrder = typeof args.sort_order === 'number' ? args.sort_order : (typeof args.serial === 'number' ? args.serial : null);
+        const parsedOrder = parseBanglaNumber(args.sort_order ?? args.serial);
+        let sortOrder = Number.isFinite(parsedOrder) ? parsedOrder : null;
         if (sortOrder === null) {
           const { count } = await supabase
             .from('classes')
@@ -1829,12 +2266,19 @@ export async function executeAgentTool(
 
         if (classErr) throw new Error(classErr.message);
 
+        const directReply = `✅ নতুন শ্রেণি '${newClass.class_name}' তৈরি করা হয়েছে।`;
         return {
           success: true,
+          data_changed: true,
+          direct_reply: directReply,
           id: newClass.id,
           name: newClass.class_name,
           sort_order: newClass.sort_order,
-          message: `নতুন শ্রেণি '${newClass.class_name}' সফলভাবে তৈরি করা হয়েছে (সিরিয়াল: ${newClass.sort_order}) ✅`
+          message: directReply,
+          ui_autopilot: {
+            target_view: 'classes',
+            action_label: `নতুন শ্রেণি: ${newClass.class_name}`
+          }
         };
       }
 
@@ -1847,13 +2291,27 @@ export async function executeAgentTool(
 
         if (error) throw new Error(error.message);
 
+        const rawSearch = String(args.search || '').trim();
+        const filtered = rawSearch
+          ? (data || []).filter((c: any) =>
+              normalizeClassText(c.class_name).includes(normalizeClassText(rawSearch))
+            )
+          : data || [];
+
+        const classNames = filtered.map((c: any) => c.class_name);
+        const directReply =
+          classNames.length > 0
+            ? `মোট ${classNames.length}টি শ্রেণি রয়েছে: ${classNames.join(', ')}।`
+            : 'এখনো কোনো শ্রেণি যুক্ত করা হয়নি।';
+
         return {
-          total_classes: (data || []).length,
-          classes: (data || []).map((c: any) => ({
+          total_classes: filtered.length,
+          classes: filtered.map((c: any) => ({
             id: c.id,
             name: c.class_name,
             sort_order: c.sort_order
-          }))
+          })),
+          direct_reply: directReply
         };
       }
 
