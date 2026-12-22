@@ -665,6 +665,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
   const [editStudentLimit, setEditStudentLimit] = useState<number>(0);
   const [editBranchLimit, setEditBranchLimit] = useState<number>(0);
   const [editSharedBranchStudentLimit, setEditSharedBranchStudentLimit] = useState<boolean>(true);
+  const [editAllowSelfPromotion, setEditAllowSelfPromotion] = useState<boolean>(true);
   const [editMarketerId, setEditMarketerId] = useState<string>('');
   const [editMarketerCommissionRate, setEditMarketerCommissionRate] = useState<number | ''>('');
   const [marketersList, setMarketersList] = useState<any[]>([]);
@@ -2539,6 +2540,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
       setEditStudentLimit(userConfig?.student_limit !== undefined ? Number(userConfig.student_limit) : 200);
       setEditBranchLimit(userConfig?.branch_limit !== undefined ? Number(userConfig.branch_limit) : 0);
       setEditSharedBranchStudentLimit(userConfig?.shared_branch_student_limit !== false);
+      setEditAllowSelfPromotion(userConfig?.allow_self_promotion !== false);
       const pinValue = typeof userConfig?.user_pin === 'string' ? userConfig.user_pin : '';
       initialUserPinRef.current = pinValue.trim();
       setEditPassword(pinValue);
@@ -2859,6 +2861,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
         student_limit: editStudentLimit,
         branch_limit: editBranchLimit,
         shared_branch_student_limit: editSharedBranchStudentLimit,
+        allow_self_promotion: editAllowSelfPromotion,
         institute_code: editInstituteCode.trim(),
         marketer_id: editMarketerId || null,
         marketer_name: editMarketerId ? (selectedMarketerObj?.full_name || latestConfig?.marketer_name || '') : null,
@@ -5649,6 +5652,35 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                                       </div>
                                     );
                                   })}
+                              </div>
+
+                              <div className={`mt-4 p-4 sm:p-5 rounded-3xl border flex items-center justify-between gap-4 ${editAllowSelfPromotion ? (madrasah?.theme === 'dark' ? 'bg-emerald-950/20 border-emerald-800/50' : 'bg-emerald-50/60 border-emerald-200') : (madrasah?.theme === 'dark' ? 'bg-amber-950/25 border-amber-700/50' : 'bg-amber-50 border-amber-200')}`}>
+                                <div className="space-y-1 min-w-0">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className={`text-xs font-black font-noto ${madrasah?.theme === 'dark' ? 'text-slate-100' : 'text-slate-800'}`}>
+                                      প্রতিষ্ঠান নিজে প্রমোশন করতে পারবে
+                                    </span>
+                                    <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ${editAllowSelfPromotion ? 'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300' : 'bg-amber-200 dark:bg-amber-900/50 text-amber-800 dark:text-amber-300'}`}>
+                                      {editAllowSelfPromotion ? 'অনুমোদিত (Unlocked)' : 'লক করা (Locked)'}
+                                    </span>
+                                  </div>
+                                  <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 font-noto leading-relaxed">
+                                    বন্ধ থাকলে প্রতিষ্ঠানের অ্যাডমিন নিজে প্রমোশন চালাতে পারবে না — শুধুমাত্র সুপার অ্যাডমিন / ম্যানেজার প্রমোশন সম্পন্ন করতে পারবেন।
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (canWrite('permissions')) {
+                                      setEditAllowSelfPromotion((prev) => !prev);
+                                    } else {
+                                      setStatusModal({ show: true, type: 'error', title: 'অনুমতি নেই', message: 'আপনার মডিউল পারমিশন পরিবর্তন করার অনুমতি নেই।' });
+                                    }
+                                  }}
+                                  className={`w-12 h-6 rounded-full transition-all relative shrink-0 ${editAllowSelfPromotion ? 'bg-emerald-500' : (madrasah?.theme === 'dark' ? 'bg-slate-700' : 'bg-slate-300')} ${!canWrite('permissions') ? 'cursor-not-allowed opacity-80' : 'cursor-pointer'}`}
+                                >
+                                  <div className={`w-4 h-4 bg-white rounded-full absolute top-1 transition-all ${editAllowSelfPromotion ? 'left-7' : 'left-1'}`} />
+                                </button>
                               </div>
 
                               {editModules.public_website && (

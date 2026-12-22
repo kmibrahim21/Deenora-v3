@@ -162,6 +162,10 @@ const AuthenticatedApp: React.FC = () => {
     setSelectedYear,
     isHistoricalMode,
     resetToActiveYear,
+    isViewingArchivedYear,
+    viewedAcademicYear,
+    realActiveAcademicYear,
+    returnToActiveYear,
     loading,
     authError,
     handleLogout,
@@ -1307,7 +1311,14 @@ const AuthenticatedApp: React.FC = () => {
             madrasah={madrasah}
             defaultClassId={selectedClass?.id}
             isEditing={isEditing}
-            activeYear={activeYear}
+            activeYear={selectedYear || activeYear}
+            isViewingArchivedYear={isViewingArchivedYear}
+            viewedAcademicYear={viewedAcademicYear}
+            realActiveAcademicYear={realActiveAcademicYear}
+            onReturnToActiveYear={() => {
+              returnToActiveYear();
+              triggerRefresh();
+            }}
             onSuccess={(updatedStudent) => {
               if (updatedStudent) {
                 setSelectedStudent(updatedStudent);
@@ -1360,9 +1371,16 @@ const AuthenticatedApp: React.FC = () => {
             onClose={() => handleBack('account')}
             onUpdate={refreshMadrasah}
             lang={lang}
+            userRole={profile?.role}
             selectedViewingYear={selectedYear}
-            onSelectViewingYear={setSelectedYear}
-            onResetViewingYear={resetToActiveYear}
+            onSelectViewingYear={(yr) => {
+              setSelectedYear(yr);
+              triggerRefresh();
+            }}
+            onResetViewingYear={() => {
+              returnToActiveYear();
+              triggerRefresh();
+            }}
           />
         );
       case "public-website":
@@ -1741,6 +1759,13 @@ const AuthenticatedApp: React.FC = () => {
             userId={session?.user?.id}
             profile={profile}
             activeYear={selectedYear || activeYear}
+            isViewingArchivedYear={isViewingArchivedYear}
+            viewedAcademicYear={viewedAcademicYear}
+            realActiveAcademicYear={realActiveAcademicYear}
+            onReturnToActiveYear={() => {
+              returnToActiveYear();
+              triggerRefresh();
+            }}
             triggerRefresh={triggerRefresh}
           />
         );
@@ -1954,8 +1979,12 @@ const AuthenticatedApp: React.FC = () => {
       profile={profile}
       isMobileChatActive={isMobileChatActive}
       selectedYear={selectedYear}
-      isHistoricalMode={isHistoricalMode}
-      onReturnToCurrentYear={resetToActiveYear}
+      activeYear={realActiveAcademicYear}
+      isHistoricalMode={isViewingArchivedYear}
+      onReturnToCurrentYear={() => {
+        returnToActiveYear();
+        triggerRefresh();
+      }}
       activeBranchId={activeBranchId}
       onSwitchBranch={switchBranch}
     >

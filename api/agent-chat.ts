@@ -305,15 +305,18 @@ async function callGroqWithTools(params: {
 }): Promise<{
   reply: string;
   executed_tools?: number;
+  data_changed?: boolean;
   confirmation_required?: boolean;
   confirmation_call?: { name: string; args: Record<string, any>; id?: string };
   autopilot?: {
     target_view: string;
     action_label: string;
+    click_target?: string;
     prefill_hints?: Record<string, string | number>;
     steps: Array<{
       target_view: string;
       action_label: string;
+      click_target?: string;
       prefill_hints?: Record<string, string | number>;
     }>;
   };

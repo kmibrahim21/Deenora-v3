@@ -19,6 +19,7 @@ interface LayoutProps {
   profile?: Profile | null;
   isMobileChatActive?: boolean;
   selectedYear?: any;
+  activeYear?: any;
   isHistoricalMode?: boolean;
   onReturnToCurrentYear?: () => void;
   activeBranchId?: string | null;
@@ -42,6 +43,7 @@ const Layout: React.FC<LayoutProps> = ({
   profile, 
   isMobileChatActive = false, 
   selectedYear, 
+  activeYear,
   isHistoricalMode = false, 
   onReturnToCurrentYear,
   activeBranchId,
@@ -433,22 +435,40 @@ const Layout: React.FC<LayoutProps> = ({
         {(currentView === 'home' || currentView === 'admin-dashboard') && role !== 'parent' && <MultiCalendarHeader madrasah={madrasah} />}
 
         {isHistoricalMode && selectedYear && (
-          <div className="bg-amber-500/10 border-b border-amber-500/30 px-4 md:px-6 lg:px-8 py-2.5 flex items-center justify-between gap-3 text-amber-600 dark:text-amber-400 text-xs font-bold animate-in slide-in-from-top duration-300">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="flex h-2.5 w-2.5 rounded-full bg-amber-500 animate-pulse shrink-0"></span>
-              <p className="truncate font-noto">
-                {lang === 'bn' 
-                  ? `বিগত শিক্ষাবর্ষ দেখছেন: ${selectedYear.year_name} (শুধু দেখা যাবে - Read Only)` 
-                  : `Viewing Historical Academic Year: ${selectedYear.year_name} (Read-Only Mode)`}
-              </p>
+          <div className="sticky top-0 z-40 flex-none print:hidden no-print bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500 text-white border-b border-amber-300/40 shadow-lg px-4 md:px-6 lg:px-8 py-2.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 text-xs font-bold animate-in slide-in-from-top duration-300">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-7 h-7 rounded-xl bg-white/20 backdrop-blur-sm flex items-center justify-center shrink-0">
+                <AlertTriangle size={15} className="text-white animate-pulse" />
+              </div>
+              <div className="min-w-0">
+                <p className="font-noto font-black text-xs sm:text-[13px] leading-snug text-white drop-shadow-xs">
+                  {lang === 'bn'
+                    ? `⚠️ আপনি পুরনো শিক্ষাবর্ষ (${selectedYear.year_name})-এ আছেন!`
+                    : `⚠️ You are viewing archived academic year (${selectedYear.year_name})!`}
+                </p>
+                <p className="hidden sm:block font-noto text-[10px] font-bold text-white/90">
+                  {lang === 'bn'
+                    ? 'এটি শুধুমাত্র অস্থায়ী ভিউ মোড — বকেয়া আদায় ও রিপোর্ট দেখা যাবে, মূল সক্রিয় শিক্ষাবর্ষ অপরিবর্তিত রয়েছে।'
+                    : 'Temporary view mode — reports & fee collection remain available while your real active year stays unchanged.'}
+                </p>
+              </div>
             </div>
             {onReturnToCurrentYear && (
               <button
+                type="button"
                 onClick={onReturnToCurrentYear}
-                className="px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-[11px] font-black shrink-0 transition-all active:scale-95 shadow-sm flex items-center gap-1.5"
+                className="px-3.5 py-2 bg-white text-rose-600 hover:bg-amber-50 rounded-xl text-[11px] sm:text-xs font-black font-noto shrink-0 transition-all active:scale-95 shadow-md flex items-center gap-1.5 cursor-pointer"
               >
-                <RefreshCw size={12} className="animate-spin" />
-                <span>{lang === 'bn' ? 'বর্তমান শিক্ষাবর্ষে ফিরুন' : 'Return to Current Year'}</span>
+                <RefreshCw size={13} className="shrink-0" />
+                <span>
+                  {lang === 'bn'
+                    ? activeYear?.year_name
+                      ? `${activeYear.year_name}-এ ফিরে যান ↩️`
+                      : 'বর্তমান শিক্ষাবর্ষে ফিরে যান ↩️'
+                    : activeYear?.year_name
+                      ? `Return to ${activeYear.year_name} ↩️`
+                      : 'Return to Active Year ↩️'}
+                </span>
               </button>
             )}
           </div>

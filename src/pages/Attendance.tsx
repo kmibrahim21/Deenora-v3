@@ -39,6 +39,10 @@ interface AttendanceProps {
   userId: string;
   profile?: Profile | null;
   activeYear?: any;
+  isViewingArchivedYear?: boolean;
+  viewedAcademicYear?: any;
+  realActiveAcademicYear?: any;
+  onReturnToActiveYear?: () => void;
   triggerRefresh?: () => void;
 }
 
@@ -80,7 +84,23 @@ const findMatchingAttendance = (records: any[], studentId: string, currentSessio
   return null;
 };
 
-const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId, profile, activeYear, triggerRefresh }) => {
+const Attendance: React.FC<AttendanceProps> = ({
+  lang,
+  madrasah,
+  onBack,
+  userId,
+  profile,
+  activeYear,
+  isViewingArchivedYear = false,
+  viewedAcademicYear,
+  realActiveAcademicYear,
+  onReturnToActiveYear,
+  triggerRefresh
+}) => {
+  const [confirmArchivedAttendance, setConfirmArchivedAttendance] = useState(false);
+  useEffect(() => {
+    setConfirmArchivedAttendance(false);
+  }, [isViewingArchivedYear, viewedAcademicYear?.id]);
   const isTeacher = profile?.role === 'teacher';
   const canManageAttendance = !isTeacher || profile?.permissions?.can_manage_attendance;
   const qrAttendanceEnabled = useMemo(() => {
@@ -1718,6 +1738,18 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
       }
       return;
     }
+    if (isViewingArchivedYear && !confirmArchivedAttendance) {
+      const viewedName = viewedAcademicYear?.year_name || activeYear?.year_name || '';
+      const activeName = realActiveAcademicYear?.year_name || (lang === 'bn' ? 'বর্তমান শিক্ষাবর্ষ' : 'active year');
+      setErrorTitle(lang === 'bn' ? 'পুরনো শিক্ষাবর্ষে হাজিরা সুরক্ষা' : 'Archived Year Protection');
+      setErrorDetails(
+        lang === 'bn'
+          ? `আপনি পুরনো শিক্ষাবর্ষ (${viewedName}) দেখছেন। নতুন হাজিরা নিতে বর্তমান শিক্ষাবর্ষ (${activeName})-এ ফিরে যান, অথবা উপরের সতর্কবার্তায় নিশ্চিতকরণ বক্সে টিক দিন।`
+          : `You are viewing archived year (${viewedName}). Return to ${activeName} for new attendance, or tick the confirmation checkbox above.`
+      );
+      setShowErrorModal(true);
+      return;
+    }
     setSaving(true);
     
     // Invalidate RequestManager pattern-based caches
@@ -2630,6 +2662,54 @@ const Attendance: React.FC<AttendanceProps> = ({ lang, madrasah, onBack, userId,
           </button>
         ))}
       </div>
+
+      {isViewingArchivedYear && activeTab === 'daily' && (
+        <div className={`p-4 sm:p-5 rounded-3xl border-2 space-y-3 ${isDark ? 'bg-amber-950/35 border-amber-500/40 text-amber-200' : 'bg-amber-50 border-amber-300 text-amber-950'}`}>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${isDark ? 'bg-amber-500/20 text-amber-400' : 'bg-amber-100 text-amber-600'}`}>
+                <AlertTriangle size={20} />
+              </div>
+              <div className="space-y-1">
+                <p className="text-xs sm:text-sm font-black font-noto leading-snug">
+                  {lang === 'bn'
+                    ? `আপনি পুরনো শিক্ষাবর্ষ (${viewedAcademicYear?.year_name || activeYear?.year_name || ''}) দেখছেন। নতুন হাজিরা নিতে বর্তমান শিক্ষাবর্ষ (${realActiveAcademicYear?.year_name || 'বর্তমান'})-এ ফিরে যান।`
+                    : `You are viewing archived year (${viewedAcademicYear?.year_name || activeYear?.year_name || ''}). Return to ${realActiveAcademicYear?.year_name || 'the active year'} to record new attendance.`}
+                </p>
+                <p className={`text-[11px] font-bold font-noto ${isDark ? 'text-amber-300/80' : 'text-amber-800/80'}`}>
+                  {lang === 'bn'
+                    ? 'ভুল করে পুরনো শিক্ষাবর্ষে হাজিরা সংরক্ষণ এড়াতে এই সুরক্ষা চালু রয়েছে।'
+                    : 'This safeguard prevents accidentally saving daily attendance into an archived academic year.'}
+                </p>
+              </div>
+            </div>
+            {onReturnToActiveYear && (
+              <button
+                type="button"
+                onClick={onReturnToActiveYear}
+                className="px-4 py-2.5 bg-amber-600 hover:bg-amber-700 text-white rounded-2xl text-xs font-black font-noto shrink-0 shadow-sm active:scale-95 transition-all cursor-pointer"
+              >
+                {lang === 'bn'
+                  ? `${realActiveAcademicYear?.year_name || 'বর্তমান শিক্ষাবর্ষ'}-এ ফিরে যান ↩️`
+                  : `Return to ${realActiveAcademicYear?.year_name || 'Active Year'} ↩️`}
+              </button>
+            )}
+          </div>
+          <label className={`flex items-center gap-2.5 pt-2 border-t cursor-pointer select-none ${isDark ? 'border-amber-500/25' : 'border-amber-200'}`}>
+            <input
+              type="checkbox"
+              checked={confirmArchivedAttendance}
+              onChange={(e) => setConfirmArchivedAttendance(e.target.checked)}
+              className="w-4 h-4 rounded accent-amber-600 cursor-pointer shrink-0"
+            />
+            <span className="text-xs font-bold font-noto">
+              {lang === 'bn'
+                ? `আমি নিশ্চিত যে পুরনো শিক্ষাবর্ষ (${viewedAcademicYear?.year_name || activeYear?.year_name || ''})-এ হাজিরা সংরক্ষণ করতে চাই`
+                : `I confirm I intentionally want to save attendance in archived year (${viewedAcademicYear?.year_name || activeYear?.year_name || ''})`}
+            </span>
+          </label>
+        </div>
+      )}
 
       <div className={`p-6 rounded-[2.5rem] border shadow-bubble space-y-4 transition-all ${isDark ? 'bg-slate-800/50 border-slate-700' : 'bg-white border-slate-100'}`}>
         <div className={activeTab === 'daily' ? "grid grid-cols-1 sm:grid-cols-2 gap-3" : "space-y-4"}>

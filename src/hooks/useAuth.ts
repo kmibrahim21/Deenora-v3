@@ -7,6 +7,9 @@ import { isValidUUID } from '../utils/validation';
 import { hardReload } from '../utils/reloadUtils';
 import { requestManager } from 'services/RequestManager';
 
+const ARCHIVED_YEAR_SESSION_KEY = 'deenora_viewing_archived_year_id';
+const LEGACY_VIEWING_YEAR_KEY = 'selected_viewing_year';
+
 export const useAuth = () => {
   const [session, setSession] = useState<any>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
@@ -16,10 +19,20 @@ export const useAuth = () => {
     madrasahRef.current = madrasah;
   }, [madrasah]);
   const [activeYear, setActiveYear] = useState<AcademicYear | null>(null);
+  const activeYearRef = useRef<AcademicYear | null>(null);
+  useEffect(() => {
+    activeYearRef.current = activeYear;
+  }, [activeYear]);
   const [selectedYearState, setSelectedYearState] = useState<AcademicYear | null>(() => {
     try {
-      const saved = sessionStorage.getItem('selected_viewing_year');
-      return saved ? JSON.parse(saved) : null;
+      const archivedId = sessionStorage.getItem(ARCHIVED_YEAR_SESSION_KEY);
+      const saved = sessionStorage.getItem(LEGACY_VIEWING_YEAR_KEY);
+      if (archivedId && saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && parsed.id === archivedId) return parsed;
+      }
+      if (saved) return JSON.parse(saved);
+      return null;
     } catch (e) {
       return null;
     }
@@ -35,16 +48,43 @@ export const useAuth = () => {
     selectedYearRef.current = year;
     setSelectedYearState(year);
     try {
-      if (year) {
-        sessionStorage.setItem('selected_viewing_year', JSON.stringify(year));
+      const realActive = activeYearRef.current;
+      if (year && (!realActive || year.id !== realActive.id)) {
+        // Temporary session-only viewing mode: NEVER persist to localStorage or mutate DB status
+        sessionStorage.setItem(ARCHIVED_YEAR_SESSION_KEY, year.id);
+        sessionStorage.setItem(LEGACY_VIEWING_YEAR_KEY, JSON.stringify(year));
       } else {
-        sessionStorage.removeItem('selected_viewing_year');
+        sessionStorage.removeItem(ARCHIVED_YEAR_SESSION_KEY);
+        sessionStorage.removeItem(LEGACY_VIEWING_YEAR_KEY);
       }
     } catch (e) {}
   };
 
+  const invalidateYearScopedCaches = () => {
+    try {
+      requestManager.invalidatePattern('students');
+      requestManager.invalidatePattern('v6_students');
+      requestManager.invalidatePattern('fees');
+      requestManager.invalidatePattern('stats');
+      requestManager.invalidatePattern('ledger');
+      requestManager.invalidatePattern('attendance');
+      requestManager.invalidatePattern('exams');
+      requestManager.invalidatePattern('dashboard_');
+      requestManager.invalidatePattern('academic_years');
+    } catch (e) {
+      console.warn('[useAuth] Cache invalidation notice:', e);
+    }
+  };
+
   const resetToActiveYear = () => {
-    setSelectedYear(activeYear);
+    try {
+      sessionStorage.removeItem(ARCHIVED_YEAR_SESSION_KEY);
+      sessionStorage.removeItem(LEGACY_VIEWING_YEAR_KEY);
+    } catch (e) {}
+    const realActive = activeYearRef.current;
+    selectedYearRef.current = realActive;
+    setSelectedYearState(realActive);
+    invalidateYearScopedCaches();
   };
 
   const viewingYear = selectedYearState || activeYear;
@@ -67,17 +107,58 @@ export const useAuth = () => {
 
       const singleYear = Array.isArray(year) ? year[0] : year;
       if (singleYear) {
+        activeYearRef.current = singleYear;
         setActiveYear(singleYear);
+
+        // Check if current browser tab session explicitly chose a temporary archived year for THIS institution
+        let sessionArchivedId: string | null = null;
+        try {
+          sessionArchivedId = sessionStorage.getItem(ARCHIVED_YEAR_SESSION_KEY);
+        } catch (e) {}
+
         const currentSelected = selectedYearRef.current;
         const selectedInstId = (currentSelected as any)?.institution_id;
+
         if (
-          !currentSelected ||
-          (selectedInstId && selectedInstId !== institutionId) ||
-          (!selectedInstId && currentSelected.id === singleYear.id)
+          sessionArchivedId &&
+          isValidUUID(sessionArchivedId) &&
+          sessionArchivedId !== singleYear.id
         ) {
-          setSelectedYear(singleYear);
+          if (
+            currentSelected &&
+            currentSelected.id === sessionArchivedId &&
+            (!selectedInstId || selectedInstId === institutionId)
+          ) {
+            // Keep valid session-only archived year active for this tab
+            return;
+          }
+          // Resolve archived year from DB strictly scoped to current institution
+          const { data: archivedRow } = await supabase
+            .from('academic_years')
+            .select('id, institution_id, year_name, start_date, end_date, status')
+            .eq('institution_id', institutionId)
+            .eq('id', sessionArchivedId)
+            .maybeSingle();
+
+          if (archivedRow && archivedRow.id !== singleYear.id) {
+            selectedYearRef.current = archivedRow as AcademicYear;
+            setSelectedYearState(archivedRow as AcademicYear);
+            try {
+              sessionStorage.setItem(LEGACY_VIEWING_YEAR_KEY, JSON.stringify(archivedRow));
+            } catch (e) {}
+            return;
+          }
         }
+
+        // Fresh login / new session / invalid session year: ALWAYS load real active academic year
+        try {
+          sessionStorage.removeItem(ARCHIVED_YEAR_SESSION_KEY);
+          sessionStorage.removeItem(LEGACY_VIEWING_YEAR_KEY);
+        } catch (e) {}
+        selectedYearRef.current = singleYear;
+        setSelectedYearState(singleYear);
       } else {
+        activeYearRef.current = null;
         setActiveYear(null);
         setSelectedYear(null);
       }
@@ -837,6 +918,10 @@ export const useAuth = () => {
     setSelectedYear, 
     isHistoricalMode, 
     resetToActiveYear, 
+    isViewingArchivedYear: isHistoricalMode,
+    viewedAcademicYear: viewingYear || activeYear,
+    realActiveAcademicYear: activeYear,
+    returnToActiveYear: resetToActiveYear,
     loading, 
     authError, 
     handleLogout, 

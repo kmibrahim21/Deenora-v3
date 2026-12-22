@@ -566,7 +566,7 @@ export const AGENT_TOOLS_DECLARATIONS = [
         },
         click_target: {
           type: 'STRING',
-          description: "Optional visible tab or button label on the page to click after opening, e.g. 'ফি সেটিংস', 'লেনদেন', 'ইতিহাস', 'দান ও অনুদান', 'শিক্ষক বেতন', 'রিপোর্ট ডাউনলোড'"
+          description: "Optional visible tab or button label on the page to click after opening, e.g. 'ফি সেটিংস', 'লেনদেন', 'ইতিহাস', 'নতুন ফি', 'দান ও অনুদান', 'শিক্ষক বেতন', 'রিপোর্ট ডাউনলোড', 'দৈনিক ক্যাশ-ক্লোজিং'"
         }
       },
       required: ['target_view', 'action_label']
@@ -2851,6 +2851,7 @@ export async function executeAgentTool(
             ...(clickTarget ? { click_target: clickTarget } : {}),
             ...(Object.keys(sanitizedHints).length > 0 ? { prefill_hints: sanitizedHints } : {})
           },
+          direct_reply: `✅ ${actionLabel || 'পেজ খোলা হয়েছে'}।`,
           message: `${actionLabel} চালু করা হয়েছে ✅`
         };
       }

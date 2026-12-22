@@ -94,10 +94,32 @@ interface StudentFormProps {
   lang: Language;
   title?: string;
   activeYear?: any;
+  isViewingArchivedYear?: boolean;
+  viewedAcademicYear?: any;
+  realActiveAcademicYear?: any;
+  onReturnToActiveYear?: () => void;
 }
 
-const StudentForm: React.FC<StudentFormProps> = ({ student, madrasah, defaultClassId, isEditing, onSuccess, onCancel, lang, title, activeYear }) => {
+const StudentForm: React.FC<StudentFormProps> = ({
+  student,
+  madrasah,
+  defaultClassId,
+  isEditing,
+  onSuccess,
+  onCancel,
+  lang,
+  title,
+  activeYear,
+  isViewingArchivedYear = false,
+  viewedAcademicYear,
+  realActiveAcademicYear,
+  onReturnToActiveYear
+}) => {
   const initialExtra = extractStudentExtraFields(student);
+  const [confirmArchivedAdmission, setConfirmArchivedAdmission] = useState(false);
+  useEffect(() => {
+    setConfirmArchivedAdmission(false);
+  }, [isViewingArchivedYear, viewedAcademicYear?.id]);
 
   const [name, setName] = useState(student?.student_name || '');
   const [nameEn, setNameEn] = useState(student?.name_en || '');
@@ -402,8 +424,25 @@ const StudentForm: React.FC<StudentFormProps> = ({ student, madrasah, defaultCla
     return cls ? cls.class_name : t('class_choose', lang, madrasah?.institution_type);
   };
 
+  const isGuardedArchivedAdmission =
+    !isEditing &&
+    isViewingArchivedYear &&
+    (!realActiveAcademicYear?.id || selectedAcademicYearId !== realActiveAcademicYear.id);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isGuardedArchivedAdmission && !confirmArchivedAdmission) {
+      const viewedName = viewedAcademicYear?.year_name || activeYear?.year_name || '';
+      const activeName = realActiveAcademicYear?.year_name || (lang === 'bn' ? 'বর্তমান শিক্ষাবর্ষ' : 'active year');
+      setErrorModal({
+        show: true,
+        message:
+          lang === 'bn'
+            ? `আপনি পুরনো শিক্ষাবর্ষ (${viewedName}) দেখছেন। নতুন শিক্ষার্থী ভর্তি করতে বর্তমান শিক্ষাবর্ষ (${activeName})-এ ফিরে যান, অথবা উপরের সতর্কবার্তায় নিশ্চিতকরণ বক্সে টিক দিন।`
+            : `You are viewing archived year (${viewedName}). Return to ${activeName} to admit a new student, or tick the confirmation checkbox above.`
+      });
+      return;
+    }
     if (!name.trim() || !phone.trim() || !classId || !madrasah) {
       setErrorModal({ show: true, message: lang === 'bn' ? 'সব তথ্য পূরণ করুন' : 'Fill required fields' });
       return;
@@ -808,6 +847,59 @@ const StudentForm: React.FC<StudentFormProps> = ({ student, madrasah, defaultCla
           </div>
         </div>
       </div>
+
+      {isGuardedArchivedAdmission && (
+        <div className={`p-4 sm:p-5 rounded-[2rem] border-2 space-y-3 ${isDark ? 'bg-amber-950/35 border-amber-500/40 text-amber-200' : 'bg-amber-50 border-amber-300 text-amber-950'}`}>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${isDark ? 'bg-amber-500/20 text-amber-400' : 'bg-amber-100 text-amber-600'}`}>
+                <AlertCircle size={20} />
+              </div>
+              <div className="space-y-1">
+                <p className="text-xs sm:text-sm font-black font-noto leading-snug">
+                  {lang === 'bn'
+                    ? `আপনি পুরনো শিক্ষাবর্ষ (${viewedAcademicYear?.year_name || activeYear?.year_name || ''}) দেখছেন। নতুন শিক্ষার্থী ভর্তি করতে বর্তমান শিক্ষাবর্ষ (${realActiveAcademicYear?.year_name || 'বর্তমান'})-এ ফিরে যান।`
+                    : `You are viewing archived year (${viewedAcademicYear?.year_name || activeYear?.year_name || ''}). Return to ${realActiveAcademicYear?.year_name || 'the active year'} to admit a new student.`}
+                </p>
+                <p className={`text-[11px] font-bold font-noto ${isDark ? 'text-amber-300/80' : 'text-amber-800/80'}`}>
+                  {lang === 'bn'
+                    ? 'ভুলবশত পুরনো শিক্ষাবর্ষে নতুন শিক্ষার্থী যুক্ত হওয়া রোধ করতে এই সতর্কতা দেখানো হচ্ছে।'
+                    : 'This safeguard prevents accidentally admitting new students into an archived academic year.'}
+                </p>
+              </div>
+            </div>
+            {onReturnToActiveYear && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (realActiveAcademicYear?.id) {
+                    setSelectedAcademicYearId(realActiveAcademicYear.id);
+                  }
+                  onReturnToActiveYear();
+                }}
+                className="px-4 py-2.5 bg-amber-600 hover:bg-amber-700 text-white rounded-2xl text-xs font-black font-noto shrink-0 shadow-sm active:scale-95 transition-all cursor-pointer"
+              >
+                {lang === 'bn'
+                  ? `${realActiveAcademicYear?.year_name || 'বর্তমান শিক্ষাবর্ষ'}-এ ফিরে যান ↩️`
+                  : `Return to ${realActiveAcademicYear?.year_name || 'Active Year'} ↩️`}
+              </button>
+            )}
+          </div>
+          <label className={`flex items-center gap-2.5 pt-2 border-t cursor-pointer select-none ${isDark ? 'border-amber-500/25' : 'border-amber-200'}`}>
+            <input
+              type="checkbox"
+              checked={confirmArchivedAdmission}
+              onChange={(e) => setConfirmArchivedAdmission(e.target.checked)}
+              className="w-4 h-4 rounded accent-amber-600 cursor-pointer shrink-0"
+            />
+            <span className="text-xs font-bold font-noto">
+              {lang === 'bn'
+                ? `আমি নিশ্চিত যে পুরনো শিক্ষাবর্ষ (${viewedAcademicYear?.year_name || activeYear?.year_name || ''})-এ নতুন শিক্ষার্থী ভর্তি করতে চাই`
+                : `I confirm I intentionally want to admit a student in archived year (${viewedAcademicYear?.year_name || activeYear?.year_name || ''})`}
+            </span>
+          </label>
+        </div>
+      )}
 
       <form onSubmit={handleSubmit} className="space-y-5">
         {/* Form Container */}

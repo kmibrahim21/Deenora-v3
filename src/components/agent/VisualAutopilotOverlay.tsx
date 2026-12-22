@@ -165,6 +165,10 @@ const normalizeMatchText = (raw: string): string =>
     .replace(/\u09AF\u09BC/g, 'য়')
     .replace(/\u09A1\u09BC/g, 'ড়')
     .replace(/\u09A2\u09BC/g, 'ঢ়')
+    .replace(/ী/g, 'ি')
+    .replace(/ূ/g, 'ু')
+    .replace(/ণ/g, 'ন')
+    .replace(/[-–—_,.:;!?()[\]{}•✨✅⚙️📊]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .toLowerCase();
@@ -191,19 +195,21 @@ const findNavElementForView = (targetView: string): HTMLElement | null => {
 const findClickableElementByLabel = (targetLabel: string): HTMLElement | null => {
   const needle = normalizeMatchText(targetLabel);
   if (!needle) return null;
+  const needleTokens = needle.split(' ').filter((t) => t.length >= 2);
 
   const candidates = Array.from(
-    document.querySelectorAll<HTMLElement>('button, [role="tab"], a')
+    document.querySelectorAll<HTMLElement>('button, [role="tab"], a, [role="button"]')
   ).filter((el) => {
     if (!isElementVisible(el)) return false;
     if (el.closest('[data-deenora-agent-ui="true"]') || el.closest('[aria-label="Deenora AI Assistant"]')) {
       return false;
     }
     if (el instanceof HTMLButtonElement && el.disabled) return false;
+    if (el.getAttribute('aria-disabled') === 'true') return false;
     return true;
   });
 
-  // Prefer main-content controls over sidebar/nav items when matching in-page tabs/buttons
+  // Prefer main-content tabs & buttons over sidebar/nav items when matching in-page controls
   const scoreElement = (el: HTMLElement): number => {
     const rawText = normalizeMatchText(
       `${el.textContent || ''} ${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''}`
@@ -213,9 +219,24 @@ const findClickableElementByLabel = (targetLabel: string): HTMLElement | null =>
     const inNav = Boolean(el.closest('nav, aside'));
     const isTab = el.getAttribute('role') === 'tab';
 
-    if (rawText === needle) return inNav ? 80 : isTab ? 120 : 100;
-    if (rawText.includes(needle)) return inNav ? 40 : isTab ? 90 : 75;
-    if (needle.includes(rawText) && rawText.length >= 3) return inNav ? 25 : 55;
+    if (rawText === needle) return inNav ? 80 : isTab ? 120 : 105;
+    if (rawText.includes(needle)) return inNav ? 45 : isTab ? 95 : 80;
+    if (needle.includes(rawText) && rawText.length >= 3) return inNav ? 25 : 60;
+
+    // Fuzzy Bengali/English token overlap scoring (e.g. "দৈনিক ক্যাশ-ক্লোজিং" -> "ক্যাশ ক্লোজিং")
+    if (needleTokens.length > 0) {
+      const hayTokens = rawText.split(' ').filter((t) => t.length >= 2);
+      const matchedCount = needleTokens.filter((nt) =>
+        hayTokens.some((ht) => ht === nt || ht.includes(nt) || nt.includes(ht))
+      ).length;
+      if (matchedCount > 0) {
+        const ratio = matchedCount / needleTokens.length;
+        if (ratio >= 0.6) {
+          return Math.round((inNav ? 20 : isTab ? 72 : 62) * ratio);
+        }
+      }
+    }
+
     return 0;
   };
 

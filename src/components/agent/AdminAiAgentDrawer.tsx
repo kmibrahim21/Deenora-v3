@@ -26,6 +26,8 @@ import {
 } from 'lucide-react';
 import { Institution, Profile, Language } from '../../types';
 import { getAuthHeaders } from '../../supabase';
+import { requestManager } from '../../services/RequestManager';
+import { CacheService } from '../../services/cacheService';
 import type { AutopilotPayload } from './VisualAutopilotOverlay';
 
 // Local Web Speech API structural typings (safe across all TS lib configs)
@@ -165,6 +167,48 @@ const isStopVoicePhrase = (rawTranscript: string): boolean => {
   return false;
 };
 
+type LocalScrollDirection = 'down' | 'up' | null;
+
+const detectLocalScrollCommand = (rawTranscript: string): LocalScrollDirection => {
+  const normalized = normalizeBanglaVoiceText(rawTranscript);
+  if (!normalized || normalized.length > 40) return null;
+
+  if (
+    /^(নিচে\s*স্ক্রল\s*করো|নিচে\s*স্ক্রল|নিচে\s*যাও|নিচের\s*দিকে\s*যাও|একটু\s*নিচে\s*যাও|scroll\s*down)$/i.test(
+      normalized
+    )
+  ) {
+    return 'down';
+  }
+  if (
+    /^(উপরে\s*যাও|উপরে\s*স্ক্রল\s*করো|উপরে\s*স্ক্রল|উপরের\s*দিকে\s*যাও|একটু\s*উপরে\s*যাও|scroll\s*up)$/i.test(
+      normalized
+    )
+  ) {
+    return 'up';
+  }
+  return null;
+};
+
+const executeLocalScroll = (direction: 'down' | 'up'): void => {
+  const delta = direction === 'down' ? 450 : -450;
+  try {
+    window.scrollBy({ top: delta, behavior: 'smooth' });
+    // Also scroll any active scrollable main workspace container (outside the AI drawer)
+    const mainContainers = Array.from(
+      document.querySelectorAll<HTMLElement>('main, [data-scroll-container="true"]')
+    );
+    for (const el of mainContainers) {
+      if (el.closest('[data-deenora-agent-ui="true"]')) continue;
+      if (el.scrollHeight > el.clientHeight + 20) {
+        el.scrollBy({ top: delta, behavior: 'smooth' });
+      }
+    }
+  } catch {
+    // Ignore scroll errors
+  }
+};
+
 const stripMarkdownForSpeech = (raw: string): string =>
   raw
     .replace(/[*_`#~>]/g, '')
@@ -263,6 +307,7 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
   // Continuous Live Voice State
   const [isLiveVoiceActive, setIsLiveVoiceActive] = useState(false);
   const [isMicCapturing, setIsMicCapturing] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
   const [voiceModeType, setVoiceModeType] = useState<'handsfree' | 'manual'>('handsfree');
   const [isVoiceOverEnabled, setIsVoiceOverEnabled] = useState<boolean>(() => {
     try {
@@ -327,6 +372,8 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
   const ttsAbortRef = useRef<AbortController | null>(null);
   const ttsSafetyTimerRef = useRef<number | null>(null);
   const ttsPlaybackIdRef = useRef(0);
+  const lastLocalScrollRef = useRef(0);
+  const lastEscPressedRef = useRef(0);
   const isOpenRef = useRef(isOpen);
   const isMinimizedRef = useRef(isMinimized);
   const handleSendMessageRef = useRef<
@@ -403,6 +450,7 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
   const stopCloudAudio = useCallback(() => {
     ttsPlaybackIdRef.current += 1;
     isSpeakingRef.current = false;
+    setIsSpeaking(false);
 
     if (ttsSafetyTimerRef.current !== null) {
       window.clearTimeout(ttsSafetyTimerRef.current);
@@ -556,6 +604,33 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
           return;
         }
 
+        // Instant Zero-Latency Local Scroll Command (1ms, zero API call)
+        const localScrollDir = detectLocalScrollCommand(spokenText);
+        if (localScrollDir) {
+          const now = Date.now();
+          if (now - lastLocalScrollRef.current > 850) {
+            lastLocalScrollRef.current = now;
+            executeLocalScroll(localScrollDir);
+            playUiTone('done');
+            const scrollLabel = localScrollDir === 'down' ? 'নিচে স্ক্রল করা হয়েছে' : 'উপরে স্ক্রল করা হয়েছে';
+            if (isMinimizedRef.current) {
+              showMiniBubble('status', scrollLabel, 2400);
+            }
+            // Restart recognition buffer cleanly so the scroll phrase doesn't re-trigger
+            latestTranscriptRef.current = '';
+            setLiveTranscript('');
+            setInputMessage('');
+            pauseRecognitionOnly();
+            restartTimerRef.current = window.setTimeout(() => {
+              restartTimerRef.current = null;
+              if (isLiveVoiceActiveRef.current && !loadingRef.current && !isSpeakingRef.current && isOpenRef.current) {
+                spawnRecognition();
+              }
+            }, 220);
+          }
+          return;
+        }
+
         latestTranscriptRef.current = spokenText;
         setLiveTranscript(spokenText);
 
@@ -705,6 +780,7 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
 
       const myPlaybackId = ++ttsPlaybackIdRef.current;
       isSpeakingRef.current = true;
+      setIsSpeaking(true);
 
       let finished = false;
       const finish = () => {
@@ -716,6 +792,7 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
         }
         if (ttsPlaybackIdRef.current === myPlaybackId) {
           isSpeakingRef.current = false;
+          setIsSpeaking(false);
           if (audioUrlRef.current) {
             try {
               URL.revokeObjectURL(audioUrlRef.current);
@@ -768,7 +845,7 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
         audio.onended = finish;
         audio.onerror = finish;
         audio.src = objectUrl;
-        audio.playbackRate = 1.08;
+        audio.playbackRate = 1.07;
 
         // Safety fallback timer in case browser suspends playback without firing onended
         ttsSafetyTimerRef.current = window.setTimeout(
@@ -860,6 +937,31 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
       window.removeEventListener('deenora:autopilot-status', handleAutopilotStatus);
     };
   }, [resumeListeningIfActive]);
+
+  // Freefall Double-Esc Emergency Stop: press Esc twice within 1 second to stop Autopilot, Audio, and Live Mic
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      const now = Date.now();
+      if (now - lastEscPressedRef.current <= 1000) {
+        lastEscPressedRef.current = 0;
+        window.dispatchEvent(new CustomEvent('deenora:stop-autopilot'));
+        stopCloudAudio();
+        deactivateLiveVoice({
+          playChime: true,
+          noticeText: 'জরুরি স্টপ: অটোপাইলট, অডিও ও মাইক বন্ধ করা হয়েছে',
+          keepInput: true
+        });
+      } else {
+        lastEscPressedRef.current = now;
+      }
+    };
+    window.addEventListener('keydown', handleGlobalKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleGlobalKeyDown);
+    };
+  }, [deactivateLiveVoice, isOpen, stopCloudAudio]);
 
   // Auto-resize composer textarea (1 to ~5 lines, max 132px)
   useEffect(() => {
@@ -955,6 +1057,25 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
           noticeText: 'ভয়েস মোড বন্ধ করা হয়েছে',
           keepInput: false
         });
+        return;
+      }
+
+      // Zero-latency local scroll command even if submitted manually or after pause
+      const localScrollDir = !confirmedCallPayload ? detectLocalScrollCommand(textToSend) : null;
+      if (localScrollDir) {
+        executeLocalScroll(localScrollDir);
+        if (msgText === undefined) setInputMessage('');
+        latestTranscriptRef.current = '';
+        setLiveTranscript('');
+        playUiTone('done');
+        if (isMinimizedRef.current) {
+          showMiniBubble(
+            'status',
+            localScrollDir === 'down' ? 'নিচে স্ক্রল করা হয়েছে' : 'উপরে স্ক্রল করা হয়েছে',
+            2400
+          );
+        }
+        resumeListeningIfActive(200);
         return;
       }
 
@@ -1111,13 +1232,32 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
 
         setMessages((prev) => [...prev, aiMsg]);
 
-        // Notify the app to refresh cached data immediately when the AI mutates database records
+        // Clear local caches & notify the app to refresh UI live immediately when AI mutates DB records
         if (data.data_changed === true || Number(data.executed_tools || 0) > 0) {
-          window.dispatchEvent(
-            new CustomEvent('deenora:data-mutated', {
-              detail: { instituteId: madrasah?.id || profile?.institution_id }
-            })
-          );
+          const targetInstId = madrasah?.id || profile?.institution_id;
+          void Promise.allSettled([
+            requestManager.invalidatePattern('stats:'),
+            requestManager.invalidatePattern('fetch:'),
+            requestManager.invalidatePattern('fetch_all:'),
+            requestManager.invalidatePattern('structures:'),
+            requestManager.invalidatePattern('structures_full:'),
+            requestManager.invalidatePattern('dashboard_'),
+            requestManager.invalidatePattern('ledger'),
+            requestManager.invalidatePattern('transactions'),
+            ...(targetInstId
+              ? [
+                  CacheService.clearCache('students', targetInstId),
+                  CacheService.clearCache('fees', targetInstId),
+                  CacheService.clearCache('stats', targetInstId)
+                ]
+              : [])
+          ]).finally(() => {
+            window.dispatchEvent(
+              new CustomEvent('deenora:data-mutated', {
+                detail: { instituteId: targetInstId }
+              })
+            );
+          });
         }
 
         // Trigger Visual Autopilot & automatically minimize into the Smart Voice Pill Bar
@@ -1302,11 +1442,13 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
 
     const pillStatusText = loading
       ? 'কাজ করছে...'
-      : autopilotRunning && autopilotLabel
-        ? autopilotLabel
-        : isLiveVoiceActive
-          ? 'শুনছি — বলুন...'
-          : 'Deenora AI';
+      : isSpeaking
+        ? 'বলছে...'
+        : autopilotRunning && autopilotLabel
+          ? autopilotLabel
+          : isLiveVoiceActive
+            ? 'শুনছি — বলুন...'
+            : 'Deenora AI';
 
     return (
       <div
@@ -2048,9 +2190,9 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
                       </button>
                     </div>
 
-                    {isLiveVoiceActive && (
+                    {(isLiveVoiceActive || isSpeaking) && (
                       <span className="text-[11px] font-solaiman text-emerald-600 dark:text-emerald-400 truncate">
-                        {loading ? 'কাজ করছে...' : 'লাইভ শুনছি'}
+                        {loading ? 'কাজ করছে...' : isSpeaking ? 'বলছে...' : 'লাইভ শুনছি'}
                       </span>
                     )}
                   </div>

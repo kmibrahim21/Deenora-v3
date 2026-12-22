@@ -32,7 +32,21 @@ import {
   CheckSquare,
   Square,
   Filter,
+  Eye,
+  Award,
+  Hash,
+  Lock,
 } from "lucide-react";
+import {
+  RollMode,
+  PromotionCriteriaOption,
+  evaluateStandardExamForStudent,
+  evaluateBefaqExamForStudent,
+  evaluateCombinedFinalResultForStudent,
+  assignMeritAndRolls,
+  formatMeritPosition,
+  normalizeDigitsToAscii,
+} from "utils/promotionEngine";
 
 interface CopySetupOptions {
   copyFeeStructures: boolean;
@@ -148,6 +162,7 @@ interface AcademicYearManagerProps {
   onClose: () => void;
   onUpdate?: () => void;
   lang?: "en" | "bn";
+  userRole?: string;
   selectedViewingYear?: AcademicYear | null;
   onSelectViewingYear?: (year: AcademicYear | null) => void;
   onResetViewingYear?: () => void;
@@ -158,12 +173,13 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
   onClose,
   onUpdate,
   lang = "en",
+  userRole,
   selectedViewingYear,
   onSelectViewingYear,
   onResetViewingYear,
 }) => {
   const isDark = institution?.theme === "dark";
-  const isPromotionActive = React.useMemo(() => {
+  const institutionConfig = React.useMemo(() => {
     let configObj: any = {};
     if (institution?.config_json) {
       if (typeof institution.config_json === 'string') {
@@ -172,8 +188,24 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
         configObj = institution.config_json;
       }
     }
-    return configObj.modules?.academic_year_promotion ?? false;
+    return configObj;
   }, [institution]);
+
+  const resultSystem: string = institutionConfig?.result_system || "grading";
+  const isGradingSystem =
+    resultSystem === "grading" || resultSystem === "high_school";
+
+  const isPromotionActive = React.useMemo(() => {
+    return institutionConfig.modules?.academic_year_promotion ?? false;
+  }, [institutionConfig]);
+
+  const isSystemAdmin =
+    userRole === "super_admin" || userRole === "manager";
+  const allowSelfPromotion =
+    institutionConfig?.allow_self_promotion !== false;
+  const isPromotionLockedByAdmin =
+    isPromotionActive && !isSystemAdmin && !allowSelfPromotion;
+  const canRunPromotion = isPromotionActive && !isPromotionLockedByAdmin;
 
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<"years" | "promotion" | "reports">(
@@ -194,6 +226,16 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
   const [hijriEndDate, setHijriEndDate] = useState("");
   const [classes, setClasses] = useState<Class[]>([]);
   const [exams, setExams] = useState<Exam[]>([]);
+  const [befaqExams, setBefaqExams] = useState<any[]>([]);
+  const [schoolFinalResults, setSchoolFinalResults] = useState<any[]>([]);
+  const [befaqFinalResults, setBefaqFinalResults] = useState<any[]>([]);
+  const [dbFinalResults, setDbFinalResults] = useState<any[]>([]);
+
+  // Roll Number Assignment Mode: keep old rolls vs auto-assign by merit rank
+  const [rollMode, setRollMode] = useState<RollMode>("keep_old");
+  const [existingMaxRollByClass, setExistingMaxRollByClass] = useState<
+    Record<string, number>
+  >({});
 
   // Map: classId -> { nextClassId, examId, passMark }
   const [promotionMap, setPromotionMap] = useState<
@@ -538,10 +580,123 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
           next_class_id: nextClassId,
           next_class_name: nextClassName,
           result_status: resultStatus,
+          ...(resultStatus === "retained"
+            ? { new_roll: row.roll !== undefined && row.roll !== null ? String(row.roll) : "" }
+            : {}),
         };
       }),
     );
   };
+
+  const updatePreviewRowNewRoll = (originalIndex: number, value: string) => {
+    const cleaned = normalizeDigitsToAscii(value).replace(/[^\d]/g, "");
+    setPreviewData((prev) =>
+      prev.map((row, i) =>
+        i === originalIndex ? { ...row, new_roll: cleaned } : row,
+      ),
+    );
+  };
+
+  const getCriteriaOptionsForClass = React.useCallback(
+    (classId: string): PromotionCriteriaOption[] => {
+      const options: PromotionCriteriaOption[] = [];
+      const activeYearId = currentYear?.id || null;
+      const yearNameById = new Map(academicYears.map((y) => [y.id, y.year_name]));
+
+      // 1. Standard Exams for this class (prioritize source academic year or untagged)
+      const classExams = exams
+        .filter((e) => e.class_id === classId)
+        .sort((a, b) => {
+          const aMatch = !activeYearId || !a.academic_year_id || a.academic_year_id === activeYearId ? 0 : 1;
+          const bMatch = !activeYearId || !b.academic_year_id || b.academic_year_id === activeYearId ? 0 : 1;
+          if (aMatch !== bMatch) return aMatch - bMatch;
+          return String(b.exam_date || b.created_at || "").localeCompare(
+            String(a.exam_date || a.created_at || ""),
+          );
+        });
+
+      classExams.forEach((e) => {
+        const yrLabel =
+          e.academic_year_id && yearNameById.get(e.academic_year_id)
+            ? ` (${yearNameById.get(e.academic_year_id)})`
+            : "";
+        options.push({
+          value: `exam:${e.id}`,
+          label: `${e.exam_name}${yrLabel}`,
+          kind: "exam",
+          classId,
+          academicYearId: e.academic_year_id || null,
+          sourceId: e.id,
+          meta: e,
+        });
+      });
+
+      // 2. Combined School Final Results
+      schoolFinalResults
+        .filter((fr) => fr && fr.class_id === classId)
+        .forEach((fr) => {
+          options.push({
+            value: `final_school:${fr.id}`,
+            label: `${lang === "bn" ? "🏆 চূড়ান্ত ফলাফল:" : "🏆 Final Result:"} ${fr.title || "Final"}`,
+            kind: "final_school",
+            classId,
+            sourceId: fr.id,
+            meta: fr,
+          });
+        });
+
+      // 3. Befaq / Qawmi Exams
+      befaqExams
+        .filter((be) => be && (be.marhala_id === classId || be.class_id === classId))
+        .forEach((be) => {
+          const yrLabel =
+            be.academic_year_id && yearNameById.get(be.academic_year_id)
+              ? ` (${yearNameById.get(be.academic_year_id)})`
+              : "";
+          options.push({
+            value: `befaq:${be.id}`,
+            label: `${lang === "bn" ? "📘 বেফাক পরীক্ষা:" : "📘 Befaq Exam:"} ${be.exam_name || be.name || "Befaq"}${yrLabel}`,
+            kind: "befaq",
+            classId,
+            academicYearId: be.academic_year_id || null,
+            sourceId: be.id,
+            meta: be,
+          });
+        });
+
+      // 4. Combined Befaq Final Results
+      befaqFinalResults
+        .filter((fr) => fr && (fr.class_id === classId || fr.marhala_id === classId))
+        .forEach((fr) => {
+          options.push({
+            value: `final_befaq:${fr.id}`,
+            label: `${lang === "bn" ? "🏆 বেফাক চূড়ান্ত ফলাফল:" : "🏆 Befaq Final:"} ${fr.title || "Final"}`,
+            kind: "final_befaq",
+            classId,
+            sourceId: fr.id,
+            meta: fr,
+          });
+        });
+
+      // 5. DB final_results table entries (if table exists in deployment)
+      dbFinalResults
+        .filter((fr) => fr && fr.class_id === classId)
+        .forEach((fr) => {
+          options.push({
+            value: `final_db:${fr.id}`,
+            label: `${lang === "bn" ? "🏆 ফাইনাল রেজাল্ট:" : "🏆 Final Result:"} ${fr.title || fr.name || "Final"}`,
+            kind: "final_db",
+            classId,
+            academicYearId: fr.academic_year_id || null,
+            sourceId: fr.id,
+            meta: fr,
+          });
+        });
+
+      return options;
+    },
+    [exams, befaqExams, schoolFinalResults, befaqFinalResults, dbFinalResults, currentYear?.id, academicYears, lang],
+  );
 
   const fetchReportData = async (year: AcademicYear) => {
     setFetchingReport(true);
@@ -658,6 +813,74 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
         .order("exam_date", { ascending: false });
 
       if (ex) setExams(ex);
+
+      // Fetch Befaq / Qawmi exams (gracefully optional)
+      try {
+        const { data: bEx, error: bExErr } = await supabase
+          .from("befaq_exams")
+          .select("*")
+          .eq("institution_id", institution.id)
+          .order("created_at", { ascending: false });
+        if (!bExErr && bEx) {
+          setBefaqExams(bEx);
+        }
+      } catch {
+        // Optional table
+      }
+
+      // Load combined final results from institution config_json (+ localStorage fallback)
+      try {
+        let freshConfig: any = institutionConfig;
+        const { data: instCfgRow } = await supabase
+          .from("institutions")
+          .select("config_json")
+          .eq("id", institution.id)
+          .maybeSingle();
+        if (instCfgRow?.config_json) {
+          freshConfig =
+            typeof instCfgRow.config_json === "string"
+              ? JSON.parse(instCfgRow.config_json)
+              : instCfgRow.config_json;
+        }
+        const sFinals = Array.isArray(freshConfig?.school_final_results)
+          ? freshConfig.school_final_results
+          : (() => {
+              try {
+                const raw = localStorage.getItem(`final_results_${institution.id}`);
+                return raw ? JSON.parse(raw) : [];
+              } catch {
+                return [];
+              }
+            })();
+        setSchoolFinalResults(Array.isArray(sFinals) ? sFinals : []);
+
+        const bFinals = Array.isArray(freshConfig?.befaq_final_results)
+          ? freshConfig.befaq_final_results
+          : (() => {
+              try {
+                const raw = localStorage.getItem(`befaq_final_results_${institution.id}`);
+                return raw ? JSON.parse(raw) : [];
+              } catch {
+                return [];
+              }
+            })();
+        setBefaqFinalResults(Array.isArray(bFinals) ? bFinals : []);
+      } catch {
+        // Keep empty gracefully
+      }
+
+      // Optionally check DB final_results table if present
+      try {
+        const { data: dbFinals, error: dbFinalsErr } = await supabase
+          .from("final_results")
+          .select("*")
+          .eq("institution_id", institution.id);
+        if (!dbFinalsErr && Array.isArray(dbFinals)) {
+          setDbFinalResults(dbFinals);
+        }
+      } catch {
+        // Table not present in this schema — ignore gracefully
+      }
     } catch (error) {
       console.error(error);
     } finally {
@@ -1491,7 +1714,7 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
   };
 
   const handleGeneratePreview = async () => {
-    if (!isPromotionActive) return;
+    if (!canRunPromotion) return;
     setPromotionFormError("");
     if (!selectedTargetYear) {
       setPromotionFormError(
@@ -1510,197 +1733,415 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
     setPreviewClassFilter("all");
     setPreviewSearch("");
 
-    // Specific student selection mode: build preview directly from selected students
-    if (promotionMode === "students") {
-      if (selectedStudentIds.size === 0) {
-        setPromotionFormError(
-          lang === "bn"
-            ? "কমপক্ষে একজন শিক্ষার্থী নির্বাচন করুন।"
-            : "Please select at least one student to promote.",
-        );
-        return;
-      }
-
-      const selectedList = eligiblePromoStudents.filter((s) =>
-        selectedStudentIds.has(s.id),
+    if (promotionMode === "students" && selectedStudentIds.size === 0) {
+      setPromotionFormError(
+        lang === "bn"
+          ? "কমপক্ষে একজন শিক্ষার্থী নির্বাচন করুন।"
+          : "Please select at least one student to promote.",
       );
-      const promotions = selectedList.map((student) => {
-        const currentClassName =
-          classNameMap.get(student.class_id) ||
-          (lang === "bn" ? "অনির্ধারিত ক্লাস" : "Unassigned");
-        const nextClassId =
-          studentNextClassMap[student.id] || getDefaultNextClassId(student.class_id);
-        const nextClassName = resolveNextClassName(nextClassId, currentClassName);
-        const resultStatus =
-          nextClassId === "graduated"
-            ? "graduated"
-            : nextClassId === student.class_id
-              ? "retained"
-              : "promoted";
-
-        return {
-          selected: true,
-          student_id: student.id,
-          student_name: student.student_name,
-          roll: student.roll,
-          current_class_id: student.class_id,
-          current_class_name: currentClassName,
-          next_class_id: nextClassId,
-          next_class_name: nextClassName,
-          result_status: resultStatus,
-          percentage: "-",
-          failed_subjects: 0,
-          has_exam: false,
-        };
-      });
-
-      setPreviewData(promotions);
-      setStep("preview");
       return;
     }
 
     setLoading(true);
     try {
-      const promotions: any[] = [];
-
-      // Fetch all students (paginated to avoid Supabase 1,000-row cap)
-      const { data: students, error: stdErr } = await fetchAllPaginated(() =>
+      // 1. Fetch all institution students (paginated to avoid 1,000-row cap)
+      const { data: allInstStudents, error: stdErr } = await fetchAllPaginated(() =>
         supabase
           .from("students")
           .select("*")
           .eq("institution_id", institution.id)
       );
-
       if (stdErr) throw stdErr;
-      if (!students) {
+
+      const safeAllStudents = allInstStudents || [];
+
+      // Compute highest existing roll per class ALREADY inside target academic year (prevents 23505 collisions)
+      const maxRollMap: Record<string, number> = {};
+      safeAllStudents.forEach((s: any) => {
+        if (
+          s.is_active !== false &&
+          s.academic_year_id === selectedTargetYear.id &&
+          s.class_id
+        ) {
+          const parsed = Number(normalizeDigitsToAscii(String(s.roll ?? "")));
+          if (Number.isFinite(parsed) && parsed > (maxRollMap[s.class_id] || 0)) {
+            maxRollMap[s.class_id] = parsed;
+          }
+        }
+      });
+      setExistingMaxRollByClass(maxRollMap);
+
+      // 2. Determine source student pool based on promotionMode
+      let sourceStudents: any[] = [];
+      if (promotionMode === "students") {
+        sourceStudents = eligiblePromoStudents.filter((s) =>
+          selectedStudentIds.has(s.id),
+        );
+      } else {
+        sourceStudents = safeAllStudents.filter((s: any) => {
+          if (s.is_active === false) return false;
+          if (selectedTargetYear && s.academic_year_id === selectedTargetYear.id) {
+            return false;
+          }
+          return true;
+        });
+      }
+
+      if (sourceStudents.length === 0) {
         setPreviewData([]);
         setStep("preview");
         return;
       }
 
-      // Exclude inactive/graduated students and students already in the target academic year
-      const activeEligibleStudents = students.filter((s: any) => {
-        if (s.is_active === false) return false;
-        if (selectedTargetYear && s.academic_year_id === selectedTargetYear.id) {
-          return false;
+      // 3. Parse all selected exam / final-result criteria across classes involved
+      const involvedClassIds = Array.from(
+        new Set(sourceStudents.map((s) => s.class_id).filter(Boolean)),
+      );
+
+      const standardExamIdsToFetch = new Set<string>();
+      const befaqExamIdsToFetch = new Set<string>();
+      const criteriaByClass = new Map<
+        string,
+        {
+          kind: "direct" | "exam" | "befaq" | "final_school" | "final_befaq" | "final_db";
+          sourceId: string;
+          label: string;
+          meta?: any;
+          passMark: number;
         }
-        return true;
-      });
+      >();
 
-      // Collect selected exam IDs
-      const selectedExamIds = Object.values(promotionMap)
-        .map((m) => m.examId)
-        .filter((id) => id && id.trim() !== "");
-
-      let marks: any[] = [];
-      let subjects: any[] = [];
-
-      if (selectedExamIds.length > 0) {
-        const { data: marksData, error: marksErr } = await fetchAllPaginated(() =>
-          supabase
-            .from("exam_marks")
-            .select("*")
-            .in("exam_id", selectedExamIds)
-        );
-        if (marksErr) throw marksErr;
-        marks = marksData || [];
-
-        const { data: subjectsData } = await supabase
-          .from("exam_subjects")
-          .select("*")
-          .in("exam_id", selectedExamIds);
-        subjects = subjectsData || [];
-      }
-
-      // Process each class
-      for (const cls of classes) {
-        const config = promotionMap[cls.id];
-        const targetNextClassId = config?.nextClassId || cls.id;
-        const classStudents = activeEligibleStudents
-          .filter((s) => s.class_id === cls.id)
-          .sort((a, b) => (Number(a.roll) || 0) - (Number(b.roll) || 0));
-
-        const hasExam = Boolean(config?.examId && config.examId.trim() !== "");
-        const passMarkVal =
-          config?.passMark !== undefined &&
-          config?.passMark !== null &&
-          !isNaN(config.passMark)
-            ? Number(config.passMark)
+      involvedClassIds.forEach((clsId) => {
+        const cfg = promotionMap[clsId];
+        const rawVal = (cfg?.examId || "").trim();
+        const passMark =
+          cfg?.passMark !== undefined &&
+          cfg?.passMark !== null &&
+          !isNaN(cfg.passMark)
+            ? Number(cfg.passMark)
             : 0;
 
-        const examSubjects = hasExam
-          ? subjects.filter((s) => s.exam_id === config.examId)
-          : [];
+        if (!rawVal) {
+          criteriaByClass.set(clsId, {
+            kind: "direct",
+            sourceId: "",
+            label: "",
+            passMark,
+          });
+          return;
+        }
+
+        const options = getCriteriaOptionsForClass(clsId);
+        const matchedOpt =
+          options.find((o) => o.value === rawVal) ||
+          options.find((o) => o.kind === "exam" && o.sourceId === rawVal);
+
+        if (matchedOpt) {
+          criteriaByClass.set(clsId, {
+            kind: matchedOpt.kind,
+            sourceId: matchedOpt.sourceId,
+            label: matchedOpt.label,
+            meta: matchedOpt.meta,
+            passMark,
+          });
+          if (matchedOpt.kind === "exam") {
+            standardExamIdsToFetch.add(matchedOpt.sourceId);
+          } else if (matchedOpt.kind === "befaq") {
+            befaqExamIdsToFetch.add(matchedOpt.sourceId);
+          } else if (
+            matchedOpt.kind === "final_school" ||
+            matchedOpt.kind === "final_db"
+          ) {
+            const subExams = Array.isArray(matchedOpt.meta?.exams)
+              ? matchedOpt.meta.exams
+              : [];
+            subExams.forEach((se: any) => {
+              if (se?.exam_id) standardExamIdsToFetch.add(String(se.exam_id));
+            });
+          } else if (matchedOpt.kind === "final_befaq") {
+            const subExams = Array.isArray(matchedOpt.meta?.exams)
+              ? matchedOpt.meta.exams
+              : [];
+            subExams.forEach((se: any) => {
+              if (se?.exam_id) befaqExamIdsToFetch.add(String(se.exam_id));
+            });
+          }
+        } else {
+          // Legacy direct exam UUID fallback
+          standardExamIdsToFetch.add(rawVal);
+          criteriaByClass.set(clsId, {
+            kind: "exam",
+            sourceId: rawVal,
+            label: exams.find((e) => e.id === rawVal)?.exam_name || "Exam",
+            passMark,
+          });
+        }
+      });
+
+      // 4. Batch-fetch all required standard & Befaq exam subjects + marks
+      const stdSubjectsByExamId = new Map<string, any[]>();
+      const stdMarksByExamId = new Map<string, any[]>();
+      const befaqSubjectsByExamId = new Map<string, any[]>();
+      const befaqMarksByExamId = new Map<string, any[]>();
+
+      const stdIds = Array.from(standardExamIdsToFetch);
+      if (stdIds.length > 0) {
+        const [{ data: marksData, error: marksErr }, { data: subjectsData }] =
+          await Promise.all([
+            fetchAllPaginated(() =>
+              supabase.from("exam_marks").select("*").in("exam_id", stdIds),
+            ),
+            supabase.from("exam_subjects").select("*").in("exam_id", stdIds),
+          ]);
+        if (marksErr) throw marksErr;
+
+        (subjectsData || []).forEach((s: any) => {
+          const list = stdSubjectsByExamId.get(String(s.exam_id)) || [];
+          list.push(s);
+          stdSubjectsByExamId.set(String(s.exam_id), list);
+        });
+        (marksData || []).forEach((m: any) => {
+          const list = stdMarksByExamId.get(String(m.exam_id)) || [];
+          list.push(m);
+          stdMarksByExamId.set(String(m.exam_id), list);
+        });
+      }
+
+      const befaqIds = Array.from(befaqExamIdsToFetch);
+      if (befaqIds.length > 0) {
+        try {
+          const { data: bSubs } = await supabase
+            .from("befaq_subjects")
+            .select("*")
+            .in("exam_id", befaqIds);
+          (bSubs || []).forEach((s: any) => {
+            const list = befaqSubjectsByExamId.get(String(s.exam_id)) || [];
+            list.push(s);
+            befaqSubjectsByExamId.set(String(s.exam_id), list);
+          });
+        } catch {
+          // Optional
+        }
+
+        // Primary Befaq marks table is `befaq_results`; fallback to `befaq_exam_marks` if empty
+        let bMarksLoaded = false;
+        try {
+          const { data: bRes, error: bResErr } = await fetchAllPaginated(() =>
+            supabase.from("befaq_results").select("*").in("exam_id", befaqIds),
+          );
+          if (!bResErr && bRes && bRes.length > 0) {
+            bMarksLoaded = true;
+            bRes.forEach((m: any) => {
+              const list = befaqMarksByExamId.get(String(m.exam_id)) || [];
+              list.push(m);
+              befaqMarksByExamId.set(String(m.exam_id), list);
+            });
+          }
+        } catch {
+          // Try fallback below
+        }
+
+        if (!bMarksLoaded) {
+          try {
+            const { data: bMarks, error: bMarksErr } = await fetchAllPaginated(() =>
+              supabase.from("befaq_exam_marks").select("*").in("exam_id", befaqIds),
+            );
+            if (!bMarksErr && bMarks) {
+              bMarks.forEach((m: any) => {
+                const list = befaqMarksByExamId.get(String(m.exam_id)) || [];
+                list.push(m);
+                befaqMarksByExamId.set(String(m.exam_id), list);
+              });
+            }
+          } catch {
+            // Optional
+          }
+        }
+      }
+
+      // 5. Evaluate every student per class
+      const rawPromotions: any[] = [];
+      const orderedClassList =
+        promotionMode === "class"
+          ? classes
+          : classes.filter((c) => involvedClassIds.includes(c.id));
+
+      // Also capture any student whose class_id isn't in `classes`
+      const knownClassIds = new Set(orderedClassList.map((c) => c.id));
+      const extraClassIds = involvedClassIds.filter((id) => !knownClassIds.has(id));
+      const iterateClassIds = [
+        ...orderedClassList.map((c) => c.id),
+        ...extraClassIds,
+      ];
+
+      for (const clsId of iterateClassIds) {
+        const clsObj = classes.find((c) => c.id === clsId);
+        const clsName =
+          clsObj?.class_name ||
+          classNameMap.get(clsId) ||
+          (lang === "bn" ? "অনির্ধারিত ক্লাস" : "Unassigned");
+        const classConfig = promotionMap[clsId];
+        const criteria = criteriaByClass.get(clsId) || {
+          kind: "direct" as const,
+          sourceId: "",
+          label: "",
+          passMark: 0,
+        };
+
+        const classStudents = sourceStudents
+          .filter((s) => s.class_id === clsId)
+          .sort(
+            (a, b) =>
+              (Number(normalizeDigitsToAscii(String(a.roll ?? ""))) || 999999) -
+              (Number(normalizeDigitsToAscii(String(b.roll ?? ""))) || 999999),
+          );
 
         for (const student of classStudents) {
-          let isPassed = true;
-          let percentageStr = "-";
-          let failedSubjects = 0;
+          const intendedNextClassId =
+            promotionMode === "students"
+              ? studentNextClassMap[student.id] || getDefaultNextClassId(clsId)
+              : classConfig?.nextClassId || clsId;
 
-          if (hasExam) {
-            const studentMarks = marks.filter(
-              (m) => m.student_id === student.id && m.exam_id === config.examId,
+          let evalResult = {
+            hasExam: false,
+            isPassed: true,
+            totalObtained: 0,
+            totalFull: 0,
+            percentage: 0,
+            gpa: 0,
+            failedSubjects: 0,
+          };
+
+          if (criteria.kind === "exam") {
+            const subList = stdSubjectsByExamId.get(criteria.sourceId) || [];
+            const studentMarks = (stdMarksByExamId.get(criteria.sourceId) || []).filter(
+              (m) => m.student_id === student.id,
             );
-
-            let totalObtained = 0;
-            let totalFull = 0;
-
-            examSubjects.forEach((sub) => {
-              const mark = studentMarks.find((m) => m.subject_id === sub.id);
-              const obtained = mark ? Number(mark.marks_obtained || 0) : 0;
-              totalObtained += obtained;
-              totalFull += Number(sub.full_marks || 0);
-
-              if (sub.pass_marks && obtained < Number(sub.pass_marks)) {
-                failedSubjects++;
-              }
+            evalResult = evaluateStandardExamForStudent({
+              studentId: student.id,
+              examSubjects: subList,
+              studentMarks,
+              resultSystem,
+              passMarkPercent: criteria.passMark,
             });
-
-            const percentage =
-              totalFull > 0 ? (totalObtained / totalFull) * 100 : 0;
-            percentageStr = percentage.toFixed(2);
-
-            if (failedSubjects > 0 || (passMarkVal > 0 && percentage < passMarkVal)) {
-              isPassed = false;
-            }
+          } else if (criteria.kind === "befaq") {
+            const subList = befaqSubjectsByExamId.get(criteria.sourceId) || [];
+            const studentMarks = (befaqMarksByExamId.get(criteria.sourceId) || []).filter(
+              (m) => m.student_id === student.id,
+            );
+            evalResult = evaluateBefaqExamForStudent({
+              studentId: student.id,
+              befaqSubjects: subList,
+              studentBefaqMarks: studentMarks,
+              passMarkPercent: criteria.passMark,
+            });
+          } else if (
+            criteria.kind === "final_school" ||
+            criteria.kind === "final_db"
+          ) {
+            const constituentExams = Array.isArray(criteria.meta?.exams)
+              ? criteria.meta.exams.map((e: any) => ({
+                  exam_id: String(e.exam_id),
+                  weight: Number(e.weight || 100),
+                }))
+              : [];
+            evalResult = evaluateCombinedFinalResultForStudent({
+              studentId: student.id,
+              constituentExams,
+              examSubjectsByExamId: stdSubjectsByExamId,
+              examMarksByExamId: stdMarksByExamId,
+              isBefaq: false,
+              resultSystem,
+              passMarkPercent: criteria.passMark,
+            });
+          } else if (criteria.kind === "final_befaq") {
+            const constituentExams = Array.isArray(criteria.meta?.exams)
+              ? criteria.meta.exams.map((e: any) => ({
+                  exam_id: String(e.exam_id),
+                  weight: Number(e.weight || 100),
+                }))
+              : [];
+            evalResult = evaluateCombinedFinalResultForStudent({
+              studentId: student.id,
+              constituentExams,
+              examSubjectsByExamId: befaqSubjectsByExamId,
+              examMarksByExamId: befaqMarksByExamId,
+              isBefaq: true,
+              resultSystem,
+              passMarkPercent: criteria.passMark,
+            });
           }
 
-          const finalNextClassId = isPassed ? targetNextClassId : cls.id;
-          let nextClassName = cls.class_name;
-          if (isPassed) {
-            if (targetNextClassId === "graduated") {
-              nextClassName = lang === "bn" ? "বিদায় (গ্র্যাজুয়েট)" : "Graduated";
-            } else {
-              nextClassName =
-                classes.find((c) => c.id === targetNextClassId)?.class_name ||
-                cls.class_name;
-            }
-          }
+          const finalNextClassId = evalResult.isPassed ? intendedNextClassId : clsId;
+          const nextClassName = resolveNextClassName(finalNextClassId, clsName);
+          const resultStatus = evalResult.isPassed
+            ? intendedNextClassId === "graduated"
+              ? "graduated"
+              : intendedNextClassId === clsId
+                ? "retained"
+                : "promoted"
+            : "retained";
 
-          promotions.push({
+          rawPromotions.push({
             selected: true,
             student_id: student.id,
             student_name: student.student_name,
             roll: student.roll,
-            current_class_id: cls.id,
-            current_class_name: cls.class_name,
+            new_roll:
+              student.roll !== undefined && student.roll !== null
+                ? String(student.roll)
+                : "",
+            current_class_id: clsId,
+            current_class_name: clsName,
             next_class_id: finalNextClassId,
             next_class_name: nextClassName,
-            result_status: isPassed
-              ? targetNextClassId === "graduated"
-                ? "graduated"
-                : targetNextClassId === cls.id
-                  ? "retained"
-                  : "promoted"
-              : "retained",
-            percentage: percentageStr,
-            failed_subjects: failedSubjects,
-            has_exam: hasExam,
+            result_status: resultStatus,
+            is_passed: evalResult.isPassed,
+            percentage: evalResult.hasExam
+              ? evalResult.percentage.toFixed(1)
+              : "-",
+            percentage_num: evalResult.percentage,
+            total_obtained: evalResult.totalObtained,
+            total_full: evalResult.totalFull,
+            gpa: evalResult.gpa,
+            failed_subjects: evalResult.failedSubjects,
+            has_exam: evalResult.hasExam,
+            criteria_label: criteria.label || "",
+            merit_position: null as number | null,
           });
         }
       }
 
-      setPreviewData(promotions);
+      // 6. Compute Merit Rank & Optional Auto New Roll per target class
+      const rankedPromotions = assignMeritAndRolls(rawPromotions, {
+        rollMode,
+        existingMaxRollByClass: maxRollMap,
+        isGradingSystem,
+      });
+
+      // Sort nicely within each current class so #1, #2, #3 appear at top when merit ranking is active
+      const classOrderIdx = new Map(iterateClassIds.map((id, i) => [id, i]));
+      rankedPromotions.sort((a, b) => {
+        const clsDiff =
+          (classOrderIdx.get(a.current_class_id) ?? 999) -
+          (classOrderIdx.get(b.current_class_id) ?? 999);
+        if (clsDiff !== 0) return clsDiff;
+
+        // Promoted/Graduated before Retained
+        const statusOrder = (st: string) =>
+          st === "promoted" || st === "graduated" ? 0 : 1;
+        const stDiff = statusOrder(a.result_status) - statusOrder(b.result_status);
+        if (stDiff !== 0) return stDiff;
+
+        if (a.merit_position && b.merit_position) {
+          return a.merit_position - b.merit_position;
+        }
+        const rA = Number(normalizeDigitsToAscii(String(a.roll ?? ""))) || 999999;
+        const rB = Number(normalizeDigitsToAscii(String(b.roll ?? ""))) || 999999;
+        return rA - rB;
+      });
+
+      setPreviewData(rankedPromotions);
       setStep("preview");
     } catch (error: any) {
       console.error("Error generating promotion preview:", error);
@@ -1716,7 +2157,7 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
   };
 
   const handleExecutePromotion = async () => {
-    if (!isPromotionActive) return;
+    if (!canRunPromotion) return;
     const selectedCount = previewData.filter((p) => p.selected !== false).length;
     if (selectedCount === 0) {
       setPromotionFormError(
@@ -1851,21 +2292,89 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
         }
       };
 
-      const updateStudentsDirect = async (targetYearUuid: string) => {
+      const parseFinalRoll = (promo: any): number | null => {
+        const raw = normalizeDigitsToAscii(String(promo.new_roll ?? "")).trim();
+        if (!raw) return null;
+        const n = parseInt(raw, 10);
+        return Number.isFinite(n) && n > 0 ? n : null;
+      };
+
+      const needsRollUpdate =
+        rollMode === "merit_rank" ||
+        validPromotions.some((p) => {
+          const nextR = normalizeDigitsToAscii(String(p.new_roll ?? "")).trim();
+          const oldR = normalizeDigitsToAscii(String(p.roll ?? "")).trim();
+          return nextR !== "" && nextR !== oldR;
+        });
+
+      let tempRollsApplied = false;
+
+      // Safe 2-Pass Roll Update (Pass 1): temporarily shift rolls to 100000+idx to prevent PostgreSQL (class_id, roll) 23505 collisions
+      const applyTempRollsPass1 = async () => {
+        if (!needsRollUpdate || tempRollsApplied || validPromotions.length === 0) return;
+        const chunkSize = 10;
+        const baseTemp = 100000 + Math.floor((Date.now() % 80000));
+        for (let i = 0; i < validPromotions.length; i += chunkSize) {
+          const chunk = validPromotions.slice(i, i + chunkSize);
+          const results = await Promise.all(
+            chunk.map((promo, offset) => {
+              const finalRoll = parseFinalRoll(promo);
+              if (finalRoll === null) return Promise.resolve({ error: null });
+              return supabase
+                .from("students")
+                .update({ roll: baseTemp + i + offset })
+                .eq("id", promo.student_id)
+                .eq("institution_id", institution.id);
+            }),
+          );
+          const failed = results.find((r: any) => r?.error);
+          if (failed?.error) throw failed.error;
+        }
+        tempRollsApplied = true;
+      };
+
+      // Safe 2-Pass Roll Update (Pass 2): assign final merit/custom rolls after class moves
+      const applyFinalRollsPass2 = async () => {
+        if (!needsRollUpdate || validPromotions.length === 0) return;
         const chunkSize = 10;
         for (let i = 0; i < validPromotions.length; i += chunkSize) {
           const chunk = validPromotions.slice(i, i + chunkSize);
           const results = await Promise.all(
-            chunk.map((promo) =>
-              supabase
+            chunk.map((promo) => {
+              const finalRoll = parseFinalRoll(promo);
+              if (finalRoll === null) return Promise.resolve({ error: null });
+              return supabase
+                .from("students")
+                .update({ roll: finalRoll })
+                .eq("id", promo.student_id)
+                .eq("institution_id", institution.id);
+            }),
+          );
+          const failed = results.find((r: any) => r?.error);
+          if (failed?.error) throw failed.error;
+        }
+      };
+
+      const updateStudentsDirect = async (targetYearUuid: string) => {
+        if (needsRollUpdate) {
+          await applyTempRollsPass1();
+        }
+        const chunkSize = 10;
+        for (let i = 0; i < validPromotions.length; i += chunkSize) {
+          const chunk = validPromotions.slice(i, i + chunkSize);
+          const results = await Promise.all(
+            chunk.map((promo) => {
+              const finalRoll = needsRollUpdate ? parseFinalRoll(promo) : null;
+              return supabase
                 .from("students")
                 .update({
                   class_id: promo.next_class_id,
                   ...(targetYearUuid ? { academic_year_id: targetYearUuid } : {}),
+                  ...(finalRoll !== null ? { roll: finalRoll } : {}),
                 })
                 .eq("id", promo.student_id)
-                .eq("institution_id", institution.id),
-            ),
+                .eq("institution_id", institution.id);
+            }),
           );
           const failed = results.find((r) => r.error);
           if (failed?.error) throw failed.error;
@@ -1946,7 +2455,17 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
           ]);
         }
       } else {
-        // Class-wise promotion path: call atomic promote_students RPC FIRST
+        // Class-wise promotion path: shift temporary rolls first if roll updates are requested so RPC never hits 23505
+        if (needsRollUpdate) {
+          setExecutingLog((prev) => [
+            ...prev,
+            lang === "bn"
+              ? "নিরাপদ রোল আপডেটের জন্য অস্থায়ী রোল সেট করা হচ্ছে (ধাপ ১/২)..."
+              : "Preparing collision-free roll updates (Pass 1/2)...",
+          ]);
+          await applyTempRollsPass1();
+        }
+
         let rpcYearId: any = null;
         let rpcErr: any = null;
         try {
@@ -1982,6 +2501,16 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
             if (activeYearRow?.id) {
               newYearId = activeYearRow.id;
             }
+          }
+
+          if (needsRollUpdate) {
+            setExecutingLog((prev) => [
+              ...prev,
+              lang === "bn"
+                ? "মেধাস্থান অনুযায়ী চূড়ান্ত নতুন রোল সংরক্ষণ করা হচ্ছে (ধাপ ২/২)..."
+                : "Assigning final merit-based roll numbers (Pass 2/2)...",
+            ]);
+            await applyFinalRollsPass2();
           }
 
           // Mark graduated students inactive so they don't appear in the new year's attendance or fees
@@ -2395,6 +2924,36 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
                     </div>
 
                     <div className="mt-6 flex flex-wrap items-center justify-end gap-2">
+                      {year.status !== "active" && onSelectViewingYear && (
+                        isPastViewing ? (
+                          <button
+                            type="button"
+                            onClick={() => onResetViewingYear && onResetViewingYear()}
+                            className="flex-1 min-w-[140px] py-2.5 px-3 bg-amber-500 hover:bg-amber-600 text-white font-black rounded-xl text-[10px] tracking-wide flex items-center justify-center gap-1.5 transition-all active:scale-95 shadow-md shadow-amber-500/20 font-noto cursor-pointer"
+                          >
+                            <RefreshCw size={13} />
+                            <span>{lang === "bn" ? "বর্তমান বর্ষে ফিরুন" : "Return to Active"}</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => onSelectViewingYear(year)}
+                            className={`flex-1 min-w-[140px] py-2.5 px-3 font-black rounded-xl text-[10px] tracking-wide flex items-center justify-center gap-1.5 transition-all active:scale-95 border font-noto cursor-pointer ${
+                              isDark
+                                ? "bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-500/40"
+                                : "bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300"
+                            }`}
+                            title={
+                              lang === "bn"
+                                ? "মূল সক্রিয় শিক্ষাবর্ষ পরিবর্তন না করে শুধু এই ব্রাউজার সেশনে পুরনো তথ্য দেখুন"
+                                : "Temporarily inspect this archived year without changing the active year"
+                            }
+                          >
+                            <Eye size={14} />
+                            <span>{lang === "bn" ? "পুরনো বর্ষ দেখুন (অস্থায়ী)" : "View Archive (Temp)"}</span>
+                          </button>
+                        )
+                      )}
                       {year.status !== "active" && (
                         <button
                           onClick={() => {
@@ -2402,11 +2961,15 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
                             handleSetActive(year.id);
                           }}
                           disabled={!isPromotionActive}
-                          className={`flex-1 py-2.5 px-3 text-white font-black rounded-xl text-[10px] uppercase tracking-widest flex items-center justify-center gap-1.5 transition-all active:scale-95 ${!isPromotionActive ? "opacity-40 bg-slate-500 cursor-not-allowed" : "bg-emerald-600 hover:bg-emerald-700 shadow-md shadow-emerald-500/20"}`}
-                          title={lang === "bn" ? "সক্রিয় করুন" : "Set Active"}
+                          className={`flex-1 min-w-[130px] py-2.5 px-3 text-white font-black rounded-xl text-[10px] tracking-wide flex items-center justify-center gap-1.5 transition-all active:scale-95 font-noto ${!isPromotionActive ? "opacity-40 bg-slate-500 cursor-not-allowed" : "bg-emerald-600 hover:bg-emerald-700 shadow-md shadow-emerald-500/20 cursor-pointer"}`}
+                          title={
+                            lang === "bn"
+                              ? "সতর্কতা: এটি পুরো প্রতিষ্ঠানের স্থায়ী সক্রিয় শিক্ষাবর্ষ পরিবর্তন করবে"
+                              : "Warning: Permanently switches the active academic year for all users"
+                          }
                         >
                           <Check size={14} />
-                          <span>{lang === "bn" ? "সক্রিয় করুন" : "Set Active"}</span>
+                          <span>{lang === "bn" ? "সক্রিয় করুন (স্থায়ী)" : "Set Active (Perm)"}</span>
                         </button>
                       )}
                       {year.status === "active" && (
@@ -2516,6 +3079,35 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
             </div>
 
             {step === "status" && (
+              isPromotionLockedByAdmin ? (
+                <div
+                  className={`p-6 md:p-8 rounded-[2.5rem] text-center space-y-4 border-2 ${
+                    isDark
+                      ? "bg-amber-950/25 border-amber-700/50 text-amber-200"
+                      : "bg-amber-50 border-amber-300 text-amber-900"
+                  }`}
+                >
+                  <div
+                    className={`w-16 h-16 rounded-full flex items-center justify-center mx-auto shadow-bubble ${
+                      isDark
+                        ? "bg-amber-900/40 text-amber-400"
+                        : "bg-amber-100 text-amber-600"
+                    }`}
+                  >
+                    <Lock size={30} />
+                  </div>
+                  <h3 className="text-lg sm:text-xl font-black font-noto">
+                    {lang === "bn"
+                      ? "প্রমোশন বর্তমানে লক করা আছে"
+                      : "Promotion Is Currently Locked"}
+                  </h3>
+                  <p className="text-sm max-w-lg mx-auto font-bold font-noto leading-relaxed">
+                    {lang === "bn"
+                      ? "নিরাপত্তার স্বার্থে প্রমোশন অ্যাডমিন প্যানেল থেকে লক করা আছে। প্রমোশনের জন্য সাপোর্টে যোগাযোগ করুন।"
+                      : "For safety, student promotion is locked from the Super Admin panel. Please contact support to perform promotion."}
+                  </p>
+                </div>
+              ) : (
               <div
                 className={`p-6 md:p-8 rounded-[2.5rem] text-center space-y-4 border ${
                   isDark
@@ -2543,18 +3135,24 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
                   className={`text-sm max-w-lg mx-auto font-noto ${isDark ? "text-slate-400" : "text-slate-500"}`}
                 >
                   {lang === "bn"
-                    ? "সম্পূর্ণ ক্লাস অনুযায়ী অথবা নির্দিষ্ট শিক্ষার্থী সিলেক্ট করে নতুন শিক্ষাবর্ষ ও পরবর্তী ক্লাসে প্রমোশন দিতে পারবেন।"
-                    : "Promote students either class-wise in bulk or by selecting specific individual students into the target academic year."}
+                    ? "সম্পূর্ণ ক্লাস অনুযায়ী অথবা নির্দিষ্ট শিক্ষার্থী সিলেক্ট করে পরীক্ষার ফলাফল ও মেধাস্থান অনুযায়ী নতুন রোলসহ প্রমোশন দিতে পারবেন।"
+                    : "Promote students class-wise or individually with exam/final-result evaluation and optional merit-based auto new roll assignment."}
                 </p>
                 <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
                   <button
                     type="button"
+                    disabled={!canRunPromotion}
                     onClick={() => {
+                      if (!canRunPromotion) return;
                       setPromotionMode("class");
                       setPromotionFormError("");
                       setStep("config");
                     }}
-                    className="w-full sm:w-auto px-6 py-3.5 bg-[#2563EB] text-white font-black rounded-2xl shadow-premium hover:scale-[1.02] active:scale-95 transition-all flex items-center justify-center gap-2 text-xs font-noto"
+                    className={`w-full sm:w-auto px-6 py-3.5 text-white font-black rounded-2xl shadow-premium transition-all flex items-center justify-center gap-2 text-xs font-noto ${
+                      !canRunPromotion
+                        ? "bg-slate-400 cursor-not-allowed opacity-50"
+                        : "bg-[#2563EB] hover:scale-[1.02] active:scale-95 cursor-pointer"
+                    }`}
                   >
                     <School size={16} />
                     <span>
@@ -2565,15 +3163,19 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
                   </button>
                   <button
                     type="button"
+                    disabled={!canRunPromotion}
                     onClick={() => {
+                      if (!canRunPromotion) return;
                       setPromotionMode("students");
                       setPromotionFormError("");
                       setStep("config");
                     }}
-                    className={`w-full sm:w-auto px-6 py-3.5 font-black rounded-2xl border hover:scale-[1.02] active:scale-95 transition-all flex items-center justify-center gap-2 text-xs font-noto ${
-                      isDark
-                        ? "bg-slate-900 border-blue-500/40 text-blue-300 hover:bg-slate-800"
-                        : "bg-white border-blue-200 text-[#1E3A8A] hover:bg-blue-50 shadow-sm"
+                    className={`w-full sm:w-auto px-6 py-3.5 font-black rounded-2xl border transition-all flex items-center justify-center gap-2 text-xs font-noto ${
+                      !canRunPromotion
+                        ? "opacity-50 cursor-not-allowed bg-slate-200 text-slate-400 border-slate-300"
+                        : isDark
+                          ? "bg-slate-900 border-blue-500/40 text-blue-300 hover:bg-slate-800 hover:scale-[1.02] active:scale-95 cursor-pointer"
+                          : "bg-white border-blue-200 text-[#1E3A8A] hover:bg-blue-50 shadow-sm hover:scale-[1.02] active:scale-95 cursor-pointer"
                     }`}
                   >
                     <UserCheck size={16} className="text-[#2563EB]" />
@@ -2585,6 +3187,7 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
                   </button>
                 </div>
               </div>
+              )
             )}
           </div>
         )}
@@ -3031,6 +3634,98 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
               </button>
             </div>
 
+            {/* Roll Number Assignment Mode Toggle */}
+            <div
+              className={`p-4 sm:p-5 rounded-2xl border space-y-3 ${
+                isDark
+                  ? "bg-slate-900/70 border-slate-800"
+                  : "bg-gradient-to-br from-indigo-50/60 via-white to-blue-50/50 border-indigo-100"
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <div className="w-7 h-7 rounded-xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
+                    <Hash size={15} />
+                  </div>
+                  <div>
+                    <h4 className={`text-xs font-black font-noto ${isDark ? "text-slate-100" : "text-slate-800"}`}>
+                      {lang === "bn"
+                        ? "নতুন ক্লাসে রোল নম্বর নির্ধারণ পদ্ধতি"
+                        : "New Class Roll Number Assignment"}
+                    </h4>
+                    <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 font-noto">
+                      {lang === "bn"
+                        ? "প্রিভিউ ধাপে প্রয়োজনে যেকোনো শিক্ষার্থীর রোল হাতে এডিট করতে পারবেন"
+                        : "You can still manually edit any student's roll number in the preview step"}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setRollMode("keep_old")}
+                  className={`p-3.5 rounded-xl border-2 text-left transition-all cursor-pointer ${
+                    rollMode === "keep_old"
+                      ? isDark
+                        ? "bg-blue-950/40 border-blue-500 text-white shadow-sm"
+                        : "bg-white border-[#2563EB] text-[#1E3A8A] shadow-sm"
+                      : isDark
+                        ? "bg-slate-900/50 border-slate-800 text-slate-400 hover:border-slate-700"
+                        : "bg-white/70 border-slate-200 text-slate-600 hover:border-slate-300"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-black font-noto">
+                      {lang === "bn" ? "পুরনো রোল রাখুন" : "Keep Existing Roll Numbers"}
+                    </span>
+                    <span className={`w-4 h-4 rounded-full border-2 flex items-center justify-center ${rollMode === "keep_old" ? "border-[#2563EB]" : "border-slate-300"}`}>
+                      {rollMode === "keep_old" && <span className="w-2 h-2 rounded-full bg-[#2563EB]" />}
+                    </span>
+                  </div>
+                  <p className="text-[10px] font-semibold text-slate-400 mt-1 font-noto">
+                    {lang === "bn"
+                      ? "শিক্ষার্থীরা তাদের বর্তমান রোল নম্বর নিয়েই পরবর্তী ক্লাসে যাবে"
+                      : "Students carry their current roll numbers into the next class"}
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setRollMode("merit_rank")}
+                  className={`p-3.5 rounded-xl border-2 text-left transition-all cursor-pointer ${
+                    rollMode === "merit_rank"
+                      ? isDark
+                        ? "bg-emerald-950/35 border-emerald-500 text-white shadow-sm"
+                        : "bg-emerald-50/60 border-emerald-500 text-emerald-950 shadow-sm"
+                      : isDark
+                        ? "bg-slate-900/50 border-slate-800 text-slate-400 hover:border-slate-700"
+                        : "bg-white/70 border-slate-200 text-slate-600 hover:border-slate-300"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-black font-noto flex items-center gap-1.5">
+                      <Award size={14} className="text-emerald-500 shrink-0" />
+                      <span>
+                        {lang === "bn"
+                          ? "মেধাস্থান অনুযায়ী নতুন রোল দিন (১, ২, ৩...)"
+                          : "Auto-Assign New Roll by Merit (1, 2, 3...)"}
+                      </span>
+                    </span>
+                    <span className={`w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 ${rollMode === "merit_rank" ? "border-emerald-500" : "border-slate-300"}`}>
+                      {rollMode === "merit_rank" && <span className="w-2 h-2 rounded-full bg-emerald-500" />}
+                    </span>
+                  </div>
+                  <p className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 mt-1 font-noto">
+                    {lang === "bn"
+                      ? "সর্বোচ্চ GPA ও মোট নম্বরের ভিত্তিতে ১ম, ২য়, ৩য় মেধাক্রম অনুযায়ী অটো রোল সেট হবে"
+                      : "Sorts promoted students by highest GPA & total marks to assign sequential rolls"}
+                  </p>
+                </button>
+              </div>
+            </div>
+
             {promotionFormError && (
               <div className="p-3.5 rounded-2xl bg-red-500/10 border border-red-500/25 text-red-600 dark:text-red-400 text-xs font-bold flex items-center gap-2 font-noto">
                 <AlertTriangle size={16} className="shrink-0" />
@@ -3104,14 +3799,14 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
                       </select>
                     </div>
 
-                    <div className="w-full md:w-1/4">
+                    <div className="w-full md:w-1/3">
                       <label className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1 block">
-                        {lang === "bn" ? "পরীক্ষা (ঐচ্ছিক)" : "Exam (Optional)"}
+                        {lang === "bn" ? "প্রমোশন ভিত্তি (পরীক্ষা / ফাইনাল রেজাল্ট)" : "Promotion Criteria (Exam / Final Result)"}
                       </label>
                       <select
-                        className={`w-full h-10 border rounded-lg px-3 text-xs font-bold outline-none ${
+                        className={`w-full h-10 border rounded-lg px-3 text-xs font-bold font-noto outline-none ${
                           isDark
-                            ? "bg-slate-900 border-slate-700 text-slate-300"
+                            ? "bg-slate-900 border-slate-700 text-slate-200"
                             : "bg-white border-slate-200 text-slate-700"
                         }`}
                         value={promotionMap[cls.id]?.examId || ""}
@@ -3127,16 +3822,14 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
                       >
                         <option value="">
                           {lang === "bn"
-                            ? "পরীক্ষা ছাড়া (সরাসরি প্রমোশন)"
-                            : "Without Exam (Direct Promotion)"}
+                            ? "সরাসরি প্রমোশন (পরীক্ষা ছাড়া)"
+                            : "Direct Promotion (Without Exam)"}
                         </option>
-                        {exams
-                          .filter((e) => e.class_id === cls.id)
-                          .map((e) => (
-                            <option key={e.id} value={e.id}>
-                              {e.exam_name}
-                            </option>
-                          ))}
+                        {getCriteriaOptionsForClass(cls.id).map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
                       </select>
                     </div>
 
@@ -3543,6 +4236,133 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
                   )}
                 </div>
 
+                {/* Optional Exam / Final Result Criteria per Class for Specific Student Mode */}
+                {(() => {
+                  const relevantClassIds = Array.from(
+                    new Set(
+                      (selectedStudentIds.size > 0
+                        ? eligiblePromoStudents.filter((s) => selectedStudentIds.has(s.id))
+                        : studentClassFilter !== "all"
+                          ? eligiblePromoStudents.filter((s) => s.class_id === studentClassFilter)
+                          : []
+                      )
+                        .map((s) => s.class_id)
+                        .filter(Boolean),
+                    ),
+                  );
+                  const relevantClasses = classes.filter((c) =>
+                    relevantClassIds.includes(c.id),
+                  );
+                  if (relevantClasses.length === 0) return null;
+                  return (
+                    <div
+                      className={`p-4 rounded-2xl border space-y-3 ${
+                        isDark
+                          ? "bg-slate-800/50 border-slate-700"
+                          : "bg-blue-50/40 border-blue-100"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Award size={15} className="text-[#2563EB]" />
+                          <h4 className={`text-xs font-black font-noto ${isDark ? "text-slate-200" : "text-[#1E3A8A]"}`}>
+                            {lang === "bn"
+                              ? "পরীক্ষা / চূড়ান্ত ফলাফল ভিত্তিক মূল্যায়ন (ঐচ্ছিক)"
+                              : "Exam / Final Result Criteria per Class (Optional)"}
+                          </h4>
+                        </div>
+                        <span className="text-[10px] font-bold text-slate-400 font-noto">
+                          {lang === "bn"
+                            ? "ফেল করলে বর্তমান ক্লাসেই থাকবে"
+                            : "Failed students default to retained"}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                        {relevantClasses.map((cls) => (
+                          <div
+                            key={cls.id}
+                            className={`p-3 rounded-xl border flex flex-col gap-1.5 ${
+                              isDark
+                                ? "bg-slate-900/70 border-slate-700"
+                                : "bg-white border-slate-200"
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-black font-noto truncate">
+                                {cls.class_name}
+                              </span>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <span className="text-[10px] font-bold text-slate-400">
+                                  {lang === "bn" ? "পাস %" : "Pass %"}
+                                </span>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={100}
+                                  className={`w-14 h-7 border rounded-lg px-2 text-[11px] font-bold outline-none ${
+                                    isDark
+                                      ? "bg-slate-800 border-slate-700 text-slate-200"
+                                      : "bg-slate-50 border-slate-200 text-slate-700"
+                                  }`}
+                                  value={promotionMap[cls.id]?.passMark ?? 33}
+                                  onChange={(e) =>
+                                    setPromotionMap((prev) => ({
+                                      ...prev,
+                                      [cls.id]: {
+                                        ...(prev[cls.id] || {
+                                          nextClassId: getDefaultNextClassId(cls.id),
+                                          examId: "",
+                                          passMark: 33,
+                                        }),
+                                        passMark:
+                                          e.target.value === ""
+                                            ? 0
+                                            : parseFloat(e.target.value),
+                                      },
+                                    }))
+                                  }
+                                />
+                              </div>
+                            </div>
+                            <select
+                              className={`w-full h-9 border rounded-lg px-2.5 text-xs font-bold font-noto outline-none ${
+                                isDark
+                                  ? "bg-slate-800 border-slate-700 text-slate-200"
+                                  : "bg-slate-50 border-slate-200 text-slate-700"
+                              }`}
+                              value={promotionMap[cls.id]?.examId || ""}
+                              onChange={(e) =>
+                                setPromotionMap((prev) => ({
+                                  ...prev,
+                                  [cls.id]: {
+                                    ...(prev[cls.id] || {
+                                      nextClassId: getDefaultNextClassId(cls.id),
+                                      examId: "",
+                                      passMark: 33,
+                                    }),
+                                    examId: e.target.value,
+                                  },
+                                }))
+                              }
+                            >
+                              <option value="">
+                                {lang === "bn"
+                                  ? "সরাসরি প্রমোশন (পরীক্ষা ছাড়া)"
+                                  : "Direct Promotion (Without Exam)"}
+                              </option>
+                              {getCriteriaOptionsForClass(cls.id).map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
+
                 {/* Target Year Activation Control for Partial/Specific Student Promotion */}
                 {selectedTargetYear && (
                   <label
@@ -3692,16 +4512,16 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
                 onClick={handleGeneratePreview}
                 disabled={
                   loading ||
-                  !isPromotionActive ||
+                  !canRunPromotion ||
                   !selectedTargetYear ||
                   (promotionMode === "students" && selectedStudentIds.size === 0)
                 }
                 className={`px-7 py-4 text-white font-black rounded-2xl shadow-premium flex items-center gap-2 text-xs sm:text-sm font-noto ${
-                  !isPromotionActive ||
+                  !canRunPromotion ||
                   !selectedTargetYear ||
                   (promotionMode === "students" && selectedStudentIds.size === 0)
                     ? "bg-slate-400 cursor-not-allowed opacity-50"
-                    : "bg-[#2563EB] hover:scale-[1.02] active:scale-95 transition-transform"
+                    : "bg-[#2563EB] hover:scale-[1.02] active:scale-95 transition-transform cursor-pointer"
                 } disabled:opacity-50`}
               >
                 {loading ? (
@@ -3802,6 +4622,73 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
               </div>
             </div>
 
+            {/* Live Roll Mode Toggle in Preview */}
+            <div
+              className={`p-3.5 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                isDark
+                  ? "bg-slate-900/70 border-slate-800"
+                  : "bg-indigo-50/50 border-indigo-100"
+              }`}
+            >
+              <div className="flex items-center gap-2 text-xs font-black font-noto">
+                <Hash size={15} className="text-indigo-500 shrink-0" />
+                <span>
+                  {lang === "bn" ? "রোল নির্ধারণ মোড:" : "Roll Assignment Mode:"}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRollMode("keep_old");
+                    setPreviewData((prev) =>
+                      assignMeritAndRolls(prev, {
+                        rollMode: "keep_old",
+                        existingMaxRollByClass,
+                        isGradingSystem,
+                      }),
+                    );
+                  }}
+                  className={`px-3 py-1.5 rounded-xl text-[11px] font-black font-noto transition-all cursor-pointer ${
+                    rollMode === "keep_old"
+                      ? "bg-[#2563EB] text-white shadow-sm"
+                      : isDark
+                        ? "bg-slate-800 text-slate-300 hover:bg-slate-700"
+                        : "bg-white text-slate-600 border border-slate-200 hover:bg-slate-50"
+                  }`}
+                >
+                  {lang === "bn" ? "পুরনো রোল রাখুন" : "Keep Old Rolls"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRollMode("merit_rank");
+                    setPreviewData((prev) =>
+                      assignMeritAndRolls(prev, {
+                        rollMode: "merit_rank",
+                        existingMaxRollByClass,
+                        isGradingSystem,
+                      }),
+                    );
+                  }}
+                  className={`px-3 py-1.5 rounded-xl text-[11px] font-black font-noto transition-all flex items-center gap-1.5 cursor-pointer ${
+                    rollMode === "merit_rank"
+                      ? "bg-emerald-600 text-white shadow-sm"
+                      : isDark
+                        ? "bg-slate-800 text-slate-300 hover:bg-slate-700"
+                        : "bg-white text-slate-600 border border-slate-200 hover:bg-slate-50"
+                  }`}
+                >
+                  <Award size={13} />
+                  <span>
+                    {lang === "bn"
+                      ? "মেধাস্থান অনুযায়ী নতুন রোল (১, ২, ৩...)"
+                      : "Auto Merit Roll (1, 2, 3...)"}
+                  </span>
+                </button>
+              </div>
+            </div>
+
             {/* Preview Quick Filter Bar */}
             {previewData.length > 5 && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -3854,10 +4741,10 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
                   : "bg-white border-slate-100"
               }`}
             >
-              <table className="w-full text-left min-w-[680px]">
+              <table className="w-full text-left min-w-[820px]">
                 <thead className={isDark ? "bg-slate-800" : "bg-slate-50"}>
                   <tr>
-                    <th className="p-4 w-12">
+                    <th className="p-3.5 w-11">
                       <button
                         type="button"
                         onClick={toggleAllFilteredPreview}
@@ -3880,37 +4767,52 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
                       </button>
                     </th>
                     <th
-                      className={`p-4 text-[10px] font-black uppercase ${isDark ? "text-slate-500" : "text-slate-400"}`}
+                      className={`p-3.5 text-[10px] font-black uppercase ${isDark ? "text-slate-400" : "text-slate-500"}`}
                     >
                       {lang === "bn" ? "শিক্ষার্থী" : "Student"}
                     </th>
                     <th
-                      className={`p-4 text-[10px] font-black uppercase ${isDark ? "text-slate-500" : "text-slate-400"}`}
+                      className={`p-3.5 text-[10px] font-black uppercase ${isDark ? "text-slate-400" : "text-slate-500"}`}
                     >
                       {lang === "bn" ? "বর্তমান ক্লাস" : "Current Class"}
                     </th>
                     <th
-                      className={`p-4 text-[10px] font-black uppercase ${isDark ? "text-slate-500" : "text-slate-400"}`}
+                      className={`p-3.5 text-[10px] font-black uppercase ${isDark ? "text-slate-400" : "text-slate-500"}`}
+                    >
+                      {lang === "bn" ? "মেধাস্থান" : "Merit Pos"}
+                    </th>
+                    <th
+                      className={`p-3.5 text-[10px] font-black uppercase ${isDark ? "text-slate-400" : "text-slate-500"}`}
+                    >
+                      {lang === "bn" ? "রোল পরিবর্তন" : "Roll Change"}
+                    </th>
+                    <th
+                      className={`p-3.5 text-[10px] font-black uppercase ${isDark ? "text-slate-400" : "text-slate-500"}`}
                     >
                       {lang === "bn" ? "ফলাফল" : "Result"}
                     </th>
                     <th
-                      className={`p-4 text-[10px] font-black uppercase ${isDark ? "text-slate-500" : "text-slate-400"}`}
+                      className={`p-3.5 text-[10px] font-black uppercase ${isDark ? "text-slate-400" : "text-slate-500"}`}
                     >
                       {lang === "bn" ? "পদক্ষেপ" : "Action"}
                     </th>
                     <th
-                      className={`p-4 text-[10px] font-black uppercase ${isDark ? "text-slate-500" : "text-slate-400"}`}
+                      className={`p-3.5 text-[10px] font-black uppercase ${isDark ? "text-slate-400" : "text-slate-500"}`}
                     >
                       {lang === "bn" ? "পরবর্তী ক্লাস" : "Next Class"}
                     </th>
                   </tr>
                 </thead>
                 <tbody
-                  className={`divide-y ${isDark ? "divide-slate-800" : "divide-slate-50"}`}
+                  className={`divide-y ${isDark ? "divide-slate-800" : "divide-slate-100"}`}
                 >
                   {filteredPreviewData.map(({ item: p, originalIndex }) => {
                     const isChecked = p.selected !== false;
+                    const meritBadge = formatMeritPosition(p.merit_position, lang);
+                    const rollChanged =
+                      p.new_roll !== undefined &&
+                      p.new_roll !== "" &&
+                      String(p.new_roll) !== String(p.roll ?? "");
                     return (
                       <tr
                         key={p.student_id || originalIndex}
@@ -3922,7 +4824,7 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
                             : "hover:bg-slate-50/50"
                         }`}
                       >
-                        <td className="p-4">
+                        <td className="p-3.5">
                           <input
                             type="checkbox"
                             checked={isChecked}
@@ -3930,41 +4832,120 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
                             className="w-4 h-4 rounded accent-[#2563EB] cursor-pointer"
                           />
                         </td>
-                        <td className="p-4">
+                        <td className="p-3.5">
                           <div
-                            className={`font-black text-xs ${isDark ? "text-slate-200" : "text-slate-700"}`}
+                            className={`font-black text-xs font-noto ${isDark ? "text-slate-200" : "text-slate-700"}`}
                           >
                             {p.student_name}
                           </div>
-                          <div
-                            className={`text-[10px] ${isDark ? "text-slate-500" : "text-slate-400"}`}
-                          >
-                            {lang === "bn" ? "রোল" : "Roll"}: {p.roll ?? "—"}
-                          </div>
+                          {p.has_exam && p.total_full > 0 && (
+                            <div className="text-[10px] font-bold text-slate-400 font-noto">
+                              {lang === "bn"
+                                ? `মোট: ${toLocaleNum(p.total_obtained, "bn")}/${toLocaleNum(p.total_full, "bn")}`
+                                : `Marks: ${p.total_obtained}/${p.total_full}`}
+                            </div>
+                          )}
                         </td>
                         <td
-                          className={`p-4 text-xs font-bold ${isDark ? "text-slate-400" : "text-slate-500"}`}
+                          className={`p-3.5 text-xs font-bold font-noto ${isDark ? "text-slate-400" : "text-slate-500"}`}
                         >
                           {p.current_class_name}
                         </td>
-                        <td className="p-4">
-                          <div
-                            className={`text-xs font-black ${
-                              !p.has_exam
-                                ? "text-blue-500"
-                                : p.result_status === "promoted" || p.result_status === "graduated"
-                                  ? "text-emerald-500"
-                                  : "text-red-500"
-                            }`}
-                          >
-                            {p.has_exam
-                              ? `${p.percentage}% (${p.failed_subjects} ${lang === "bn" ? "টি ফেল" : "failed"})`
-                              : (lang === "bn" ? "পরীক্ষা ছাড়া" : "Without Exam")}
+                        <td className="p-3.5">
+                          {p.merit_position ? (
+                            <span
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-black font-noto ${
+                                p.merit_position === 1
+                                  ? "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300"
+                                  : p.merit_position === 2
+                                    ? "bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200"
+                                    : p.merit_position === 3
+                                      ? "bg-orange-100 text-orange-800 dark:bg-orange-900/40 dark:text-orange-300"
+                                      : "bg-blue-50 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300"
+                              }`}
+                            >
+                              {p.merit_position <= 3 && <Award size={12} />}
+                              <span>{meritBadge}</span>
+                            </span>
+                          ) : (
+                            <span className="text-xs font-bold text-slate-400">—</span>
+                          )}
+                        </td>
+                        <td className="p-3.5">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`text-xs font-bold px-2 py-1 rounded-lg ${
+                                isDark
+                                  ? "bg-slate-800 text-slate-400"
+                                  : "bg-slate-100 text-slate-500"
+                              }`}
+                              title={lang === "bn" ? "পুরনো রোল" : "Old Roll"}
+                            >
+                              {p.roll !== undefined && p.roll !== null && p.roll !== ""
+                                ? toLocaleNum(Number(p.roll) || 0, lang)
+                                : "—"}
+                            </span>
+                            <ArrowRight size={12} className="text-slate-400 shrink-0" />
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              disabled={!isChecked || p.next_class_id === "graduated"}
+                              value={p.new_roll ?? ""}
+                              onChange={(e) =>
+                                updatePreviewRowNewRoll(originalIndex, e.target.value)
+                              }
+                              placeholder={lang === "bn" ? "রোল" : "Roll"}
+                              className={`w-16 h-8 px-2 text-center text-xs font-black rounded-lg border outline-none transition-colors disabled:opacity-40 ${
+                                rollChanged
+                                  ? isDark
+                                    ? "bg-emerald-950/40 border-emerald-500/60 text-emerald-300"
+                                    : "bg-emerald-50 border-emerald-400 text-emerald-800"
+                                  : isDark
+                                    ? "bg-slate-800 border-slate-700 text-slate-200"
+                                    : "bg-white border-slate-200 text-slate-700"
+                              }`}
+                            />
                           </div>
                         </td>
-                        <td className="p-4">
+                        <td className="p-3.5">
+                          {!p.has_exam ? (
+                            <span className="inline-flex px-2.5 py-1 rounded-lg text-[10px] font-black bg-blue-50 text-blue-600 dark:bg-blue-950/50 dark:text-blue-300 font-noto">
+                              {lang === "bn" ? "পরীক্ষা ছাড়া" : "Direct"}
+                            </span>
+                          ) : p.is_passed !== false ? (
+                            <div className="space-y-0.5">
+                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] font-black bg-emerald-100 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300 font-noto">
+                                {lang === "bn"
+                                  ? `পাস (${toLocaleNum(Number(p.percentage) || 0, "bn")}%)`
+                                  : `Pass (${p.percentage}%)`}
+                              </span>
+                              {isGradingSystem && Number(p.gpa) > 0 && (
+                                <div className="text-[10px] font-black text-emerald-600 dark:text-emerald-400 pl-1">
+                                  GPA {Number(p.gpa).toFixed(2)}
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="space-y-0.5">
+                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] font-black bg-rose-100 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300 font-noto">
+                                {lang === "bn" ? "ফেল" : "Fail"}
+                                {p.failed_subjects > 0
+                                  ? lang === "bn"
+                                    ? ` (${toLocaleNum(p.failed_subjects, "bn")}টি বিষয়)`
+                                    : ` (${p.failed_subjects} sub)`
+                                  : ""}
+                              </span>
+                              {p.percentage !== "-" && (
+                                <div className="text-[10px] font-bold text-rose-500 pl-1">
+                                  {p.percentage}%
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </td>
+                        <td className="p-3.5">
                           <span
-                            className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase ${
+                            className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase font-noto ${
                               p.result_status === "promoted"
                                 ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-400"
                                 : p.result_status === "graduated"
@@ -3979,14 +4960,14 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
                                 : (lang === "bn" ? "পুনরাবৃত্তি" : "Retained")}
                           </span>
                         </td>
-                        <td className="p-4">
+                        <td className="p-3.5">
                           <select
                             disabled={!isChecked}
                             value={p.next_class_id}
                             onChange={(e) =>
                               updatePreviewRowNextClass(originalIndex, e.target.value)
                             }
-                            className={`h-9 border rounded-xl px-2.5 text-xs font-bold outline-none disabled:opacity-50 ${
+                            className={`h-9 border rounded-xl px-2.5 text-xs font-bold font-noto outline-none disabled:opacity-50 ${
                               isDark
                                 ? "bg-slate-800 border-slate-700 text-blue-300"
                                 : "bg-slate-50 border-slate-200 text-[#1E3A8A]"
@@ -4106,11 +5087,11 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
               <button
                 type="button"
                 onClick={handleExecutePromotion}
-                disabled={!isPromotionActive || previewSummary.selectedCount === 0}
+                disabled={!canRunPromotion || previewSummary.selectedCount === 0}
                 className={`px-7 py-4 text-white font-black rounded-2xl shadow-premium flex items-center gap-2 text-xs sm:text-sm font-noto ${
-                  !isPromotionActive || previewSummary.selectedCount === 0
+                  !canRunPromotion || previewSummary.selectedCount === 0
                     ? "opacity-50 cursor-not-allowed bg-slate-400"
-                    : "bg-emerald-500 hover:scale-[1.02] active:scale-95 transition-transform"
+                    : "bg-emerald-500 hover:scale-[1.02] active:scale-95 transition-transform cursor-pointer"
                 }`}
               >
                 <CheckCircle2 size={18} />
