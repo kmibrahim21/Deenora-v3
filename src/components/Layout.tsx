@@ -22,6 +22,9 @@ interface LayoutProps {
   activeYear?: any;
   isHistoricalMode?: boolean;
   onReturnToCurrentYear?: () => void;
+  isArchivedEditUnlocked?: boolean;
+  onUnlockArchivedEdit?: () => void;
+  onLockArchivedEdit?: () => void;
   activeBranchId?: string | null;
   onSwitchBranch?: (branchId: string) => void;
 }
@@ -46,12 +49,16 @@ const Layout: React.FC<LayoutProps> = ({
   activeYear,
   isHistoricalMode = false, 
   onReturnToCurrentYear,
+  isArchivedEditUnlocked = false,
+  onUnlockArchivedEdit,
+  onLockArchivedEdit,
   activeBranchId,
   onSwitchBranch
 }) => {
   const isOnline = useOfflineStatus();
   const [showNotifications, setShowNotifications] = useState(false);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [showUnlockConfirmModal, setShowUnlockConfirmModal] = useState(false);
   const isSuperAdmin = profile?.role === 'super_admin';
   const isManager = profile?.role === 'manager';
   const isSystemStaff = isSuperAdmin || isManager;
@@ -436,42 +443,164 @@ const Layout: React.FC<LayoutProps> = ({
         {(currentView === 'home' || currentView === 'admin-dashboard') && role !== 'parent' && <MultiCalendarHeader madrasah={madrasah} />}
 
         {isHistoricalMode && selectedYear && (
-          <div className="sticky top-0 z-40 flex-none print:hidden no-print bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500 text-white border-b border-amber-300/40 shadow-lg px-4 md:px-6 lg:px-8 py-2.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 text-xs font-bold animate-in slide-in-from-top duration-300">
+          <div
+            className={`sticky top-0 z-40 flex-none print:hidden no-print border-b shadow-lg px-4 md:px-6 lg:px-8 py-2.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 text-xs font-bold animate-in slide-in-from-top duration-300 text-white ${
+              isArchivedEditUnlocked
+                ? 'bg-gradient-to-r from-emerald-600 via-teal-600 to-amber-500 border-emerald-300/40'
+                : 'bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500 border-amber-300/40'
+            }`}
+          >
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="w-7 h-7 rounded-xl bg-white/20 backdrop-blur-sm flex items-center justify-center shrink-0">
                 <AlertTriangle size={15} className="text-white animate-pulse" />
               </div>
               <div className="min-w-0">
                 <p className="font-noto font-black text-xs sm:text-[13px] leading-snug text-white drop-shadow-xs">
-                  {lang === 'bn'
-                    ? `⚠️ আপনি পুরনো শিক্ষাবর্ষ (${selectedYear.year_name})-এ আছেন!`
-                    : `⚠️ You are viewing archived academic year (${selectedYear.year_name})!`}
+                  {isArchivedEditUnlocked
+                    ? lang === 'bn'
+                      ? `🔓 পুরনো শিক্ষাবর্ষ (${selectedYear.year_name}) — সাময়িক এডিট মোড চালু আছে!`
+                      : `🔓 Archived Academic Year (${selectedYear.year_name}) — Temporary Edit Mode Active!`
+                    : lang === 'bn'
+                      ? `🔒 আপনি পুরনো শিক্ষাবর্ষ (${selectedYear.year_name})-এ আছেন (রিড-অনলি মোড)`
+                      : `🔒 You are viewing archived academic year (${selectedYear.year_name}) (Read-Only Mode)`}
                 </p>
-                <p className="hidden sm:block font-noto text-[10px] font-bold text-white/90">
-                  {lang === 'bn'
-                    ? 'এটি শুধুমাত্র অস্থায়ী ভিউ মোড — বকেয়া আদায় ও রিপোর্ট দেখা যাবে, মূল সক্রিয় শিক্ষাবর্ষ অপরিবর্তিত রয়েছে।'
-                    : 'Temporary view mode — reports & fee collection remain available while your real active year stays unchanged.'}
+                <p className="hidden sm:block font-noto text-[10px] font-bold text-white/95">
+                  {isArchivedEditUnlocked
+                    ? lang === 'bn'
+                      ? 'জরুরি আপডেট শেষে অনুগ্রহ করে আবার লক করুন অথবা বর্তমান শিক্ষাবর্ষে ফিরে যান।'
+                      : 'Please re-lock or return to the active academic year once your update is complete.'
+                    : lang === 'bn'
+                      ? 'সকল হিসাব, রেজাল্ট, মার্কশিট ও হাজিরা রিপোর্ট দেখা এবং PDF ডাউনলোড করা যাবে। কোনো তথ্য পরিবর্তন বন্ধ রয়েছে।'
+                      : 'All accounts, results, marksheets, attendance reports, and PDF downloads remain available. Editing is locked.'}
                 </p>
               </div>
             </div>
-            {onReturnToCurrentYear && (
-              <button
-                type="button"
-                onClick={onReturnToCurrentYear}
-                className="px-3.5 py-2 bg-white text-rose-600 hover:bg-amber-50 rounded-xl text-[11px] sm:text-xs font-black font-noto shrink-0 transition-all active:scale-95 shadow-md flex items-center gap-1.5 cursor-pointer"
-              >
-                <RefreshCw size={13} className="shrink-0" />
-                <span>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {!isArchivedEditUnlocked ? (
+                <>
+                  {(role === 'madrasah_admin' || isSuperAdmin || isManager) && onUnlockArchivedEdit && (
+                    <button
+                      type="button"
+                      onClick={() => setShowUnlockConfirmModal(true)}
+                      className="px-3 py-2 bg-slate-900/85 hover:bg-slate-900 text-amber-200 rounded-xl text-[11px] sm:text-xs font-black font-noto shrink-0 transition-all active:scale-95 shadow-md flex items-center gap-1.5 cursor-pointer border border-white/20"
+                    >
+                      <span>{lang === 'bn' ? '🔒 সাময়িক এডিট আনলক করুন' : '🔒 Unlock Temporary Edit'}</span>
+                    </button>
+                  )}
+                  {onReturnToCurrentYear && (
+                    <button
+                      type="button"
+                      onClick={onReturnToCurrentYear}
+                      className="px-3.5 py-2 bg-white text-rose-600 hover:bg-amber-50 rounded-xl text-[11px] sm:text-xs font-black font-noto shrink-0 transition-all active:scale-95 shadow-md flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <RefreshCw size={13} className="shrink-0" />
+                      <span>
+                        {lang === 'bn'
+                          ? activeYear?.year_name
+                            ? `${activeYear.year_name}-এ ফিরে যান ↩️`
+                            : 'বর্তমান শিক্ষাবর্ষে ফিরে যান ↩️'
+                          : activeYear?.year_name
+                            ? `Return to ${activeYear.year_name} ↩️`
+                            : 'Return to Active Year ↩️'}
+                      </span>
+                    </button>
+                  )}
+                </>
+              ) : (
+                <>
+                  {onLockArchivedEdit && (
+                    <button
+                      type="button"
+                      onClick={onLockArchivedEdit}
+                      className="px-3 py-2 bg-slate-900/85 hover:bg-slate-900 text-white rounded-xl text-[11px] sm:text-xs font-black font-noto shrink-0 transition-all active:scale-95 shadow-md flex items-center gap-1.5 cursor-pointer border border-white/25"
+                    >
+                      <span>{lang === 'bn' ? '🔒 আবার লক করুন (Read-Only)' : '🔒 Re-Lock (Read-Only)'}</span>
+                    </button>
+                  )}
+                  {onReturnToCurrentYear && (
+                    <button
+                      type="button"
+                      onClick={onReturnToCurrentYear}
+                      className="px-3.5 py-2 bg-white text-emerald-700 hover:bg-emerald-50 rounded-xl text-[11px] sm:text-xs font-black font-noto shrink-0 transition-all active:scale-95 shadow-md flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <RefreshCw size={13} className="shrink-0" />
+                      <span>
+                        {lang === 'bn'
+                          ? activeYear?.year_name
+                            ? `${activeYear.year_name}-এ ফিরে যান ↩️`
+                            : 'বর্তমান শিক্ষাবর্ষে ফিরে যান ↩️'
+                          : activeYear?.year_name
+                            ? `Return to ${activeYear.year_name} ↩️`
+                            : 'Return to Active Year ↩️'}
+                      </span>
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        )}
+
+        {showUnlockConfirmModal && isHistoricalMode && selectedYear && (
+          <div className="fixed inset-0 z-[999] flex items-center justify-center p-4 bg-slate-950/65 backdrop-blur-sm animate-in fade-in duration-200 print:hidden no-print">
+            <div className="w-full max-w-md rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden animate-in zoom-in-95 duration-200">
+              <div className="px-5 py-4 bg-gradient-to-r from-amber-500 to-orange-500 text-white flex items-center gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-white/20 flex items-center justify-center shrink-0 text-lg">
+                  🔓
+                </div>
+                <h3 className="font-noto font-black text-sm sm:text-base leading-snug">
                   {lang === 'bn'
-                    ? activeYear?.year_name
-                      ? `${activeYear.year_name}-এ ফিরে যান ↩️`
-                      : 'বর্তমান শিক্ষাবর্ষে ফিরে যান ↩️'
-                    : activeYear?.year_name
-                      ? `Return to ${activeYear.year_name} ↩️`
-                      : 'Return to Active Year ↩️'}
-                </span>
-              </button>
-            )}
+                    ? `পুরনো শিক্ষাবর্ষ (${selectedYear.year_name}) সাময়িক এডিট আনলক`
+                    : `Unlock Temporary Edit for ${selectedYear.year_name}`}
+                </h3>
+              </div>
+              <div className="p-5 space-y-3 text-xs sm:text-[13px] font-noto font-semibold text-slate-700 dark:text-slate-200 leading-relaxed">
+                {lang === 'bn' ? (
+                  <>
+                    <p>
+                      • আনলক করলে আপনি {selectedYear.year_name} শিক্ষাবর্ষের বকেয়া ফি আদায়, আয়-ব্যয় এন্ট্রি, হাজিরা এবং পরীক্ষার নম্বর সংশোধন করতে পারবেন।
+                    </p>
+                    <p>
+                      • প্রমোট হওয়া শিক্ষার্থীদের বর্তমান সক্রিয় শিক্ষাবর্ষের ({activeYear?.year_name || 'বর্তমান'}) ক্লাস বা রোল অপরিবর্তিত ও নিরাপদ থাকবে।
+                    </p>
+                    <p>
+                      • কাজ শেষে &quot;আবার লক করুন&quot; বাটনে ক্লিক করলে অথবা বর্তমান শিক্ষাবর্ষে ফিরে গেলে এটি স্বয়ংক্রিয়ভাবে আবার লক হয়ে যাবে।
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <p>
+                      • Unlocking allows you to collect due fees, record ledger entries, update attendance, and correct exam marks for {selectedYear.year_name}.
+                    </p>
+                    <p>
+                      • Promoted students&apos; current active academic year ({activeYear?.year_name || 'Active'}) class and roll assignments remain completely safe and unchanged.
+                    </p>
+                    <p>
+                      • It will automatically re-lock when you click &quot;Re-Lock&quot; or return to the active academic year.
+                    </p>
+                  </>
+                )}
+              </div>
+              <div className="px-5 pb-5 flex items-center justify-end gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setShowUnlockConfirmModal(false)}
+                  className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 font-noto font-black text-xs hover:bg-slate-50 dark:hover:bg-slate-800 transition-all cursor-pointer"
+                >
+                  {lang === 'bn' ? 'বাতিল' : 'Cancel'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowUnlockConfirmModal(false);
+                    onUnlockArchivedEdit?.();
+                  }}
+                  className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-noto font-black text-xs shadow-md transition-all active:scale-95 cursor-pointer"
+                >
+                  {lang === 'bn' ? 'হ্যাঁ, সাময়িক আনলক করুন' : 'Yes, Unlock Temporarily'}
+                </button>
+              </div>
+            </div>
           </div>
         )}
 

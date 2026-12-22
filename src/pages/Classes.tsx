@@ -10,6 +10,7 @@ import { CacheService } from 'services/cacheService';
 import { isValidUUID } from 'utils/validation';
 import { filterAndRankStudents } from 'utils/studentSearch';
 import { extractStudentExtraFields } from 'utils/studentExtraFields';
+import { fetchStudentsForAcademicYear } from 'utils/historicalYearStudents';
 import {
   COACHING_DURATION_PRESETS,
   COACHING_WEEK_DAYS_BN,
@@ -158,6 +159,42 @@ const Classes: React.FC<ClassesProps> = ({ onClassClick, onStudentClick, lang, m
         const hasAllowedClassesFilter = Boolean(
           profile?.role === 'teacher' && profile?.permissions?.allowed_classes && profile.permissions.allowed_classes.length > 0
         );
+
+        const isArchivedTargetYear = Boolean(
+          targetYear?.id &&
+          isValidUUID(targetYear.id) &&
+          (targetYear.status === 'archived' ||
+            (activeYear?.id && targetYear.id !== activeYear.id && targetYear.status !== 'active' && targetYear.status !== 'upcoming'))
+        );
+
+        if (isArchivedTargetYear && targetYear) {
+          const baseFields = `id, institution_id, student_name, name_en, guardian_phone, roll, guardian_name, class_id, sub_class_id, section, is_active, photo_url, academic_year_id, classes(class_name)`;
+          let selectFields = baseFields;
+          if ((window as any)._hasSubClassId === false) selectFields = selectFields.replace('sub_class_id, ', '');
+          if ((window as any)._hasSection === false) selectFields = selectFields.replace('section, ', '');
+          if ((window as any)._hasIsActive === false) selectFields = selectFields.replace('is_active, ', '');
+          if ((window as any)._hasNameEn === false) selectFields = selectFields.replace('name_en, ', '');
+
+          const reconstructed = await fetchStudentsForAcademicYear({
+            institutionId: effectiveInstitutionId,
+            targetYear,
+            isArchivedYear: true,
+            classes,
+            selectFields,
+            includeInactive: true,
+          });
+
+          const allowedSet = hasAllowedClassesFilter ? new Set(profile!.permissions!.allowed_classes!) : null;
+          return reconstructed
+            .map((s: any) => ({
+              ...s,
+              classes: Array.isArray(s.classes) ? s.classes[0] : s.classes,
+            }))
+            .filter((s: any) => {
+              if (!allowedSet) return true;
+              return allowedSet.has(s.class_id) || (s.sub_class_id && allowedSet.has(s.sub_class_id));
+            }) as Student[];
+        }
 
         const buildSelectFields = () => {
           const baseFields = `id, institution_id, student_name, name_en, guardian_phone, roll, guardian_name, class_id, sub_class_id, section, is_active, photo_url, academic_year_id, classes(class_name)`;
@@ -350,30 +387,30 @@ const Classes: React.FC<ClassesProps> = ({ onClassClick, onStudentClick, lang, m
           filteredClasses = classesData.filter(cls => profile.permissions?.allowed_classes?.includes(cls.id));
         }
 
-        // 2. Fetch Student Class Counts filtered strictly by academic year
+        // 2. Fetch Student Class Counts filtered strictly by academic year (reconstruct archived years via promotion_logs)
         const useSubClassCol = (window as any)._hasSubClassId !== false;
         let studentData: any[] | null = null;
-        const countsRes = await requestManager.cachedFetch(
-          'students',
-          (q) => {
-            let query = q.select(useSubClassCol ? 'class_id, sub_class_id, academic_year_id' : 'class_id, academic_year_id').eq('institution_id', effectiveInstitutionId);
-            if (targetYear?.id) {
-              query = query.eq('academic_year_id', targetYear.id);
-            } else if (activeYearId) {
-              query = query.or(`academic_year_id.eq.${activeYearId},academic_year_id.is.null`);
-            }
-            return query;
-          },
-          `student_counts:${effectiveInstitutionId}:${activeYearId || 'all'}:${useSubClassCol ? 'sub' : 'main'}`,
-          30 * 60 * 1000 // 30 mins
+        const isArchivedTargetYear = Boolean(
+          targetYear?.id &&
+          isValidUUID(targetYear.id) &&
+          (targetYear.status === 'archived' ||
+            (activeYear?.id && targetYear.id !== activeYear.id && targetYear.status !== 'active' && targetYear.status !== 'upcoming'))
         );
 
-        if (countsRes.error && useSubClassCol && (countsRes.error.code === 'PGRST204' || countsRes.error.message?.includes('sub_class_id'))) {
-          (window as any)._hasSubClassId = false;
-          const fallbackRes = await requestManager.cachedFetch(
+        if (isArchivedTargetYear && targetYear) {
+          studentData = await fetchStudentsForAcademicYear({
+            institutionId: effectiveInstitutionId,
+            targetYear,
+            isArchivedYear: true,
+            classes: classesData as Class[],
+            selectFields: useSubClassCol ? 'id, class_id, sub_class_id, academic_year_id' : 'id, class_id, academic_year_id',
+            includeInactive: true,
+          });
+        } else {
+          const countsRes = await requestManager.cachedFetch(
             'students',
             (q) => {
-              let query = q.select('class_id, academic_year_id').eq('institution_id', effectiveInstitutionId);
+              let query = q.select(useSubClassCol ? 'class_id, sub_class_id, academic_year_id' : 'class_id, academic_year_id').eq('institution_id', effectiveInstitutionId);
               if (targetYear?.id) {
                 query = query.eq('academic_year_id', targetYear.id);
               } else if (activeYearId) {
@@ -381,12 +418,30 @@ const Classes: React.FC<ClassesProps> = ({ onClassClick, onStudentClick, lang, m
               }
               return query;
             },
-            `student_counts:${effectiveInstitutionId}:${activeYearId || 'all'}:main`,
-            30 * 60 * 1000
+            `student_counts:${effectiveInstitutionId}:${activeYearId || 'all'}:${targetYear?.status || 'active'}:${useSubClassCol ? 'sub' : 'main'}`,
+            30 * 60 * 1000 // 30 mins
           );
-          studentData = fallbackRes.data;
-        } else {
-          studentData = countsRes.data;
+
+          if (countsRes.error && useSubClassCol && (countsRes.error.code === 'PGRST204' || countsRes.error.message?.includes('sub_class_id'))) {
+            (window as any)._hasSubClassId = false;
+            const fallbackRes = await requestManager.cachedFetch(
+              'students',
+              (q) => {
+                let query = q.select('class_id, academic_year_id').eq('institution_id', effectiveInstitutionId);
+                if (targetYear?.id) {
+                  query = query.eq('academic_year_id', targetYear.id);
+                } else if (activeYearId) {
+                  query = query.or(`academic_year_id.eq.${activeYearId},academic_year_id.is.null`);
+                }
+                return query;
+              },
+              `student_counts:${effectiveInstitutionId}:${activeYearId || 'all'}:${targetYear?.status || 'active'}:main`,
+              30 * 60 * 1000
+            );
+            studentData = fallbackRes.data;
+          } else {
+            studentData = countsRes.data;
+          }
         }
         
         const mainCounts: Record<string, number> = {};

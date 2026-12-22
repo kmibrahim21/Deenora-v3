@@ -24,6 +24,7 @@ import {
   isCoachingInstitution,
 } from '../utils/coachingHelper';
 import { AdmissionInquiryManager } from '../components/coaching/AdmissionInquiryManager';
+import { fetchStudentsForAcademicYear } from '../utils/historicalYearStudents';
 
 interface StudentsProps {
   selectedClass: Class;
@@ -679,6 +680,45 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
       if ((window as any)._hasNameEn === false) selectFields = selectFields.replace('name_en, ', '');
 
       const targetYearId = selectedYear?.id || activeYearId || activeYear?.id;
+      const isArchivedSelectedYear = Boolean(
+        selectedYear?.id &&
+        isValidUUID(selectedYear.id) &&
+        (selectedYear.status === 'archived' ||
+          (activeYear?.id && selectedYear.id !== activeYear.id && selectedYear.status !== 'active' && selectedYear.status !== 'upcoming'))
+      );
+
+      if (isArchivedSelectedYear && selectedYear) {
+        const reconstructed = await fetchStudentsForAcademicYear({
+          institutionId: effectiveInstitutionId,
+          targetYear: selectedYear,
+          isArchivedYear: true,
+          classes: Object.entries(allClassesMap).map(([id, class_name]) => ({ id, class_name } as Class)),
+          selectFields,
+          classId: selectedClass.id,
+          includeInactive: showInactive,
+        });
+
+        const formattedArchived = reconstructed
+          .map((s: any) => {
+            const extra = extractStudentExtraFields(s);
+            return {
+              ...s,
+              ...extra,
+              classes: Array.isArray(s.classes) ? s.classes[0] : s.classes,
+            };
+          }) as Student[];
+
+        const filteredArchived = searchQuery.trim()
+          ? filterAndRankStudents(formattedArchived, searchQuery)
+          : formattedArchived;
+
+        setStudents(filteredArchived);
+        setHasMore(false);
+        setPage(1);
+        setExtraBatchStudentIds(new Set());
+        setStudentExtraBatchesMap({});
+        return;
+      }
 
       const hasSearch = Boolean(searchQuery.trim());
       const queryFrom = hasSearch ? 0 : from;
@@ -1298,6 +1338,19 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
                         <UserX size={15} className="text-red-500 shrink-0 mt-0.5" strokeWidth={2.5} />
                       )}
                     </div>
+                    {(student as any).is_promoted_from_archived_year && (student as any).promoted_to_class_name && (
+                      <div className="mt-1 print:hidden no-print">
+                        <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[9px] font-black font-noto border whitespace-nowrap ${
+                          isDark
+                            ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                            : 'bg-amber-50 text-amber-700 border-amber-200/80'
+                        }`}>
+                          {lang === 'bn'
+                            ? `প্রমোট → ${(student as any).promoted_to_class_name}`
+                            : `Promoted → ${(student as any).promoted_to_class_name}`}
+                        </span>
+                      </div>
+                    )}
                     {hasSubtitle && (
                       <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
                         {guardianText && (

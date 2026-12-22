@@ -5613,7 +5613,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                                       exam: 'Exam & Results',
                                       accounting: 'Accounting',
                                       library: 'Library',
-                                      academic_year_promotion: 'Class Promotion',
+                                      academic_year_promotion: 'Class Promotion (শিক্ষার্থী প্রমোশন উইজেট)',
                                       voice_broadcast: 'Voice Broadcast',
                                       sms: 'SMS',
                                       messages: 'Messages',

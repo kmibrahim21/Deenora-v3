@@ -33,6 +33,7 @@ import {
   HOSTEL_FEE_ITEM_NAME_BN,
   StudentHostelFeeInfo,
 } from '../../utils/hostelFeeHelper';
+import { fetchStudentsForAcademicYear } from '../../utils/historicalYearStudents';
 
 interface QawmiFeeEngineProps {
   activeTab: 'fees' | 'structures';
@@ -64,7 +65,7 @@ export const QawmiFeeEngine: React.FC<QawmiFeeEngineProps> = ({ activeTab, madra
   const isHostelEnabled = Boolean(madrasah?.config_json?.modules?.hostel_management === true);
   const [classes, setClasses] = useState<Class[]>(initialClasses || []);
 
-  const activeYearId = React.useMemo(() => {
+  const configActiveYearId = React.useMemo(() => {
     if (!madrasah?.config_json) return null;
     let config = madrasah.config_json as any;
     if (typeof config === 'string') {
@@ -74,6 +75,20 @@ export const QawmiFeeEngine: React.FC<QawmiFeeEngineProps> = ({ activeTab, madra
     const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     return uuidRegex.test(yearId) ? yearId : null;
   }, [madrasah]);
+
+  const activeYearId = React.useMemo(() => {
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (activeYear?.id && uuidRegex.test(String(activeYear.id))) {
+      return String(activeYear.id);
+    }
+    return configActiveYearId;
+  }, [activeYear?.id, configActiveYearId]);
+
+  const isArchivedYear = Boolean(
+    activeYear?.id &&
+    (activeYear?.status === 'archived' ||
+      (configActiveYearId && String(activeYear.id) !== String(configActiveYearId) && activeYear?.status !== 'upcoming'))
+  );
   
   const selectedClassInitial = () => localStorage.getItem('qawmi_fee_selectedClass') || '';
   const selectedMonthInitial = () => localStorage.getItem('qawmi_fee_selectedMonth') || new Date().toISOString().slice(0, 7);
@@ -169,7 +184,7 @@ export const QawmiFeeEngine: React.FC<QawmiFeeEngineProps> = ({ activeTab, madra
 
   useEffect(() => {
     fetchData();
-  }, [madrasah.id, activeTab, selectedMonth, selectedClass, refreshKey]);
+  }, [madrasah.id, activeTab, selectedMonth, selectedClass, refreshKey, activeYearId]);
 
   useEffect(() => {
     if (selectedStudent) {
@@ -269,27 +284,70 @@ export const QawmiFeeEngine: React.FC<QawmiFeeEngineProps> = ({ activeTab, madra
           CACHE_TTLS.MEDIUM
         );
 
-        const { data: studentsData, error } = await requestManager.cachedFetch(
-          'students',
-          (q) => {
-            let query = q.select('id, student_name, roll, class_id, classes(class_name), guardian_phone, is_active, notes')
-              .eq('institution_id', madrasah.id);
-            if (classId) {
-              query = query.eq('class_id', classId);
+        let studentsData: any[] | null = null;
+        if (isArchivedYear && activeYearId) {
+          const reconstructed = await fetchStudentsForAcademicYear({
+            institutionId: madrasah.id,
+            targetYear: activeYear || { id: activeYearId, status: 'archived' },
+            isArchivedYear: true,
+            classes,
+            selectFields: 'id, student_name, roll, class_id, classes(class_name), guardian_phone, is_active, notes',
+            classId: classId || null,
+            includeInactive: true,
+          });
+          const mergedMap = new Map<string, any>();
+          reconstructed.forEach((s: any) => {
+            if (s?.id) mergedMap.set(String(s.id), s);
+          });
+          const feeStudentIds = Array.from(
+            new Set(
+              (allFeesData || [])
+                .map((f: any) => String(f?.student_id || ''))
+                .filter((id) => id && !mergedMap.has(id))
+            )
+          );
+          if (feeStudentIds.length > 0) {
+            for (let i = 0; i < feeStudentIds.length; i += 200) {
+              const chunk = feeStudentIds.slice(i, i + 200);
+              let extraQ = supabase
+                .from('students')
+                .select('id, student_name, roll, class_id, classes(class_name), guardian_phone, is_active, notes')
+                .eq('institution_id', madrasah.id)
+                .in('id', chunk);
+              if (classId) {
+                extraQ = extraQ.eq('class_id', classId);
+              }
+              const { data: extraRows } = await extraQ;
+              (extraRows || []).forEach((s: any) => {
+                if (s?.id && !mergedMap.has(String(s.id))) mergedMap.set(String(s.id), s);
+              });
             }
-            if (activeYearId) {
-              query = query.or(`academic_year_id.eq.${activeYearId},academic_year_id.is.null`);
-            }
-            if ((window as any)._hasIsActive !== false) {
-              query = query.eq('is_active', true);
-            }
-            return query;
-          },
-          `students_report_qawmi:${madrasah.id}_${selectedClass}_${activeYearId || 'current'}`,
-          CACHE_TTLS.LONG
-        );
-        
-        if (error) throw error;
+          }
+          studentsData = Array.from(mergedMap.values());
+        } else {
+          const { data: fetchedStudents, error } = await requestManager.cachedFetch(
+            'students',
+            (q) => {
+              let query = q.select('id, student_name, roll, class_id, classes(class_name), guardian_phone, is_active, notes')
+                .eq('institution_id', madrasah.id);
+              if (classId) {
+                query = query.eq('class_id', classId);
+              }
+              if (activeYearId) {
+                query = query.or(`academic_year_id.eq.${activeYearId},academic_year_id.is.null`);
+              }
+              if ((window as any)._hasIsActive !== false) {
+                query = query.eq('is_active', true);
+              }
+              return query;
+            },
+            `students_report_qawmi:${madrasah.id}_${selectedClass}_${activeYearId || 'current'}`,
+            CACHE_TTLS.LONG
+          );
+          
+          if (error) throw error;
+          studentsData = fetchedStudents || [];
+        }
         
         const data = (studentsData || []).map((s: any) => ({
           student_id: s.id,
@@ -559,7 +617,7 @@ export const QawmiFeeEngine: React.FC<QawmiFeeEngineProps> = ({ activeTab, madra
 
     // 2. Fetch ledger entries for this student/month to see what's paid
     const yearStart = madrasah.config_json?.academic_year_start;
-    const activeYearId = madrasah.config_json?.active_academic_year_id;
+    const ledgerYearId = activeYearId || madrasah.config_json?.active_academic_year_id;
     const className = classes.find(c => c.id === student.class_id)?.class_name || '';
     const roll = student.roll || '-';
 
@@ -567,8 +625,8 @@ export const QawmiFeeEngine: React.FC<QawmiFeeEngineProps> = ({ activeTab, madra
       'ledger',
       (q) => {
         let qry = q.select('description').eq('institution_id', madrasah.id).eq('type', 'income').eq('category', 'Student Fee').ilike('description', `%${student.student_name} (${className} | Roll: ${roll} | Month: ${selectedMonth})%`);
-        if (activeYearId) {
-          qry = qry.eq('academic_year_id', activeYearId);
+        if (ledgerYearId) {
+          qry = qry.eq('academic_year_id', ledgerYearId);
         } else if (yearStart) {
           qry = qry.gte('created_at', yearStart);
         }
@@ -631,7 +689,7 @@ export const QawmiFeeEngine: React.FC<QawmiFeeEngineProps> = ({ activeTab, madra
       if (typeof config === 'string') {
         try { config = JSON.parse(config); } catch (e) { config = {}; }
       }
-      const activeYearId = config?.active_academic_year_id;
+      const feeWriteYearId = activeYearId || config?.active_academic_year_id;
       const totalDiscount = parseFloat(discount) || 0;
       
       const feeData = {
@@ -640,7 +698,7 @@ export const QawmiFeeEngine: React.FC<QawmiFeeEngineProps> = ({ activeTab, madra
         class_id: currentStudent.class_id,
         amount_paid: totalAmt,
         month: selectedMonth,
-        academic_year_id: activeYearId,
+        academic_year_id: feeWriteYearId,
         status: (Number(currentStudent.total_paid) + totalAmt + totalDiscount) >= Number(currentStudent.total_payable) ? 'paid' : 'partial'
       };
 
@@ -759,7 +817,7 @@ export const QawmiFeeEngine: React.FC<QawmiFeeEngineProps> = ({ activeTab, madra
         category: 'Student Fee',
         description: finalDescription,
         transaction_date: new Date().toISOString().split('T')[0],
-        academic_year_id: activeYearId
+        academic_year_id: feeWriteYearId
       });
 
       const cachePromise = Promise.all([
@@ -886,10 +944,10 @@ export const QawmiFeeEngine: React.FC<QawmiFeeEngineProps> = ({ activeTab, madra
       .like('month', `${year}-%`);
     
     const yearStart = madrasah.config_json?.academic_year_start;
-    const activeYearId = madrasah.config_json?.active_academic_year_id;
+    const historyYearId = activeYearId || madrasah.config_json?.active_academic_year_id;
 
-    if (activeYearId) {
-      query = query.eq('academic_year_id', activeYearId);
+    if (historyYearId) {
+      query = query.eq('academic_year_id', historyYearId);
     } else if (yearStart) {
       query = query.gte('created_at', yearStart);
     }

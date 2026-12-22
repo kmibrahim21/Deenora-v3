@@ -32,6 +32,34 @@ import { ShortcodeService } from 'services/ShortcodeService';
 import { getSmsLengthInfo } from 'utils/smsUtils';
 import { QrAttendanceScannerModal } from '../components/attendance/QrAttendanceScannerModal';
 import { fetchBatchStudentIdsWithExtras, isCoachingInstitution } from '../utils/coachingHelper';
+import { fetchStudentsForAcademicYear } from '../utils/historicalYearStudents';
+
+const hydrateMissingAttendanceStudents = async (
+  institutionId: string,
+  studentMap: Map<string, any>,
+  attRows: any[],
+  selectCols: string
+) => {
+  const missingIds = Array.from(
+    new Set(
+      (attRows || [])
+        .map((r: any) => String(r?.student_id || ''))
+        .filter((id) => id && !studentMap.has(id))
+    )
+  );
+  if (missingIds.length === 0) return;
+  for (let i = 0; i < missingIds.length; i += 200) {
+    const chunk = missingIds.slice(i, i + 200);
+    const { data: extraRows } = await supabase
+      .from('students')
+      .select(selectCols)
+      .eq('institution_id', institutionId)
+      .in('id', chunk);
+    (extraRows || []).forEach((s: any) => {
+      if (s?.id && !studentMap.has(s.id)) studentMap.set(s.id, s);
+    });
+  }
+};
 
 interface AttendanceProps {
   lang: Language;
@@ -41,6 +69,7 @@ interface AttendanceProps {
   profile?: Profile | null;
   activeYear?: any;
   isViewingArchivedYear?: boolean;
+  archivedReadOnly?: boolean;
   viewedAcademicYear?: any;
   realActiveAcademicYear?: any;
   onReturnToActiveYear?: () => void;
@@ -93,15 +122,14 @@ const Attendance: React.FC<AttendanceProps> = ({
   profile,
   activeYear,
   isViewingArchivedYear = false,
+  archivedReadOnly,
   viewedAcademicYear,
   realActiveAcademicYear,
   onReturnToActiveYear,
   triggerRefresh
 }) => {
-  const [confirmArchivedAttendance, setConfirmArchivedAttendance] = useState(false);
-  useEffect(() => {
-    setConfirmArchivedAttendance(false);
-  }, [isViewingArchivedYear, viewedAcademicYear?.id]);
+  const effectiveArchivedReadOnly =
+    archivedReadOnly !== undefined ? Boolean(archivedReadOnly) : Boolean(isViewingArchivedYear);
   const isTeacher = profile?.role === 'teacher';
   const canManageAttendance = !isTeacher || Boolean(profile?.permissions?.can_manage_attendance);
   const qrAttendanceEnabled = useMemo(() => {
@@ -116,7 +144,7 @@ const Attendance: React.FC<AttendanceProps> = ({
     return cfg?.modules?.qr_attendance === true;
   }, [madrasah?.config_json]);
   const canUseQrOnly = isTeacher && !canManageAttendance && Boolean(profile?.permissions?.can_use_qr_attendance) && qrAttendanceEnabled;
-  const canUseQrScanner = (canManageAttendance || canUseQrOnly) && qrAttendanceEnabled;
+  const canUseQrScanner = (canManageAttendance || canUseQrOnly) && qrAttendanceEnabled && !effectiveArchivedReadOnly;
   const isDark = madrasah?.theme === 'dark';
 
   if (!canManageAttendance && !canUseQrOnly) {
@@ -1059,56 +1087,71 @@ const Attendance: React.FC<AttendanceProps> = ({
         return query;
       };
 
-      const [mainRes, subRes] = await Promise.all([
-        requestManager.cachedFetch(
-          'students',
-          (q) => buildStudentQuery(q, 'class_id'),
-          studentsCacheKey,
-          CACHE_TTLS.LONG
-        ),
-        shouldFetchSub
-          ? requestManager.cachedFetch(
-              'students',
-              (q) => buildStudentQuery(q, 'sub_class_id'),
-              subStudentsCacheKey,
-              CACHE_TTLS.LONG
-            ).catch((e) => ({ data: null, error: e }))
-          : Promise.resolve({ data: null, error: null })
-      ]);
-
-      const { data: stdData, error: stdError } = mainRes;
-      
-      if (stdError && isOnline) {
-        if ((window as any)._hasIsActive === undefined && (stdError.code === 'PGRST204' || stdError.message?.includes('is_active'))) {
-          (window as any)._hasIsActive = false;
-          return fetchStudents(cid);
-        }
-        throw stdError;
-      }
-
-      if (subRes?.error && (subRes.error.code === 'PGRST204' || subRes.error.message?.includes('sub_class_id'))) {
-        (window as any)._hasSubClassId = false;
-      } else if (shouldFetchSub && (window as any)._hasSubClassId === undefined) {
-        (window as any)._hasSubClassId = true;
-      }
-      
-      if ((window as any)._hasIsActive === undefined) {
-        (window as any)._hasIsActive = true;
-      }
-      
       const studentMap = new Map<string, any>();
-      (stdData || []).forEach((s: any) => {
-        if (s?.id) studentMap.set(s.id, s);
-      });
-      if (!subRes?.error && Array.isArray(subRes?.data)) {
-        subRes.data.forEach((s: any) => {
-          if (s?.id && !studentMap.has(s.id)) studentMap.set(s.id, s);
+      if (isViewingArchivedYear && (viewedAcademicYear?.id || targetYearId)) {
+        const reconstructed = await fetchStudentsForAcademicYear({
+          institutionId: madrasah.id,
+          targetYear: viewedAcademicYear || activeYear || { id: targetYearId, status: 'archived' },
+          isArchivedYear: true,
+          classes,
+          selectFields: '*',
+          classId: cid && cid !== 'all' ? cid : null,
+          includeInactive: true,
         });
+        reconstructed.forEach((s: any) => {
+          if (s?.id) studentMap.set(s.id, s);
+        });
+      } else {
+        const [mainRes, subRes] = await Promise.all([
+          requestManager.cachedFetch(
+            'students',
+            (q) => buildStudentQuery(q, 'class_id'),
+            studentsCacheKey,
+            CACHE_TTLS.LONG
+          ),
+          shouldFetchSub
+            ? requestManager.cachedFetch(
+                'students',
+                (q) => buildStudentQuery(q, 'sub_class_id'),
+                subStudentsCacheKey,
+                CACHE_TTLS.LONG
+              ).catch((e) => ({ data: null, error: e }))
+            : Promise.resolve({ data: null, error: null })
+        ]);
+
+        const { data: stdData, error: stdError } = mainRes;
+        
+        if (stdError && isOnline) {
+          if ((window as any)._hasIsActive === undefined && (stdError.code === 'PGRST204' || stdError.message?.includes('is_active'))) {
+            (window as any)._hasIsActive = false;
+            return fetchStudents(cid);
+          }
+          throw stdError;
+        }
+
+        if (subRes?.error && (subRes.error.code === 'PGRST204' || subRes.error.message?.includes('sub_class_id'))) {
+          (window as any)._hasSubClassId = false;
+        } else if (shouldFetchSub && (window as any)._hasSubClassId === undefined) {
+          (window as any)._hasSubClassId = true;
+        }
+        
+        if ((window as any)._hasIsActive === undefined) {
+          (window as any)._hasIsActive = true;
+        }
+        
+        (stdData || []).forEach((s: any) => {
+          if (s?.id) studentMap.set(s.id, s);
+        });
+        if (!subRes?.error && Array.isArray(subRes?.data)) {
+          subRes.data.forEach((s: any) => {
+            if (s?.id && !studentMap.has(s.id)) studentMap.set(s.id, s);
+          });
+        }
       }
 
       // Coaching multi-batch enrollment support
       const extraSet = new Set<string>();
-      if (isCoachingInstitution(madrasah) && isOnline && cid && cid !== 'all') {
+      if (isCoachingInstitution(madrasah) && isOnline && cid && cid !== 'all' && !isViewingArchivedYear) {
         try {
           const extraIds = await fetchBatchStudentIdsWithExtras(madrasah.id, cid);
           const missingExtraIds = extraIds.filter((id) => !studentMap.has(id));
@@ -1134,13 +1177,6 @@ const Attendance: React.FC<AttendanceProps> = ({
         }
       }
       setExtraBatchStudentIds(extraSet);
-
-      // Ensure robust numeric sorting in case database sorting is lexicographical
-      const finalStdData = Array.from(studentMap.values()).sort((a: any, b: any) => {
-        const rollA = a.roll != null ? Number(a.roll) : 999999;
-        const rollB = b.roll != null ? Number(b.roll) : 999999;
-        return rollA - rollB;
-      });
 
       // Query attendance directly from Supabase (no 5-minute IndexedDB cache) so new biometric punches reflect immediately
       await requestManager.invalidatePattern('attendance');
@@ -1176,6 +1212,18 @@ const Attendance: React.FC<AttendanceProps> = ({
         recordsToUse = attData || [];
         setExistingAttRecords(recordsToUse);
       }
+
+      // On archived years, also include any student who actually has attendance rows on this class/date
+      if (isViewingArchivedYear && isOnline && recordsToUse.length > 0 && cid && cid !== 'all') {
+        await hydrateMissingAttendanceStudents(madrasah.id, studentMap, recordsToUse, '*');
+      }
+
+      // Ensure robust numeric sorting in case database sorting is lexicographical
+      const finalStdData = Array.from(studentMap.values()).sort((a: any, b: any) => {
+        const rollA = a.roll != null ? Number(a.roll) : 999999;
+        const rollB = b.roll != null ? Number(b.roll) : 999999;
+        return rollA - rollB;
+      });
 
       if (finalStdData) {
         setStudents(finalStdData);
@@ -1254,37 +1302,55 @@ const Attendance: React.FC<AttendanceProps> = ({
           return stdQuery.order('roll', { ascending: true });
         };
 
-        const useSubCol = (window as any)._hasSubClassId !== false;
-        let mainDailyRes = await runDailyStudentQuery(cid && cid !== 'all' ? 'class_id' : null, useSubCol);
-        if (mainDailyRes.error && useSubCol && (mainDailyRes.error.code === 'PGRST204' || mainDailyRes.error.message?.includes('sub_class_id'))) {
-          (window as any)._hasSubClassId = false;
-          mainDailyRes = await runDailyStudentQuery(cid && cid !== 'all' ? 'class_id' : null, false);
-        }
-
-        let subDailyData: any[] = [];
-        if (cid && cid !== 'all' && (window as any)._hasSubClassId !== false) {
-          try {
-            const subDailyRes = await runDailyStudentQuery('sub_class_id', true);
-            if (subDailyRes.error && (subDailyRes.error.code === 'PGRST204' || subDailyRes.error.message?.includes('sub_class_id'))) {
-              (window as any)._hasSubClassId = false;
-            } else if (subDailyRes.data) {
-              subDailyData = subDailyRes.data;
-            }
-          } catch {
-            // ignore optional sub_class_id error
-          }
-        }
-
-        if (mainDailyRes.error && (!mainDailyRes.data || mainDailyRes.data.length === 0)) throw mainDailyRes.error;
-
         const dailyStudentMap = new Map<string, any>();
-        (mainDailyRes.data || []).forEach((s: any) => {
-          if (s?.id) dailyStudentMap.set(s.id, s);
-        });
-        subDailyData.forEach((s: any) => {
-          if (s?.id && !dailyStudentMap.has(s.id)) dailyStudentMap.set(s.id, s);
-        });
-        if (isCoachingInstitution(madrasah) && madrasah?.id && cid && cid !== 'all') {
+        if (isViewingArchivedYear && madrasah?.id && (viewedAcademicYear?.id || targetYearId)) {
+          const cols = (window as any)._hasSubClassId !== false
+            ? 'id, student_name, roll, guardian_phone, class_id, sub_class_id'
+            : 'id, student_name, roll, guardian_phone, class_id';
+          const reconstructedDaily = await fetchStudentsForAcademicYear({
+            institutionId: madrasah.id,
+            targetYear: viewedAcademicYear || activeYear || { id: targetYearId, status: 'archived' },
+            isArchivedYear: true,
+            classes,
+            selectFields: cols,
+            classId: cid && cid !== 'all' ? cid : null,
+            includeInactive: true,
+          });
+          reconstructedDaily.forEach((s: any) => {
+            if (s?.id) dailyStudentMap.set(s.id, s);
+          });
+        } else {
+          const useSubCol = (window as any)._hasSubClassId !== false;
+          let mainDailyRes = await runDailyStudentQuery(cid && cid !== 'all' ? 'class_id' : null, useSubCol);
+          if (mainDailyRes.error && useSubCol && (mainDailyRes.error.code === 'PGRST204' || mainDailyRes.error.message?.includes('sub_class_id'))) {
+            (window as any)._hasSubClassId = false;
+            mainDailyRes = await runDailyStudentQuery(cid && cid !== 'all' ? 'class_id' : null, false);
+          }
+
+          let subDailyData: any[] = [];
+          if (cid && cid !== 'all' && (window as any)._hasSubClassId !== false) {
+            try {
+              const subDailyRes = await runDailyStudentQuery('sub_class_id', true);
+              if (subDailyRes.error && (subDailyRes.error.code === 'PGRST204' || subDailyRes.error.message?.includes('sub_class_id'))) {
+                (window as any)._hasSubClassId = false;
+              } else if (subDailyRes.data) {
+                subDailyData = subDailyRes.data;
+              }
+            } catch {
+              // ignore optional sub_class_id error
+            }
+          }
+
+          if (mainDailyRes.error && (!mainDailyRes.data || mainDailyRes.data.length === 0)) throw mainDailyRes.error;
+
+          (mainDailyRes.data || []).forEach((s: any) => {
+            if (s?.id) dailyStudentMap.set(s.id, s);
+          });
+          subDailyData.forEach((s: any) => {
+            if (s?.id && !dailyStudentMap.has(s.id)) dailyStudentMap.set(s.id, s);
+          });
+        }
+        if (isCoachingInstitution(madrasah) && madrasah?.id && cid && cid !== 'all' && !isViewingArchivedYear) {
           try {
             const extraIds = await fetchBatchStudentIdsWithExtras(madrasah.id, cid);
             const missingExtraIds = extraIds.filter((id) => !dailyStudentMap.has(id));
@@ -1302,9 +1368,9 @@ const Attendance: React.FC<AttendanceProps> = ({
             }
           } catch {}
         }
-        const classStudents = Array.from(dailyStudentMap.values());
+        let classStudents = Array.from(dailyStudentMap.values());
 
-        if (classStudents.length === 0) {
+        if (classStudents.length === 0 && !isViewingArchivedYear) {
           setDailyAllStudents([]);
           setDailyAbsentees([]);
           setReportData([]);
@@ -1361,6 +1427,25 @@ const Attendance: React.FC<AttendanceProps> = ({
 
         // If not a single attendance record exists for this date
         if (attendanceRecords.length === 0) {
+          setAttendanceNotTaken(true);
+          setDailyAllStudents([]);
+          setDailyAbsentees([]);
+          setReportData([]);
+          setLoading(false);
+          return;
+        }
+
+        if (isViewingArchivedYear && madrasah?.id && attendanceRecords.length > 0) {
+          await hydrateMissingAttendanceStudents(
+            madrasah.id,
+            dailyStudentMap,
+            attendanceRecords,
+            'id, student_name, roll, guardian_phone, class_id'
+          );
+          classStudents = Array.from(dailyStudentMap.values());
+        }
+
+        if (classStudents.length === 0) {
           setAttendanceNotTaken(true);
           setDailyAllStudents([]);
           setDailyAbsentees([]);
@@ -1526,37 +1611,55 @@ const Attendance: React.FC<AttendanceProps> = ({
           return stdQuery;
         };
 
-        const useSubColPeriod = (window as any)._hasSubClassId !== false;
-        let mainPeriodRes = await runPeriodStudentQuery(cid && cid !== 'all' ? 'class_id' : null, useSubColPeriod);
-        if (mainPeriodRes.error && useSubColPeriod && (mainPeriodRes.error.code === 'PGRST204' || mainPeriodRes.error.message?.includes('sub_class_id'))) {
-          (window as any)._hasSubClassId = false;
-          mainPeriodRes = await runPeriodStudentQuery(cid && cid !== 'all' ? 'class_id' : null, false);
-        }
-
-        let subPeriodData: any[] = [];
-        if (cid && cid !== 'all' && (window as any)._hasSubClassId !== false) {
-          try {
-            const subPeriodRes = await runPeriodStudentQuery('sub_class_id', true);
-            if (subPeriodRes.error && (subPeriodRes.error.code === 'PGRST204' || subPeriodRes.error.message?.includes('sub_class_id'))) {
-              (window as any)._hasSubClassId = false;
-            } else if (subPeriodRes.data) {
-              subPeriodData = subPeriodRes.data;
-            }
-          } catch {
-            // ignore optional sub_class_id error
-          }
-        }
-
-        if (mainPeriodRes.error && (!mainPeriodRes.data || mainPeriodRes.data.length === 0)) throw mainPeriodRes.error;
-
         const periodStudentMap = new Map<string, any>();
-        (mainPeriodRes.data || []).forEach((s: any) => {
-          if (s?.id) periodStudentMap.set(s.id, s);
-        });
-        subPeriodData.forEach((s: any) => {
-          if (s?.id && !periodStudentMap.has(s.id)) periodStudentMap.set(s.id, s);
-        });
-        if (isCoachingInstitution(madrasah) && madrasah?.id && cid && cid !== 'all') {
+        if (isViewingArchivedYear && madrasah?.id && (viewedAcademicYear?.id || targetYearId)) {
+          const cols = (window as any)._hasSubClassId !== false
+            ? 'id, student_name, roll, class_id, sub_class_id'
+            : 'id, student_name, roll, class_id';
+          const reconstructedPeriod = await fetchStudentsForAcademicYear({
+            institutionId: madrasah.id,
+            targetYear: viewedAcademicYear || activeYear || { id: targetYearId, status: 'archived' },
+            isArchivedYear: true,
+            classes,
+            selectFields: cols,
+            classId: cid && cid !== 'all' ? cid : null,
+            includeInactive: true,
+          });
+          reconstructedPeriod.forEach((s: any) => {
+            if (s?.id) periodStudentMap.set(s.id, s);
+          });
+        } else {
+          const useSubColPeriod = (window as any)._hasSubClassId !== false;
+          let mainPeriodRes = await runPeriodStudentQuery(cid && cid !== 'all' ? 'class_id' : null, useSubColPeriod);
+          if (mainPeriodRes.error && useSubColPeriod && (mainPeriodRes.error.code === 'PGRST204' || mainPeriodRes.error.message?.includes('sub_class_id'))) {
+            (window as any)._hasSubClassId = false;
+            mainPeriodRes = await runPeriodStudentQuery(cid && cid !== 'all' ? 'class_id' : null, false);
+          }
+
+          let subPeriodData: any[] = [];
+          if (cid && cid !== 'all' && (window as any)._hasSubClassId !== false) {
+            try {
+              const subPeriodRes = await runPeriodStudentQuery('sub_class_id', true);
+              if (subPeriodRes.error && (subPeriodRes.error.code === 'PGRST204' || subPeriodRes.error.message?.includes('sub_class_id'))) {
+                (window as any)._hasSubClassId = false;
+              } else if (subPeriodRes.data) {
+                subPeriodData = subPeriodRes.data;
+              }
+            } catch {
+              // ignore optional sub_class_id error
+            }
+          }
+
+          if (mainPeriodRes.error && (!mainPeriodRes.data || mainPeriodRes.data.length === 0)) throw mainPeriodRes.error;
+
+          (mainPeriodRes.data || []).forEach((s: any) => {
+            if (s?.id) periodStudentMap.set(s.id, s);
+          });
+          subPeriodData.forEach((s: any) => {
+            if (s?.id && !periodStudentMap.has(s.id)) periodStudentMap.set(s.id, s);
+          });
+        }
+        if (isCoachingInstitution(madrasah) && madrasah?.id && cid && cid !== 'all' && !isViewingArchivedYear) {
           try {
             const extraIds = await fetchBatchStudentIdsWithExtras(madrasah.id, cid);
             const missingExtraIds = extraIds.filter((id) => !periodStudentMap.has(id));
@@ -1574,10 +1677,10 @@ const Attendance: React.FC<AttendanceProps> = ({
             }
           } catch {}
         }
-        const activeStudents = Array.from(periodStudentMap.values());
+        let activeStudents = Array.from(periodStudentMap.values());
 
-        const activeStudentIds = activeStudents?.map((s: any) => s.id) || [];
-        if (activeStudentIds.length === 0) {
+        let activeStudentIds = activeStudents?.map((s: any) => s.id) || [];
+        if (activeStudentIds.length === 0 && !isViewingArchivedYear) {
           setReportData([]);
           setLoading(false);
           return;
@@ -1628,6 +1731,23 @@ const Attendance: React.FC<AttendanceProps> = ({
           } else {
             hasMore = false;
           }
+        }
+
+        if (isViewingArchivedYear && madrasah?.id && allAttRecords.length > 0) {
+          await hydrateMissingAttendanceStudents(
+            madrasah.id,
+            periodStudentMap,
+            allAttRecords,
+            'id, student_name, roll, class_id'
+          );
+          activeStudents = Array.from(periodStudentMap.values());
+          activeStudentIds = activeStudents.map((s: any) => s.id);
+        }
+
+        if (activeStudentIds.length === 0) {
+          setReportData([]);
+          setLoading(false);
+          return;
         }
 
         // Perform aggregation client-side so 'leave_days' and 'late_days' are 100% supported
@@ -1807,14 +1927,14 @@ const Attendance: React.FC<AttendanceProps> = ({
       }
       return;
     }
-    if (isViewingArchivedYear && !confirmArchivedAttendance) {
+    if (effectiveArchivedReadOnly) {
       const viewedName = viewedAcademicYear?.year_name || activeYear?.year_name || '';
       const activeName = realActiveAcademicYear?.year_name || (lang === 'bn' ? 'বর্তমান শিক্ষাবর্ষ' : 'active year');
-      setErrorTitle(lang === 'bn' ? 'পুরনো শিক্ষাবর্ষে হাজিরা সুরক্ষা' : 'Archived Year Protection');
+      setErrorTitle(lang === 'bn' ? 'পুরনো শিক্ষাবর্ষ লক করা আছে' : 'Archived Year Locked');
       setErrorDetails(
         lang === 'bn'
-          ? `আপনি পুরনো শিক্ষাবর্ষ (${viewedName}) দেখছেন। নতুন হাজিরা নিতে বর্তমান শিক্ষাবর্ষ (${activeName})-এ ফিরে যান, অথবা উপরের সতর্কবার্তায় নিশ্চিতকরণ বক্সে টিক দিন।`
-          : `You are viewing archived year (${viewedName}). Return to ${activeName} for new attendance, or tick the confirmation checkbox above.`
+          ? `আপনি পুরনো শিক্ষাবর্ষ (${viewedName}) শুধু দেখার মোডে (Read-Only) দেখছেন। হাজিরা পরিবর্তন করতে উপরের ব্যানার থেকে "এডিট আনলক করুন" বাটনে ক্লিক করুন অথবা ${activeName}-এ ফিরে যান।`
+          : `You are viewing archived year (${viewedName}) in Read-Only mode. Click "Unlock Edit" in the top banner to modify historical attendance, or return to ${activeName}.`
       );
       setShowErrorModal(true);
       return;
@@ -2805,22 +2925,38 @@ const Attendance: React.FC<AttendanceProps> = ({
       </div>
 
       {isViewingArchivedYear && activeTab === 'daily' && (
-        <div className={`p-4 sm:p-5 rounded-3xl border-2 space-y-3 ${isDark ? 'bg-amber-950/35 border-amber-500/40 text-amber-200' : 'bg-amber-50 border-amber-300 text-amber-950'}`}>
+        <div className={`p-4 sm:p-5 rounded-3xl border-2 space-y-2 ${
+          effectiveArchivedReadOnly
+            ? (isDark ? 'bg-amber-950/35 border-amber-500/40 text-amber-200' : 'bg-amber-50 border-amber-300 text-amber-950')
+            : (isDark ? 'bg-orange-950/35 border-orange-500/50 text-orange-200' : 'bg-orange-50 border-orange-300 text-orange-950')
+        }`}>
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-start gap-3">
-              <div className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${isDark ? 'bg-amber-500/20 text-amber-400' : 'bg-amber-100 text-amber-600'}`}>
+              <div className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
+                effectiveArchivedReadOnly
+                  ? (isDark ? 'bg-amber-500/20 text-amber-400' : 'bg-amber-100 text-amber-600')
+                  : (isDark ? 'bg-orange-500/20 text-orange-400' : 'bg-orange-100 text-orange-600')
+              }`}>
                 <AlertTriangle size={20} />
               </div>
               <div className="space-y-1">
                 <p className="text-xs sm:text-sm font-black font-noto leading-snug">
-                  {lang === 'bn'
-                    ? `আপনি পুরনো শিক্ষাবর্ষ (${viewedAcademicYear?.year_name || activeYear?.year_name || ''}) দেখছেন। নতুন হাজিরা নিতে বর্তমান শিক্ষাবর্ষ (${realActiveAcademicYear?.year_name || 'বর্তমান'})-এ ফিরে যান।`
-                    : `You are viewing archived year (${viewedAcademicYear?.year_name || activeYear?.year_name || ''}). Return to ${realActiveAcademicYear?.year_name || 'the active year'} to record new attendance.`}
+                  {effectiveArchivedReadOnly
+                    ? (lang === 'bn'
+                        ? `পুরনো শিক্ষাবর্ষ (${viewedAcademicYear?.year_name || activeYear?.year_name || ''}) — শুধু দেখার মোড (Read-Only)।`
+                        : `Archived year (${viewedAcademicYear?.year_name || activeYear?.year_name || ''}) — Read-Only mode.`)
+                    : (lang === 'bn'
+                        ? `এডিট আনলক করা আছে (${viewedAcademicYear?.year_name || activeYear?.year_name || ''}) — পরিবর্তন সরাসরি এই পুরনো শিক্ষাবর্ষে সংরক্ষিত হবে।`
+                        : `Editing unlocked for archived year (${viewedAcademicYear?.year_name || activeYear?.year_name || ''}) — changes save to this historical year.`)}
                 </p>
                 <p className={`text-[11px] font-bold font-noto ${isDark ? 'text-amber-300/80' : 'text-amber-800/80'}`}>
-                  {lang === 'bn'
-                    ? 'ভুল করে পুরনো শিক্ষাবর্ষে হাজিরা সংরক্ষণ এড়াতে এই সুরক্ষা চালু রয়েছে।'
-                    : 'This safeguard prevents accidentally saving daily attendance into an archived academic year.'}
+                  {effectiveArchivedReadOnly
+                    ? (lang === 'bn'
+                        ? 'হাজিরা সংশোধন করতে উপরের ব্যানার থেকে "এডিট আনলক করুন" ব্যবহার করুন।'
+                        : 'Use "Unlock Edit" from the top banner if you need to correct historical attendance.')
+                    : (lang === 'bn'
+                        ? 'সংশোধন শেষে উপরের ব্যানার থেকে "আবার লক করুন" বাটনে ক্লিক করুন।'
+                        : 'Click "Re-Lock" in the top banner once finished.')}
                 </p>
               </div>
             </div>
@@ -2836,19 +2972,6 @@ const Attendance: React.FC<AttendanceProps> = ({
               </button>
             )}
           </div>
-          <label className={`flex items-center gap-2.5 pt-2 border-t cursor-pointer select-none ${isDark ? 'border-amber-500/25' : 'border-amber-200'}`}>
-            <input
-              type="checkbox"
-              checked={confirmArchivedAttendance}
-              onChange={(e) => setConfirmArchivedAttendance(e.target.checked)}
-              className="w-4 h-4 rounded accent-amber-600 cursor-pointer shrink-0"
-            />
-            <span className="text-xs font-bold font-noto">
-              {lang === 'bn'
-                ? `আমি নিশ্চিত যে পুরনো শিক্ষাবর্ষ (${viewedAcademicYear?.year_name || activeYear?.year_name || ''})-এ হাজিরা সংরক্ষণ করতে চাই`
-                : `I confirm I intentionally want to save attendance in archived year (${viewedAcademicYear?.year_name || activeYear?.year_name || ''})`}
-            </span>
-          </label>
         </div>
       )}
 
@@ -3094,6 +3217,10 @@ const Attendance: React.FC<AttendanceProps> = ({
                    <div className="flex flex-col gap-4 mt-8">
                         <button 
                           onClick={() => {
+                            if (effectiveArchivedReadOnly) {
+                              handleSave();
+                              return;
+                            }
                             if (!isOnline) {
                               setErrorTitle(lang === 'bn' ? 'অফলাইন' : 'Offline');
                               setErrorDetails(lang === 'bn' ? 'হাজিরা সেভ করতে ইন্টারনেট প্রয়োজন।' : 'Internet required to save attendance.');
@@ -3102,10 +3229,10 @@ const Attendance: React.FC<AttendanceProps> = ({
                             }
                             handleSave();
                           }} 
-                          disabled={saving || !isOnline} 
-                          className={`w-full h-16 font-black rounded-full flex items-center justify-center gap-3 text-lg active:scale-95 transition-all ${!isOnline ? 'bg-slate-400 text-white cursor-not-allowed' : 'bg-[#2563EB] text-white shadow-premium'}`}
+                          disabled={saving || !isOnline || effectiveArchivedReadOnly} 
+                          className={`w-full h-16 font-black rounded-full flex items-center justify-center gap-3 text-lg active:scale-95 transition-all ${(!isOnline || effectiveArchivedReadOnly) ? 'bg-slate-400 text-white cursor-not-allowed' : 'bg-[#2563EB] text-white shadow-premium'}`}
                         >
-                            {saving ? <Loader2 className="animate-spin" size={24} /> : <><Save size={24} strokeWidth={3} /> {t('save', lang)}</>}
+                            {saving ? <Loader2 className="animate-spin" size={24} /> : effectiveArchivedReadOnly ? <>{lang === 'bn' ? '🔒 Read-Only (সংরক্ষণ বন্ধ)' : '🔒 Read-Only (Locked)'}</> : <><Save size={24} strokeWidth={3} /> {t('save', lang)}</>}
                         </button>
                         
                         <div className="flex flex-col gap-4">

@@ -43,6 +43,7 @@ export const useAuth = () => {
   }, [selectedYearState]);
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [isArchivedEditUnlocked, setIsArchivedEditUnlocked] = useState(false);
 
   const setSelectedYear = (year: AcademicYear | null) => {
     selectedYearRef.current = year;
@@ -77,6 +78,7 @@ export const useAuth = () => {
   };
 
   const resetToActiveYear = () => {
+    setIsArchivedEditUnlocked(false);
     try {
       sessionStorage.removeItem(ARCHIVED_YEAR_SESSION_KEY);
       sessionStorage.removeItem(LEGACY_VIEWING_YEAR_KEY);
@@ -91,6 +93,11 @@ export const useAuth = () => {
   const isHistoricalMode = Boolean(
     viewingYear && activeYear && viewingYear.id !== activeYear.id
   );
+  const isArchivedReadOnly = Boolean(isHistoricalMode && !isArchivedEditUnlocked);
+
+  useEffect(() => {
+    setIsArchivedEditUnlocked(false);
+  }, [viewingYear?.id, isHistoricalMode]);
 
   const fetchActiveYear = async (institutionId: string) => {
     if (!isValidUUID(institutionId)) return;
@@ -917,6 +924,10 @@ export const useAuth = () => {
     selectedYear: viewingYear || activeYear, 
     setSelectedYear, 
     isHistoricalMode, 
+    isArchivedEditUnlocked,
+    isArchivedReadOnly,
+    unlockArchivedYearEdit: () => setIsArchivedEditUnlocked(true),
+    lockArchivedYearEdit: () => setIsArchivedEditUnlocked(false),
     resetToActiveYear, 
     isViewingArchivedYear: isHistoricalMode,
     viewedAcademicYear: viewingYear || activeYear,

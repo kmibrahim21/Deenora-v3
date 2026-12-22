@@ -201,11 +201,15 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
 
   const isSystemAdmin =
     userRole === "super_admin" || userRole === "manager";
+  const canUsePromotionWidget =
+    userRole === "super_admin" ||
+    userRole === "manager" ||
+    Boolean(institutionConfig?.modules?.academic_year_promotion);
   const allowSelfPromotion =
     institutionConfig?.allow_self_promotion !== false;
   const isPromotionLockedByAdmin =
     isPromotionActive && !isSystemAdmin && !allowSelfPromotion;
-  const canRunPromotion = isPromotionActive && !isPromotionLockedByAdmin;
+  const canRunPromotion = canUsePromotionWidget && !isPromotionLockedByAdmin;
 
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<"years" | "promotion" | "reports">(
@@ -2230,6 +2234,14 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
 
   const executePromotion = async () => {
     setConfirmModal({ ...confirmModal, show: false });
+    if (!canUsePromotionWidget) {
+      setPromotionFormError(
+        lang === "bn"
+          ? "শিক্ষার্থী প্রমোশন উইজেট বর্তমানে বন্ধ রয়েছে। প্রমোশন চালু করতে সুপার অ্যাডমিন / সাপোর্টে যোগাযোগ করুন।"
+          : "The Student Promotion widget is currently disabled. Please contact Super Admin / Support to enable it."
+      );
+      return;
+    }
     const activePreviewItems = previewData.filter((p) => p.selected !== false);
     if (activePreviewItems.length === 0) return;
 
@@ -2299,33 +2311,97 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
         return Number.isFinite(n) && n > 0 ? n : null;
       };
 
+      const parseExistingRoll = (promo: any): number | null => {
+        const raw = normalizeDigitsToAscii(String(promo.roll ?? "")).trim();
+        if (!raw) return null;
+        const n = parseInt(raw, 10);
+        return Number.isFinite(n) && n > 0 ? n : null;
+      };
+
+      const movingStudentIds = new Set(validPromotions.map((p) => String(p.student_id)));
+      const targetClassIds = Array.from(
+        new Set(validPromotions.map((p) => String(p.next_class_id || "")).filter(Boolean)),
+      );
+
+      // Compute collision-free final rolls per target class against non-moving students already in target class
+      const resolvedRollMap = new Map<string, number>();
+      let hasAnyRollCollision = false;
+
+      if (targetClassIds.length > 0) {
+        const occupiedByClass = new Map<string, Set<number>>();
+        try {
+          const { data: targetOccupants } = await supabase
+            .from("students")
+            .select("id, class_id, roll")
+            .eq("institution_id", institution.id)
+            .in("class_id", targetClassIds);
+
+          (targetOccupants || []).forEach((st: any) => {
+            if (!st?.id || movingStudentIds.has(String(st.id))) return;
+            const cid = String(st.class_id || "");
+            const rNum = parseInt(normalizeDigitsToAscii(String(st.roll ?? "")).trim(), 10);
+            if (cid && Number.isFinite(rNum) && rNum > 0) {
+              if (!occupiedByClass.has(cid)) occupiedByClass.set(cid, new Set<number>());
+              occupiedByClass.get(cid)!.add(rNum);
+            }
+          });
+        } catch (occErr) {
+          console.warn("Could not pre-check target class rolls:", occErr);
+        }
+
+        validPromotions.forEach((promo) => {
+          const cid = String(promo.next_class_id || "");
+          if (!occupiedByClass.has(cid)) occupiedByClass.set(cid, new Set<number>());
+          const used = occupiedByClass.get(cid)!;
+          const desired = parseFinalRoll(promo) ?? parseExistingRoll(promo);
+
+          if (desired !== null && !used.has(desired)) {
+            used.add(desired);
+            resolvedRollMap.set(String(promo.student_id), desired);
+          } else {
+            hasAnyRollCollision = true;
+            let candidate = desired !== null && desired > 0 ? desired : 1;
+            while (used.has(candidate)) {
+              candidate += 1;
+            }
+            used.add(candidate);
+            resolvedRollMap.set(String(promo.student_id), candidate);
+          }
+        });
+      }
+
       const needsRollUpdate =
         rollMode === "merit_rank" ||
+        hasAnyRollCollision ||
         validPromotions.some((p) => {
           const nextR = normalizeDigitsToAscii(String(p.new_roll ?? "")).trim();
           const oldR = normalizeDigitsToAscii(String(p.roll ?? "")).trim();
           return nextR !== "" && nextR !== oldR;
         });
 
+      const getAssignedRoll = (promo: any): number | null => {
+        const resolved = resolvedRollMap.get(String(promo.student_id));
+        if (resolved !== undefined) return resolved;
+        return parseFinalRoll(promo);
+      };
+
       let tempRollsApplied = false;
 
-      // Safe 2-Pass Roll Update (Pass 1): temporarily shift rolls to 100000+idx to prevent PostgreSQL (class_id, roll) 23505 collisions
+      // Safe 2-Pass Roll Update (Pass 1): temporarily shift moving rolls to 100000+idx to prevent PostgreSQL (class_id, roll) 23505 collisions
       const applyTempRollsPass1 = async () => {
-        if (!needsRollUpdate || tempRollsApplied || validPromotions.length === 0) return;
+        if (tempRollsApplied || validPromotions.length === 0) return;
         const chunkSize = 10;
-        const baseTemp = 100000 + Math.floor((Date.now() % 80000));
+        const baseTemp = 100000 + Math.floor(Date.now() % 80000);
         for (let i = 0; i < validPromotions.length; i += chunkSize) {
           const chunk = validPromotions.slice(i, i + chunkSize);
           const results = await Promise.all(
-            chunk.map((promo, offset) => {
-              const finalRoll = parseFinalRoll(promo);
-              if (finalRoll === null) return Promise.resolve({ error: null });
-              return supabase
+            chunk.map((promo, offset) =>
+              supabase
                 .from("students")
                 .update({ roll: baseTemp + i + offset })
                 .eq("id", promo.student_id)
-                .eq("institution_id", institution.id);
-            }),
+                .eq("institution_id", institution.id),
+            ),
           );
           const failed = results.find((r: any) => r?.error);
           if (failed?.error) throw failed.error;
@@ -2333,15 +2409,15 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
         tempRollsApplied = true;
       };
 
-      // Safe 2-Pass Roll Update (Pass 2): assign final merit/custom rolls after class moves
+      // Safe 2-Pass Roll Update (Pass 2): assign collision-free final rolls after class moves
       const applyFinalRollsPass2 = async () => {
-        if (!needsRollUpdate || validPromotions.length === 0) return;
+        if (validPromotions.length === 0) return;
         const chunkSize = 10;
         for (let i = 0; i < validPromotions.length; i += chunkSize) {
           const chunk = validPromotions.slice(i, i + chunkSize);
           const results = await Promise.all(
             chunk.map((promo) => {
-              const finalRoll = parseFinalRoll(promo);
+              const finalRoll = getAssignedRoll(promo);
               if (finalRoll === null) return Promise.resolve({ error: null });
               return supabase
                 .from("students")
@@ -2356,15 +2432,14 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
       };
 
       const updateStudentsDirect = async (targetYearUuid: string) => {
-        if (needsRollUpdate) {
-          await applyTempRollsPass1();
-        }
+        // Always perform Pass 1 temp roll shift for chained/multi-class promotions so (class_id, roll) 23505 cannot occur
+        await applyTempRollsPass1();
         const chunkSize = 10;
         for (let i = 0; i < validPromotions.length; i += chunkSize) {
           const chunk = validPromotions.slice(i, i + chunkSize);
           const results = await Promise.all(
             chunk.map((promo) => {
-              const finalRoll = needsRollUpdate ? parseFinalRoll(promo) : null;
+              const finalRoll = getAssignedRoll(promo);
               return supabase
                 .from("students")
                 .update({
@@ -2764,11 +2839,25 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setActiveTab("promotion")}
-              className={`px-3 md:px-4 py-2 rounded-lg md:rounded-xl text-[10px] font-black transition-all touch-manipulation flex items-center gap-2 ${activeTab === "promotion" ? (isDark ? "bg-slate-800 text-blue-400 shadow-sm" : "bg-white text-[#2563EB] shadow-sm") : "text-slate-400"}`}
+              onClick={() => {
+                if (!canUsePromotionWidget) return;
+                setActiveTab("promotion");
+              }}
+              disabled={!canUsePromotionWidget}
+              title={!canUsePromotionWidget ? (lang === "bn" ? "শিক্ষার্থী প্রমোশন উইজেট বর্তমানে বন্ধ রয়েছে" : "Student Promotion widget is disabled") : undefined}
+              className={`px-3 md:px-4 py-2 rounded-lg md:rounded-xl text-[10px] font-black transition-all touch-manipulation flex items-center gap-2 ${
+                !canUsePromotionWidget
+                  ? "text-slate-400/60 cursor-not-allowed opacity-60"
+                  : activeTab === "promotion"
+                    ? isDark
+                      ? "bg-slate-800 text-blue-400 shadow-sm"
+                      : "bg-white text-[#2563EB] shadow-sm"
+                    : "text-slate-400"
+              }`}
             >
               <GraduationCap size={14} />{" "}
               {lang === "bn" ? "প্রমোশন উইজার্ড" : "Promotion"}
+              {!canUsePromotionWidget && <span>🔒</span>}
             </button>
             <button
               type="button"
@@ -2786,17 +2875,17 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
 
       {/* Content */}
       <div className="space-y-6 w-full">
-        {!isPromotionActive && (
+        {!canUsePromotionWidget && (
           <div className={`mb-6 p-5 rounded-[2rem] border flex flex-col sm:flex-row sm:items-center gap-4 ${isDark ? "bg-amber-950/20 border-amber-900/40 text-amber-300" : "bg-amber-50 border-amber-200 text-amber-800"}`}>
             <AlertTriangle className="shrink-0" size={24} />
             <div className="space-y-1">
               <h4 className="font-black text-xs uppercase tracking-widest">
-                {lang === "bn" ? "রিড-অনলি মোড সক্রিয়" : "Read-Only Mode Active"}
+                {lang === "bn" ? "প্রমোশন উইজেট বন্ধ রয়েছে" : "Promotion Widget Disabled"}
               </h4>
-              <p className="text-xs font-semibold leading-relaxed">
+              <p className="text-xs font-semibold leading-relaxed font-noto">
                 {lang === "bn"
-                  ? "সুপার এডমিন প্যানেল থেকে এই মডিউলটি নিষ্ক্রিয় করা হয়েছে। আপনি তথ্য দেখতে পারবেন কিন্তু কোন পরিবর্তন বা প্রমোশন করতে পারবেন না।"
-                  : "This module has been deactivated from the Super Admin panel. You can view the information, but cannot make any changes or execute promotions."}
+                  ? "শিক্ষার্থী প্রমোশন উইজেট বর্তমানে বন্ধ রয়েছে। প্রমোশন চালু করতে সুপার অ্যাডমিন / সাপোর্টে যোগাযোগ করুন।"
+                  : "The Student Promotion widget is currently disabled. Please contact Super Admin / Support to enable promotion. You can still view and switch academic years freely."}
               </p>
             </div>
           </div>
@@ -2812,7 +2901,7 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
               </h3>
               <button
                 onClick={() => {
-                  if (!isPromotionActive) return;
+                  if (!canUsePromotionWidget) return;
                   setNewYearName("");
                   setStartDate("");
                   setEndDate("");
@@ -2823,8 +2912,8 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
                   setNewYearCopyExams(false);
                   setShowNewYearModal(true);
                 }}
-                disabled={!isPromotionActive}
-                className={`px-4 py-2 text-white font-black rounded-xl text-[10px] uppercase tracking-widest flex items-center gap-2 shadow-premium ${!isPromotionActive ? "opacity-50 cursor-not-allowed bg-slate-400" : "bg-[#2563EB]"}`}
+                disabled={!canUsePromotionWidget}
+                className={`px-4 py-2 text-white font-black rounded-xl text-[10px] uppercase tracking-widest flex items-center gap-2 shadow-premium ${!canUsePromotionWidget ? "opacity-50 cursor-not-allowed bg-slate-400" : "bg-[#2563EB]"}`}
               >
                 <Plus size={14} />{" "}
                 {lang === "bn" ? "নতুন শিক্ষাবর্ষ" : "New Year"}

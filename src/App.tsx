@@ -164,6 +164,10 @@ const AuthenticatedApp: React.FC = () => {
     selectedYear,
     setSelectedYear,
     isHistoricalMode,
+    isArchivedEditUnlocked,
+    isArchivedReadOnly,
+    unlockArchivedYearEdit,
+    lockArchivedYearEdit,
     resetToActiveYear,
     isViewingArchivedYear,
     viewedAcademicYear,
@@ -1317,9 +1321,11 @@ const AuthenticatedApp: React.FC = () => {
             onBack={() => handleBack(selectedClass ? "students" : "classes")}
             lang={lang}
             readOnly={
-              role !== "madrasah_admin" &&
-              role !== "super_admin" &&
-              !profile?.permissions?.can_manage_students
+              isHistoricalMode || (
+                role !== "madrasah_admin" &&
+                role !== "super_admin" &&
+                !profile?.permissions?.can_manage_students
+              )
             }
             institutionId={madrasah?.id}
             triggerRefresh={triggerRefresh}
@@ -1816,6 +1822,8 @@ const AuthenticatedApp: React.FC = () => {
             role={role}
             profile={profile}
             activeYear={selectedYear || activeYear}
+            archivedReadOnly={isArchivedReadOnly}
+            isViewingArchivedYear={isViewingArchivedYear}
             triggerRefresh={triggerRefresh}
           />
         );
@@ -1832,6 +1840,8 @@ const AuthenticatedApp: React.FC = () => {
             role={role}
             profile={profile}
             activeYear={selectedYear || activeYear}
+            archivedReadOnly={isArchivedReadOnly}
+            isViewingArchivedYear={isViewingArchivedYear}
             triggerRefresh={triggerRefresh}
             initialTab="donations"
           />
@@ -1846,6 +1856,7 @@ const AuthenticatedApp: React.FC = () => {
             profile={profile}
             activeYear={selectedYear || activeYear}
             isViewingArchivedYear={isViewingArchivedYear}
+            archivedReadOnly={isArchivedReadOnly}
             viewedAcademicYear={viewedAcademicYear}
             realActiveAcademicYear={realActiveAcademicYear}
             onReturnToActiveYear={() => {
@@ -1868,6 +1879,8 @@ const AuthenticatedApp: React.FC = () => {
             onNavigateToFinalResults={() => setView("final-results")}
             profile={profile}
             activeYear={selectedYear || activeYear}
+            archivedReadOnly={isArchivedReadOnly}
+            isViewingArchivedYear={isViewingArchivedYear}
             initialTab={examsInitialTab}
           />
         );
@@ -2204,6 +2217,9 @@ const AuthenticatedApp: React.FC = () => {
       selectedYear={selectedYear}
       activeYear={realActiveAcademicYear}
       isHistoricalMode={isViewingArchivedYear}
+      isArchivedEditUnlocked={isArchivedEditUnlocked}
+      onUnlockArchivedEdit={unlockArchivedYearEdit}
+      onLockArchivedEdit={lockArchivedYearEdit}
       onReturnToCurrentYear={() => {
         returnToActiveYear();
         triggerRefresh();

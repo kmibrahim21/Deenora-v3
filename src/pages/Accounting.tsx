@@ -160,14 +160,17 @@ interface AccountingProps {
   activeYear?: AcademicYear | null;
   triggerRefresh?: () => void;
   initialTab?: AccountingTab;
+  archivedReadOnly?: boolean;
+  isViewingArchivedYear?: boolean;
 }
 
-const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, profile, activeYear, triggerRefresh, initialTab }) => {
+const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, profile, activeYear, triggerRefresh, initialTab, archivedReadOnly = false, isViewingArchivedYear = false }) => {
   const isTeacher = role === 'teacher';
-  const isAccountingReadOnly =
+  const teacherAccountingReadOnly =
     isTeacher &&
     !profile?.permissions?.can_manage_accounting &&
     (Boolean(profile?.permissions?.can_view_accounting_only) || Boolean(profile?.permissions?.can_view_reports));
+  const isAccountingReadOnly = teacherAccountingReadOnly || Boolean(archivedReadOnly);
   const canViewReports =
     !isTeacher ||
     Boolean(profile?.permissions?.can_view_reports) ||
@@ -1567,11 +1570,15 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
             ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
             : 'bg-amber-50 border-amber-200 text-amber-800'
         }`}>
-          <span>👁️</span>
+          <span>{archivedReadOnly && !teacherAccountingReadOnly ? '🔒' : '👁️'}</span>
           <span>
-            {lang === 'bn'
-              ? 'শুধু দেখার মোড (View Only) — বেতন আদায় বা পরিবর্তন বন্ধ আছে'
-              : 'View Only Mode — fee collection and modifications are disabled'}
+            {archivedReadOnly && !teacherAccountingReadOnly
+              ? (lang === 'bn'
+                  ? `পুরনো শিক্ষাবর্ষ (${activeYear?.year_name || ''}) — শুধু দেখার মোড (Read-Only)। রিপোর্ট ও রশিদ দেখা যাবে।`
+                  : `Archived academic year (${activeYear?.year_name || ''}) — Read-Only mode. Reports and receipts remain viewable.`)
+              : (lang === 'bn'
+                  ? 'শুধু দেখার মোড (View Only) — বেতন আদায় বা পরিবর্তন বন্ধ আছে'
+                  : 'View Only Mode — fee collection and modifications are disabled')}
           </span>
         </div>
       )}

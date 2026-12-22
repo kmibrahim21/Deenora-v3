@@ -33,6 +33,7 @@ import {
   HOSTEL_FEE_ITEM_NAME_BN,
   StudentHostelFeeInfo,
 } from '../../utils/hostelFeeHelper';
+import { fetchStudentsForAcademicYear } from '../../utils/historicalYearStudents';
 
 interface SchoolFeeEngineProps {
   activeTab: 'fees' | 'structures';
@@ -72,7 +73,7 @@ export const SchoolFeeEngine: React.FC<SchoolFeeEngineProps> = ({ activeTab, mad
     return 'মাদরাসার';
   }, [madrasah?.institution_type]);
 
-  const activeYearId = React.useMemo(() => {
+  const configActiveYearId = React.useMemo(() => {
     if (!madrasah?.config_json) return null;
     let config = madrasah.config_json as any;
     if (typeof config === 'string') {
@@ -82,6 +83,20 @@ export const SchoolFeeEngine: React.FC<SchoolFeeEngineProps> = ({ activeTab, mad
     const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     return uuidRegex.test(yearId) ? yearId : null;
   }, [madrasah]);
+
+  const activeYearId = React.useMemo(() => {
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (activeYear?.id && uuidRegex.test(String(activeYear.id))) {
+      return String(activeYear.id);
+    }
+    return configActiveYearId;
+  }, [activeYear?.id, configActiveYearId]);
+
+  const isArchivedYear = Boolean(
+    activeYear?.id &&
+    (activeYear?.status === 'archived' ||
+      (configActiveYearId && String(activeYear.id) !== String(configActiveYearId) && activeYear?.status !== 'upcoming'))
+  );
   
   const selectedClassInitial = () => localStorage.getItem('school_fee_selectedClass') || '';
   const selectedMonthInitial = () => localStorage.getItem('school_fee_selectedMonth') || new Date().toISOString().slice(0, 7);
@@ -183,7 +198,7 @@ export const SchoolFeeEngine: React.FC<SchoolFeeEngineProps> = ({ activeTab, mad
 
   useEffect(() => {
     fetchData();
-  }, [madrasah.id, activeTab, selectedMonth, selectedClass, refreshKey]);
+  }, [madrasah.id, activeTab, selectedMonth, selectedClass, refreshKey, activeYearId]);
 
   useEffect(() => {
     if (selectedStudent) {
@@ -282,30 +297,74 @@ export const SchoolFeeEngine: React.FC<SchoolFeeEngineProps> = ({ activeTab, mad
           CACHE_TTLS.MEDIUM
         );
 
-        const { data: studentsData, error } = await requestManager.cachedFetchAll(
-          'students',
-          (q) => {
-            let query = q.select('id, student_name, roll, class_id, classes(class_name), guardian_phone, is_active, notes')
-              .eq('institution_id', madrasah.id);
-            
-            // If classId is 'all' or empty, we skip the class_id filter to fetch all students
-            if (classId && classId !== 'all' && classId !== '') {
-              query = query.eq('class_id', classId);
+        let studentsData: any[] | null = null;
+        if (isArchivedYear && activeYearId) {
+          const reconstructed = await fetchStudentsForAcademicYear({
+            institutionId: madrasah.id,
+            targetYear: activeYear || { id: activeYearId, status: 'archived' },
+            isArchivedYear: true,
+            classes,
+            selectFields: 'id, student_name, roll, class_id, classes(class_name), guardian_phone, is_active, notes',
+            classId: classId && classId !== 'all' && classId !== '' ? classId : null,
+            includeInactive: true,
+          });
+          const mergedMap = new Map<string, any>();
+          reconstructed.forEach((s: any) => {
+            if (s?.id) mergedMap.set(String(s.id), s);
+          });
+          // Also include any student who actually has fee records in this archived academic year
+          const feeStudentIds = Array.from(
+            new Set(
+              (allFeesData || [])
+                .map((f: any) => String(f?.student_id || ''))
+                .filter((id) => id && !mergedMap.has(id))
+            )
+          );
+          if (feeStudentIds.length > 0) {
+            for (let i = 0; i < feeStudentIds.length; i += 200) {
+              const chunk = feeStudentIds.slice(i, i + 200);
+              let extraQ = supabase
+                .from('students')
+                .select('id, student_name, roll, class_id, classes(class_name), guardian_phone, is_active, notes')
+                .eq('institution_id', madrasah.id)
+                .in('id', chunk);
+              if (classId && classId !== 'all' && classId !== '') {
+                extraQ = extraQ.eq('class_id', classId);
+              }
+              const { data: extraRows } = await extraQ;
+              (extraRows || []).forEach((s: any) => {
+                if (s?.id && !mergedMap.has(String(s.id))) mergedMap.set(String(s.id), s);
+              });
             }
-            
-            if (activeYearId) {
-              query = query.or(`academic_year_id.eq.${activeYearId},academic_year_id.is.null`);
-            }
-            if ((window as any)._hasIsActive !== false) {
-              query = query.eq('is_active', true);
-            }
-            return query;
-          },
-          `students_report:${madrasah.id}_${selectedClass || 'all'}_${activeYearId || 'current'}`,
-          CACHE_TTLS.LONG
-        );
-        
-        if (error) throw error;
+          }
+          studentsData = Array.from(mergedMap.values());
+        } else {
+          const { data: fetchedStudents, error } = await requestManager.cachedFetchAll(
+            'students',
+            (q) => {
+              let query = q.select('id, student_name, roll, class_id, classes(class_name), guardian_phone, is_active, notes')
+                .eq('institution_id', madrasah.id);
+              
+              // If classId is 'all' or empty, we skip the class_id filter to fetch all students
+              if (classId && classId !== 'all' && classId !== '') {
+                query = query.eq('class_id', classId);
+              }
+              
+              if (activeYearId) {
+                query = query.or(`academic_year_id.eq.${activeYearId},academic_year_id.is.null`);
+              }
+              if ((window as any)._hasIsActive !== false) {
+                query = query.eq('is_active', true);
+              }
+              return query;
+            },
+            `students_report:${madrasah.id}_${selectedClass || 'all'}_${activeYearId || 'current'}`,
+            CACHE_TTLS.LONG
+          );
+          
+          if (error) throw error;
+          studentsData = fetchedStudents || [];
+        }
         
         const data = (studentsData || []).map((s: any) => ({
           student_id: s.id,
@@ -645,7 +704,7 @@ export const SchoolFeeEngine: React.FC<SchoolFeeEngineProps> = ({ activeTab, mad
       if (typeof config === 'string') {
         try { config = JSON.parse(config); } catch (e) { config = {}; }
       }
-      const activeYearId = config?.active_academic_year_id;
+      const feeWriteYearId = activeYearId || config?.active_academic_year_id;
       const totalDiscount = parseFloat(discount) || 0;
       
       const feeData = {
@@ -654,7 +713,7 @@ export const SchoolFeeEngine: React.FC<SchoolFeeEngineProps> = ({ activeTab, mad
         class_id: currentStudent.class_id,
         amount_paid: totalAmt,
         month: selectedMonth,
-        academic_year_id: activeYearId,
+        academic_year_id: feeWriteYearId,
         status: (Number(currentStudent.total_paid) + totalAmt + totalDiscount) >= Number(currentStudent.total_payable) ? 'paid' : 'partial'
       };
 
@@ -772,7 +831,7 @@ export const SchoolFeeEngine: React.FC<SchoolFeeEngineProps> = ({ activeTab, mad
         category: 'Student Fee',
         description: finalDescription,
         transaction_date: new Date().toISOString().split('T')[0],
-        academic_year_id: activeYearId
+        academic_year_id: feeWriteYearId
       });
 
       const cachePromise = Promise.all([

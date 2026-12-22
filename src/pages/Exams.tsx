@@ -19,6 +19,8 @@ interface ExamsProps {
   onNavigateToFinalResults?: () => void;
   profile?: Profile | null;
   initialTab?: 'exams' | 'quick_tests';
+  archivedReadOnly?: boolean;
+  isViewingArchivedYear?: boolean;
 }
 
 const ExamsContent: React.FC<ExamsProps> = (props) => {
@@ -39,7 +41,7 @@ const ExamsContent: React.FC<ExamsProps> = (props) => {
   const isTeacher = props.role === 'teacher';
   const canManageExams = !isTeacher || Boolean(props.profile?.permissions?.can_manage_results) || Boolean(props.profile?.permissions?.can_manage_exams);
   const canViewResultsOnly = isTeacher && !canManageExams && Boolean(props.profile?.permissions?.can_view_results_only);
-  const isResultsReadOnly = canViewResultsOnly;
+  const isResultsReadOnly = canViewResultsOnly || Boolean(props.archivedReadOnly);
 
   if (!canManageExams && !canViewResultsOnly) {
     return (
@@ -147,11 +149,15 @@ const ExamsContent: React.FC<ExamsProps> = (props) => {
             ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
             : 'bg-amber-50 border-amber-200 text-amber-800'
         }`}>
-          <span>👁️</span>
+          <span>{props.archivedReadOnly && !canViewResultsOnly ? '🔒' : '👁️'}</span>
           <span>
-            {props.lang === 'bn'
-              ? 'শুধু দেখার মোড (View Only) — ফলাফল ও মার্কশিট দেখা যাবে, পরিবর্তন বন্ধ আছে'
-              : 'View Only Mode — results and PDFs can be viewed, editing is disabled'}
+            {props.archivedReadOnly && !canViewResultsOnly
+              ? (props.lang === 'bn'
+                  ? `পুরনো শিক্ষাবর্ষ (${props.activeYear?.year_name || ''}) — শুধু দেখার মোড (Read-Only)। ফলাফল ও PDF দেখা যাবে।`
+                  : `Archived academic year (${props.activeYear?.year_name || ''}) — Read-Only mode. Results and PDFs remain viewable.`)
+              : (props.lang === 'bn'
+                  ? 'শুধু দেখার মোড (View Only) — ফলাফল ও মার্কশিট দেখা যাবে, পরিবর্তন বন্ধ আছে'
+                  : 'View Only Mode — results and PDFs can be viewed, editing is disabled')}
           </span>
         </div>
       )}
