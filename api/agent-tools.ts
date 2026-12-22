@@ -48,6 +48,39 @@ export const AGENT_TOOLS_DECLARATIONS = [
     }
   },
   {
+    name: 'admit_students_bulk',
+    description: 'Admit one or multiple students extracted from unstructured pasted text (WhatsApp/SMS/Excel/Word) or an admission sheet / student register photo. Automatically checks package student_limit, generates auto registration numbers, and returns either direct admission confirmation (1-3 text students with resolved classes) or an interactive editable admission preview card (4+ students, image OCR, or missing/unresolved class).',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        default_class: { type: 'STRING', description: 'Default class name if specified once for all pasted students' },
+        students: {
+          type: 'ARRAY',
+          description: 'Extracted students to admit',
+          items: {
+            type: 'OBJECT',
+            properties: {
+              name: { type: 'STRING', description: 'Student full name' },
+              name_en: { type: 'STRING', description: 'Optional English name' },
+              class: { type: 'STRING', description: 'Class name for this student' },
+              roll: { type: 'STRING', description: 'Optional roll number' },
+              guardian_name: { type: 'STRING', description: 'Father or guardian name' },
+              mother_name: { type: 'STRING', description: 'Optional mother name' },
+              guardian_phone: { type: 'STRING', description: 'Guardian mobile number (01...)' },
+              address: { type: 'STRING', description: 'Address' },
+              date_of_birth: { type: 'STRING', description: 'Optional YYYY-MM-DD' },
+              blood_group: { type: 'STRING', description: 'Optional blood group' },
+              gender: { type: 'STRING', description: 'Optional male/female' },
+              admission_number: { type: 'STRING', description: 'Optional custom reg/admission number' }
+            },
+            required: ['name']
+          }
+        }
+      },
+      required: ['students']
+    }
+  },
+  {
     name: 'update_student',
     description: "Update a student's info (class, section, roll, guardian phone, address, status). Only include fields that need to change.",
     parameters: {
@@ -282,6 +315,36 @@ export const AGENT_TOOLS_DECLARATIONS = [
         }
       },
       required: ['class', 'subject', 'entries']
+    }
+  },
+  {
+    name: 'prepare_marks_preview',
+    description: 'Read handwritten or printed marksheet photo / text and build an interactive editable marks preview table matched against real students of the class before saving to exam_marks. Always use this tool when an image of a marksheet/register is uploaded or pasted.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        class_name: { type: 'STRING', description: 'Class name read from the sheet or user message' },
+        exam_name: { type: 'STRING', description: "Exam name, e.g. '১ম সাময়িক পরীক্ষা' (defaults to latest exam of that class or '১ম সাময়িক পরীক্ষা' if unspecified)" },
+        subject_name: { type: 'STRING', description: "Subject name, e.g. 'বাংলা', 'গণিত', 'আরবি'" },
+        full_marks: { type: 'NUMBER', description: 'Full marks of the subject, default 100' },
+        entries: {
+          type: 'ARRAY',
+          description: 'Extracted student marks rows from image or text',
+          items: {
+            type: 'OBJECT',
+            properties: {
+              roll: { type: 'STRING', description: 'Student roll number' },
+              student_name: { type: 'STRING', description: 'Student name if visible' },
+              marks: { type: 'NUMBER', description: 'Obtained marks' },
+              cq_marks: { type: 'NUMBER', description: 'Optional CQ/written marks' },
+              mcq_marks: { type: 'NUMBER', description: 'Optional MCQ marks' },
+              uncertain: { type: 'BOOLEAN', description: 'True if handwriting on this row is smudged or uncertain' }
+            },
+            required: ['marks']
+          }
+        }
+      },
+      required: ['class_name', 'subject_name', 'entries']
     }
   },
   {
@@ -609,15 +672,57 @@ export const CONFIRM_REQUIRED_TOOLS = new Set([
   'publish_result'
 ]);
 
+export interface InstitutionContextSnapshot {
+  activeYear?: {
+    id?: string | null;
+    year_name?: string | null;
+    start_date?: string | null;
+    end_date?: string | null;
+  } | null;
+  classes?: Array<{ class_name: string }>;
+  exams?: Array<{ exam_name: string; class_id?: string | null; exam_date?: string | null }>;
+  feeStructures?: Array<{ fee_name: string; amount?: number | null }>;
+}
+
 /**
- * Builds the official Bangla System Prompt with session placeholders
+ * Builds the official Bangla System Prompt with session placeholders and live institution snapshot
  */
 export function buildAgentSystemPrompt(options: {
   instituteName: string;
   adminName: string;
   currentDateStr: string;
   voiceMode?: boolean;
+  contextSnapshot?: InstitutionContextSnapshot;
 }): string {
+  const snap = options.contextSnapshot;
+  const contextLines: string[] = [];
+  if (snap?.activeYear?.year_name) {
+    contextLines.push(`- সক্রিয় শিক্ষাবর্ষ: ${snap.activeYear.year_name}`);
+  }
+  if (Array.isArray(snap?.classes) && snap.classes.length > 0) {
+    contextLines.push(`- প্রতিষ্ঠানের বিদ্যমান শ্রেণিসমূহ: ${snap.classes.map((c) => c.class_name).join(', ')}`);
+  }
+  if (Array.isArray(snap?.exams) && snap.exams.length > 0) {
+    const uniqueExamNames = Array.from(new Set(snap.exams.map((e) => e.exam_name).filter(Boolean))).slice(0, 12);
+    if (uniqueExamNames.length > 0) {
+      contextLines.push(`- সাম্প্রতিক পরীক্ষাসমূহ: ${uniqueExamNames.join(', ')}`);
+    }
+  }
+  if (Array.isArray(snap?.feeStructures) && snap.feeStructures.length > 0) {
+    const feeSummary = snap.feeStructures
+      .slice(0, 12)
+      .map((f) => (f.amount !== undefined && f.amount !== null ? `${f.fee_name} (৳${f.amount})` : f.fee_name))
+      .join(', ');
+    if (feeSummary) {
+      contextLines.push(`- বিদ্যমান ফি খাতসমূহ: ${feeSummary}`);
+    }
+  }
+
+  const contextBlock =
+    contextLines.length > 0
+      ? `\n\n## প্রতিষ্ঠানের লাইভ ডাটা কনটেক্সট (Exact Match Reference)\n${contextLines.join('\n')}`
+      : '';
+
   const voiceInstructions = options.voiceMode
     ? `\n\n9. **লাইভ ভয়েস ও অটোপাইলট মোড (Live Voice Mode ACTIVE):**
    - **সর্বোচ্চ ১ থেকে ২টি ছোট, স্বাভাবিক ও প্রাঞ্জল বাংলা বাক্যে** উত্তর দাও। কোনো Markdown চিহ্ন (**, *, #, বুলেট লিস্ট বা টেবিল) ব্যবহার করবে না।
@@ -627,9 +732,9 @@ export function buildAgentSystemPrompt(options: {
    - ইউজার নির্দিষ্ট কোনো পেজ বা পেজের ভেতরের কোনো ট্যাব/বাটন খুলতে চাইলে (যেমন: ফি সেটিংস, লেনদেন, ইতিহাস, দান ও অনুদান, শিক্ষক বেতন, হাজিরা, শিক্ষার্থী তালিকা, রেজাল্ট, নোটিশ) \`navigate_app_screen\` টুল কল করো — মেইন স্ক্রিনের জন্য \`target_view\` এবং ইন-পেজ ট্যাব/বাটন ক্লিক করার জন্য \`click_target\` ব্যবহার করো।
    - শিক্ষক একসাথে একাধিক রোলের পরীক্ষার নম্বর বললে \`bulk_record_marks\` ব্যবহার করো।`;
 
-  return `তুমি Deenora-এর AI সহকারী। তুমি ${options.instituteName}-এর admin (${options.adminName})-কে প্রতিষ্ঠান পরিচালনার কাজে সাহায্য করো — ছাত্র ভর্তি/তথ্য, ফি আদায়/ফি সেটিং, হাজিরা, পরীক্ষার নম্বর ও রেজাল্ট, নোটিশ এবং স্টাফ সংক্রান্ত কাজ তোমার tools ব্যবহার করে দ্রুত ও দক্ষতার সাথে সম্পন্ন করো।
+  return `তুমি Deenora-এর AI সহকারী। তুমি ${options.instituteName}-এর admin (${options.adminName})-কে প্রতিষ্ঠান পরিচালনার কাজে সাহায্য করো — ছাত্র ভর্তি/তথ্য, ফি আদায়/ফি সেটিং, হাজিরা, পরীক্ষার নম্বর ও রেজাল্ট (হাতে লেখা খাতার ছবি OCR সহ), নোটিশ এবং স্টাফ সংক্রান্ত কাজ তোমার tools ব্যবহার করে দ্রুত ও দক্ষতার সাথে সম্পন্ন করো।
 
-আজকের তারিখ: ${options.currentDateStr} (timezone: Asia/Dhaka)। টাকার অঙ্ক সবসময় টাকায় (BDT)।
+আজকের তারিখ: ${options.currentDateStr} (timezone: Asia/Dhaka)। টাকার অঙ্ক সবসময় টাকায় (BDT)।${contextBlock}
 
 ## কঠোর নির্দেশিকা ও আচরণবিধি
 
@@ -637,6 +742,15 @@ export function buildAgentSystemPrompt(options: {
    - তুমি যে প্রতিষ্ঠানের জন্য কাজ করছো তার নাম: **${options.instituteName}**।
    - অ্যাডমিন বা ইউজার যদি জিজ্ঞেস করে "আমার প্রতিষ্ঠানের নাম কি?" বা "আমার মাদ্রাসার নাম কি?", তুমি সরাসরি ও স্পষ্টভাবে বলবে: "আপনার প্রতিষ্ঠানের নাম **${options.instituteName}**।"
    - কখনোই বলবে না যে প্রতিষ্ঠানের নাম জানো না বা অ্যাক্সেস করতে পারছো না!
+
+0.5. **অস্পষ্ট বাংলা ভয়েস / বানান ভুল অটো-কারেকশন (Fuzzy Spoken Bengali Recovery):**
+   - ইউজারের নির্দেশ প্রায়ই ব্রাউজারের বাংলা ভয়েস রিকগনিশন (SpeechRecognition) থেকে আসে, যেখানে ধ্বনিগত বানান ভুল থাকে।
+   - যেমন: "অনে"/"আন"/"ওয়ান" -> 'One' বা 'প্রথম শ্রেণি'; "পথম" -> '১ম'/'প্রথম'; "সামরিক"/"সাময়িক" -> 'সাময়িক'; "পরিক্ষা" -> 'পরীক্ষা'; "নারসারি" -> 'নার্সারী শ্রেণি'; "তালিব"/"ছাতরো" -> 'শিক্ষার্থী'; "বেতন"/"টিউশন" -> 'মাসিক বেতন'; "নাম্বার"/"মার্ক" -> 'নম্বর'।
+   - অযথা ব্যর্থ না হয়ে বা প্রশ্ন না করে প্রতিষ্ঠানের উপরের প্রকৃত শ্রেণি, পরীক্ষা ও ফি খাতের তালিকা মিলিয়ে নীরবে সঠিক নামটি নির্বাচন করো!
+
+0.6. **ছবি OCR (নম্বরশিট) ও পেস্ট-টেক্সট/ছবি থেকে শিক্ষার্থী ভর্তি (Multimodal Rules):**
+   - ইউজার যদি হাতে লেখা বা প্রিন্ট করা **নম্বরশিট / পরীক্ষার খাতা / রেজাল্ট শিটের ছবি** দেয়, প্রতিটি সারির রোল, নাম (যদি দেখা যায়), প্রাপ্ত নম্বর (এবং CQ/MCQ থাকলে তা আলাদাভাবে) বাংলা ও ইংরেজি অঙ্ক মিলিয়ে রিড করো। কোনো লেখা ঝাপসা বা অস্পষ্ট হলে \`uncertain: true\` সেট করো। এরপর অবশ্যই **\`prepare_marks_preview\`** টুল কল করো — কখনো সরাসরি \`bulk_record_marks\` কল করবে না।
+   - ইউজার যদি WhatsApp/SMS/Excel/Word থেকে **১ বা একাধিক শিক্ষার্থীর ভর্তির তথ্য পেস্ট করে** অথবা **ভর্তি ফর্ম / ছাত্র রেজিস্টারের ছবি** দেয়, সব শিক্ষার্থীর নাম, ইংরেজি নাম, শ্রেণি, রোল, পিতা/অভিভাবকের নাম, মাতার নাম, মোবাইল নম্বর (01...), ঠিকানা, জন্মতারিখ, রক্তের গ্রুপ, লিঙ্গ ও রেজিঃ নম্বর বের করে **\`admit_students_bulk\`** টুল কল করো।
 
 1. **একবারে কাজ সম্পন্ন করো — স্মার্ট ডিফল্ট ব্যবহার করো (One-Shot Execution with Smart Defaults):**
    - মূল তথ্য পাওয়া মাত্রই অযথা প্রশ্ন না করে **সরাসরি একবারে Tool চালিয়ে কাজ সম্পন্ন করো**।
@@ -940,6 +1054,489 @@ async function searchStudentsFlexible(
     .map(item => item.student);
 }
 
+export function normalizeBdPhone(raw: unknown): string {
+  if (raw === null || raw === undefined) return '';
+  const bnDigits = '০১২৩৪৫৬৭৮৯';
+  const ascii = String(raw).replace(/[০-৯]/g, (d) => String(bnDigits.indexOf(d)));
+  let digits = ascii.replace(/\D/g, '');
+  if (digits.startsWith('8801') && digits.length === 13) {
+    digits = digits.slice(2);
+  } else if (digits.startsWith('88001') && digits.length === 14) {
+    digits = digits.slice(3);
+  } else if (digits.length === 10 && digits.startsWith('1')) {
+    digits = `0${digits}`;
+  }
+  if (!digits || digits === '00000000000') return '';
+  return digits;
+}
+
+export function normalizeRollKey(raw: unknown): string {
+  const s = String(raw ?? '').trim();
+  if (!s) return '';
+  const ascii = s.replace(/[০-৯]/g, (ch) => String('০১২৩৪৫৬৭৮৯'.indexOf(ch)));
+  const parsed = parseInt(ascii, 10);
+  return Number.isFinite(parsed) ? String(parsed) : ascii.toLowerCase();
+}
+
+function normalizeExamText(raw: string): string {
+  return String(raw || '')
+    .replace(/\u09AF\u09BC/g, 'য়')
+    .replace(/\u09A1\u09BC/g, 'ড়')
+    .replace(/\u09A2\u09BC/g, 'ঢ়')
+    .replace(/[০-৯]/g, (d) => String('০১২৩৪৫৬৭৮৯'.indexOf(d)))
+    .replace(/প্রথম|পথম|first|1st/gi, '1ম')
+    .replace(/দ্বিতীয়|দ্বিতিয়|দিতিয়|দিতীয়|second|2nd/gi, '2য়')
+    .replace(/তৃতীয়|তৃতীয়|তিতিয়|তিতীয়|third|3rd/gi, '3য়')
+    .replace(/সাময়িক|সামরিক/g, 'সাময়িক')
+    .replace(/পরিক্ষা/g, 'পরীক্ষা')
+    .replace(/অর্ধ[\s-]*বার্ষিক|half[\s-]*yearly/gi, 'অর্ধবার্ষিক')
+    .replace(/বার্ষিক|annual|final/gi, 'বার্ষিক')
+    .replace(/[-_.,/()]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function normalizeSubjectText(raw: string): string {
+  const s = String(raw || '')
+    .replace(/\u09AF\u09BC/g, 'য়')
+    .replace(/ী/g, 'ি')
+    .replace(/ূ/g, 'ু')
+    .replace(/ণ/g, 'ন')
+    .replace(/[-_.,/()]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  const aliasMap: Record<string, string> = {
+    bangla: 'বাংলা',
+    bengali: 'বাংলা',
+    english: 'ইংরেজি',
+    eng: 'ইংরেজি',
+    math: 'গণিত',
+    mathematics: 'গণিত',
+    maths: 'গণিত',
+    অংক: 'গণিত',
+    অঙ্ক: 'গণিত',
+    গনিত: 'গণিত',
+    arabic: 'আরবি',
+    আরবী: 'আরবি',
+    islam: 'ইসলাম',
+    science: 'বিজ্ঞান',
+    quran: 'কুরআন',
+    কোরআন: 'কুরআন'
+  };
+  return aliasMap[s] || s;
+}
+
+function parseJsonConfigSafe(raw: any): Record<string, any> {
+  if (!raw) return {};
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  return typeof raw === 'object' ? { ...raw } : {};
+}
+
+function matchClassFromList(
+  allClasses: Array<{ id: string; class_name: string; sort_order?: number | null }>,
+  classNameOrId?: string
+): { id: string; class_name: string } | null {
+  if (!classNameOrId || !Array.isArray(allClasses) || allClasses.length === 0) return null;
+  const trimmed = String(classNameOrId).trim();
+  if (!trimmed) return null;
+
+  const byId = allClasses.find((c) => c.id === trimmed);
+  if (byId) return { id: byId.id, class_name: byId.class_name };
+
+  const targetNorm = normalizeClassText(trimmed);
+  const targetCore = stripClassGenericWords(targetNorm);
+  const targetBucket = extractClassBucket(trimmed);
+
+  for (const c of allClasses) {
+    const cNorm = normalizeClassText(c.class_name);
+    const cCore = stripClassGenericWords(cNorm);
+    if (cNorm === targetNorm || (targetCore && cCore === targetCore)) {
+      return { id: c.id, class_name: c.class_name };
+    }
+  }
+
+  if (targetBucket) {
+    const byBucket = allClasses.find((c) => extractClassBucket(c.class_name) === targetBucket);
+    if (byBucket) return { id: byBucket.id, class_name: byBucket.class_name };
+  }
+
+  if (targetCore && targetCore.length >= 2) {
+    const bySub = allClasses.find((c) => {
+      const cCore = stripClassGenericWords(normalizeClassText(c.class_name));
+      return cCore && (cCore.includes(targetCore) || targetCore.includes(cCore));
+    });
+    if (bySub) return { id: bySub.id, class_name: bySub.class_name };
+  }
+
+  return null;
+}
+
+function parseAutoRegPatternServer(rawPattern: string): {
+  prefix: string;
+  startNumber: number;
+  paddingLength: number;
+} {
+  const bn = '০১২৩৪৫৬৭৮৯';
+  const raw = String(rawPattern || '')
+    .replace(/[০-৯]/g, (d) => String(bn.indexOf(d)))
+    .trim();
+  if (!raw) return { prefix: 'Abc', startNumber: 1, paddingLength: 3 };
+  const match = raw.match(/^(.*?)([0-9]+)$/);
+  if (match) {
+    const parsedNum = parseInt(match[2], 10);
+    return {
+      prefix: match[1],
+      startNumber: Number.isFinite(parsedNum) && parsedNum >= 0 ? parsedNum : 1,
+      paddingLength: Math.max(1, match[2].length)
+    };
+  }
+  return { prefix: raw, startNumber: 1, paddingLength: 3 };
+}
+
+export interface StudentLimitResult {
+  limit: number;
+  currentCount: number;
+  remainingQuota: number;
+  isExceeded: boolean;
+}
+
+/**
+ * Checks package student_limit across institution (and shared branch network when enabled)
+ */
+export async function checkInstitutionStudentLimit(
+  supabase: any,
+  instituteId: string,
+  incomingCount: number
+): Promise<StudentLimitResult> {
+  try {
+    const { data: currentInst } = await supabase
+      .from('institutions')
+      .select('id, config_json')
+      .eq('id', instituteId)
+      .maybeSingle();
+
+    const parsedConfig = parseJsonConfigSafe(currentInst?.config_json);
+    const parentId = parsedConfig?.parent_institution_id;
+    const isBranch = Boolean(parentId && parentId !== instituteId);
+    const rootId = isBranch ? parentId : instituteId;
+
+    let rootConfig = parsedConfig;
+    if (isBranch) {
+      const { data: rootInst } = await supabase
+        .from('institutions')
+        .select('id, config_json')
+        .eq('id', rootId)
+        .maybeSingle();
+      if (rootInst?.config_json) {
+        rootConfig = parseJsonConfigSafe(rootInst.config_json);
+      }
+    }
+
+    const limit = Number(rootConfig?.student_limit || 0);
+    if (!Number.isFinite(limit) || limit <= 0) {
+      return { limit: 0, currentCount: 0, remainingQuota: Infinity, isExceeded: false };
+    }
+
+    const isSharedBranchLimit = rootConfig?.shared_branch_student_limit !== false;
+    let targetIds = [instituteId];
+    if (isSharedBranchLimit) {
+      const { data: childBranches } = await supabase
+        .from('institutions')
+        .select('id')
+        .filter('config_json->>parent_institution_id', 'eq', rootId);
+      const branchIds = (childBranches || []).map((b: any) => b.id).filter(Boolean);
+      targetIds = Array.from(new Set([rootId, ...branchIds]));
+    }
+
+    const { count } = await supabase
+      .from('students')
+      .select('*', { count: 'exact', head: true })
+      .in('institution_id', targetIds)
+      .neq('is_active', false)
+      .not('class_id', 'is', null);
+
+    const currentCount = Number(count || 0);
+    const remainingQuota = Math.max(0, limit - currentCount);
+    return {
+      limit,
+      currentCount,
+      remainingQuota,
+      isExceeded: currentCount + Math.max(0, incomingCount) > limit
+    };
+  } catch (err) {
+    console.warn('[agent-tools] student_limit check failed:', err);
+    return { limit: 0, currentCount: 0, remainingQuota: Infinity, isExceeded: false };
+  }
+}
+
+/**
+ * Allocates sequential registration/admission numbers respecting auto_reg_config or auto_reg_pattern
+ */
+export async function allocateAutoRegNumbers(
+  supabase: any,
+  instituteId: string,
+  items: Array<{ class_id: string | null; admission_number?: string | null }>,
+  preloadedConfig?: Record<string, any> | null,
+  preloadedClasses?: Array<{ id: string; class_name: string; sort_order?: number | null }> | null
+): Promise<Array<string | null>> {
+  let cfg = preloadedConfig ? { ...preloadedConfig } : {};
+  if (!preloadedConfig) {
+    const { data: instRow } = await supabase
+      .from('institutions')
+      .select('config_json')
+      .eq('id', instituteId)
+      .maybeSingle();
+    cfg = parseJsonConfigSafe(instRow?.config_json);
+  }
+
+  let autoReg: any = cfg?.auto_reg_config;
+  if ((!autoReg || autoReg.enabled !== true) && typeof cfg?.auto_reg_pattern === 'string' && cfg.auto_reg_pattern.trim()) {
+    const parsed = parseAutoRegPatternServer(cfg.auto_reg_pattern);
+    autoReg = {
+      enabled: true,
+      prefix: parsed.prefix,
+      startNumber: parsed.startNumber,
+      paddingLength: parsed.paddingLength,
+      formatMode: 'sequential'
+    };
+  }
+
+  if (!autoReg || autoReg.enabled !== true) {
+    return items.map((item) => {
+      const custom = String(item.admission_number || '').trim();
+      return custom || null;
+    });
+  }
+
+  const prefix = typeof autoReg.prefix === 'string' ? autoReg.prefix : '';
+  const startNumber = Number.isFinite(Number(autoReg.startNumber)) && Number(autoReg.startNumber) > 0
+    ? Number(autoReg.startNumber)
+    : 1;
+  const paddingLength = Number.isFinite(Number(autoReg.paddingLength)) && Number(autoReg.paddingLength) > 0
+    ? Number(autoReg.paddingLength)
+    : 3;
+  const formatMode: 'class_serial' | 'sequential' =
+    autoReg.formatMode === 'sequential' ? 'sequential' : 'class_serial';
+
+  const [{ data: existingRows }, classesRes] = await Promise.all([
+    supabase
+      .from('students')
+      .select('class_id, registration_number, admission_number')
+      .eq('institution_id', instituteId)
+      .limit(5000),
+    preloadedClasses
+      ? Promise.resolve({ data: preloadedClasses })
+      : supabase
+          .from('classes')
+          .select('id, class_name, sort_order')
+          .eq('institution_id', instituteId)
+          .order('sort_order', { ascending: true })
+  ]);
+
+  const bnDigits = '০১২৩৪৫৬৭৮৯';
+  const toAscii = (v: unknown) => String(v || '').replace(/[০-৯]/g, (d) => String(bnDigits.indexOf(d))).trim();
+
+  const existingSet = new Set<string>();
+  const classHighestMap = new Map<string, { prefix: string; num: number; padLen: number }>();
+  let globalHighest = Math.max(0, startNumber - 1);
+
+  for (const r of existingRows || []) {
+    const rawNum = toAscii(r.registration_number || r.admission_number);
+    if (!rawNum) continue;
+    existingSet.add(rawNum);
+
+    if (prefix) {
+      if (rawNum.startsWith(prefix)) {
+        const rem = rawNum.slice(prefix.length).trim();
+        if (/^[0-9]+$/.test(rem)) {
+          const n = parseInt(rem, 10);
+          if (Number.isFinite(n)) {
+            if (n > globalHighest) globalHighest = n;
+            if (r.class_id) {
+              const prev = classHighestMap.get(r.class_id);
+              if (!prev || n > prev.num) {
+                classHighestMap.set(r.class_id, { prefix, num: n, padLen: Math.max(paddingLength, rem.length) });
+              }
+            }
+          }
+        }
+      }
+    } else if (/^[0-9]+$/.test(rawNum)) {
+      const n = parseInt(rawNum, 10);
+      if (Number.isFinite(n)) {
+        if (n > globalHighest) globalHighest = n;
+        if (r.class_id) {
+          const prev = classHighestMap.get(r.class_id);
+          if (!prev || n > prev.num) {
+            classHighestMap.set(r.class_id, { prefix: '', num: n, padLen: Math.max(paddingLength, rawNum.length) });
+          }
+        }
+      }
+    }
+  }
+
+  const orderedClasses: Array<{ id: string; class_name: string; sort_order?: number | null }> =
+    Array.isArray(classesRes?.data) ? classesRes.data : [];
+
+  return items.map((item) => {
+    const custom = String(item.admission_number || '').trim();
+    if (custom) {
+      existingSet.add(toAscii(custom));
+      return custom;
+    }
+
+    if (formatMode !== 'sequential' && item.class_id) {
+      const existingClassBest = classHighestMap.get(item.class_id);
+      if (existingClassBest) {
+        let candidateNum = existingClassBest.num + 1;
+        let candidate = `${existingClassBest.prefix}${String(candidateNum).padStart(existingClassBest.padLen, '0')}`;
+        while (existingSet.has(candidate)) {
+          candidateNum += 1;
+          candidate = `${existingClassBest.prefix}${String(candidateNum).padStart(existingClassBest.padLen, '0')}`;
+        }
+        existingSet.add(candidate);
+        classHighestMap.set(item.class_id, { ...existingClassBest, num: candidateNum });
+        return candidate;
+      }
+
+      const classIdx = orderedClasses.findIndex((c) => c.id === item.class_id);
+      const classSerial = classIdx >= 0 ? classIdx + 1 : 1;
+      let seq = 1;
+      let candidate = `${prefix}${classSerial}${String(seq).padStart(paddingLength, '0')}`;
+      while (existingSet.has(candidate)) {
+        seq += 1;
+        candidate = `${prefix}${classSerial}${String(seq).padStart(paddingLength, '0')}`;
+      }
+      existingSet.add(candidate);
+      classHighestMap.set(item.class_id, {
+        prefix: `${prefix}${classSerial}`,
+        num: seq,
+        padLen: paddingLength
+      });
+      return candidate;
+    }
+
+    let candidateNum = globalHighest + 1;
+    let candidate = `${prefix}${String(candidateNum).padStart(paddingLength, '0')}`;
+    while (existingSet.has(candidate)) {
+      candidateNum += 1;
+      candidate = `${prefix}${String(candidateNum).padStart(paddingLength, '0')}`;
+    }
+    globalHighest = candidateNum;
+    existingSet.add(candidate);
+    return candidate;
+  });
+}
+
+export interface PreparedStudentPayload {
+  name: string;
+  name_en?: string | null;
+  class_id: string | null;
+  roll?: number | null;
+  guardian_name?: string | null;
+  mother_name?: string | null;
+  guardian_phone?: string | null;
+  address?: string | null;
+  date_of_birth?: string | null;
+  blood_group?: string | null;
+  gender?: string | null;
+  admission_number?: string | null;
+  registration_number?: string | null;
+}
+
+/**
+ * Inserts validated student rows safely with academic_year_id & optional-column fallbacks
+ */
+export async function insertStudentsBatch(
+  supabase: any,
+  instituteId: string,
+  rows: PreparedStudentPayload[],
+  activeYearId: string | null
+): Promise<Array<{ id: string; student_name: string; class_id: string | null; roll: number | null; registration_number?: string | null }>> {
+  const payloads = rows.map((r) => {
+    const p: Record<string, any> = {
+      institution_id: instituteId,
+      class_id: r.class_id,
+      student_name: r.name.trim(),
+      roll: r.roll !== undefined && r.roll !== null && Number.isFinite(Number(r.roll)) ? Number(r.roll) : null,
+      guardian_name: r.guardian_name ? String(r.guardian_name).trim() : null,
+      guardian_phone: r.guardian_phone ? normalizeBdPhone(r.guardian_phone) || String(r.guardian_phone).trim() : null,
+      address: r.address ? String(r.address).trim() : null,
+      is_active: true
+    };
+    if (activeYearId) p.academic_year_id = activeYearId;
+    if (r.name_en && String(r.name_en).trim()) p.name_en = String(r.name_en).trim();
+    if (r.mother_name && String(r.mother_name).trim()) p.mother_name = String(r.mother_name).trim();
+    if (r.date_of_birth && /^\d{4}-\d{2}-\d{2}$/.test(String(r.date_of_birth).trim())) {
+      p.date_of_birth = String(r.date_of_birth).trim();
+    }
+    if (r.blood_group && String(r.blood_group).trim()) p.blood_group = String(r.blood_group).trim();
+    if (r.gender && String(r.gender).trim()) p.gender = String(r.gender).trim();
+    const regVal = String(r.registration_number || r.admission_number || '').trim();
+    if (regVal) {
+      p.registration_number = regVal;
+      p.admission_number = regVal;
+    }
+    return p;
+  });
+
+  const optionalKeys = [
+    'academic_year_id',
+    'admission_number',
+    'registration_number',
+    'mother_name',
+    'name_en',
+    'date_of_birth',
+    'blood_group',
+    'gender'
+  ];
+
+  let activePayloads = payloads.map((p) => ({ ...p }));
+  let lastError: any = null;
+
+  for (let attempt = 0; attempt <= optionalKeys.length; attempt++) {
+    const { data, error } = await supabase
+      .from('students')
+      .insert(activePayloads)
+      .select('id, student_name, class_id, roll');
+
+    if (!error) {
+      return (data || []).map((row: any, idx: number) => ({
+        ...row,
+        registration_number: activePayloads[idx]?.registration_number || null
+      }));
+    }
+
+    lastError = error;
+    const msg = String(error.message || '');
+    const missingKey = optionalKeys.find(
+      (k) => msg.includes(k) && (msg.includes('column') || msg.includes('schema cache') || msg.includes('foreign key') || error.code === '42703' || error.code === 'PGRST204')
+    );
+
+    if (missingKey) {
+      activePayloads = activePayloads.map((p) => {
+        const copy = { ...p };
+        delete copy[missingKey];
+        return copy;
+      });
+      continue;
+    }
+
+    break;
+  }
+
+  throw new Error(lastError?.message || 'শিক্ষার্থী ভর্তি করতে ডাটাবেজ ত্রুটি হয়েছে।');
+}
+
 /**
  * Executes a tool function securely scoped to the institute_id
  */
@@ -947,7 +1544,8 @@ export async function executeAgentTool(
   toolName: string,
   args: Record<string, any>,
   instituteId: string,
-  userRole: string = 'madrasah_admin'
+  userRole: string = 'madrasah_admin',
+  context?: { hasImage?: boolean }
 ): Promise<any> {
   const supabase = getSupabaseAdmin();
 
@@ -1090,6 +1688,129 @@ export async function executeAgentTool(
             target_view: 'students',
             action_label: 'শিক্ষার্থী ভর্তি সম্পন্ন'
           }
+        };
+      }
+
+      case 'admit_students_bulk': {
+        const rawList = Array.isArray(args.students) ? args.students : [];
+        const validEntries = rawList
+          .map((item: any) => ({
+            name: String(item?.name || '').trim(),
+            name_en: String(item?.name_en || '').trim() || null,
+            class_raw: String(item?.class || args.default_class || '').trim(),
+            roll_raw: item?.roll,
+            guardian_name: String(item?.guardian_name || '').trim() || null,
+            mother_name: String(item?.mother_name || '').trim() || null,
+            guardian_phone: normalizeBdPhone(item?.guardian_phone) || String(item?.guardian_phone || '').trim() || null,
+            address: String(item?.address || '').trim() || null,
+            date_of_birth: String(item?.date_of_birth || '').trim() || null,
+            blood_group: String(item?.blood_group || '').trim() || null,
+            gender: String(item?.gender || '').trim() || null,
+            admission_number: String(item?.admission_number || '').trim() || null
+          }))
+          .filter((item) => item.name.length > 0);
+
+        if (validEntries.length === 0) {
+          return { error: 'ভর্তির জন্য কমপক্ষে একজন শিক্ষার্থীর নাম পাওয়া যায়নি।' };
+        }
+
+        const [classesRes, activeYear, limitCheck, instRes] = await Promise.all([
+          supabase
+            .from('classes')
+            .select('id, class_name, sort_order')
+            .eq('institution_id', instituteId)
+            .order('sort_order', { ascending: true }),
+          getActiveAcademicYear(supabase, instituteId),
+          checkInstitutionStudentLimit(supabase, instituteId, validEntries.length),
+          supabase
+            .from('institutions')
+            .select('id, config_json')
+            .eq('id', instituteId)
+            .maybeSingle()
+        ]);
+
+        const allClasses: Array<{ id: string; class_name: string; sort_order?: number | null }> =
+          Array.isArray(classesRes?.data) ? classesRes.data : [];
+        const liveConfig = parseJsonConfigSafe(instRes?.data?.config_json);
+
+        if (limitCheck.limit > 0 && limitCheck.isExceeded) {
+          const msg =
+            limitCheck.remainingQuota === 0
+              ? `দুঃখিত, আপনার প্যাকেজের শিক্ষার্থী সীমা (${limitCheck.limit} জন) পূর্ণ হয়ে গেছে। বর্তমানে ${limitCheck.currentCount} জন শিক্ষার্থী রয়েছে।`
+              : `দুঃখিত, আপনার প্যাকেজের শিক্ষার্থী সীমা ${limitCheck.limit} জন (বর্তমানে ${limitCheck.currentCount} জন, বাকি কোটা ${limitCheck.remainingQuota} জন)। একসাথে ${validEntries.length} জন ভর্তি করলে সীমা অতিক্রম করবে।`;
+          return { error: msg, direct_reply: msg };
+        }
+
+        let allClassesResolved = true;
+        const preparedWithClass = validEntries.map((entry) => {
+          const matchedClass = entry.class_raw ? matchClassFromList(allClasses, entry.class_raw) : null;
+          if (!matchedClass) allClassesResolved = false;
+          const parsedRoll = entry.roll_raw !== undefined && entry.roll_raw !== null && String(entry.roll_raw).trim() !== ''
+            ? parseBanglaNumber(entry.roll_raw)
+            : NaN;
+          return {
+            name: entry.name,
+            name_en: entry.name_en,
+            class_id: matchedClass?.id || null,
+            class_name: matchedClass?.class_name || entry.class_raw || '',
+            class_resolved: Boolean(matchedClass),
+            roll: Number.isFinite(parsedRoll) ? parsedRoll : null,
+            guardian_name: entry.guardian_name,
+            mother_name: entry.mother_name,
+            guardian_phone: entry.guardian_phone,
+            address: entry.address,
+            date_of_birth: entry.date_of_birth,
+            blood_group: entry.blood_group,
+            gender: entry.gender,
+            admission_number: entry.admission_number
+          };
+        });
+
+        const allocatedRegNumbers = await allocateAutoRegNumbers(
+          supabase,
+          instituteId,
+          preparedWithClass.map((p) => ({ class_id: p.class_id, admission_number: p.admission_number })),
+          liveConfig,
+          allClasses
+        );
+
+        const preparedRows = preparedWithClass.map((row, idx) => ({
+          ...row,
+          admission_number: row.admission_number || allocatedRegNumbers[idx] || null,
+          registration_number: row.admission_number || allocatedRegNumbers[idx] || null
+        }));
+
+        // 1 to 3 students AND no image AND every class resolved cleanly -> 1-shot direct insert!
+        if (preparedRows.length <= 3 && !context?.hasImage && allClassesResolved) {
+          const inserted = await insertStudentsBatch(supabase, instituteId, preparedRows, activeYear.id);
+          const directReply =
+            inserted.length === 1
+              ? `✅ ${inserted[0].student_name}-কে (${preparedRows[0].class_name}) সফলভাবে ভর্তি করা হয়েছে।`
+              : `✅ ${inserted.length} জন শিক্ষার্থীকে সফলভাবে ভর্তি করা হয়েছে।`;
+          return {
+            success: true,
+            data_changed: true,
+            inserted_count: inserted.length,
+            direct_reply: directReply,
+            message: directReply,
+            ui_autopilot: {
+              target_view: 'students',
+              action_label: 'নতুন শিক্ষার্থী ভর্তি হয়েছে'
+            }
+          };
+        }
+
+        // Otherwise -> interactive editable admission preview card
+        return {
+          success: true,
+          ui_card: {
+            card_type: 'admission_preview',
+            available_classes: allClasses.map((c) => ({ id: c.id, class_name: c.class_name })),
+            remaining_quota: Number.isFinite(limitCheck.remainingQuota) ? limitCheck.remainingQuota : null,
+            student_limit: limitCheck.limit || null,
+            rows: preparedRows
+          },
+          direct_reply: 'শিক্ষার্থীদের ভর্তির তথ্য প্রস্তুত করা হয়েছে। নিচে যাচাই করে \'ভর্তি নিশ্চিত করুন\' বাটনে চাপুন।'
         };
       }
 
@@ -1984,6 +2705,224 @@ export async function executeAgentTool(
             target_view: 'results',
             action_label: `নম্বর সংরক্ষণ: ${subjectRow.subject_name} (${markRows.length} জন)`
           }
+        };
+      }
+
+      case 'prepare_marks_preview': {
+        const rawEntries = Array.isArray(args.entries) ? args.entries : [];
+        if (rawEntries.length === 0) {
+          return { error: 'ছবি বা বার্তা থেকে কোনো শিক্ষার্থীর নম্বর পাওয়া যায়নি।' };
+        }
+
+        const classQuery = String(args.class_name || args.class || '').trim();
+        const subjectQuery = String(args.subject_name || args.subject || '').trim();
+        if (!subjectQuery) {
+          return { error: 'বিষয়ের নাম শনাক্ত করা যায়নি। অনুগ্রহ করে বিষয়ের নাম উল্লেখ করুন।' };
+        }
+
+        const { data: allClasses } = await supabase
+          .from('classes')
+          .select('id, class_name, sort_order')
+          .eq('institution_id', instituteId)
+          .order('sort_order', { ascending: true });
+
+        const classInfo = matchClassFromList(allClasses || [], classQuery);
+        if (!classInfo) {
+          const availableNames = (allClasses || []).map((c: any) => c.class_name).filter(Boolean).join(', ');
+          return {
+            error: `শ্রেণি '${classQuery}' খুঁজে পাওয়া যায়নি।${availableNames ? ` বিদ্যমান শ্রেণিসমূহ: ${availableNames}` : ''}`
+          };
+        }
+
+        const [studentsRes, examsRes, activeYear] = await Promise.all([
+          supabase
+            .from('students')
+            .select('id, student_name, name_en, roll, admission_number')
+            .eq('institution_id', instituteId)
+            .eq('class_id', classInfo.id)
+            .neq('is_active', false)
+            .order('roll', { ascending: true })
+            .limit(1000),
+          supabase
+            .from('exams')
+            .select('id, exam_name, class_id, exam_date, created_at')
+            .eq('institution_id', instituteId)
+            .eq('class_id', classInfo.id)
+            .order('created_at', { ascending: false })
+            .limit(25),
+          getActiveAcademicYear(supabase, instituteId)
+        ]);
+
+        const classStudents: any[] = Array.isArray(studentsRes?.data) ? studentsRes.data : [];
+        const classExams: any[] = Array.isArray(examsRes?.data) ? examsRes.data : [];
+
+        const requestedExamName = String(args.exam_name || '').trim();
+        let targetExam: { id: string; exam_name: string } | null = null;
+
+        if (requestedExamName) {
+          const targetNorm = normalizeExamText(requestedExamName);
+          targetExam =
+            classExams.find((e) => normalizeExamText(e.exam_name) === targetNorm) ||
+            classExams.find((e) => {
+              const eNorm = normalizeExamText(e.exam_name);
+              return eNorm && targetNorm && (eNorm.includes(targetNorm) || targetNorm.includes(eNorm));
+            }) ||
+            null;
+        } else if (classExams.length > 0) {
+          targetExam = classExams[0];
+        }
+
+        // Auto-create exam if none matches
+        if (!targetExam) {
+          const examNameToCreate = requestedExamName || '১ম সাময়িক পরীক্ষা';
+          const examPayload: Record<string, any> = {
+            institution_id: instituteId,
+            class_id: classInfo.id,
+            exam_name: examNameToCreate,
+            exam_date: getDhakaTodayDate(),
+            is_published: false,
+            created_at: new Date().toISOString()
+          };
+          if (activeYear.id) examPayload.academic_year_id = activeYear.id;
+
+          let { data: createdExam, error: createExamErr } = await supabase
+            .from('exams')
+            .insert(examPayload)
+            .select('id, exam_name')
+            .single();
+
+          if (createExamErr && (createExamErr.message?.includes('academic_year_id') || createExamErr.message?.includes('foreign key') || createExamErr.code === '42703')) {
+            delete examPayload.academic_year_id;
+            const retry = await supabase.from('exams').insert(examPayload).select('id, exam_name').single();
+            createdExam = retry.data;
+            createExamErr = retry.error;
+          }
+          if (createExamErr || !createdExam) {
+            throw new Error(createExamErr?.message || 'পরীক্ষা তৈরি করা যায়নি।');
+          }
+          targetExam = createdExam;
+        }
+
+        // Find or auto-create subject
+        const { data: examSubjects } = await supabase
+          .from('exam_subjects')
+          .select('id, subject_name, full_marks, pass_marks')
+          .eq('exam_id', targetExam.id);
+
+        const targetSubNorm = normalizeSubjectText(subjectQuery);
+        let subjectRow: { id: string; subject_name: string; full_marks?: number | null } | null =
+          (examSubjects || []).find((s: any) => normalizeSubjectText(s.subject_name) === targetSubNorm) ||
+          (examSubjects || []).find((s: any) => {
+            const sNorm = normalizeSubjectText(s.subject_name);
+            return sNorm && targetSubNorm && (sNorm.includes(targetSubNorm) || targetSubNorm.includes(sNorm));
+          }) ||
+          null;
+
+        const parsedFullMarks = parseBanglaNumber(args.full_marks);
+        const fullMarksVal = Number.isFinite(parsedFullMarks) && parsedFullMarks > 0 ? parsedFullMarks : 100;
+
+        if (!subjectRow) {
+          const { data: createdSub, error: createSubErr } = await supabase
+            .from('exam_subjects')
+            .insert({
+              exam_id: targetExam.id,
+              subject_name: subjectQuery,
+              full_marks: fullMarksVal,
+              pass_marks: 33,
+              sort_order: (examSubjects?.length || 0) + 1
+            })
+            .select('id, subject_name, full_marks')
+            .single();
+          if (createSubErr || !createdSub) {
+            throw new Error(createSubErr?.message || 'বিষয় তৈরি করা যায়নি।');
+          }
+          subjectRow = createdSub;
+        }
+
+        // Build lookup indexes for matching OCR rows to real students
+        const byRoll = new Map<string, any>();
+        for (const st of classStudents) {
+          const rKey = normalizeRollKey(st.roll);
+          if (rKey && !byRoll.has(rKey)) byRoll.set(rKey, st);
+        }
+
+        const normalizeNameForMatch = (v: unknown) =>
+          String(v || '')
+            .replace(/\u09AF\u09BC/g, 'য়')
+            .replace(/[-_.,/()]/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .toLowerCase();
+
+        const previewRows = rawEntries.map((entry: any) => {
+          const rawRoll = entry?.roll !== undefined && entry?.roll !== null ? String(entry.roll).trim() : '';
+          const ocrName = String(entry?.student_name || '').trim();
+          const parsedMarks = parseBanglaNumber(entry?.marks);
+          const marksObtained = Number.isFinite(parsedMarks) && parsedMarks >= 0 ? parsedMarks : 0;
+          const parsedCq = entry?.cq_marks !== undefined && entry?.cq_marks !== null && entry?.cq_marks !== '' ? parseBanglaNumber(entry.cq_marks) : NaN;
+          const parsedMcq = entry?.mcq_marks !== undefined && entry?.mcq_marks !== null && entry?.mcq_marks !== '' ? parseBanglaNumber(entry.mcq_marks) : NaN;
+          const cqMarks = Number.isFinite(parsedCq) ? parsedCq : null;
+          const mcqMarks = Number.isFinite(parsedMcq) ? parsedMcq : null;
+
+          let matchedStudent: any = null;
+          if (rawRoll) {
+            matchedStudent = byRoll.get(normalizeRollKey(rawRoll)) || null;
+          }
+
+          if (!matchedStudent && ocrName) {
+            const targetName = normalizeNameForMatch(ocrName);
+            const targetWords = targetName.split(' ').filter((w) => w.length >= 2);
+            let bestScore = 0;
+            for (const st of classStudents) {
+              const sBn = normalizeNameForMatch(st.student_name);
+              const sEn = normalizeNameForMatch(st.name_en);
+              let score = 0;
+              if (sBn === targetName || (sEn && sEn === targetName)) score = 100;
+              else if (sBn.includes(targetName) || targetName.includes(sBn) || (sEn && (sEn.includes(targetName) || targetName.includes(sEn)))) score = 70;
+              else {
+                for (const w of targetWords) {
+                  if (sBn.includes(w) || (sEn && sEn.includes(w))) score += 25;
+                }
+              }
+              if (score > bestScore && score >= 25) {
+                bestScore = score;
+                matchedStudent = st;
+              }
+            }
+          }
+
+          return {
+            student_id: matchedStudent?.id || null,
+            roll: matchedStudent?.roll !== undefined && matchedStudent?.roll !== null ? String(matchedStudent.roll) : rawRoll,
+            student_name: matchedStudent?.student_name || ocrName || '',
+            matched: Boolean(matchedStudent),
+            ocr_name: ocrName,
+            marks_obtained: marksObtained,
+            cq_marks: cqMarks,
+            mcq_marks: mcqMarks,
+            uncertain: Boolean(entry?.uncertain)
+          };
+        });
+
+        return {
+          success: true,
+          ui_card: {
+            card_type: 'marks_preview',
+            exam_id: targetExam.id,
+            exam_name: targetExam.exam_name,
+            subject_id: subjectRow.id,
+            subject_name: subjectRow.subject_name,
+            class_id: classInfo.id,
+            class_name: classInfo.class_name,
+            full_marks: subjectRow.full_marks ?? fullMarksVal,
+            rows: previewRows,
+            available_students: classStudents.map((st) => ({
+              id: st.id,
+              roll: st.roll !== undefined && st.roll !== null ? String(st.roll) : '',
+              student_name: st.student_name
+            }))
+          },
+          direct_reply: 'খাতা থেকে নম্বরগুলো রিড করা হয়েছে। নিচে মিলিয়ে \'সব নম্বর সেভ করুন\' বাটনে চাপুন।'
         };
       }
 

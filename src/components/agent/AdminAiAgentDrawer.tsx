@@ -22,7 +22,9 @@ import {
   Minimize2,
   Minus,
   Volume2,
-  VolumeX
+  VolumeX,
+  ImagePlus,
+  AlertTriangle
 } from 'lucide-react';
 import { Institution, Profile, Language } from '../../types';
 import { getAuthHeaders } from '../../supabase';
@@ -228,13 +230,705 @@ export type MessageType =
   | 'result'
   | 'clarification'
   | 'error'
-  | 'quota_exceeded';
+  | 'quota_exceeded'
+  | 'ui_card';
+
+export interface MarksPreviewRow {
+  student_id: string | null;
+  roll: string;
+  student_name: string;
+  matched: boolean;
+  ocr_name: string;
+  marks_obtained: number;
+  cq_marks: number | null;
+  mcq_marks: number | null;
+  uncertain: boolean;
+}
+
+export interface MarksPreviewCardData {
+  card_type: 'marks_preview';
+  exam_id: string;
+  exam_name: string;
+  subject_id: string;
+  subject_name: string;
+  class_id: string;
+  class_name: string;
+  full_marks: number | null;
+  rows: MarksPreviewRow[];
+  available_students: Array<{ id: string; roll: string; student_name: string }>;
+}
+
+export interface AdmissionPreviewRow {
+  name: string;
+  name_en?: string | null;
+  class_id: string | null;
+  class_name?: string | null;
+  class_resolved: boolean;
+  roll?: number | string | null;
+  guardian_name?: string | null;
+  mother_name?: string | null;
+  guardian_phone?: string | null;
+  address?: string | null;
+  date_of_birth?: string | null;
+  blood_group?: string | null;
+  gender?: string | null;
+  admission_number?: string | null;
+  registration_number?: string | null;
+}
+
+export interface AdmissionPreviewCardData {
+  card_type: 'admission_preview';
+  available_classes: Array<{ id: string; class_name: string }>;
+  remaining_quota: number | null;
+  student_limit: number | null;
+  rows: AdmissionPreviewRow[];
+}
+
+export type UiCardPayload = MarksPreviewCardData | AdmissionPreviewCardData;
+
+interface AttachedImageState {
+  previewUrl: string;
+  mimeType: 'image/jpeg';
+  base64: string;
+  name: string;
+}
+
+const DEFAULT_IMAGE_PROMPT =
+  'এই ছবির তথ্য (নম্বরশিট অথবা শিক্ষার্থীর ভর্তির তথ্য) রিড করে প্রিভিউ বা সম্পন্ন করো।';
+
+async function compressImageFile(file: File): Promise<AttachedImageState> {
+  const MAX_DIM = 1400;
+  const QUALITY = 0.82;
+
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('ছবিটি পড়া যায়নি।'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('ছবিটি লোড করা যায়নি।'));
+      img.onload = () => {
+        try {
+          let width = img.naturalWidth || img.width;
+          let height = img.naturalHeight || img.height;
+          if (!width || !height) {
+            reject(new Error('সঠিক ছবির সাইজ পাওয়া যায়নি।'));
+            return;
+          }
+          if (width > MAX_DIM || height > MAX_DIM) {
+            const ratio = Math.min(MAX_DIM / width, MAX_DIM / height);
+            width = Math.max(1, Math.round(width * ratio));
+            height = Math.max(1, Math.round(height * ratio));
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            reject(new Error('ছবি প্রসেস করা সম্ভব হয়নি।'));
+            return;
+          }
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, width, height);
+          ctx.drawImage(img, 0, 0, width, height);
+          const dataUrl = canvas.toDataURL('image/jpeg', QUALITY);
+          const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+          resolve({
+            previewUrl: dataUrl,
+            mimeType: 'image/jpeg',
+            base64,
+            name: file.name || 'image.jpg'
+          });
+        } catch {
+          reject(new Error('ছবি কমপ্রেস করতে সমস্যা হয়েছে।'));
+        }
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+interface MarksPreviewCardProps {
+  card: MarksPreviewCardData;
+  isDark: boolean;
+  instituteId?: string;
+  onSuccess: (payload: { reply: string; autopilot?: AutopilotPayload }) => void;
+}
+
+const MarksPreviewCard: React.FC<MarksPreviewCardProps> = ({
+  card,
+  isDark,
+  instituteId,
+  onSuccess
+}) => {
+  const [rows, setRows] = useState<MarksPreviewRow[]>(() =>
+    (card.rows || []).map((r) => ({ ...r }))
+  );
+  const [saving, setSaving] = useState(false);
+  const [savedCount, setSavedCount] = useState<number | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const validRowCount = useMemo(
+    () =>
+      rows.filter(
+        (r) =>
+          Boolean(r.student_id) &&
+          Number.isFinite(Number(r.marks_obtained)) &&
+          Number(r.marks_obtained) >= 0
+      ).length,
+    [rows]
+  );
+
+  const handleStudentChange = (idx: number, studentId: string) => {
+    const matchedStudent = card.available_students.find((s) => s.id === studentId);
+    setRows((prev) =>
+      prev.map((row, i) =>
+        i === idx
+          ? {
+              ...row,
+              student_id: matchedStudent ? matchedStudent.id : null,
+              matched: Boolean(matchedStudent),
+              roll: matchedStudent ? matchedStudent.roll : row.roll,
+              student_name: matchedStudent ? matchedStudent.student_name : row.ocr_name
+            }
+          : row
+      )
+    );
+  };
+
+  const handleMarksChange = (idx: number, rawVal: string) => {
+    const num = rawVal === '' ? NaN : Number(rawVal);
+    setRows((prev) =>
+      prev.map((row, i) =>
+        i === idx ? { ...row, marks_obtained: num, uncertain: false } : row
+      )
+    );
+  };
+
+  const handleRemoveRow = (idx: number) => {
+    setRows((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const handleSave = async () => {
+    if (!instituteId || saving || savedCount !== null) return;
+    const payloadRows = rows
+      .filter(
+        (r) =>
+          Boolean(r.student_id) &&
+          Number.isFinite(Number(r.marks_obtained)) &&
+          Number(r.marks_obtained) >= 0
+      )
+      .map((r) => ({
+        student_id: r.student_id!,
+        marks_obtained: Number(r.marks_obtained),
+        ...(r.cq_marks !== null && r.cq_marks !== undefined && Number.isFinite(Number(r.cq_marks))
+          ? { cq_marks: Number(r.cq_marks) }
+          : {}),
+        ...(r.mcq_marks !== null && r.mcq_marks !== undefined && Number.isFinite(Number(r.mcq_marks))
+          ? { mcq_marks: Number(r.mcq_marks) }
+          : {})
+      }));
+
+    if (payloadRows.length === 0) {
+      setErrorMsg('অন্তত একজন শিক্ষার্থীর সঠিক নম্বর ও নাম নির্বাচন করুন।');
+      return;
+    }
+
+    setSaving(true);
+    setErrorMsg(null);
+    try {
+      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch('/api/agent/chat', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          instituteId,
+          directAction: 'save_marks_batch',
+          payload: {
+            exam_id: card.exam_id,
+            subject_id: card.subject_id,
+            rows: payloadRows
+          }
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        setErrorMsg(data?.reply || 'নম্বর সেভ করতে সমস্যা হয়েছে।');
+        return;
+      }
+      const count = Number(data.saved_count ?? payloadRows.length);
+      setSavedCount(count);
+      onSuccess({
+        reply: data.reply || 'সফলভাবে সব শিক্ষার্থীর নম্বর রেজাল্ট শিটে সেভ করা হয়েছে।',
+        autopilot: data.autopilot
+      });
+    } catch {
+      setErrorMsg('সার্ভারে সংযোগ বিচ্ছিন্ন হয়েছে। আবার চেষ্টা করুন।');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div
+      className={`rounded-xl border p-3 space-y-2.5 font-solaiman ${
+        isDark
+          ? 'border-zinc-800 bg-zinc-900/70 text-zinc-100'
+          : 'border-zinc-200 bg-zinc-50/80 text-zinc-900'
+      }`}
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <h4 className="text-[13px] font-semibold leading-snug">
+            {card.class_name} · {card.exam_name} · {card.subject_name}
+          </h4>
+          <p className={`text-[11px] mt-0.5 ${isDark ? 'text-zinc-400' : 'text-zinc-500'}`}>
+            মোট {rows.length}টি সারি
+            {card.full_marks !== null && card.full_marks !== undefined
+              ? ` · পূর্ণমান ${card.full_marks}`
+              : ''}
+          </p>
+        </div>
+        {savedCount !== null && (
+          <span className="inline-flex items-center gap-1 rounded-md bg-emerald-600/15 text-emerald-600 dark:text-emerald-400 px-2 py-0.5 text-[11px] font-semibold shrink-0">
+            <CheckCircle2 size={12} />
+            সেভ হয়েছে ({savedCount})
+          </span>
+        )}
+      </div>
+
+      <div
+        className={`overflow-x-auto rounded-lg border ${
+          isDark ? 'border-zinc-800 bg-zinc-950/50' : 'border-zinc-200 bg-white'
+        }`}
+      >
+        <table className="w-full text-left border-collapse text-xs min-w-[300px]">
+          <thead>
+            <tr
+              className={`border-b text-[11px] ${
+                isDark
+                  ? 'border-zinc-800 text-zinc-400 bg-zinc-900/70'
+                  : 'border-zinc-100 text-zinc-500 bg-zinc-50'
+              }`}
+            >
+              <th className="py-1.5 px-2 font-medium w-12">রোল</th>
+              <th className="py-1.5 px-2 font-medium">শিক্ষার্থী</th>
+              <th className="py-1.5 px-2 font-medium w-20 text-right">নম্বর</th>
+              <th className="py-1.5 px-1 w-7" aria-label="Remove row" />
+            </tr>
+          </thead>
+          <tbody className={`divide-y ${isDark ? 'divide-zinc-800/80' : 'divide-zinc-100'}`}>
+            {rows.map((row, idx) => {
+              const needsReview = row.uncertain || !row.student_id;
+              return (
+                <tr
+                  key={`${row.roll}-${idx}`}
+                  className={
+                    needsReview
+                      ? isDark
+                        ? 'bg-amber-500/10'
+                        : 'bg-amber-50/80'
+                      : undefined
+                  }
+                >
+                  <td className="py-1.5 px-2 font-mono tabular-nums align-middle whitespace-nowrap">
+                    {row.roll || '-'}
+                  </td>
+                  <td className="py-1.5 px-2 align-middle min-w-[130px]">
+                    {row.matched && row.student_id ? (
+                      <div className="flex flex-col">
+                        <span className="font-medium leading-tight">{row.student_name}</span>
+                        {(row.cq_marks !== null || row.mcq_marks !== null || row.uncertain) && (
+                          <div className="flex flex-wrap items-center gap-1 mt-0.5 text-[10px]">
+                            {row.cq_marks !== null && (
+                              <span className={isDark ? 'text-zinc-400' : 'text-zinc-500'}>
+                                CQ:{row.cq_marks}
+                              </span>
+                            )}
+                            {row.mcq_marks !== null && (
+                              <span className={isDark ? 'text-zinc-400' : 'text-zinc-500'}>
+                                MCQ:{row.mcq_marks}
+                              </span>
+                            )}
+                            {row.uncertain && (
+                              <span className="inline-flex items-center gap-0.5 text-amber-600 dark:text-amber-400 font-semibold">
+                                <AlertTriangle size={10} />
+                                যাচাই
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="space-y-1">
+                        {row.ocr_name && (
+                          <span className="block text-[10px] text-amber-700 dark:text-amber-400">
+                            ছবিতে: {row.ocr_name} (যাচাই করুন)
+                          </span>
+                        )}
+                        <select
+                          value={row.student_id || ''}
+                          disabled={saving || savedCount !== null}
+                          onChange={(e) => handleStudentChange(idx, e.target.value)}
+                          className={`w-full rounded-md border px-1.5 py-1 text-[11px] outline-none ${
+                            isDark
+                              ? 'border-zinc-700 bg-zinc-900 text-zinc-100'
+                              : 'border-amber-300 bg-white text-zinc-900'
+                          }`}
+                        >
+                          <option value="">শিক্ষার্থী নির্বাচন করুন...</option>
+                          {card.available_students.map((st) => (
+                            <option key={st.id} value={st.id}>
+                              {st.roll ? `[${st.roll}] ` : ''}
+                              {st.student_name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                  </td>
+                  <td className="py-1.5 px-2 align-middle text-right">
+                    <input
+                      type="number"
+                      min={0}
+                      step="any"
+                      disabled={saving || savedCount !== null}
+                      value={Number.isFinite(row.marks_obtained) ? row.marks_obtained : ''}
+                      onChange={(e) => handleMarksChange(idx, e.target.value)}
+                      className={`w-16 rounded-md border px-1.5 py-1 text-right font-mono tabular-nums text-xs outline-none ${
+                        needsReview
+                          ? isDark
+                            ? 'border-amber-500/60 bg-zinc-900 text-amber-200'
+                            : 'border-amber-400 bg-white text-amber-900'
+                          : isDark
+                            ? 'border-zinc-700 bg-zinc-900 text-zinc-100'
+                            : 'border-zinc-200 bg-white text-zinc-900'
+                      }`}
+                    />
+                  </td>
+                  <td className="py-1.5 px-1 align-middle text-center">
+                    {savedCount === null && (
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveRow(idx)}
+                        disabled={saving}
+                        className={`p-1 rounded hover:bg-red-500/10 text-zinc-400 hover:text-red-500 transition-colors cursor-pointer`}
+                        title="সারি বাদ দিন"
+                        aria-label="Remove row"
+                      >
+                        <X size={12} />
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+            {rows.length === 0 && (
+              <tr>
+                <td colSpan={4} className="py-3 px-2 text-center text-xs text-zinc-400">
+                  কোনো সারি বাকি নেই।
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {errorMsg && (
+        <p className="text-[11px] text-red-600 dark:text-red-400 flex items-center gap-1">
+          <AlertCircle size={12} className="shrink-0" />
+          <span>{errorMsg}</span>
+        </p>
+      )}
+
+      {savedCount === null && (
+        <button
+          type="button"
+          onClick={() => void handleSave()}
+          disabled={saving || validRowCount === 0}
+          className={`w-full min-h-[38px] rounded-lg px-3 py-2 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+            saving || validRowCount === 0
+              ? 'opacity-50 cursor-not-allowed bg-emerald-600 text-white'
+              : 'bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer'
+          }`}
+        >
+          {saving ? (
+            <>
+              <RefreshCw size={13} className="animate-spin" />
+              <span>সেভ হচ্ছে...</span>
+            </>
+          ) : (
+            <span>✅ সব নম্বর সেভ করুন ({validRowCount})</span>
+          )}
+        </button>
+      )}
+    </div>
+  );
+};
+
+interface AdmissionPreviewCardProps {
+  card: AdmissionPreviewCardData;
+  isDark: boolean;
+  instituteId?: string;
+  onSuccess: (payload: { reply: string; autopilot?: AutopilotPayload }) => void;
+}
+
+const AdmissionPreviewCard: React.FC<AdmissionPreviewCardProps> = ({
+  card,
+  isDark,
+  instituteId,
+  onSuccess
+}) => {
+  const [rows, setRows] = useState<AdmissionPreviewRow[]>(() =>
+    (card.rows || []).map((r) => ({ ...r }))
+  );
+  const [saving, setSaving] = useState(false);
+  const [insertedCount, setInsertedCount] = useState<number | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const unresolvedCount = useMemo(
+    () => rows.filter((r) => !r.name.trim() || !r.class_id).length,
+    [rows]
+  );
+
+  const updateRow = (idx: number, patch: Partial<AdmissionPreviewRow>) => {
+    setRows((prev) => prev.map((row, i) => (i === idx ? { ...row, ...patch } : row)));
+  };
+
+  const handleRemoveRow = (idx: number) => {
+    setRows((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const handleConfirm = async () => {
+    if (!instituteId || saving || insertedCount !== null || rows.length === 0) return;
+    if (unresolvedCount > 0) {
+      setErrorMsg('সব শিক্ষার্থীর নাম এবং শ্রেণি নির্বাচন করুন।');
+      return;
+    }
+
+    setSaving(true);
+    setErrorMsg(null);
+    try {
+      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch('/api/agent/chat', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          instituteId,
+          directAction: 'confirm_bulk_admission',
+          payload: {
+            students: rows.map((r) => ({
+              name: r.name.trim(),
+              name_en: r.name_en || undefined,
+              class_id: r.class_id,
+              roll: r.roll !== undefined && r.roll !== null && String(r.roll).trim() !== '' ? r.roll : undefined,
+              guardian_name: r.guardian_name || undefined,
+              mother_name: r.mother_name || undefined,
+              guardian_phone: r.guardian_phone || undefined,
+              address: r.address || undefined,
+              date_of_birth: r.date_of_birth || undefined,
+              blood_group: r.blood_group || undefined,
+              gender: r.gender || undefined,
+              admission_number: r.admission_number || r.registration_number || undefined
+            }))
+          }
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        setErrorMsg(data?.reply || 'ভর্তি সম্পন্ন করতে সমস্যা হয়েছে।');
+        return;
+      }
+      const count = Number(data.inserted_count ?? rows.length);
+      setInsertedCount(count);
+      onSuccess({
+        reply: data.reply || `সফলভাবে ${count} জন শিক্ষার্থীকে ভর্তি করা হয়েছে।`,
+        autopilot: data.autopilot
+      });
+    } catch {
+      setErrorMsg('সার্ভারে সংযোগ বিচ্ছিন্ন হয়েছে। আবার চেষ্টা করুন।');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div
+      className={`rounded-xl border p-3 space-y-2.5 font-solaiman ${
+        isDark
+          ? 'border-zinc-800 bg-zinc-900/70 text-zinc-100'
+          : 'border-zinc-200 bg-zinc-50/80 text-zinc-900'
+      }`}
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <h4 className="text-[13px] font-semibold">ভর্তি প্রিভিউ ({rows.length} জন)</h4>
+          {card.remaining_quota !== null && card.remaining_quota !== undefined && (
+            <p className={`text-[11px] mt-0.5 ${isDark ? 'text-zinc-400' : 'text-zinc-500'}`}>
+              অবশিষ্ট ভর্তি কোটা: {card.remaining_quota} জন
+              {card.student_limit ? ` (সীমা ${card.student_limit})` : ''}
+            </p>
+          )}
+        </div>
+        {insertedCount !== null && (
+          <span className="inline-flex items-center gap-1 rounded-md bg-emerald-600/15 text-emerald-600 dark:text-emerald-400 px-2 py-0.5 text-[11px] font-semibold shrink-0">
+            <CheckCircle2 size={12} />
+            ভর্তি সম্পন্ন ({insertedCount})
+          </span>
+        )}
+      </div>
+
+      <div className="space-y-2 max-h-[260px] overflow-y-auto pr-0.5">
+        {rows.map((row, idx) => {
+          const isMissingClass = !row.class_id;
+          return (
+            <div
+              key={`${row.name}-${idx}`}
+              className={`rounded-lg border p-2 space-y-1.5 ${
+                isMissingClass
+                  ? isDark
+                    ? 'border-amber-500/50 bg-amber-500/10'
+                    : 'border-amber-300 bg-amber-50/80'
+                  : isDark
+                    ? 'border-zinc-800 bg-zinc-950/60'
+                    : 'border-zinc-200 bg-white'
+              }`}
+            >
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={row.name}
+                  disabled={saving || insertedCount !== null}
+                  placeholder="শিক্ষার্থীর নাম"
+                  onChange={(e) => updateRow(idx, { name: e.target.value })}
+                  className={`flex-1 min-w-0 rounded-md border px-2 py-1 text-xs font-medium outline-none ${
+                    isDark
+                      ? 'border-zinc-700 bg-zinc-900 text-zinc-100'
+                      : 'border-zinc-200 bg-zinc-50/60 text-zinc-900 focus:bg-white'
+                  }`}
+                />
+                {insertedCount === null && (
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveRow(idx)}
+                    disabled={saving}
+                    className="p-1 rounded text-zinc-400 hover:text-red-500 hover:bg-red-500/10 transition-colors cursor-pointer shrink-0"
+                    title="তালিকা থেকে বাদ দিন"
+                    aria-label="Remove student"
+                  >
+                    <X size={13} />
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-12 gap-1.5">
+                <select
+                  value={row.class_id || ''}
+                  disabled={saving || insertedCount !== null}
+                  onChange={(e) => {
+                    const cls = card.available_classes.find((c) => c.id === e.target.value);
+                    updateRow(idx, {
+                      class_id: cls ? cls.id : null,
+                      class_name: cls ? cls.class_name : null,
+                      class_resolved: Boolean(cls)
+                    });
+                  }}
+                  className={`col-span-5 rounded-md border px-1.5 py-1 text-[11px] outline-none ${
+                    isMissingClass
+                      ? isDark
+                        ? 'border-amber-500/70 bg-zinc-900 text-amber-200'
+                        : 'border-amber-400 bg-white text-amber-900'
+                      : isDark
+                        ? 'border-zinc-700 bg-zinc-900 text-zinc-100'
+                        : 'border-zinc-200 bg-white text-zinc-900'
+                  }`}
+                >
+                  <option value="">শ্রেণি...</option>
+                  {card.available_classes.map((cls) => (
+                    <option key={cls.id} value={cls.id}>
+                      {cls.class_name}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="text"
+                  value={row.roll !== null && row.roll !== undefined ? String(row.roll) : ''}
+                  disabled={saving || insertedCount !== null}
+                  placeholder="রোল"
+                  onChange={(e) => updateRow(idx, { roll: e.target.value })}
+                  className={`col-span-2 rounded-md border px-1.5 py-1 text-[11px] font-mono tabular-nums outline-none ${
+                    isDark
+                      ? 'border-zinc-700 bg-zinc-900 text-zinc-100'
+                      : 'border-zinc-200 bg-white text-zinc-900'
+                  }`}
+                />
+                <input
+                  type="tel"
+                  value={row.guardian_phone || ''}
+                  disabled={saving || insertedCount !== null}
+                  placeholder="মোবাইল"
+                  onChange={(e) => updateRow(idx, { guardian_phone: e.target.value })}
+                  className={`col-span-5 rounded-md border px-1.5 py-1 text-[11px] font-mono outline-none ${
+                    isDark
+                      ? 'border-zinc-700 bg-zinc-900 text-zinc-100'
+                      : 'border-zinc-200 bg-white text-zinc-900'
+                  }`}
+                />
+              </div>
+            </div>
+          );
+        })}
+        {rows.length === 0 && (
+          <p className="text-center text-xs text-zinc-400 py-2">কোনো শিক্ষার্থী বাকি নেই।</p>
+        )}
+      </div>
+
+      {unresolvedCount > 0 && insertedCount === null && (
+        <p className="text-[11px] text-amber-600 dark:text-amber-400 flex items-center gap-1">
+          <AlertTriangle size={12} className="shrink-0" />
+          <span>{unresolvedCount} জন শিক্ষার্থীর নাম বা শ্রেণি নির্বাচন বাকি আছে।</span>
+        </p>
+      )}
+
+      {errorMsg && (
+        <p className="text-[11px] text-red-600 dark:text-red-400 flex items-center gap-1">
+          <AlertCircle size={12} className="shrink-0" />
+          <span>{errorMsg}</span>
+        </p>
+      )}
+
+      {insertedCount === null && (
+        <button
+          type="button"
+          onClick={() => void handleConfirm()}
+          disabled={saving || rows.length === 0 || unresolvedCount > 0}
+          className={`w-full min-h-[38px] rounded-lg px-3 py-2 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+            saving || rows.length === 0 || unresolvedCount > 0
+              ? 'opacity-50 cursor-not-allowed bg-emerald-600 text-white'
+              : 'bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer'
+          }`}
+        >
+          {saving ? (
+            <>
+              <RefreshCw size={13} className="animate-spin" />
+              <span>ভর্তি চলছে...</span>
+            </>
+          ) : (
+            <span>✅ সবাইকে ভর্তি করুন ({rows.length})</span>
+          )}
+        </button>
+      )}
+    </div>
+  );
+};
 
 export interface MessagePayload {
   id: string;
   role: 'user' | 'ai';
   type: MessageType;
   text?: string;
+  imagePreviewUrl?: string;
+  uiCard?: UiCardPayload;
   steps?: Array<{ label: string; status: 'working' | 'done'; detail?: string }>;
   summary?: string;
   call?: any;
@@ -303,6 +997,8 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
   const [lastPendingCall, setLastPendingCall] = useState<any>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [quotaExceeded, setQuotaExceeded] = useState(false);
+  const [attachedImage, setAttachedImage] = useState<AttachedImageState | null>(null);
+  const [isDraggingImage, setIsDraggingImage] = useState(false);
 
   // Continuous Live Voice State
   const [isLiveVoiceActive, setIsLiveVoiceActive] = useState(false);
@@ -355,6 +1051,8 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
   // Refs for fresh state inside speech & timer callbacks
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const attachedImageRef = useRef<AttachedImageState | null>(null);
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const silenceTimerRef = useRef<number | null>(null);
   const restartTimerRef = useRef<number | null>(null);
@@ -377,8 +1075,16 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
   const isOpenRef = useRef(isOpen);
   const isMinimizedRef = useRef(isMinimized);
   const handleSendMessageRef = useRef<
-    (msgText?: string, confirmedCallPayload?: any, opts?: { fromVoice?: boolean }) => Promise<void>
+    (
+      msgText?: string,
+      confirmedCallPayload?: any,
+      opts?: { fromVoice?: boolean; imageOverride?: AttachedImageState | null }
+    ) => Promise<void>
   >(async () => {});
+
+  useEffect(() => {
+    attachedImageRef.current = attachedImage;
+  }, [attachedImage]);
 
   useEffect(() => {
     inputMessageRef.current = inputMessage;
@@ -1038,14 +1744,101 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
     });
   };
 
+  const notifyDataMutated = useCallback(() => {
+    const targetInstId = madrasah?.id || profile?.institution_id;
+    void Promise.allSettled([
+      requestManager.invalidatePattern('stats:'),
+      requestManager.invalidatePattern('fetch:'),
+      requestManager.invalidatePattern('fetch_all:'),
+      requestManager.invalidatePattern('structures:'),
+      requestManager.invalidatePattern('structures_full:'),
+      requestManager.invalidatePattern('dashboard_'),
+      requestManager.invalidatePattern('ledger'),
+      requestManager.invalidatePattern('transactions'),
+      ...(targetInstId
+        ? [
+            CacheService.clearCache('students', targetInstId),
+            CacheService.clearCache('fees', targetInstId),
+            CacheService.clearCache('stats', targetInstId)
+          ]
+        : [])
+    ]).finally(() => {
+      window.dispatchEvent(
+        new CustomEvent('deenora:data-mutated', {
+          detail: { instituteId: targetInstId }
+        })
+      );
+    });
+  }, [madrasah?.id, profile?.institution_id]);
+
+  const handleAttachImageFile = useCallback(async (file: File | null | undefined) => {
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setVoiceNotice('শুধু ছবির ফাইল (JPG, PNG, WebP) আপলোড করা যাবে।');
+      return;
+    }
+    try {
+      const compressed = await compressImageFile(file);
+      attachedImageRef.current = compressed;
+      setAttachedImage(compressed);
+      setVoiceNotice(null);
+      requestAnimationFrame(() => textareaRef.current?.focus());
+    } catch (err: any) {
+      setVoiceNotice(err?.message || 'ছবি প্রসেস করতে সমস্যা হয়েছে।');
+    }
+  }, []);
+
+  const handleDirectCardSuccess = useCallback(
+    (payload: { reply: string; autopilot?: AutopilotPayload }) => {
+      notifyDataMutated();
+      const timeNow = new Date().toLocaleTimeString('bn-BD', { hour: '2-digit', minute: '2-digit' });
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `saved-${Date.now()}`,
+          role: 'ai',
+          type: 'text',
+          text: payload.reply,
+          time: timeNow
+        }
+      ]);
+      if (payload.autopilot && payload.autopilot.target_view) {
+        window.dispatchEvent(
+          new CustomEvent('deenora:run-autopilot', { detail: payload.autopilot })
+        );
+      }
+      if (isVoiceOverEnabledRef.current) {
+        void playCloudBengaliTts(payload.reply, () => {
+          resumeListeningIfActive(220);
+        });
+      } else {
+        playUiTone('done');
+        resumeListeningIfActive(220);
+      }
+    },
+    [notifyDataMutated, playCloudBengaliTts, resumeListeningIfActive]
+  );
+
   const handleSendMessage = useCallback(
-    async (msgText?: string, confirmedCallPayload?: any, opts?: { fromVoice?: boolean }) => {
+    async (
+      msgText?: string,
+      confirmedCallPayload?: any,
+      opts?: { fromVoice?: boolean; imageOverride?: AttachedImageState | null }
+    ) => {
       // Pause recognition during API call (do NOT deactivate continuous live voice)
       pauseRecognitionOnly();
       stopCloudAudio();
 
-      const textToSend = (msgText !== undefined ? msgText : inputMessageRef.current).trim();
-      if (!textToSend && !confirmedCallPayload) {
+      const imageToSend =
+        opts?.imageOverride !== undefined
+          ? opts.imageOverride
+          : !confirmedCallPayload && msgText === undefined
+            ? attachedImageRef.current
+            : null;
+      const rawTextToSend = (msgText !== undefined ? msgText : inputMessageRef.current).trim();
+      const textToSend = rawTextToSend || (imageToSend ? DEFAULT_IMAGE_PROMPT : '');
+
+      if (!textToSend && !confirmedCallPayload && !imageToSend) {
         resumeListeningIfActive(250);
         return;
       }
@@ -1081,17 +1874,22 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
 
       const timeNow = new Date().toLocaleTimeString('bn-BD', { hour: '2-digit', minute: '2-digit' });
 
-      if (textToSend) {
+      if (textToSend || imageToSend) {
         const userMsg: MessagePayload = {
           id: `u-${Date.now()}`,
           role: 'user',
           type: 'text',
-          text: textToSend,
+          text: rawTextToSend || (imageToSend ? DEFAULT_IMAGE_PROMPT : ''),
+          ...(imageToSend ? { imagePreviewUrl: imageToSend.previewUrl } : {}),
           time: timeNow
         };
         setMessages((prev) => [...prev, userMsg]);
         if (msgText === undefined) {
           setInputMessage('');
+        }
+        if (imageToSend && opts?.imageOverride === undefined) {
+          attachedImageRef.current = null;
+          setAttachedImage(null);
         }
         latestTranscriptRef.current = '';
         setLiveTranscript('');
@@ -1125,7 +1923,15 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
             message: textToSend,
             history: historyPayload,
             confirmedCall: confirmedCallPayload || null,
-            voiceMode: Boolean(opts?.fromVoice || isLiveVoiceActiveRef.current)
+            voiceMode: Boolean(opts?.fromVoice || isLiveVoiceActiveRef.current),
+            ...(imageToSend
+              ? {
+                  image: {
+                    mimeType: imageToSend.mimeType,
+                    data: imageToSend.base64
+                  }
+                }
+              : {})
           })
         });
 
@@ -1219,6 +2025,20 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
             message: replyTextForFeedback,
             time: timeNow
           };
+        } else if (data.ui_card && (data.ui_card.card_type === 'marks_preview' || data.ui_card.card_type === 'admission_preview')) {
+          replyTextForFeedback =
+            data.reply ||
+            (data.ui_card.card_type === 'marks_preview'
+              ? 'খাতা থেকে নম্বরগুলো রিড করা হয়েছে। নিচে মিলিয়ে সেভ করুন।'
+              : 'শিক্ষার্থীদের ভর্তির তথ্য প্রস্তুত করা হয়েছে। নিচে যাচাই করে ভর্তি নিশ্চিত করুন।');
+          aiMsg = {
+            id: `card-${Date.now()}`,
+            role: 'ai',
+            type: 'ui_card',
+            text: replyTextForFeedback,
+            uiCard: data.ui_card,
+            time: timeNow
+          };
         } else {
           replyTextForFeedback = data.reply || data.text || 'কাজটি সম্পন্ন হয়েছে।';
           aiMsg = {
@@ -1234,30 +2054,7 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
 
         // Clear local caches & notify the app to refresh UI live immediately when AI mutates DB records
         if (data.data_changed === true || Number(data.executed_tools || 0) > 0) {
-          const targetInstId = madrasah?.id || profile?.institution_id;
-          void Promise.allSettled([
-            requestManager.invalidatePattern('stats:'),
-            requestManager.invalidatePattern('fetch:'),
-            requestManager.invalidatePattern('fetch_all:'),
-            requestManager.invalidatePattern('structures:'),
-            requestManager.invalidatePattern('structures_full:'),
-            requestManager.invalidatePattern('dashboard_'),
-            requestManager.invalidatePattern('ledger'),
-            requestManager.invalidatePattern('transactions'),
-            ...(targetInstId
-              ? [
-                  CacheService.clearCache('students', targetInstId),
-                  CacheService.clearCache('fees', targetInstId),
-                  CacheService.clearCache('stats', targetInstId)
-                ]
-              : [])
-          ]).finally(() => {
-            window.dispatchEvent(
-              new CustomEvent('deenora:data-mutated', {
-                detail: { instituteId: targetInstId }
-              })
-            );
-          });
+          notifyDataMutated();
         }
 
         // Trigger Visual Autopilot & automatically minimize into the Smart Voice Pill Bar
@@ -1316,6 +2113,7 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
       madrasah?.id,
       madrasah?.name,
       messages,
+      notifyDataMutated,
       pauseRecognitionOnly,
       playCloudBengaliTts,
       profile?.full_name,
@@ -1409,6 +2207,8 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
     setMessages([]);
     setLastPendingCall(null);
     setVoiceNotice(null);
+    attachedImageRef.current = null;
+    setAttachedImage(null);
     clearMiniBubble();
     setActiveTab('chat');
   };
@@ -1423,8 +2223,20 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
   const handleComposerKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
-      if (inputMessage.trim() && !loading) {
+      if ((inputMessage.trim() || attachedImage) && !loading) {
         void handleSendMessage();
+      }
+    }
+  };
+
+  const handleComposerPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = Array.from(e.clipboardData?.items || []);
+    const imgItem = items.find((item) => item.type.startsWith('image/'));
+    if (imgItem) {
+      const file = imgItem.getAsFile();
+      if (file) {
+        e.preventDefault();
+        void handleAttachImageFile(file);
       }
     }
   };
@@ -1600,7 +2412,7 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
   // ========================================================
   // VIEW 2: MINIMAL FLOATING POPUP MODAL (MOBILE + DESKTOP)
   // ========================================================
-  const canSend = inputMessage.trim().length > 0 && !loading;
+  const canSend = (inputMessage.trim().length > 0 || Boolean(attachedImage)) && !loading;
 
   return (
     <div
@@ -1615,6 +2427,27 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
 
       {/* Responsive Floating Popup Modal */}
       <section
+        onDragOver={(e) => {
+          if (e.dataTransfer?.types?.includes('Files')) {
+            e.preventDefault();
+            if (!isDraggingImage) setIsDraggingImage(true);
+          }
+        }}
+        onDragLeave={(e) => {
+          if (e.currentTarget === e.target || !e.currentTarget.contains(e.relatedTarget as Node)) {
+            setIsDraggingImage(false);
+          }
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          setIsDraggingImage(false);
+          const dropped = Array.from(e.dataTransfer?.files || []).find((f) =>
+            f.type.startsWith('image/')
+          );
+          if (dropped) {
+            void handleAttachImageFile(dropped);
+          }
+        }}
         className={`fixed z-10 flex flex-col overflow-hidden border shadow-2xl transition-all duration-200 ease-out inset-x-2 bottom-2 top-auto h-[78dvh] max-h-[82dvh] rounded-3xl ${
           isExpanded
             ? 'sm:inset-0 sm:m-auto sm:w-[680px] sm:max-w-[92vw] sm:h-[78vh] sm:max-h-[84vh]'
@@ -1628,6 +2461,14 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
         aria-modal="false"
         aria-label="Deenora AI Assistant"
       >
+        {isDraggingImage && (
+          <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-emerald-600/15 backdrop-blur-[2px] border-2 border-dashed border-emerald-500 rounded-3xl pointer-events-none font-solaiman">
+            <ImagePlus size={28} className="text-emerald-600 dark:text-emerald-400 mb-2" />
+            <p className="text-sm font-semibold text-emerald-700 dark:text-emerald-300">
+              ছবিটি এখানে ছেড়ে দিন
+            </p>
+          </div>
+        )}
         {/* Minimal Popup Header */}
         <header
           className={`h-14 px-3.5 sm:px-4 border-b flex items-center justify-between gap-2 shrink-0 ${
@@ -1789,7 +2630,7 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
                       isDark ? 'text-zinc-400' : 'text-zinc-500'
                     }`}
                   >
-                    লিখুন অথবা মাইক অন করে হ্যান্ডস-ফ্রি বাংলায় বলুন
+                    লিখুন, বাংলায় বলুন অথবা নম্বরশিট/ভর্তির ছবি আপলোড বা পেস্ট করুন
                   </p>
 
                   <div className="mt-5 grid grid-cols-1 gap-2 w-full max-w-sm">
@@ -1817,11 +2658,18 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
                   return (
                     <div key={m.id} className="flex justify-end">
                       <div
-                        className={`max-w-[84%] rounded-2xl px-3.5 py-2.5 text-[14px] leading-relaxed font-solaiman whitespace-pre-wrap ${
+                        className={`max-w-[84%] rounded-2xl px-3.5 py-2.5 text-[14px] leading-relaxed font-solaiman whitespace-pre-wrap space-y-2 ${
                           isDark ? 'bg-zinc-800 text-zinc-100' : 'bg-zinc-100 text-zinc-900'
                         }`}
                       >
-                        {m.text}
+                        {m.imagePreviewUrl && (
+                          <img
+                            src={m.imagePreviewUrl}
+                            alt="Uploaded"
+                            className="max-h-48 w-auto rounded-xl object-cover border border-black/10 dark:border-white/10"
+                          />
+                        )}
+                        {m.text && <div>{m.text}</div>}
                       </div>
                     </div>
                   );
@@ -2048,6 +2896,37 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
                           )}
                         </div>
                       )}
+
+                      {/* 7. Interactive Multimodal Preview Cards (Marksheet OCR & Bulk Admission) */}
+                      {m.type === 'ui_card' && m.uiCard && (
+                        <div className="space-y-2">
+                          {m.text && (
+                            <p
+                              className={`text-[13.5px] leading-relaxed font-solaiman ${
+                                isDark ? 'text-zinc-200' : 'text-zinc-800'
+                              }`}
+                            >
+                              {m.text}
+                            </p>
+                          )}
+                          {m.uiCard.card_type === 'marks_preview' && (
+                            <MarksPreviewCard
+                              card={m.uiCard}
+                              isDark={isDark}
+                              instituteId={madrasah?.id || profile?.institution_id}
+                              onSuccess={handleDirectCardSuccess}
+                            />
+                          )}
+                          {m.uiCard.card_type === 'admission_preview' && (
+                            <AdmissionPreviewCard
+                              card={m.uiCard}
+                              isDark={isDark}
+                              instituteId={madrasah?.id || profile?.institution_id}
+                              onSuccess={handleDirectCardSuccess}
+                            />
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
                 );
@@ -2115,6 +2994,42 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
                       : 'border-zinc-200 bg-zinc-50/80 focus-within:border-zinc-400 focus-within:bg-white'
                 }`}
               >
+                {attachedImage && (
+                  <div className="mb-2 flex items-center gap-2">
+                    <div className="relative inline-block">
+                      <img
+                        src={attachedImage.previewUrl}
+                        alt={attachedImage.name}
+                        className="w-14 h-14 rounded-xl object-cover border border-zinc-300 dark:border-zinc-700"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          attachedImageRef.current = null;
+                          setAttachedImage(null);
+                        }}
+                        className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 flex items-center justify-center shadow-sm hover:scale-105 transition-transform cursor-pointer"
+                        title="ছবি সরান"
+                        aria-label="Remove attached image"
+                      >
+                        <X size={11} />
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    void handleAttachImageFile(file);
+                    e.target.value = '';
+                  }}
+                />
+
                 <textarea
                   ref={textareaRef}
                   rows={1}
@@ -2127,12 +3042,15 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
                     setInputMessage(e.target.value);
                   }}
                   onKeyDown={handleComposerKeyDown}
+                  onPaste={handleComposerPaste}
                   placeholder={
                     isLiveVoiceActive
                       ? voiceModeType === 'handsfree'
                         ? 'শুনছি — কথা বলুন (থামাতে "কাজ শেষ" বলুন)...'
                         : 'শুনছি — বলা শেষে সেন্ড চাপুন...'
-                      : 'যেকোনো নির্দেশ লিখুন বা মাইকে বলুন...'
+                      : attachedImage
+                        ? 'ছবি সম্পর্কে লিখুন বা সরাসরি সেন্ড চাপুন...'
+                        : 'নির্দেশ লিখুন, বলুন বা ছবি পেস্ট করুন...'
                   }
                   disabled={loading}
                   className={`w-full max-h-[132px] bg-transparent outline-none resize-none text-[14px] leading-6 font-solaiman ${
@@ -2197,8 +3115,25 @@ export const AdminAiAgentDrawer: React.FC<AdminAiAgentDrawerProps> = ({
                     )}
                   </div>
 
-                  {/* Right: Live Mic Toggle + Send Button */}
+                  {/* Right: Image Upload + Live Mic Toggle + Send Button */}
                   <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      disabled={loading}
+                      className={`min-h-[36px] min-w-[36px] w-9 h-9 rounded-full flex items-center justify-center transition-colors cursor-pointer disabled:opacity-40 ${
+                        attachedImage
+                          ? 'bg-emerald-600/15 text-emerald-600 dark:text-emerald-400'
+                          : isDark
+                            ? 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800'
+                            : 'text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/70'
+                      }`}
+                      title="ছবি বা ক্যামেরা থেকে আপলোড করুন (Ctrl+V পেস্টও চলবে)"
+                      aria-label="Upload or capture image"
+                    >
+                      <ImagePlus size={16} />
+                    </button>
+
                     <button
                       type="button"
                       onClick={toggleLiveVoice}

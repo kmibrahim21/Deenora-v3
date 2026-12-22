@@ -6,8 +6,14 @@ import {
   AGENT_TOOLS_DECLARATIONS,
   CONFIRM_REQUIRED_TOOLS,
   SUPER_ADMIN_ONLY_TOOLS,
+  InstitutionContextSnapshot,
+  allocateAutoRegNumbers,
   buildAgentSystemPrompt,
-  executeAgentTool
+  checkInstitutionStudentLimit,
+  executeAgentTool,
+  insertStudentsBatch,
+  normalizeBdPhone,
+  parseBanglaNumber
 } from './agent-tools.js';
 
 const SHARED_DAILY_CAP = 50;
@@ -159,12 +165,21 @@ function sanitizeGeminiTools(decls: any[]): any[] {
   });
 }
 
+type GeminiPart =
+  | { text: string }
+  | { inlineData: { mimeType: string; data: string } };
+
 /**
  * Ensure Gemini `contents` always starts with role 'user' and strictly alternates user/model turns
  * by dropping leading model turns and merging consecutive same-role entries with '\n'.
+ * Attaches optional multimodal image inlineData to the final user turn.
  */
-function normalizeGeminiContents(history: any, currentMessage: string): Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> {
-  const normalized: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
+function normalizeGeminiContents(
+  history: any,
+  currentMessage: string,
+  imageAttachment?: { mimeType: string; data: string } | null
+): Array<{ role: 'user' | 'model'; parts: GeminiPart[] }> {
+  const normalized: Array<{ role: 'user' | 'model'; parts: GeminiPart[] }> = [];
 
   if (Array.isArray(history)) {
     for (const h of history.slice(-10)) {
@@ -179,7 +194,7 @@ function normalizeGeminiContents(history: any, currentMessage: string): Array<{ 
       }
 
       const last = normalized[normalized.length - 1];
-      if (last && last.role === role) {
+      if (last && last.role === role && 'text' in last.parts[0]) {
         last.parts[0].text = `${last.parts[0].text}\n${text}`;
       } else {
         normalized.push({ role, parts: [{ text }] });
@@ -188,12 +203,40 @@ function normalizeGeminiContents(history: any, currentMessage: string): Array<{ 
   }
 
   const userText = String(currentMessage || '').trim();
-  if (userText) {
+  const hasImage = Boolean(imageAttachment && imageAttachment.data);
+
+  if (userText || hasImage) {
     const last = normalized[normalized.length - 1];
     if (last && last.role === 'user') {
-      last.parts[0].text = `${last.parts[0].text}\n${userText}`;
+      if (userText) {
+        if ('text' in last.parts[0]) {
+          last.parts[0].text = `${last.parts[0].text}\n${userText}`;
+        } else {
+          last.parts.push({ text: userText });
+        }
+      }
+      if (hasImage && imageAttachment) {
+        last.parts.push({
+          inlineData: {
+            mimeType: imageAttachment.mimeType || 'image/jpeg',
+            data: imageAttachment.data
+          }
+        });
+      }
     } else {
-      normalized.push({ role: 'user', parts: [{ text: userText }] });
+      const parts: GeminiPart[] = [];
+      if (hasImage && imageAttachment) {
+        parts.push({
+          inlineData: {
+            mimeType: imageAttachment.mimeType || 'image/jpeg',
+            data: imageAttachment.data
+          }
+        });
+      }
+      if (userText) {
+        parts.push({ text: userText });
+      }
+      normalized.push({ role: 'user', parts });
     }
   }
 
@@ -306,6 +349,7 @@ async function callGroqWithTools(params: {
   reply: string;
   executed_tools?: number;
   data_changed?: boolean;
+  ui_card?: any;
   confirmation_required?: boolean;
   confirmation_call?: { name: string; args: Record<string, any>; id?: string };
   autopilot?: {
@@ -450,6 +494,7 @@ async function callGroqWithTools(params: {
           reply: toolResult.direct_reply.trim(),
           executed_tools: executedToolsCount,
           data_changed: anyDataChanged,
+          ...(toolResult?.ui_card ? { ui_card: toolResult.ui_card } : {}),
           ...(directAutopilot ? { autopilot: directAutopilot } : {})
         };
       }
@@ -847,12 +892,19 @@ function summarizeModelError(err: any): string {
 }
 
 const ACTIVE_GEMINI_MODELS = [
+  'gemini-3.8-flash',
   'gemini-3.5-flash-lite',
   'gemini-3.1-flash-lite',
-  'gemini-3.8-flash',
   'gemini-flash-latest'
 ];
 
+const VISION_GEMINI_MODELS = [
+  'gemini-3.8-flash',
+  'gemini-flash-latest',
+  'gemini-3.5-flash-lite'
+];
+
+let lastWorkingModel: string | null = null;
 let discoveredFlashModel: string | null = null;
 
 async function discoverAvailableFlashModel(
@@ -891,14 +943,31 @@ async function discoverAvailableFlashModel(
 }
 
 /**
- * Fast Gemini generation helper: 8s per-model Promise.race timeout across ACTIVE_GEMINI_MODELS
- * with self-healing dynamic model discovery on 404/NOT_FOUND
+ * Fast Gemini generation helper:
+ * - Primary model: gemini-3.8-flash (caches lastWorkingModel across warm requests)
+ * - Vision-capable subset when image attachment is present
+ * - 8s per-model timeout for text/voice, 15s for multimodal image OCR
+ * - Self-healing dynamic model discovery on 404/NOT_FOUND
  */
-async function generateContentSafe(ai: GoogleGenAI, requestOptions: any) {
-  const candidateModels = discoveredFlashModel
-    ? [discoveredFlashModel, ...ACTIVE_GEMINI_MODELS.filter((m) => m !== discoveredFlashModel)]
-    : [...ACTIVE_GEMINI_MODELS];
+async function generateContentSafe(
+  ai: GoogleGenAI,
+  requestOptions: any,
+  opts?: { hasImage?: boolean }
+) {
+  const hasImage = Boolean(opts?.hasImage);
+  const baseList = hasImage ? VISION_GEMINI_MODELS : ACTIVE_GEMINI_MODELS;
+  const preferred =
+    lastWorkingModel && baseList.includes(lastWorkingModel)
+      ? lastWorkingModel
+      : !hasImage && discoveredFlashModel
+        ? discoveredFlashModel
+        : null;
 
+  const candidateModels = preferred
+    ? [preferred, ...baseList.filter((m) => m !== preferred)]
+    : [...baseList];
+
+  const perModelTimeoutMs = hasImage ? 15000 : 8000;
   const triedModels = new Set<string>();
   const attempts: string[] = [];
   let lastError: any = null;
@@ -913,9 +982,10 @@ async function generateContentSafe(ai: GoogleGenAI, requestOptions: any) {
           model
         }),
         new Promise<never>((_, reject) => {
-          setTimeout(() => reject(new Error(`${model} timed out after 8000ms`)), 8000);
+          setTimeout(() => reject(new Error(`${model} timed out after ${perModelTimeoutMs}ms`)), perModelTimeoutMs);
         })
       ]);
+      lastWorkingModel = model;
       return res;
     } catch (err: any) {
       lastError = err;
@@ -926,9 +996,8 @@ async function generateContentSafe(ai: GoogleGenAI, requestOptions: any) {
 
       if (msg.includes('404') || upperMsg.includes('NOT_FOUND')) {
         sawNotFound = true;
-        if (discoveredFlashModel === model) {
-          discoveredFlashModel = null;
-        }
+        if (discoveredFlashModel === model) discoveredFlashModel = null;
+        if (lastWorkingModel === model) lastWorkingModel = null;
       }
 
       const isFallbackError =
@@ -966,10 +1035,11 @@ async function generateContentSafe(ai: GoogleGenAI, requestOptions: any) {
             model: discovered
           }),
           new Promise<never>((_, reject) => {
-            setTimeout(() => reject(new Error(`${discovered} timed out after 8000ms`)), 8000);
+            setTimeout(() => reject(new Error(`${discovered} timed out after ${perModelTimeoutMs}ms`)), perModelTimeoutMs);
           })
         ]);
         discoveredFlashModel = discovered;
+        lastWorkingModel = discovered;
         return res;
       } catch (discErr: any) {
         lastError = discErr;
@@ -1574,16 +1644,46 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       confirmedCall,
       instituteId: bodyInstituteId,
       adminName: bodyAdminName,
-      voiceMode = false
+      voiceMode = false,
+      image: rawImage,
+      directAction,
+      payload: directPayload
     } = req.body || {};
 
-    if (!message && !confirmedCall) {
-      return res.status(400).json({ error: 'বার্তা বা কনফার্মেশন প্রদান করুন' });
+    // Validate optional multimodal image attachment (< 4,000,000 base64 chars)
+    let imageAttachment: { mimeType: string; data: string } | null = null;
+    if (rawImage && typeof rawImage === 'object' && typeof rawImage.data === 'string') {
+      const cleanedData = rawImage.data.replace(/^data:[^;]+;base64,/, '').trim();
+      if (cleanedData.length >= 4_000_000) {
+        return res.status(400).json({
+          type: 'error',
+          error: 'IMAGE_TOO_LARGE',
+          reply: 'ছবিটি অনেক বড়। অনুগ্রহ করে ছোট বা পরিষ্কার ছবি আপলোড করুন।'
+        });
+      }
+      if (cleanedData.length > 0) {
+        const rawMime = String(rawImage.mimeType || 'image/jpeg').trim().toLowerCase();
+        const safeMime = /^image\/(jpeg|jpg|png|webp|gif)$/.test(rawMime)
+          ? (rawMime === 'image/jpg' ? 'image/jpeg' : rawMime)
+          : 'image/jpeg';
+        imageAttachment = { mimeType: safeMime, data: cleanedData };
+      }
     }
 
-    // 0.15s Fast-Path for Pure Navigation / In-Page Tab Commands (zero LLM latency!)
-    if (!confirmedCall && typeof message === 'string') {
-      const fastNav = detectFastPathNavigation(message);
+    const effectiveMessage =
+      typeof message === 'string' && message.trim().length > 0
+        ? message.trim()
+        : imageAttachment
+          ? 'এই ছবির তথ্য (নম্বরশিট অথবা শিক্ষার্থীর ভর্তির তথ্য) রিড করে প্রিভিউ বা সম্পন্ন করো।'
+          : '';
+
+    if (!effectiveMessage && !confirmedCall && !directAction) {
+      return res.status(400).json({ error: 'বার্তা, ছবি বা কনফার্মেশন প্রদান করুন' });
+    }
+
+    // 0.15s Fast-Path for Pure Navigation / In-Page Tab Commands (zero LLM latency, skip for images/direct actions!)
+    if (!confirmedCall && !directAction && !imageAttachment && effectiveMessage) {
+      const fastNav = detectFastPathNavigation(effectiveMessage);
       if (fastNav) {
         return res.status(200).json({
           reply: fastNav.reply,
@@ -1602,13 +1702,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       (typeof req.headers['x-institute-id'] === 'string' ? req.headers['x-institute-id'] : '');
     let instituteId = await resolveAuthorizedInstituteId(supabase, agentAuth, rawRequestedInstId);
 
-    // Parallel context load: fetch institution details and daily agent_usage concurrently
+    // Parallel context load: institution + usage + live snapshot (academic year, classes, exams, fees)
     const todayStr = getDhakaDate();
     let institute: any = null;
     let prefetchedUsed: number | null = null;
+    let contextSnapshot: InstitutionContextSnapshot = {};
 
     if (instituteId && instituteId !== 'system_super_admin') {
-      const [instRes, usageRes] = await Promise.allSettled([
+      const loadSnapshot = !directAction;
+      const [instRes, usageRes, yearsRes, classesRes, examsRes, feesRes] = await Promise.allSettled([
         supabase
           .from('institutions')
           .select('id, name, address, phone, email, config_json, is_active, status')
@@ -1619,7 +1721,39 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           .select('requests')
           .eq('institute_id', instituteId)
           .eq('usage_date', todayStr)
-          .maybeSingle()
+          .maybeSingle(),
+        loadSnapshot
+          ? supabase
+              .from('academic_years')
+              .select('id, year_name, start_date, end_date, status')
+              .eq('institution_id', instituteId)
+              .order('start_date', { ascending: false })
+              .limit(5)
+          : Promise.resolve({ data: [] }),
+        loadSnapshot
+          ? supabase
+              .from('classes')
+              .select('id, class_name, sort_order')
+              .eq('institution_id', instituteId)
+              .order('sort_order', { ascending: true })
+              .limit(25)
+          : Promise.resolve({ data: [] }),
+        loadSnapshot
+          ? supabase
+              .from('exams')
+              .select('exam_name, class_id, exam_date')
+              .eq('institution_id', instituteId)
+              .order('created_at', { ascending: false })
+              .limit(15)
+          : Promise.resolve({ data: [] }),
+        loadSnapshot
+          ? supabase
+              .from('fee_structures')
+              .select('fee_name, amount')
+              .eq('institution_id', instituteId)
+              .order('created_at', { ascending: false })
+              .limit(15)
+          : Promise.resolve({ data: [] })
       ]);
 
       if (instRes.status === 'fulfilled') {
@@ -1629,6 +1763,31 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         prefetchedUsed = Number(usageRes.value.data.requests || 0);
       } else if (usageRes.status === 'fulfilled' && !usageRes.value.error) {
         prefetchedUsed = 0;
+      }
+
+      if (loadSnapshot) {
+        const instCfg = parseConfigJson(institute?.config_json);
+        const cfgYearId = instCfg?.active_academic_year_id || null;
+        const yearsList = yearsRes.status === 'fulfilled' && Array.isArray(yearsRes.value.data) ? yearsRes.value.data : [];
+        const matchedYear =
+          (cfgYearId ? yearsList.find((y: any) => y.id === cfgYearId) : null) ||
+          yearsList.find((y: any) => String(y.status || '').toLowerCase() === 'active') ||
+          yearsList[0] ||
+          null;
+
+        contextSnapshot = {
+          activeYear: matchedYear
+            ? {
+                id: matchedYear.id,
+                year_name: matchedYear.year_name,
+                start_date: matchedYear.start_date,
+                end_date: matchedYear.end_date
+              }
+            : null,
+          classes: classesRes.status === 'fulfilled' && Array.isArray(classesRes.value.data) ? classesRes.value.data : [],
+          exams: examsRes.status === 'fulfilled' && Array.isArray(examsRes.value.data) ? examsRes.value.data : [],
+          feeStructures: feesRes.status === 'fulfilled' && Array.isArray(feesRes.value.data) ? feesRes.value.data : []
+        };
       }
     }
 
@@ -1650,6 +1809,290 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       };
     }
 
+    // ------------------------------------------------------------------------
+    // CASE 0: DIRECT FAST ACTIONS (NO LLM ROUNDTRIP)
+    // ------------------------------------------------------------------------
+    if (directAction === 'save_marks_batch') {
+      const p = directPayload || req.body || {};
+      const examId = String(p.exam_id || '').trim();
+      const subjectId = String(p.subject_id || '').trim();
+      const rawRows = Array.isArray(p.rows) ? p.rows : [];
+
+      if (!examId || !subjectId || rawRows.length === 0) {
+        return res.status(400).json({
+          type: 'error',
+          error: 'INVALID_MARKS_PAYLOAD',
+          reply: 'পরীক্ষার নম্বর সেভ করার জন্য সঠিক তথ্য পাওয়া যায়নি।'
+        });
+      }
+
+      // Verify strict institution ownership of exam and subject
+      const [{ data: examRow }, { data: subjectRow }] = await Promise.all([
+        supabase
+          .from('exams')
+          .select('id, institution_id, exam_name')
+          .eq('id', examId)
+          .eq('institution_id', institute.id)
+          .maybeSingle(),
+        supabase
+          .from('exam_subjects')
+          .select('id, exam_id, subject_name')
+          .eq('id', subjectId)
+          .eq('exam_id', examId)
+          .maybeSingle()
+      ]);
+
+      if (!examRow || !subjectRow) {
+        return res.status(403).json({
+          type: 'error',
+          error: 'FORBIDDEN_EXAM',
+          reply: 'পরীক্ষা বা বিষয়টি আপনার প্রতিষ্ঠানের নয় অথবা পাওয়া যায়নি।'
+        });
+      }
+
+      // Verify all submitted student_ids belong to this institution
+      const candidateStudentIds = Array.from(
+        new Set(rawRows.map((r: any) => String(r?.student_id || '').trim()).filter(Boolean))
+      );
+      if (candidateStudentIds.length === 0) {
+        return res.status(400).json({
+          type: 'error',
+          error: 'NO_MATCHED_STUDENTS',
+          reply: 'সেভ করার জন্য কোনো মিলানো শিক্ষার্থী নির্বাচন করা হয়নি।'
+        });
+      }
+
+      const { data: validStudents } = await supabase
+        .from('students')
+        .select('id')
+        .eq('institution_id', institute.id)
+        .in('id', candidateStudentIds);
+
+      const allowedStudentSet = new Set((validStudents || []).map((s: any) => String(s.id)));
+      const rowsToSave: Array<Record<string, any>> = [];
+      const seenStudentIds = new Set<string>();
+
+      for (const r of rawRows) {
+        const sid = String(r?.student_id || '').trim();
+        if (!sid || !allowedStudentSet.has(sid) || seenStudentIds.has(sid)) continue;
+        const obtained = parseBanglaNumber(r?.marks_obtained);
+        if (!Number.isFinite(obtained) || obtained < 0) continue;
+
+        const rowObj: Record<string, any> = {
+          exam_id: examId,
+          student_id: sid,
+          subject_id: subjectId,
+          marks_obtained: obtained
+        };
+        if (r?.cq_marks !== undefined && r?.cq_marks !== null && r?.cq_marks !== '') {
+          const cq = parseBanglaNumber(r.cq_marks);
+          if (Number.isFinite(cq) && cq >= 0) rowObj.cq_marks = cq;
+        }
+        if (r?.mcq_marks !== undefined && r?.mcq_marks !== null && r?.mcq_marks !== '') {
+          const mcq = parseBanglaNumber(r.mcq_marks);
+          if (Number.isFinite(mcq) && mcq >= 0) rowObj.mcq_marks = mcq;
+        }
+        seenStudentIds.add(sid);
+        rowsToSave.push(rowObj);
+      }
+
+      if (rowsToSave.length === 0) {
+        return res.status(400).json({
+          type: 'error',
+          error: 'NO_VALID_MARKS',
+          reply: 'সেভ করার মতো কোনো বৈধ নম্বর পাওয়া যায়নি।'
+        });
+      }
+
+      let { error: upsertErr } = await supabase
+        .from('exam_marks')
+        .upsert(rowsToSave, { onConflict: 'exam_id,student_id,subject_id' });
+
+      // Retry without optional cq_marks/mcq_marks columns if schema lacks them
+      if (upsertErr && (upsertErr.message?.includes('cq_marks') || upsertErr.message?.includes('mcq_marks') || upsertErr.code === '42703' || upsertErr.code === 'PGRST204')) {
+        const baseRows = rowsToSave.map(({ exam_id, student_id, subject_id, marks_obtained }) => ({
+          exam_id,
+          student_id,
+          subject_id,
+          marks_obtained
+        }));
+        const retryBase = await supabase
+          .from('exam_marks')
+          .upsert(baseRows, { onConflict: 'exam_id,student_id,subject_id' });
+        upsertErr = retryBase.error;
+      }
+
+      // Chunked row-by-row fallback
+      if (upsertErr) {
+        const baseRows = rowsToSave.map(({ exam_id, student_id, subject_id, marks_obtained }) => ({
+          exam_id,
+          student_id,
+          subject_id,
+          marks_obtained
+        }));
+        let anySaved = false;
+        let lastChunkErr: any = upsertErr;
+        const CHUNK_SIZE = 10;
+        for (let i = 0; i < baseRows.length; i += CHUNK_SIZE) {
+          const chunk = baseRows.slice(i, i + CHUNK_SIZE);
+          const results = await Promise.all(
+            chunk.map((row) =>
+              supabase.from('exam_marks').upsert(row, { onConflict: 'exam_id,student_id,subject_id' })
+            )
+          );
+          for (const resItem of results) {
+            if (!resItem.error) anySaved = true;
+            else lastChunkErr = resItem.error;
+          }
+        }
+        if (!anySaved) {
+          throw new Error(lastChunkErr?.message || 'নম্বর সংরক্ষণ করা যায়নি।');
+        }
+      }
+
+      void recordAuditAction(supabase, {
+        institute_id: institute.id,
+        admin_id: adminId,
+        tool_name: 'save_marks_batch',
+        params: { exam_id: examId, subject_id: subjectId, count: rowsToSave.length },
+        result_summary: `Saved ${rowsToSave.length} marks rows`,
+        mode: 'direct_action'
+      }).catch(() => {});
+
+      return res.status(200).json({
+        success: true,
+        data_changed: true,
+        saved_count: rowsToSave.length,
+        reply: '✅ সফলভাবে সব শিক্ষার্থীর নম্বর রেজাল্ট শিটে সেভ করা হয়েছে।',
+        autopilot: {
+          target_view: 'exams',
+          action_label: 'পরীক্ষার নম্বর সেভ হয়েছে'
+        }
+      });
+    }
+
+    if (directAction === 'confirm_bulk_admission') {
+      const p = directPayload || req.body || {};
+      const rawStudents = Array.isArray(p.students) ? p.students : [];
+      if (rawStudents.length === 0) {
+        return res.status(400).json({
+          type: 'error',
+          error: 'NO_STUDENTS',
+          reply: 'ভর্তির জন্য কোনো শিক্ষার্থীর তথ্য পাওয়া যায়নি।'
+        });
+      }
+
+      const [{ data: instClasses }, yearsRes] = await Promise.all([
+        supabase
+          .from('classes')
+          .select('id, class_name, sort_order')
+          .eq('institution_id', institute.id)
+          .order('sort_order', { ascending: true }),
+        supabase
+          .from('academic_years')
+          .select('id, status')
+          .eq('institution_id', institute.id)
+          .order('start_date', { ascending: false })
+          .limit(5)
+      ]);
+
+      const classList: Array<{ id: string; class_name: string; sort_order?: number | null }> =
+        Array.isArray(instClasses) ? instClasses : [];
+      const allowedClassIds = new Set(classList.map((c) => c.id));
+      const instCfg = parseConfigJson(institute?.config_json);
+      const yearsList = Array.isArray(yearsRes?.data) ? yearsRes.data : [];
+      const activeYearRow =
+        (instCfg?.active_academic_year_id
+          ? yearsList.find((y: any) => y.id === instCfg.active_academic_year_id)
+          : null) ||
+        yearsList.find((y: any) => String(y.status || '').toLowerCase() === 'active') ||
+        yearsList[0] ||
+        null;
+      const activeYearId: string | null = activeYearRow?.id || instCfg?.active_academic_year_id || null;
+
+      const validRows = rawStudents
+        .map((st: any) => {
+          const name = String(st?.name || '').trim();
+          const classId = String(st?.class_id || '').trim();
+          const parsedRoll = st?.roll !== undefined && st?.roll !== null && String(st.roll).trim() !== ''
+            ? parseBanglaNumber(st.roll)
+            : NaN;
+          return {
+            name,
+            name_en: String(st?.name_en || '').trim() || null,
+            class_id: allowedClassIds.has(classId) ? classId : null,
+            roll: Number.isFinite(parsedRoll) ? parsedRoll : null,
+            guardian_name: String(st?.guardian_name || '').trim() || null,
+            mother_name: String(st?.mother_name || '').trim() || null,
+            guardian_phone: normalizeBdPhone(st?.guardian_phone) || String(st?.guardian_phone || '').trim() || null,
+            address: String(st?.address || '').trim() || null,
+            date_of_birth: String(st?.date_of_birth || '').trim() || null,
+            blood_group: String(st?.blood_group || '').trim() || null,
+            gender: String(st?.gender || '').trim() || null,
+            admission_number: String(st?.admission_number || st?.registration_number || '').trim() || null
+          };
+        })
+        .filter((r) => r.name.length > 0 && r.class_id !== null);
+
+      if (validRows.length === 0) {
+        return res.status(400).json({
+          type: 'error',
+          error: 'INVALID_ADMISSION_ROWS',
+          reply: 'ভর্তির আগে প্রতিটি শিক্ষার্থীর সঠিক নাম ও শ্রেণি নির্বাচন করুন।'
+        });
+      }
+
+      // Re-check student_limit strictly before inserting
+      const limitCheck = await checkInstitutionStudentLimit(supabase, institute.id, validRows.length);
+      if (limitCheck.limit > 0 && limitCheck.isExceeded) {
+        const msg =
+          limitCheck.remainingQuota === 0
+            ? `দুঃখিত, আপনার প্যাকেজের শিক্ষার্থী সীমা (${limitCheck.limit} জন) পূর্ণ হয়ে গেছে।`
+            : `দুঃখিত, আপনার প্যাকেজের বাকি কোটা মাত্র ${limitCheck.remainingQuota} জন (সীমা: ${limitCheck.limit} জন)।`;
+        return res.status(400).json({
+          type: 'error',
+          error: 'STUDENT_LIMIT_EXCEEDED',
+          reply: msg
+        });
+      }
+
+      const allocatedRegs = await allocateAutoRegNumbers(
+        supabase,
+        institute.id,
+        validRows.map((r) => ({ class_id: r.class_id, admission_number: r.admission_number })),
+        instCfg,
+        classList
+      );
+
+      const finalRows = validRows.map((r, idx) => ({
+        ...r,
+        admission_number: r.admission_number || allocatedRegs[idx] || null,
+        registration_number: r.admission_number || allocatedRegs[idx] || null
+      }));
+
+      const inserted = await insertStudentsBatch(supabase, institute.id, finalRows, activeYearId);
+
+      void recordAuditAction(supabase, {
+        institute_id: institute.id,
+        admin_id: adminId,
+        tool_name: 'confirm_bulk_admission',
+        params: { count: inserted.length },
+        result_summary: `Admitted ${inserted.length} students`,
+        mode: 'direct_action'
+      }).catch(() => {});
+
+      return res.status(200).json({
+        success: true,
+        data_changed: true,
+        inserted_count: inserted.length,
+        reply: `✅ সফলভাবে ${inserted.length} জন শিক্ষার্থীকে ভর্তি করা হয়েছে।`,
+        autopilot: {
+          target_view: 'students',
+          action_label: 'নতুন শিক্ষার্থী ভর্তি হয়েছে'
+        }
+      });
+    }
+
     // Dual-mode Key resolution (reuses prefetched daily usage count)
     const groqKey = (process.env.GROQ_API_KEY || '').trim();
     const keyResolution = await getKeyForInstitute(supabase, institute, prefetchedUsed);
@@ -1662,7 +2105,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     const hasGeminiKey = Boolean(keyResolution.key && !keyResolution.error);
     if (!hasGeminiKey && !groqKey) {
-      const localNav = detectLocalAutopilotIntent(String(message || ''));
+      const localNav = !imageAttachment ? detectLocalAutopilotIntent(effectiveMessage) : null;
       if (localNav) {
         return res.status(200).json({
           reply: 'আপনাকে সংশ্লিষ্ট পেজে নিয়ে যাচ্ছি।',
@@ -1689,7 +2132,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         ? AGENT_TOOLS_DECLARATIONS.filter((decl) => !SUPER_ADMIN_ONLY_TOOLS.has(decl.name))
         : AGENT_TOOLS_DECLARATIONS;
 
-    // Initialize Gemini AI only when a Gemini key is available (8s timeout enforced via JS Promise.race)
+    // Initialize Gemini AI only when a Gemini key is available
     const ai = hasGeminiKey
       ? new GoogleGenAI({ apiKey: keyResolution.key! })
       : null;
@@ -1698,7 +2141,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       instituteName: institute.name || 'প্রতিষ্ঠানের নাম',
       adminName: adminName,
       currentDateStr: todayStr,
-      voiceMode: Boolean(voiceMode)
+      voiceMode: Boolean(voiceMode),
+      contextSnapshot
     });
 
     // ------------------------------------------------------------------------
@@ -1794,20 +2238,26 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     if (ai) {
       try {
         const sanitizedGeminiTools = sanitizeGeminiTools(roleScopedToolDeclarations);
-        const contents: any[] = normalizeGeminiContents(history, String(message));
+        const contents: any[] = normalizeGeminiContents(history, effectiveMessage, imageAttachment);
+        const hasImage = Boolean(imageAttachment);
 
-        let currentResponse = await generateContentSafe(ai, {
-          contents,
-          config: {
-            systemInstruction: systemPrompt,
-            tools: [{
-              functionDeclarations: sanitizedGeminiTools
-            }]
-          }
-        });
+        let currentResponse = await generateContentSafe(
+          ai,
+          {
+            contents,
+            config: {
+              systemInstruction: systemPrompt,
+              tools: [{
+                functionDeclarations: sanitizedGeminiTools
+              }]
+            }
+          },
+          { hasImage }
+        );
 
         let executedToolsCount = 0;
         let anyDataChanged = false;
+        let pendingUiCard: any = null;
         const autopilotSteps: Array<{
           target_view: string;
           action_label: string;
@@ -1843,9 +2293,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             });
           }
 
-          const toolResult = await executeAgentTool(toolName, toolArgs, institute.id, userRole);
+          const toolResult = await executeAgentTool(toolName, toolArgs, institute.id, userRole, { hasImage });
           executedToolsCount++;
           if (toolResult?.data_changed) anyDataChanged = true;
+          if (toolResult?.ui_card) pendingUiCard = toolResult.ui_card;
 
           if (toolResult?.ui_autopilot && toolResult.ui_autopilot.target_view) {
             autopilotSteps.push(toolResult.ui_autopilot);
@@ -1875,6 +2326,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
               reply: toolResult.direct_reply.trim(),
               executed_tools: executedToolsCount,
               data_changed: anyDataChanged || Boolean(toolResult.data_changed),
+              ...(pendingUiCard ? { ui_card: pendingUiCard } : {}),
               ...(directAutopilot ? { autopilot: directAutopilot } : {})
             });
           }
@@ -1900,15 +2352,19 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             ]
           });
 
-          currentResponse = await generateContentSafe(ai, {
-            contents,
-            config: {
-              systemInstruction: systemPrompt,
-              tools: [{
-                functionDeclarations: sanitizedGeminiTools
-              }]
-            }
-          });
+          currentResponse = await generateContentSafe(
+            ai,
+            {
+              contents,
+              config: {
+                systemInstruction: systemPrompt,
+                tools: [{
+                  functionDeclarations: sanitizedGeminiTools
+                }]
+              }
+            },
+            { hasImage }
+          );
         }
 
         if (keyResolution.mode === 'shared' && executedToolsCount > 0) {
@@ -1925,6 +2381,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           reply: finalReply,
           executed_tools: executedToolsCount,
           data_changed: anyDataChanged,
+          ...(pendingUiCard ? { ui_card: pendingUiCard } : {}),
           ...(latestAutopilot ? { autopilot: latestAutopilot } : {})
         });
       } catch (err: any) {
@@ -1933,14 +2390,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       }
     }
 
-    // Fallback 1: Full Groq function-calling engine (12s AbortController timeout, 429 retry on llama-3.1-8b-instant)
-    if (groqKey) {
+    // Fallback 1: Full Groq function-calling engine (text-only; skip when image attachment requires Vision OCR)
+    if (groqKey && !imageAttachment) {
       try {
         const groqResult = await callGroqWithTools({
           groqKey,
           systemPrompt,
           history,
-          message: String(message),
+          message: effectiveMessage,
           toolDeclarations: roleScopedToolDeclarations,
           instituteId: institute.id,
           userRole,
@@ -1966,8 +2423,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       }
     }
 
+    if (imageAttachment) {
+      return res.status(503).json({
+        type: 'error',
+        error: 'VISION_UNAVAILABLE',
+        reply: 'ছবিটি এই মুহূর্তে বিশ্লেষণ করা যায়নি। অনুগ্রহ করে কয়েক সেকেন্ড পর আবার চেষ্টা করুন বা আরও পরিষ্কার ছবি দিন।'
+      });
+    }
+
     // Fallback 2 (Last Resort): Instant zero-failure local autopilot navigation
-    const localNav = detectLocalAutopilotIntent(String(message || ''));
+    const localNav = detectLocalAutopilotIntent(effectiveMessage);
     if (localNav) {
       console.warn(`[agent-chat] Both LLMs unavailable; executing local autopilot fallback -> ${localNav.target_view}`);
       return res.status(200).json({
