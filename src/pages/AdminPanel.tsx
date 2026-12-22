@@ -1272,6 +1272,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
 
   const [editCustomSubscriptionFee, setEditCustomSubscriptionFee] = useState<number | ''>('');
   const [editPassword, setEditPassword] = useState('');
+  const [isUpdatingPasswordInline, setIsUpdatingPasswordInline] = useState(false);
   const [editDiscount, setEditDiscount] = useState(0);
   const [overrideTotal, setOverrideTotal] = useState<number | ''>('');
   const [isDeletingUser, setIsDeletingUser] = useState(false);
@@ -2843,6 +2844,17 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
       const passwordWasModified =
         Boolean(trimmedPassword) && trimmedPassword !== initialUserPinRef.current;
 
+      if (passwordWasModified && trimmedPassword.length < 6) {
+        setStatusModal({
+          show: true,
+          type: 'error',
+          title: 'অবৈধ পাসওয়ার্ড',
+          message: 'নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।',
+        });
+        setIsUpdatingUser(false);
+        return;
+      }
+
       const nextConfigPayload: Record<string, any> = {
         ...latestConfig,
         modules: syncedModules,
@@ -2911,6 +2923,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
       if (!data || data.length === 0) throw new Error('Update failed: No rows updated. Check permissions or if the institution exists.');
 
       // Update auth password via verified /api/admin endpoint only if newly entered/changed
+      let syncedPinValue: string | null = null;
       if (passwordWasModified) {
         const pwRes = await fetch('/api/admin', {
           method: 'POST',
@@ -2925,7 +2938,10 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
         if (!pwRes.ok || pwJson?.error) {
           throw new Error(pwJson?.error || 'প্রোফাইল সংরক্ষিত হয়েছে, তবে পাসওয়ার্ড রিসেট করা যায়নি।');
         }
-        initialUserPinRef.current = trimmedPassword;
+        syncedPinValue = typeof pwJson?.user_pin === 'string' && pwJson.user_pin.trim()
+          ? pwJson.user_pin.trim()
+          : trimmedPassword;
+        handleSyncPasswordAcrossTabs(syncedPinValue);
       }
 
       clearAdminPanelCache();
@@ -2980,6 +2996,96 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
       setStatusModal({ show: true, type: 'error', title: 'ব্যর্থ', message: message });
     } finally {
       setIsUpdatingUser(false);
+    }
+  };
+
+  const handleSyncPasswordAcrossTabs = (newPin: string) => {
+    const cleanPin = String(newPin || '').trim();
+    initialUserPinRef.current = cleanPin;
+    setEditPassword(cleanPin);
+    const applyPinToConfig = (rawCfg: any) => {
+      let parsed: Record<string, any> = {};
+      if (rawCfg && typeof rawCfg === 'object' && !Array.isArray(rawCfg)) {
+        parsed = { ...rawCfg };
+      } else if (typeof rawCfg === 'string') {
+        try {
+          const tmp = JSON.parse(rawCfg);
+          if (tmp && typeof tmp === 'object' && !Array.isArray(tmp)) parsed = { ...tmp };
+        } catch {
+          parsed = {};
+        }
+      }
+      return { ...parsed, user_pin: cleanPin };
+    };
+    setSelectedUser((prev) =>
+      prev ? { ...prev, config_json: applyPinToConfig(prev.config_json) as any } : prev
+    );
+    if (selectedUser?.id) {
+      const targetId = selectedUser.id;
+      setMadrasahs((prev) =>
+        prev.map((m) =>
+          m.id === targetId ? { ...m, config_json: applyPinToConfig(m.config_json) as any } : m
+        )
+      );
+    }
+  };
+
+  const handleInlinePasswordUpdate = async () => {
+    if (!selectedUser?.id) return;
+    if (!(canWrite('institution_info') || canWrite('api_security'))) return;
+    const trimmed = editPassword.trim();
+    if (trimmed.length < 6) {
+      setStatusModal({
+        show: true,
+        type: 'error',
+        title: 'অবৈধ পাসওয়ার্ড',
+        message: 'নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।',
+      });
+      return;
+    }
+    setIsUpdatingPasswordInline(true);
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) {
+        throw new Error('লগইন সেশন পাওয়া যায়নি। অনুগ্রহ করে পুনরায় লগইন করুন।');
+      }
+      const res = await fetch('/api/admin', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({
+          action: 'reset_institution_password',
+          institution_id: selectedUser.id,
+          new_password: trimmed,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || json?.error) {
+        throw new Error(json?.error || 'পাসওয়ার্ড আপডেট করা যায়নি।');
+      }
+      const updatedPin = typeof json?.user_pin === 'string' && json.user_pin.trim()
+        ? json.user_pin.trim()
+        : trimmed;
+      handleSyncPasswordAcrossTabs(updatedPin);
+      clearAdminPanelCache();
+      requestManager.invalidate(`institution:${selectedUser.id}`);
+      setStatusModal({
+        show: true,
+        type: 'success',
+        title: 'সফল',
+        message: `পাসওয়ার্ড সফলভাবে আপডেট হয়েছে${json?.email ? ` (${json.email})` : ''}।`,
+      });
+    } catch (err: any) {
+      setStatusModal({
+        show: true,
+        type: 'error',
+        title: 'ব্যর্থ',
+        message: err?.message || 'পাসওয়ার্ড আপডেট করা যায়নি।',
+      });
+    } finally {
+      setIsUpdatingPasswordInline(false);
     }
   };
 
@@ -5342,10 +5448,39 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                               </div>
                               <div className="space-y-2">
                                  <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">User PIN / Password</label>
-                                 <div className="relative">
-                                    <input type="text" readOnly={!canWrite('institution_info')} className={`w-full h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700 text-white focus:bg-slate-800' : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white'} border rounded-2xl px-6 font-black outline-none focus:border-blue-500 transition-all ${!canWrite('institution_info') ? 'cursor-not-allowed opacity-85' : ''}`} value={editPassword} onChange={(e) => setEditPassword(e.target.value)} placeholder="Enter new PIN/Password" />
-                                    <Shield className="absolute right-5 top-1/2 -translate-y-1/2 text-slate-400" size={20} />
+                                 <div className="flex flex-col sm:flex-row gap-2">
+                                    <div className="relative flex-1">
+                                       <input
+                                         type="text"
+                                         readOnly={!(canWrite('institution_info') || canWrite('api_security'))}
+                                         className={`w-full h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700 text-white focus:bg-slate-800' : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white'} border rounded-2xl pl-6 pr-12 font-black outline-none focus:border-blue-500 transition-all ${!(canWrite('institution_info') || canWrite('api_security')) ? 'cursor-not-allowed opacity-85' : ''}`}
+                                         value={editPassword}
+                                         onChange={(e) => setEditPassword(e.target.value)}
+                                         placeholder="Enter new PIN/Password (min 6)"
+                                       />
+                                       <Shield className="absolute right-4 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
+                                    </div>
+                                    {(canWrite('institution_info') || canWrite('api_security')) && (
+                                       <button
+                                         type="button"
+                                         onClick={handleInlinePasswordUpdate}
+                                         disabled={isUpdatingPasswordInline || !editPassword.trim() || editPassword.trim() === initialUserPinRef.current}
+                                         className={`h-14 px-5 rounded-2xl font-black text-xs font-noto whitespace-nowrap flex items-center justify-center gap-2 transition-all shrink-0 ${
+                                           isUpdatingPasswordInline || !editPassword.trim() || editPassword.trim() === initialUserPinRef.current
+                                             ? (madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-500 border border-slate-700 cursor-not-allowed' : 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed')
+                                             : 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-lg shadow-emerald-600/20 active:scale-95 cursor-pointer'
+                                         }`}
+                                       >
+                                         {isUpdatingPasswordInline ? <Loader2 size={16} className="animate-spin" /> : <CheckCircle2 size={16} />}
+                                         <span>{lang === 'bn' ? 'পাসওয়ার্ড আপডেট' : 'Update Password'}</span>
+                                       </button>
+                                    )}
                                  </div>
+                                 {editPassword.trim().length > 0 && editPassword.trim().length < 6 && editPassword.trim() !== initialUserPinRef.current && (
+                                   <p className="text-[11px] font-bold text-red-500 px-2 font-noto">
+                                     {lang === 'bn' ? 'নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে' : 'Password must be at least 6 characters'}
+                                   </p>
+                                 )}
                               </div>
                               <div className="space-y-2">
                                  <label className="text-[10px] font-black text-blue-400 uppercase tracking-widest px-2">SMS Balance</label>
@@ -6471,6 +6606,13 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                           lang={lang}
                           canEditSupport={canWrite('institution_info') || canWrite('institutions')}
                           canResetPassword={canWrite('institution_info') || canWrite('api_security')}
+                          onPasswordReset={(newPin) => {
+                            handleSyncPasswordAcrossTabs(newPin);
+                            clearAdminPanelCache();
+                            if (selectedUser?.id) {
+                              requestManager.invalidate(`institution:${selectedUser.id}`);
+                            }
+                          }}
                           onDataChanged={async () => {
                             try {
                               const { data: { session } } = await supabase.auth.getSession();

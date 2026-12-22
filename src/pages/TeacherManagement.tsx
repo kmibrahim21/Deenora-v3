@@ -46,7 +46,9 @@ import {
   Utensils,
   QrCode,
   Globe,
-  Library
+  Library,
+  Plus,
+  Layers
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { SmartDatePicker } from '../components/common/SmartDatePicker';
@@ -54,6 +56,7 @@ import { CompactMonthPicker } from '../components/finance/CompactMonthPicker';
 import {
   Teacher,
   TeacherPermissions,
+  TeacherAttendanceSession,
   Language,
   Institution,
   Class,
@@ -107,6 +110,62 @@ const initialPermissions: TeacherPermissions = {
   can_view_students_only: false,
   can_view_results_only: false,
   allowed_classes: [],
+  assigned_sessions: [],
+};
+
+const TEACHER_SESSION_PRESETS: TeacherAttendanceSession[] = [
+  { id: 'morning', name: 'সকাল', start_time: '08:00' },
+  { id: 'noon', name: 'দুপুর', start_time: '12:30' },
+  { id: 'afternoon', name: 'বিকাল', start_time: '15:00' },
+  { id: 'night', name: 'রাত', start_time: '19:30' },
+];
+
+const parseSafeConfig = (raw: any): Record<string, any> => {
+  if (!raw) return {};
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  return typeof raw === 'object' ? raw : {};
+};
+
+const normalizeTeacherSessionsList = (raw: any): TeacherAttendanceSession[] => {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  return raw
+    .filter((s: any) => s && typeof s.id === 'string' && typeof s.name === 'string' && s.id.trim() && s.name.trim())
+    .map((s: any) => {
+      const entry: TeacherAttendanceSession = { id: s.id.trim(), name: s.name.trim() };
+      if (typeof s.start_time === 'string' && /^\d{2}:\d{2}$/.test(s.start_time.trim())) {
+        entry.start_time = s.start_time.trim();
+      }
+      return entry;
+    })
+    .filter((s) => {
+      if (seen.has(s.id)) return false;
+      seen.add(s.id);
+      return true;
+    });
+};
+
+const normalizeTeacherAssignedMap = (raw: any): Record<string, string[]> => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const forbidden = new Set(['__proto__', 'constructor', 'prototype']);
+  const out: Record<string, string[]> = {};
+  Object.keys(raw).forEach((tid) => {
+    if (!tid || forbidden.has(tid)) return;
+    if (Array.isArray(raw[tid])) {
+      const clean = Array.from(
+        new Set(raw[tid].filter((sid: any) => typeof sid === 'string' && sid.trim() && !forbidden.has(sid.trim())).map((sid: string) => sid.trim()))
+      );
+      if (clean.length > 0) out[tid] = clean;
+    }
+  });
+  return out;
 };
 
 const TeacherManagement: React.FC<TeacherManagementProps> = ({
@@ -312,6 +371,24 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
   const [attendanceSettingsError, setAttendanceSettingsError] = useState<string | null>(null);
   const [attendanceSettingsToast, setAttendanceSettingsToast] = useState<string | null>(null);
 
+  // Multi-Session Teacher Attendance state (integrated inside Time & Late Settings modal)
+  const initialParsedConfig = parseSafeConfig(madrasah?.config_json);
+  const initialSessions = normalizeTeacherSessionsList(initialParsedConfig.teacher_attendance_sessions);
+  const [teacherSessions, setTeacherSessions] = useState<TeacherAttendanceSession[]>(initialSessions);
+  const [teacherMultiSessionEnabled, setTeacherMultiSessionEnabled] = useState<boolean>(
+    Boolean(initialParsedConfig.teacher_multi_session_enabled && initialSessions.length > 0)
+  );
+  const [teacherAssignedSessions, setTeacherAssignedSessions] = useState<Record<string, string[]>>(
+    () => normalizeTeacherAssignedMap(initialParsedConfig.teacher_assigned_sessions)
+  );
+  const [activeTeacherSession, setActiveTeacherSession] = useState<string>(initialSessions[0]?.id || '');
+  const [allSessionsForDate, setAllSessionsForDate] = useState<Record<string, Record<string, any>>>({});
+  const [sessionReportData, setSessionReportData] = useState<Record<string, Record<string, Record<string, any>>>>({});
+  const [draftMultiSessionEnabled, setDraftMultiSessionEnabled] = useState(false);
+  const [draftSessions, setDraftSessions] = useState<TeacherAttendanceSession[]>([]);
+  const [draftAssignedSessions, setDraftAssignedSessions] = useState<Record<string, string[]>>({});
+  const [newCustomSessionName, setNewCustomSessionName] = useState('');
+
   const [paidSalaries, setPaidSalaries] = useState<Record<string, number>>({});
   const [paymentHistory, setPaymentHistory] = useState<Record<string, any[]>>({});
   const [payingId, setPayingId] = useState<string | null>(null);
@@ -342,11 +419,21 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
           .select('config_json')
           .eq('id', madrasah.id)
           .single();
-        if (!active || !data?.config_json?.attendance_settings) return;
-        const s = data.config_json.attendance_settings;
-        setTeacherStartTime(s.teacher_start_time || s.start_time || '08:00');
-        setTeacherEndTime(s.teacher_end_time || s.end_time || '14:00');
-        setTeacherLateGraceMinutes(Number(s.teacher_late_grace_minutes ?? s.late_grace_minutes ?? 10));
+        if (!active || !data?.config_json) return;
+        const cfg = parseSafeConfig(data.config_json);
+        if (cfg.attendance_settings) {
+          const s = cfg.attendance_settings;
+          setTeacherStartTime(s.teacher_start_time || s.start_time || '08:00');
+          setTeacherEndTime(s.teacher_end_time || s.end_time || '14:00');
+          setTeacherLateGraceMinutes(Number(s.teacher_late_grace_minutes ?? s.late_grace_minutes ?? 10));
+        }
+        const loadedSessions = normalizeTeacherSessionsList(cfg.teacher_attendance_sessions);
+        setTeacherSessions(loadedSessions);
+        setTeacherMultiSessionEnabled(Boolean(cfg.teacher_multi_session_enabled && loadedSessions.length > 0));
+        setTeacherAssignedSessions(normalizeTeacherAssignedMap(cfg.teacher_assigned_sessions));
+        setActiveTeacherSession((prev) =>
+          loadedSessions.some((s) => s.id === prev) ? prev : (loadedSessions[0]?.id || '')
+        );
       } catch {
         // fallback to prop settings
       }
@@ -380,7 +467,7 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
     if (activeTab === 'attendance' && attendanceSubTab === 'take' && madrasah?.id) {
        fetchTeacherAttendance(isHoliday);
     }
-  }, [isHoliday, attendanceDate, activeTab, attendanceSubTab, madrasah?.id]);
+  }, [isHoliday, attendanceDate, activeTab, attendanceSubTab, madrasah?.id, teacherMultiSessionEnabled, activeTeacherSession]);
 
   const fetchSalaryMonthAttendance = async () => {
     try {
@@ -407,6 +494,18 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
         setReportData(data.report);
       } else {
         setReportData({});
+      }
+      if (data.session_report && typeof data.session_report === 'object') {
+        setSessionReportData(data.session_report);
+      } else {
+        setSessionReportData({});
+      }
+      if (Array.isArray(data.configured_sessions) && data.configured_sessions.length > 0) {
+        const cleanSessions = normalizeTeacherSessionsList(data.configured_sessions);
+        if (cleanSessions.length > 0) setTeacherSessions(cleanSessions);
+      }
+      if (data.teacher_assigned_sessions && typeof data.teacher_assigned_sessions === 'object') {
+        setTeacherAssignedSessions(normalizeTeacherAssignedMap(data.teacher_assigned_sessions));
       }
     } catch(err) {
       console.error("Error fetching attendance report:", err);
@@ -451,10 +550,141 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
     return sortedTeachers.filter(isTeacherActiveForReportPeriod);
   }, [sortedTeachers, isTeacherActiveForReportPeriod]);
 
+  const getTeacherAssignedList = React.useCallback(
+    (teacher: Teacher): string[] => {
+      if (Object.prototype.hasOwnProperty.call(teacherAssignedSessions, teacher.id)) {
+        return teacherAssignedSessions[teacher.id] || [];
+      }
+      const permAssigned = (teacher.permissions as any)?.assigned_sessions;
+      return Array.isArray(permAssigned) ? permAssigned : [];
+    },
+    [teacherAssignedSessions]
+  );
+
+  const isTeacherAssignedToSession = React.useCallback(
+    (teacher: Teacher, sessionId: string) => {
+      if (!sessionId) return true;
+      const assigned = getTeacherAssignedList(teacher);
+      if (assigned.length === 0) return true;
+      return assigned.includes(sessionId);
+    },
+    [getTeacherAssignedList]
+  );
+
+  const getTeacherDutyBadgeText = React.useCallback(
+    (teacher: Teacher): string | null => {
+      if (!teacherMultiSessionEnabled || teacherSessions.length === 0) return null;
+      const assigned = getTeacherAssignedList(teacher);
+      if (assigned.length === 0) {
+        return lang === 'bn' ? 'ফুল-টাইম' : 'Full-time';
+      }
+      const labels = assigned
+        .map((sid) => teacherSessions.find((s) => s.id === sid)?.name)
+        .filter(Boolean);
+      if (labels.length === 0) {
+        return lang === 'bn' ? 'ফুল-টাইম' : 'Full-time';
+      }
+      return labels.join(' • ');
+    },
+    [teacherMultiSessionEnabled, teacherSessions, getTeacherAssignedList, lang]
+  );
+
+  const togglePresetSession = (preset: TeacherAttendanceSession) => {
+    setDraftSessions((prev) => {
+      const exists = prev.some((s) => s.id === preset.id);
+      if (exists) {
+        setDraftAssignedSessions((assignedPrev) => {
+          const nextMap: Record<string, string[]> = {};
+          Object.entries(assignedPrev).forEach(([tid, list]) => {
+            const filtered = list.filter((sid) => sid !== preset.id);
+            if (filtered.length > 0) nextMap[tid] = filtered;
+          });
+          return nextMap;
+        });
+        return prev.filter((s) => s.id !== preset.id);
+      }
+      return [...prev, { ...preset }];
+    });
+  };
+
+  const handleAddCustomSession = () => {
+    const cleanName = newCustomSessionName.trim();
+    if (!cleanName) return;
+    if (draftSessions.some((s) => s.name === cleanName)) {
+      setAttendanceSettingsError(lang === 'bn' ? 'এই নামের সেশন ইতিমধ্যে যোগ করা আছে।' : 'A session with this name already exists.');
+      return;
+    }
+    const slugBase = cleanName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '');
+    const id = slugBase && !draftSessions.some((s) => s.id === slugBase)
+      ? slugBase
+      : `session_${Date.now().toString(36)}`;
+    setDraftSessions((prev) => [...prev, { id, name: cleanName, start_time: draftTeacherStartTime || '08:00' }]);
+    setNewCustomSessionName('');
+    setAttendanceSettingsError(null);
+  };
+
+  const handleRemoveSession = (sessionId: string) => {
+    setDraftSessions((prev) => prev.filter((s) => s.id !== sessionId));
+    setDraftAssignedSessions((prev) => {
+      const nextMap: Record<string, string[]> = {};
+      Object.entries(prev).forEach(([tid, list]) => {
+        const filtered = list.filter((sid) => sid !== sessionId);
+        if (filtered.length > 0) nextMap[tid] = filtered;
+      });
+      return nextMap;
+    });
+  };
+
+  const handleDraftSessionStartTimeChange = (sessionId: string, timeVal: string) => {
+    setDraftSessions((prev) =>
+      prev.map((s) => (s.id === sessionId ? { ...s, start_time: timeVal } : s))
+    );
+  };
+
+  const setDraftTeacherFullTime = (teacherId: string) => {
+    setDraftAssignedSessions((prev) => {
+      const next = { ...prev };
+      delete next[teacherId];
+      return next;
+    });
+  };
+
+  const toggleDraftTeacherSession = (teacherId: string, sessionId: string) => {
+    setDraftAssignedSessions((prev) => {
+      const current = Array.isArray(prev[teacherId]) ? prev[teacherId] : [];
+      const exists = current.includes(sessionId);
+      const updated = exists ? current.filter((sid) => sid !== sessionId) : [...current, sessionId];
+      const next = { ...prev };
+      if (updated.length === 0) {
+        delete next[teacherId];
+      } else {
+        next[teacherId] = updated;
+      }
+      return next;
+    });
+  };
+
   const fetchTeacherAttendance = async (forceHoliday?: boolean) => {
     try {
-      const res = await fetch(`/api/teachers/attendance?institute_id=${madrasah!.id}&date=${attendanceDate}`);
+      const sessionParam =
+        teacherMultiSessionEnabled && activeTeacherSession
+          ? `&session=${encodeURIComponent(activeTeacherSession)}`
+          : '';
+      const res = await fetch(
+        `/api/teachers/attendance?institute_id=${madrasah!.id}&date=${attendanceDate}${sessionParam}`
+      );
       const data = await res.json();
+      if (data.all_sessions_for_date && typeof data.all_sessions_for_date === 'object') {
+        setAllSessionsForDate(data.all_sessions_for_date);
+      } else {
+        setAllSessionsForDate({});
+      }
+      if (data.teacher_assigned_sessions && typeof data.teacher_assigned_sessions === 'object') {
+        setTeacherAssignedSessions(normalizeTeacherAssignedMap(data.teacher_assigned_sessions));
+      }
       if (data.attendance && Object.keys(data.attendance).length > 0) {
         setTeacherAttendance(data.attendance);
         // Sync arrival times
@@ -469,6 +699,9 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
         const initial: Record<string, string> = {};
         sortedTeachers.forEach(t => {
           if (t.leave_date && attendanceDate > t.leave_date) return;
+          if (teacherMultiSessionEnabled && activeTeacherSession && !isTeacherAssignedToSession(t, activeTeacherSession)) {
+            return;
+          }
           initial[t.id] = forceHoliday ? 'holiday' : 'present';
         });
         setTeacherAttendance(initial);
@@ -519,8 +752,18 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
     }
   };
 
+  const activeSessionStartTime = React.useMemo(() => {
+    if (teacherMultiSessionEnabled && activeTeacherSession) {
+      const found = teacherSessions.find((s) => s.id === activeTeacherSession);
+      if (found?.start_time && /^\d{2}:\d{2}$/.test(found.start_time)) {
+        return found.start_time;
+      }
+    }
+    return teacherStartTime || '08:00';
+  }, [teacherMultiSessionEnabled, activeTeacherSession, teacherSessions, teacherStartTime]);
+
   const computeLateDiff = (arrTime: string | null | undefined, startTimeOverride?: string) => {
-    const sTime = startTimeOverride || teacherStartTime || '08:00';
+    const sTime = startTimeOverride || activeSessionStartTime || '08:00';
     if (!arrTime || !sTime) return 0;
     const [sh, sm] = sTime.split(':').map(Number);
     const [lh, lm] = arrTime.split(':').map(Number);
@@ -567,6 +810,22 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
     setDraftTeacherStartTime(teacherStartTime);
     setDraftTeacherEndTime(teacherEndTime);
     setDraftTeacherLateGrace(String(teacherLateGraceMinutes));
+    setDraftMultiSessionEnabled(teacherMultiSessionEnabled);
+    setDraftSessions(
+      teacherSessions.length > 0
+        ? teacherSessions.map((s) => ({ ...s }))
+        : [
+            { id: 'morning', name: 'সকাল', start_time: '08:00' },
+            { id: 'afternoon', name: 'বিকাল', start_time: '15:00' },
+          ]
+    );
+    const seedAssigned: Record<string, string[]> = {};
+    sortedTeachers.forEach((t) => {
+      const list = getTeacherAssignedList(t);
+      if (list.length > 0) seedAssigned[t.id] = [...list];
+    });
+    setDraftAssignedSessions(seedAssigned);
+    setNewCustomSessionName('');
     setAttendanceSettingsError(null);
     setShowAttendanceSettingsModal(true);
   };
@@ -599,8 +858,27 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
       );
       return;
     }
+    if (draftMultiSessionEnabled && draftSessions.length === 0) {
+      setAttendanceSettingsError(
+        lang === 'bn'
+          ? 'একাধিক সেশন চালু করতে অন্তত ১টি সেশন যোগ করুন।'
+          : 'Add at least 1 session to enable multi-session mode.'
+      );
+      return;
+    }
 
     const cleanGraceMinutes = Math.floor(parsedGrace);
+    const cleanSessions = normalizeTeacherSessionsList(draftSessions);
+    const validSessionIds = new Set(cleanSessions.map((s) => s.id));
+    const cleanAssignedMap: Record<string, string[]> = {};
+    Object.entries(draftAssignedSessions).forEach(([tid, list]) => {
+      const filtered = (Array.isArray(list) ? list : []).filter((sid) => validSessionIds.has(sid));
+      if (filtered.length > 0) {
+        cleanAssignedMap[tid] = Array.from(new Set(filtered));
+      }
+    });
+    const nextMultiEnabled = Boolean(draftMultiSessionEnabled && cleanSessions.length > 0);
+
     setSavingAttendanceSettings(true);
     setAttendanceSettingsError(null);
 
@@ -613,11 +891,7 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
 
       if (fetchErr) throw fetchErr;
 
-      const existingConfig =
-        instRow?.config_json && typeof instRow.config_json === 'object'
-          ? { ...instRow.config_json }
-          : { ...(madrasah.config_json || {}) };
-
+      const existingConfig = parseSafeConfig(instRow?.config_json || madrasah.config_json);
       const existingAttSettings =
         existingConfig.attendance_settings && typeof existingConfig.attendance_settings === 'object'
           ? existingConfig.attendance_settings
@@ -630,14 +904,21 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
         teacher_late_grace_minutes: cleanGraceMinutes,
       };
 
+      const nextActiveSessionId = cleanSessions.some((s) => s.id === activeTeacherSession)
+        ? activeTeacherSession
+        : (cleanSessions[0]?.id || '');
+      const nextActiveStartTime =
+        (nextMultiEnabled && cleanSessions.find((s) => s.id === nextActiveSessionId)?.start_time) ||
+        cleanStartTime;
+
       // Recalculate any teacher entries with arrival_time on attendanceDate
-      const recalcEntry = (rawVal: any, fallbackArrTime?: string) => {
+      const recalcEntry = (rawVal: any, fallbackArrTime?: string, startOverride?: string) => {
         const status = typeof rawVal === 'string' ? rawVal : rawVal?.status;
         const arrTime = fallbackArrTime || (typeof rawVal === 'object' && rawVal !== null ? rawVal.arrival_time : '');
         if (!arrTime || (status !== 'late' && status !== 'present')) {
           return rawVal;
         }
-        const diff = computeLateDiff(arrTime, cleanStartTime);
+        const diff = computeLateDiff(arrTime, startOverride || cleanStartTime);
         if (diff > cleanGraceMinutes) {
           return {
             status: 'late',
@@ -662,7 +943,7 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
         let dayChanged = false;
         Object.keys(dayRecord).forEach((tid) => {
           const prevVal = dayRecord[tid];
-          const nextVal = recalcEntry(prevVal, teacherArrivalTime[tid]);
+          const nextVal = recalcEntry(prevVal, teacherArrivalTime[tid], cleanStartTime);
           if (JSON.stringify(prevVal) !== JSON.stringify(nextVal)) {
             dayRecord[tid] = nextVal;
             dayChanged = true;
@@ -676,6 +957,9 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
       const updatedConfig: Record<string, any> = {
         ...existingConfig,
         attendance_settings: updatedAttendanceSettings,
+        teacher_multi_session_enabled: nextMultiEnabled,
+        teacher_attendance_sessions: cleanSessions,
+        teacher_assigned_sessions: cleanAssignedMap,
         ...(existingTeacherAttAll ? { teacher_attendance: existingTeacherAttAll } : {}),
       };
 
@@ -690,13 +974,17 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
       setTeacherStartTime(cleanStartTime);
       setTeacherEndTime(cleanEndTime);
       setTeacherLateGraceMinutes(cleanGraceMinutes);
+      setTeacherSessions(cleanSessions);
+      setTeacherMultiSessionEnabled(nextMultiEnabled);
+      setTeacherAssignedSessions(cleanAssignedMap);
+      setActiveTeacherSession(nextActiveSessionId);
 
       setTeacherAttendance((prev) => {
         const next: Record<string, any> = { ...prev };
         Object.keys(next).forEach((tid) => {
           const arrTime = teacherArrivalTime[tid] || (typeof next[tid] === 'object' ? next[tid]?.arrival_time : '');
           if (arrTime) {
-            next[tid] = recalcEntry(next[tid], arrTime);
+            next[tid] = recalcEntry(next[tid], arrTime, nextActiveStartTime);
           }
         });
         return next;
@@ -709,8 +997,8 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
       setShowAttendanceSettingsModal(false);
       setAttendanceSettingsToast(
         lang === 'bn'
-          ? 'শিক্ষক হাজিরা সময় ও লেট সেটিংস সংরক্ষণ করা হয়েছে'
-          : 'Teacher attendance settings saved successfully'
+          ? 'শিক্ষক হাজিরা সময়, সেশন ও ডিউটি সেটিংস সংরক্ষণ করা হয়েছে'
+          : 'Teacher attendance, session & shift settings saved successfully'
       );
       window.setTimeout(() => setAttendanceSettingsToast(null), 3500);
     } catch (err: any) {
@@ -732,9 +1020,15 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
     const finalAttendance: Record<string, any> = {};
     const recalculatedLocal: Record<string, any> = { ...teacherAttendance };
 
+    const isMultiMode = teacherMultiSessionEnabled && Boolean(activeTeacherSession);
+
     sortedTeachers.forEach(t => {
       // Exclude teachers who have already left on or before attendanceDate
       if (t.leave_date && attendanceDate > t.leave_date) {
+        return;
+      }
+      // In multi-session mode, strictly save teachers assigned to this session (or full-time)
+      if (isMultiMode && !isTeacherAssignedToSession(t, activeTeacherSession)) {
         return;
       }
       let val = teacherAttendance[t.id];
@@ -777,13 +1071,26 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
         body: JSON.stringify({
           institute_id: madrasah.id,
           date: attendanceDate,
-          attendance: finalAttendance
+          attendance: finalAttendance,
+          ...(isMultiMode ? { session: activeTeacherSession } : {}),
         })
       });
       if (!res.ok) throw new Error("Failed to save attendance");
+      const resData = await res.json().catch(() => ({}));
       setTeacherAttendance(recalculatedLocal);
+      if (isMultiMode) {
+        if (resData?.all_sessions_for_date && typeof resData.all_sessions_for_date === 'object') {
+          setAllSessionsForDate(resData.all_sessions_for_date);
+        } else {
+          setAllSessionsForDate((prev) => ({ ...prev, [activeTeacherSession]: finalAttendance }));
+        }
+      }
       setAttendanceSettingsToast(
-        lang === 'bn' ? 'হাজিরা সফলভাবে সংরক্ষণ করা হয়েছে' : 'Attendance saved successfully'
+        lang === 'bn'
+          ? (isMultiMode
+              ? `${teacherSessions.find((s) => s.id === activeTeacherSession)?.name || ''} সেশনের হাজিরা সংরক্ষণ করা হয়েছে`
+              : 'হাজিরা সফলভাবে সংরক্ষণ করা হয়েছে')
+          : 'Attendance saved successfully'
       );
       window.setTimeout(() => setAttendanceSettingsToast(null), 3500);
     } catch(err) {
@@ -1112,6 +1419,19 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
       requestManager.invalidatePattern(`dashboard_`);
       await CacheService.clearCache('teachers', madrasah.id);
 
+      // Keep local assigned session map synced immediately if sessions were picked on create
+      if (data?.teacher?.id && Array.isArray(permissions.assigned_sessions)) {
+        setTeacherAssignedSessions((prev) => {
+          const next = { ...prev };
+          if (permissions.assigned_sessions!.length > 0) {
+            next[data.teacher.id] = [...permissions.assigned_sessions!];
+          } else {
+            delete next[data.teacher.id];
+          }
+          return next;
+        });
+      }
+
       await fetchTeachers(true);
       if (activeTab === 'attendance' && attendanceSubTab === 'take') {
         fetchTeacherAttendance(isHoliday);
@@ -1181,6 +1501,19 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
       requestManager.invalidatePattern(`dashboard_`);
       if (madrasah?.id) {
         await CacheService.clearCache('teachers', madrasah.id);
+      }
+
+      // Keep local assigned session map synced immediately when editing teacher
+      if (Array.isArray(permissions.assigned_sessions)) {
+        setTeacherAssignedSessions((prev) => {
+          const next = { ...prev };
+          if (permissions.assigned_sessions!.length > 0) {
+            next[selectedTeacher.id] = [...permissions.assigned_sessions!];
+          } else {
+            delete next[selectedTeacher.id];
+          }
+          return next;
+        });
       }
 
       await fetchTeachers(true);
@@ -1283,7 +1616,8 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
     });
     setPendingPhotoBase64(null);
     setPhotoPreviewUrl(teacher.photo_url || "");
-    setPermissions({ ...initialPermissions, ...(teacher.permissions || {}) });
+    const currentAssigned = getTeacherAssignedList(teacher);
+    setPermissions({ ...initialPermissions, ...(teacher.permissions || {}), assigned_sessions: currentAssigned });
     setShowPassword(true);
     setShowEditModal(true);
   };
@@ -1510,6 +1844,15 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
                           {formatMoney(Number(teacher.per_class_rate || 0), lang)} / {lang === 'bn' ? 'ক্লাস' : 'Class'}
                         </span>
                       )}
+                      {(() => {
+                        const dutyText = getTeacherDutyBadgeText(teacher);
+                        if (!dutyText) return null;
+                        return (
+                          <span className={`px-2 py-0.5 rounded-md text-[10px] font-black font-noto tracking-wide shrink-0 ${isDark ? "bg-purple-900/40 text-purple-300 border border-purple-700/50" : "bg-purple-50 text-purple-700 border border-purple-200"}`}>
+                            {dutyText}
+                          </span>
+                        );
+                      })()}
                     </div>
                     <p className="text-[11px] font-bold text-slate-400 mt-1 uppercase tracking-widest flex items-center gap-1.5 flex-wrap">
                       <Briefcase size={12} className="shrink-0" /> <span className="break-words">{teacher.designation || (lang === "bn" ? "শিক্ষক" : "Teacher")}</span>
@@ -1599,7 +1942,8 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
             >
               <Settings size={16} className="text-[#2563EB] shrink-0" />
               <span className="tracking-tight whitespace-nowrap">
-                {teacherStartTime} • {teacherLateGraceMinutes}m
+                {activeSessionStartTime} • {teacherLateGraceMinutes}m
+                {teacherMultiSessionEnabled && teacherSessions.length > 0 ? ` • ${teacherSessions.length}${lang === 'bn' ? ' বেলা' : 'S'}` : ''}
               </span>
             </button>
           </div>
@@ -1630,6 +1974,54 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
                 </div>
               </div>
 
+              {teacherMultiSessionEnabled && teacherSessions.length > 0 && (
+                <div className={`p-2 rounded-2xl border flex items-center gap-1.5 overflow-x-auto no-scrollbar ${
+                  isDark ? 'bg-slate-900/70 border-slate-800' : 'bg-white border-slate-200/70 shadow-sm'
+                }`}>
+                  {teacherSessions.map((sess) => {
+                    const isActive = activeTeacherSession === sess.id;
+                    const assignedCount = sortedTeachers.filter(
+                      (t) => !(t.leave_date && attendanceDate > t.leave_date) && isTeacherAssignedToSession(t, sess.id)
+                    ).length;
+                    const isSaved = Boolean(allSessionsForDate[sess.id] && Object.keys(allSessionsForDate[sess.id]).length > 0);
+                    return (
+                      <button
+                        key={sess.id}
+                        type="button"
+                        onClick={() => setActiveTeacherSession(sess.id)}
+                        className={`flex-1 min-w-[100px] py-2 px-3 rounded-xl text-xs font-black font-noto flex flex-col items-center justify-center gap-0.5 transition-all whitespace-nowrap cursor-pointer ${
+                          isActive
+                            ? 'bg-[#2563EB] text-white shadow-md shadow-blue-500/25'
+                            : isDark
+                              ? 'text-slate-300 hover:bg-slate-800'
+                              : 'text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        <span className="flex items-center gap-1.5">
+                          <span>{sess.name}</span>
+                          <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-black ${
+                            isActive ? 'bg-white/20 text-white' : isDark ? 'bg-slate-800 text-slate-400' : 'bg-slate-100 text-slate-500'
+                          }`}>
+                            {assignedCount}
+                          </span>
+                          {isSaved && (
+                            <span
+                              title={lang === 'bn' ? 'সংরক্ষিত' : 'Saved'}
+                              className={`w-2 h-2 rounded-full shrink-0 ${isActive ? 'bg-emerald-300' : 'bg-emerald-500'}`}
+                            />
+                          )}
+                        </span>
+                        {sess.start_time && (
+                          <span className={`text-[9px] font-bold ${isActive ? 'text-blue-100' : 'text-slate-400'}`}>
+                            {sess.start_time}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
               <div className="space-y-3">
                 {isHoliday ? (
                   <div className={`p-8 border-2 border-dashed rounded-[2rem] flex flex-col items-center text-center space-y-3 animate-in zoom-in duration-500 mb-6 ${isDark ? 'bg-blue-900/10 border-blue-800/30 shadow-slate-950/50' : 'bg-blue-50/50 border-blue-200/50 shadow-blue-900/5'}`}>
@@ -1649,20 +2041,68 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
                   </div>
                 ) : sortedTeachers.length > 0 ? (
                   <>
-                    <div className="flex items-center justify-between px-2 pt-1">
-                      <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-[0.2em]">{lang === 'bn' ? 'শিক্ষক তালিকা' : 'Teacher List'}</h4>
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-2 pt-1">
+                      <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-[0.2em]">
+                        {lang === 'bn' ? 'শিক্ষক তালিকা' : 'Teacher List'}
+                      </h4>
                       <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-[0.2em]">{lang === 'bn' ? 'উপস্থিতি' : 'Attendance'}</h4>
                     </div>
                     
                     <div className="grid grid-cols-1 xl:grid-cols-2 gap-3.5">
-                      {sortedTeachers.map(teacher => {
-                        // Filter by leave date (do not filter active teachers by join date for daily attendance taking)
-                        if (teacher.leave_date && attendanceDate > teacher.leave_date) {
-                          return null;
+                      {(() => {
+                        const visibleTeachers = sortedTeachers.filter((teacher) => {
+                          if (teacher.leave_date && attendanceDate > teacher.leave_date) return false;
+                          if (
+                            teacherMultiSessionEnabled &&
+                            activeTeacherSession &&
+                            !isTeacherAssignedToSession(teacher, activeTeacherSession)
+                          ) {
+                            return false;
+                          }
+                          return true;
+                        });
+
+                        if (visibleTeachers.length === 0) {
+                          const activeSessName = teacherSessions.find((s) => s.id === activeTeacherSession)?.name || '';
+                          return (
+                            <div className={`col-span-full p-8 rounded-2xl border border-dashed text-center space-y-2 ${isDark ? 'bg-slate-900/50 border-slate-700 text-slate-400' : 'bg-slate-50 border-slate-200 text-slate-500'}`}>
+                              <p className="text-sm font-black font-noto">
+                                {lang === 'bn'
+                                  ? `${activeSessName} সেশনে কোনো শিক্ষক নির্ধারিত নেই`
+                                  : `No teachers assigned to ${activeSessName} session`}
+                              </p>
+                              <p className="text-xs font-bold font-noto opacity-80">
+                                {lang === 'bn'
+                                  ? 'উপরের সেটিংস বাটনে ক্লিক করে শিক্ষক অনুযায়ী ডিউটি সেশন নির্ধারণ করুন।'
+                                  : 'Use the Settings button above to assign teacher duty sessions.'}
+                              </p>
+                            </div>
+                          );
                         }
+
+                        return visibleTeachers.map((teacher) => {
                         const rawVal = teacherAttendance[teacher.id] || 'present';
                         const status = typeof rawVal === 'string' ? rawVal : rawVal.status;
                         const arrival_time = teacherArrivalTime[teacher.id] || (typeof rawVal === 'object' ? rawVal.arrival_time : '');
+                        const dutyBadge = getTeacherDutyBadgeText(teacher);
+
+                        const otherSessionStatuses =
+                          teacherMultiSessionEnabled && teacherSessions.length > 1
+                            ? teacherSessions
+                                .filter((s) => s.id !== activeTeacherSession && isTeacherAssignedToSession(teacher, s.id))
+                                .map((s) => {
+                                  const rawOther = allSessionsForDate?.[s.id]?.[teacher.id];
+                                  const stOther = typeof rawOther === 'string' ? rawOther : rawOther?.status;
+                                  const icon =
+                                    stOther === 'present' ? '✅' :
+                                    stOther === 'absent' ? '❌' :
+                                    stOther === 'late' ? '⏰' :
+                                    stOther === 'half_day' ? '½' :
+                                    stOther === 'leave' ? '📋' :
+                                    '⏳';
+                                  return { id: s.id, name: s.name, icon, recorded: Boolean(stOther) };
+                                })
+                            : [];
 
                         return (
                           <div key={teacher.id} className={`p-3.5 sm:p-4 rounded-2xl border shadow-bubble group active:scale-[0.98] transition-all ${isDark ? 'bg-slate-800/50 border-slate-700' : 'bg-white border-slate-100'}`}>
@@ -1672,8 +2112,29 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
                                     <User size={18} />
                                   </div>
                                   <div className="min-w-0 flex-1">
-                                    <h5 className={`font-black font-noto text-xs sm:text-sm md:text-[15px] break-words whitespace-normal leading-snug ${isDark ? 'text-slate-100' : 'text-[#1E3A8A]'}`} title={teacher.name}>{teacher.name}</h5>
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <h5 className={`font-black font-noto text-xs sm:text-sm md:text-[15px] break-words whitespace-normal leading-snug ${isDark ? 'text-slate-100' : 'text-[#1E3A8A]'}`} title={teacher.name}>{teacher.name}</h5>
+                                      {dutyBadge && (
+                                        <span className={`px-1.5 py-0.5 rounded-md text-[9px] font-black font-noto shrink-0 ${
+                                          dutyBadge === 'ফুল-টাইম' || dutyBadge === 'Full-time'
+                                            ? (isDark ? 'bg-emerald-900/40 text-emerald-300 border border-emerald-800/50' : 'bg-emerald-50 text-emerald-700 border border-emerald-200')
+                                            : (isDark ? 'bg-purple-900/40 text-purple-300 border border-purple-700/50' : 'bg-purple-50 text-purple-700 border border-purple-200')
+                                        }`}>
+                                          {dutyBadge}
+                                        </span>
+                                      )}
+                                    </div>
                                     <p className="text-[9px] sm:text-[10px] font-bold text-slate-400 uppercase tracking-wider mt-0.5 truncate">{teacher.designation || (lang === 'bn' ? 'শিক্ষক' : 'Teacher')}</p>
+                                    {otherSessionStatuses.length > 0 && (
+                                      <p className={`text-[10px] font-bold font-noto mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                                        {otherSessionStatuses.map((os, idx) => (
+                                          <span key={os.id} className="inline-flex items-center gap-0.5">
+                                            {idx > 0 && <span className="opacity-40 mr-1.5">|</span>}
+                                            <span>{os.name} {os.icon}</span>
+                                          </span>
+                                        ))}
+                                      </p>
+                                    )}
                                   </div>
                                 </div>
                                 
@@ -1752,7 +2213,8 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
                             )}
                           </div>
                         );
-                      })}
+                        });
+                      })()}
                     </div>
                     
                     <div className="pt-4 border-t border-slate-100 dark:border-slate-700 flex justify-center mt-4">
@@ -1873,41 +2335,94 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
                         else if (status === 'half_day') halfDayCount++;
                         else if (status === 'leave') leaveCount++;
                       });
+
+                      // Compute session-wise breakdown when session_report exists for this period
+                      const hasSessionData = Object.keys(sessionReportData || {}).length > 0 && teacherSessions.length > 0;
+                      let totalPresentSessions = 0;
+                      let totalExpectedSessions = 0;
+                      const sessionSummaries = hasSessionData
+                        ? teacherSessions
+                            .filter((sess) => isTeacherAssignedToSession(teacher, sess.id))
+                            .map((sess) => {
+                              let sessPresent = 0;
+                              let sessTotal = 0;
+                              Object.keys(sessionReportData).forEach((dateStr) => {
+                                if (teacher.join_date && dateStr < teacher.join_date) return;
+                                if (teacher.leave_date && dateStr > teacher.leave_date) return;
+                                const daySessMap = sessionReportData[dateStr]?.[sess.id];
+                                if (!daySessMap || typeof daySessMap !== 'object') return;
+                                const rawSessVal = daySessMap[teacher.id];
+                                const st = typeof rawSessVal === 'string' ? rawSessVal : (rawSessVal as any)?.status;
+                                if (!st || st === 'holiday') return;
+                                sessTotal++;
+                                if (st === 'present' || st === 'late') sessPresent++;
+                              });
+                              totalPresentSessions += sessPresent;
+                              totalExpectedSessions += sessTotal;
+                              return { id: sess.id, name: sess.name, present: sessPresent, total: sessTotal };
+                            })
+                        : [];
+                      const showSessionBreakdown = hasSessionData && totalExpectedSessions > 0;
                       
                       return (
-                        <div key={teacher.id} className={`p-3.5 sm:p-4 rounded-2xl border shadow-bubble flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between group transition-all ${isDark ? 'bg-slate-800/50 border-slate-700' : 'bg-white border-slate-100'}`}>
-                          <div className="flex items-center gap-3 min-w-0 flex-1">
-                            <div className={`w-10 h-10 rounded-xl flex flex-col items-center justify-center border shrink-0 shadow-inner ${isDark ? 'bg-slate-900 text-blue-400 border-slate-700' : 'bg-blue-50 text-blue-600 border-blue-100'}`}>
-                              <User size={18} />
+                        <div key={teacher.id} className={`p-3.5 sm:p-4 rounded-2xl border shadow-bubble flex flex-col gap-2.5 group transition-all ${isDark ? 'bg-slate-800/50 border-slate-700' : 'bg-white border-slate-100'}`}>
+                          <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
+                            <div className="flex items-center gap-3 min-w-0 flex-1">
+                              <div className={`w-10 h-10 rounded-xl flex flex-col items-center justify-center border shrink-0 shadow-inner ${isDark ? 'bg-slate-900 text-blue-400 border-slate-700' : 'bg-blue-50 text-blue-600 border-blue-100'}`}>
+                                <User size={18} />
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <h5 className={`font-black font-noto text-xs sm:text-sm md:text-[15px] leading-snug break-words ${isDark ? 'text-slate-100' : 'text-[#1E3A8A]'}`} title={teacher.name}>{teacher.name}</h5>
+                                <p className="text-[9px] sm:text-[10px] font-bold text-slate-500 uppercase tracking-wider mt-0.5 truncate">{teacher.designation || (lang === 'bn' ? 'শিক্ষক' : 'Teacher')}</p>
+                              </div>
                             </div>
-                            <div className="min-w-0 flex-1">
-                              <h5 className={`font-black font-noto text-xs sm:text-sm md:text-[15px] leading-snug break-words ${isDark ? 'text-slate-100' : 'text-[#1E3A8A]'}`} title={teacher.name}>{teacher.name}</h5>
-                              <p className="text-[9px] sm:text-[10px] font-bold text-slate-500 uppercase tracking-wider mt-0.5 truncate">{teacher.designation || (lang === 'bn' ? 'শিক্ষক' : 'Teacher')}</p>
+                            
+                            <div className="grid grid-cols-5 gap-1.5 w-full sm:w-48 shrink-0">
+                              <div className={`px-1 py-1.5 rounded-lg flex flex-col items-center justify-center text-center transition-all ${isDark ? 'bg-slate-900/50' : 'bg-slate-50'} border ${isDark ? 'border-slate-800' : 'border-slate-100'}`}>
+                                <span className={`text-[7px] font-black uppercase tracking-widest ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>P</span>
+                                <span className="text-[11px] font-black text-emerald-500">{presentCount}</span>
+                              </div>
+                              <div className={`px-1 py-1.5 rounded-lg flex flex-col items-center justify-center text-center transition-all ${isDark ? 'bg-slate-900/50' : 'bg-slate-50'} border ${isDark ? 'border-slate-800' : 'border-slate-100'}`}>
+                                <span className={`text-[7px] font-black uppercase tracking-widest ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>A</span>
+                                <span className="text-[11px] font-black text-red-500">{absentCount}</span>
+                              </div>
+                              <div className={`px-1 py-1.5 rounded-lg flex flex-col items-center justify-center text-center transition-all ${isDark ? 'bg-slate-900/50' : 'bg-slate-50'} border ${isDark ? 'border-slate-800' : 'border-slate-100'}`}>
+                                <span className={`text-[7px] font-black uppercase tracking-widest ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>L</span>
+                                <span className="text-[11px] font-black text-amber-500">{lateCount}</span>
+                              </div>
+                              <div className={`px-1 py-1.5 rounded-lg flex flex-col items-center justify-center text-center transition-all ${isDark ? 'bg-slate-900/50' : 'bg-slate-50'} border ${isDark ? 'border-slate-800' : 'border-slate-100'}`}>
+                                <span className={`text-[7px] font-black uppercase tracking-widest ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>H</span>
+                                <span className="text-[11px] font-black text-purple-500">{halfDayCount}</span>
+                              </div>
+                              <div className={`px-1 py-1.5 rounded-lg flex flex-col items-center justify-center text-center transition-all ${isDark ? 'bg-slate-900/50' : 'bg-slate-50'} border ${isDark ? 'border-slate-800' : 'border-slate-100'}`}>
+                                <span className={`text-[7px] font-black uppercase tracking-widest ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>LV</span>
+                                <span className="text-[11px] font-black text-indigo-500">{leaveCount}</span>
+                              </div>
                             </div>
                           </div>
-                          
-                          <div className="grid grid-cols-5 gap-1.5 w-full sm:w-48 shrink-0">
-                            <div className={`px-1 py-1.5 rounded-lg flex flex-col items-center justify-center text-center transition-all ${isDark ? 'bg-slate-900/50' : 'bg-slate-50'} border ${isDark ? 'border-slate-800' : 'border-slate-100'}`}>
-                              <span className={`text-[7px] font-black uppercase tracking-widest ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>P</span>
-                              <span className="text-[11px] font-black text-emerald-500">{presentCount}</span>
+
+                          {showSessionBreakdown && (
+                            <div className={`pt-2 border-t flex flex-wrap items-center justify-between gap-2 text-[10px] font-bold font-noto ${
+                              isDark ? 'border-slate-700/70 text-slate-300' : 'border-slate-100 text-slate-600'
+                            }`}>
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                                {sessionSummaries.filter((s) => s.total > 0).map((s, idx) => (
+                                  <span key={s.id} className="inline-flex items-center gap-1">
+                                    {idx > 0 && <span className="opacity-35">•</span>}
+                                    <span>{s.name}:</span>
+                                    <span className="font-black text-purple-600 dark:text-purple-300">{s.present}/{s.total}</span>
+                                  </span>
+                                ))}
+                              </div>
+                              <span className={`px-2 py-0.5 rounded-md font-black shrink-0 ${
+                                isDark ? 'bg-purple-900/40 text-purple-300' : 'bg-purple-50 text-purple-700'
+                              }`}>
+                                {lang === 'bn'
+                                  ? `মোট সেশন: ${totalPresentSessions}/${totalExpectedSessions}`
+                                  : `Sessions: ${totalPresentSessions}/${totalExpectedSessions}`}
+                              </span>
                             </div>
-                            <div className={`px-1 py-1.5 rounded-lg flex flex-col items-center justify-center text-center transition-all ${isDark ? 'bg-slate-900/50' : 'bg-slate-50'} border ${isDark ? 'border-slate-800' : 'border-slate-100'}`}>
-                              <span className={`text-[7px] font-black uppercase tracking-widest ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>A</span>
-                              <span className="text-[11px] font-black text-red-500">{absentCount}</span>
-                            </div>
-                            <div className={`px-1 py-1.5 rounded-lg flex flex-col items-center justify-center text-center transition-all ${isDark ? 'bg-slate-900/50' : 'bg-slate-50'} border ${isDark ? 'border-slate-800' : 'border-slate-100'}`}>
-                              <span className={`text-[7px] font-black uppercase tracking-widest ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>L</span>
-                              <span className="text-[11px] font-black text-amber-500">{lateCount}</span>
-                            </div>
-                            <div className={`px-1 py-1.5 rounded-lg flex flex-col items-center justify-center text-center transition-all ${isDark ? 'bg-slate-900/50' : 'bg-slate-50'} border ${isDark ? 'border-slate-800' : 'border-slate-100'}`}>
-                              <span className={`text-[7px] font-black uppercase tracking-widest ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>H</span>
-                              <span className="text-[11px] font-black text-purple-500">{halfDayCount}</span>
-                            </div>
-                            <div className={`px-1 py-1.5 rounded-lg flex flex-col items-center justify-center text-center transition-all ${isDark ? 'bg-slate-900/50' : 'bg-slate-50'} border ${isDark ? 'border-slate-800' : 'border-slate-100'}`}>
-                              <span className={`text-[7px] font-black uppercase tracking-widest ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>LV</span>
-                              <span className="text-[11px] font-black text-indigo-500">{leaveCount}</span>
-                            </div>
-                          </div>
+                          )}
                         </div>
                       );
                     })}
@@ -2660,6 +3175,80 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
                   </div>
                 </div>
 
+                {teacherMultiSessionEnabled && teacherSessions.length > 0 && (
+                  <div className="space-y-4">
+                    <h3 className="text-[10px] font-black text-slate-400 uppercase tracking-[0.2em] px-1">
+                      {lang === "bn"
+                        ? "শিক্ষকের ক্লাস সেশন (কোন কোন বেলা)"
+                        : "Teacher Class Sessions"}
+                    </h3>
+                    <div
+                      className={`p-4 rounded-[2rem] border ${isDark ? "bg-slate-800 border-slate-700" : "bg-slate-50 border-slate-100"}`}
+                    >
+                      <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-4 px-1">
+                        {lang === "bn"
+                          ? "কিছু সিলেক্ট না করলে শিক্ষক সব সেশনেই দেখাবেন"
+                          : "Leave unselected to include this teacher in all sessions"}
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        {teacherSessions.map((sess) => {
+                          const currentAssigned = Array.isArray(permissions.assigned_sessions)
+                            ? permissions.assigned_sessions
+                            : [];
+                          const isSelected = currentAssigned.includes(sess.id);
+                          return (
+                            <button
+                              key={sess.id}
+                              type="button"
+                              onClick={() => {
+                                const next = isSelected
+                                  ? currentAssigned.filter((id) => id !== sess.id)
+                                  : [...currentAssigned, sess.id];
+                                setPermissions({
+                                  ...permissions,
+                                  assigned_sessions: next,
+                                });
+                              }}
+                              className={`px-4 py-2.5 rounded-2xl text-xs font-black border transition-all flex items-center gap-2 ${
+                                isSelected
+                                  ? "bg-primary text-white border-primary shadow-md shadow-primary/20"
+                                  : isDark
+                                    ? "bg-slate-900 text-slate-300 border-slate-700 hover:border-slate-500"
+                                    : "bg-white text-slate-600 border-slate-200 hover:border-slate-300"
+                              }`}
+                            >
+                              {isSelected ? (
+                                <CheckCircle2 size={14} className="shrink-0" />
+                              ) : (
+                                <Layers size={14} className="shrink-0 opacity-60" />
+                              )}
+                              <span>{sess.name}</span>
+                            </button>
+                          );
+                        })}
+                        {(permissions.assigned_sessions?.length || 0) > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPermissions({
+                                ...permissions,
+                                assigned_sessions: [],
+                              })
+                            }
+                            className={`px-3 py-2 rounded-2xl text-[10px] font-black border transition-all ${
+                              isDark
+                                ? "bg-slate-900/60 text-slate-400 border-slate-700 hover:text-white"
+                                : "bg-white text-slate-500 border-slate-200 hover:text-slate-800"
+                            }`}
+                          >
+                            {lang === "bn" ? "সব সেশন" : "All Sessions"}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 <div className="space-y-4">
                   <h3 className="text-[10px] font-black text-slate-400 uppercase tracking-[0.2em] px-1">
                     {lang === "bn"
@@ -2852,7 +3441,7 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
         )}
       </AnimatePresence>
 
-      {/* Teacher Attendance Time & Late Grace Settings Modal */}
+      {/* Teacher Attendance Time, Late Grace & Multi-Session Duty Settings Modal */}
       <AnimatePresence>
         {showAttendanceSettingsModal && (
           <div key="teacher-attendance-settings-modal" className="fixed inset-0 z-[1000] flex items-center justify-center p-4">
@@ -2867,11 +3456,11 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
               initial={{ opacity: 0, scale: 0.94, y: 16 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.94, y: 16 }}
-              className={`w-full max-w-md rounded-3xl shadow-2xl relative overflow-hidden flex flex-col z-10 border ${
+              className={`w-full max-w-xl max-h-[90vh] rounded-3xl shadow-2xl relative overflow-hidden flex flex-col z-10 border ${
                 isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100'
               }`}
             >
-              <div className={`px-6 py-5 border-b flex items-center justify-between gap-3 ${isDark ? 'border-slate-800' : 'border-slate-100'}`}>
+              <div className={`px-6 py-5 border-b flex items-center justify-between gap-3 shrink-0 ${isDark ? 'border-slate-800' : 'border-slate-100'}`}>
                 <div className="flex items-center gap-3 min-w-0">
                   <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${isDark ? 'bg-blue-900/30 text-blue-400' : 'bg-blue-50 text-[#2563EB]'}`}>
                     <Settings size={20} />
@@ -2882,8 +3471,8 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
                     </h3>
                     <p className="text-[11px] font-bold text-slate-400 font-noto">
                       {lang === 'bn'
-                        ? 'শুধুমাত্র শিক্ষকদের হাজিরা ও বায়োমেট্রিক পাঞ্চের জন্য প্রযোজ্য'
-                        : 'Applies only to teacher attendance & biometric punches'}
+                        ? 'হাজিরার সময়, লেট গ্রেস, একাধিক সেশন ও শিক্ষকের ডিউটি শিফট এক জায়গায় সেট করুন'
+                        : 'Configure time, late grace, multi-sessions & teacher duty shifts in one place'}
                     </p>
                   </div>
                 </div>
@@ -2898,7 +3487,7 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
                 </button>
               </div>
 
-              <form onSubmit={handleSaveTeacherAttendanceSettings} className="p-6 space-y-4">
+              <form onSubmit={handleSaveTeacherAttendanceSettings} className="p-5 sm:p-6 space-y-5 overflow-y-auto flex-1">
                 {attendanceSettingsError && (
                   <div className={`p-3 rounded-xl border text-xs font-bold font-noto flex items-center gap-2 ${
                     isDark ? 'bg-red-950/50 border-red-800 text-red-300' : 'bg-red-50 border-red-200 text-red-600'
@@ -2908,67 +3497,264 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
                   </div>
                 )}
 
-                <div>
-                  <label className={`block text-xs font-black font-noto mb-1.5 ${isDark ? 'text-slate-200' : 'text-slate-700'}`}>
-                    {lang === 'bn' ? 'হাজিরা শুরুর সময় (Start Time)' : 'Start Time'}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className={`block text-xs font-black font-noto mb-1.5 ${isDark ? 'text-slate-200' : 'text-slate-700'}`}>
+                      {lang === 'bn' ? 'শুরুর সময়' : 'Start Time'}
+                    </label>
+                    <input
+                      type="time"
+                      required
+                      value={draftTeacherStartTime}
+                      onChange={(e) => setDraftTeacherStartTime(e.target.value)}
+                      className={`w-full h-11 px-3 rounded-xl border-2 text-sm font-black outline-none transition-all ${
+                        isDark
+                          ? 'bg-slate-800 border-slate-700 text-white focus:border-blue-500/60'
+                          : 'bg-slate-50 border-slate-200 text-[#1E3A8A] focus:border-blue-500/50 focus:bg-white'
+                      }`}
+                    />
+                  </div>
+
+                  <div>
+                    <label className={`block text-xs font-black font-noto mb-1.5 ${isDark ? 'text-slate-200' : 'text-slate-700'}`}>
+                      {lang === 'bn' ? 'লেট গ্রেস (মিনিট)' : 'Late Grace (m)'}
+                    </label>
+                    <input
+                      type="number"
+                      required
+                      min={0}
+                      max={180}
+                      value={draftTeacherLateGrace}
+                      onChange={(e) => setDraftTeacherLateGrace(e.target.value)}
+                      className={`w-full h-11 px-3 rounded-xl border-2 text-sm font-black outline-none transition-all ${
+                        isDark
+                          ? 'bg-slate-800 border-slate-700 text-white focus:border-blue-500/60'
+                          : 'bg-slate-50 border-slate-200 text-[#1E3A8A] focus:border-blue-500/50 focus:bg-white'
+                      }`}
+                    />
+                  </div>
+
+                  <div>
+                    <label className={`block text-xs font-black font-noto mb-1.5 ${isDark ? 'text-slate-200' : 'text-slate-700'}`}>
+                      {lang === 'bn' ? 'ছুটির সময়' : 'End Time'}
+                    </label>
+                    <input
+                      type="time"
+                      required
+                      value={draftTeacherEndTime}
+                      onChange={(e) => setDraftTeacherEndTime(e.target.value)}
+                      className={`w-full h-11 px-3 rounded-xl border-2 text-sm font-black outline-none transition-all ${
+                        isDark
+                          ? 'bg-slate-800 border-slate-700 text-white focus:border-blue-500/60'
+                          : 'bg-slate-50 border-slate-200 text-[#1E3A8A] focus:border-blue-500/50 focus:bg-white'
+                      }`}
+                    />
+                  </div>
+                </div>
+                <p className="text-[10px] font-bold text-slate-400 font-noto -mt-3">
+                  {lang === 'bn'
+                    ? 'উদাহরণ: শুরুর সময় ০৮:০০ এবং গ্রেস ১০ মিনিট হলে ০৮:১১ বা তার পরে আসলে লেট গণ্য হবে।'
+                    : 'Example: With 08:00 start and 10m grace, arriving at 08:11 or later counts as late.'}
+                </p>
+
+                {/* Integrated Multi-Session & Per-Teacher Duty Shifts Section */}
+                <div className={`pt-4 border-t space-y-4 ${isDark ? 'border-slate-800' : 'border-slate-100'}`}>
+                  <label className={`flex items-center justify-between gap-3 p-3.5 rounded-2xl border cursor-pointer transition-all ${
+                    draftMultiSessionEnabled
+                      ? (isDark ? 'bg-blue-950/35 border-blue-700/60' : 'bg-blue-50/70 border-blue-200')
+                      : (isDark ? 'bg-slate-800/60 border-slate-700' : 'bg-slate-50 border-slate-200')
+                  }`}>
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Layers size={18} className={draftMultiSessionEnabled ? 'text-[#2563EB] shrink-0' : 'text-slate-400 shrink-0'} />
+                      <span className={`text-xs font-black font-noto leading-snug ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>
+                        {lang === 'bn'
+                          ? 'একাধিক সেশন চালু করুন (সকাল / দুপুর / বিকাল / রাত)'
+                          : 'Enable Multi-Session Attendance (Morning / Noon / Afternoon / Night)'}
+                      </span>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={draftMultiSessionEnabled}
+                      onChange={(e) => setDraftMultiSessionEnabled(e.target.checked)}
+                      className="w-5 h-5 rounded accent-[#2563EB] cursor-pointer shrink-0"
+                    />
                   </label>
-                  <input
-                    type="time"
-                    required
-                    value={draftTeacherStartTime}
-                    onChange={(e) => setDraftTeacherStartTime(e.target.value)}
-                    className={`w-full h-11 px-3.5 rounded-xl border-2 text-sm font-black outline-none transition-all ${
-                      isDark
-                        ? 'bg-slate-800 border-slate-700 text-white focus:border-blue-500/60'
-                        : 'bg-slate-50 border-slate-200 text-[#1E3A8A] focus:border-blue-500/50 focus:bg-white'
-                    }`}
-                  />
+
+                  {draftMultiSessionEnabled && (
+                    <div className="space-y-4 animate-in fade-in">
+                      {/* Quick Presets */}
+                      <div className="space-y-2">
+                        <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-1 font-noto">
+                          {lang === 'bn' ? 'সেশন নির্বাচন / দ্রুত প্রিসেট' : 'Sessions / Quick Presets'}
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          {TEACHER_SESSION_PRESETS.map((preset) => {
+                            const active = draftSessions.some((s) => s.id === preset.id);
+                            return (
+                              <button
+                                key={preset.id}
+                                type="button"
+                                onClick={() => togglePresetSession(preset)}
+                                className={`px-3 py-1.5 rounded-xl border text-xs font-black font-noto transition-all cursor-pointer ${
+                                  active
+                                    ? 'bg-[#2563EB] border-[#2563EB] text-white shadow-sm'
+                                    : isDark
+                                      ? 'bg-slate-800 border-slate-700 text-slate-300 hover:border-blue-500/40'
+                                      : 'bg-white border-slate-200 text-slate-600 hover:border-blue-300'
+                                }`}
+                              >
+                                {active ? `✓ ${preset.name}` : `+ ${preset.name}`}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Add Custom Session */}
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={newCustomSessionName}
+                          onChange={(e) => setNewCustomSessionName(e.target.value)}
+                          placeholder={lang === 'bn' ? 'কাস্টম সেশন (যেমন: সন্ধ্যা বা মক্তব)' : 'Custom session (e.g. Evening)'}
+                          className={`flex-1 h-10 px-3.5 rounded-xl border-2 text-xs font-bold font-noto outline-none transition-all ${
+                            isDark
+                              ? 'bg-slate-800 border-slate-700 text-white focus:border-blue-500/60'
+                              : 'bg-slate-50 border-slate-200 text-slate-800 focus:border-blue-500/50 focus:bg-white'
+                          }`}
+                        />
+                        <button
+                          type="button"
+                          onClick={handleAddCustomSession}
+                          className="px-4 h-10 rounded-xl bg-[#2563EB] hover:bg-blue-700 text-white text-xs font-black flex items-center gap-1 cursor-pointer active:scale-95 transition-all shrink-0"
+                        >
+                          <Plus size={15} />
+                          <span>{lang === 'bn' ? 'যোগ' : 'Add'}</span>
+                        </button>
+                      </div>
+
+                      {/* Configured Sessions with Optional Start Time */}
+                      {draftSessions.length > 0 && (
+                        <div className="space-y-2">
+                          <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-1 font-noto">
+                            {lang === 'bn' ? 'সেশনের নাম ও শুরুর সময় (ঐচ্ছিক)' : 'Session Start Times (Optional)'}
+                          </p>
+                          <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
+                            {draftSessions.map((sess) => (
+                              <div
+                                key={sess.id}
+                                className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-xs font-black font-noto ${
+                                  isDark ? 'bg-slate-800/70 border-slate-700 text-slate-100' : 'bg-slate-50 border-slate-200 text-slate-800'
+                                }`}
+                              >
+                                <span className="truncate min-w-[68px]">{sess.name}</span>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <input
+                                    type="time"
+                                    value={sess.start_time || ''}
+                                    onChange={(e) => handleDraftSessionStartTimeChange(sess.id, e.target.value)}
+                                    className={`h-8 px-2 rounded-lg border text-[11px] font-black outline-none ${
+                                      isDark ? 'bg-slate-900 border-slate-700 text-slate-200' : 'bg-white border-slate-200 text-[#1E3A8A]'
+                                    }`}
+                                    title={lang === 'bn' ? 'শুরুর সময়' : 'Start time'}
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveSession(sess.id)}
+                                    className="p-1.5 rounded-lg text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                                    title={lang === 'bn' ? 'মুছুন' : 'Delete'}
+                                  >
+                                    <Trash2 size={14} />
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Per-Teacher Shift / Session Assignment */}
+                      {draftSessions.length > 0 && (
+                        <div className="space-y-2 pt-1">
+                          <div className="px-1">
+                            <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest font-noto">
+                              {lang === 'bn'
+                                ? 'শিক্ষক অনুযায়ী ডিউটি সেশন (কে কোন বেলায় থাকেন)'
+                                : 'Per-Teacher Duty Sessions'}
+                            </p>
+                            <p className="text-[10px] font-bold text-slate-400 font-noto mt-0.5">
+                              {lang === 'bn'
+                                ? 'ফুল-টাইম রাখলে সব সেশনেই হাজিরা তালিকায় দেখাবেন; নির্দিষ্ট বেলা দিলে শুধু সেই বেলায় দেখাবেন।'
+                                : 'Full-time teachers appear in all sessions; specific shifts limit visibility to selected sessions.'}
+                            </p>
+                          </div>
+
+                          <div className={`rounded-2xl border divide-y max-h-60 overflow-y-auto ${
+                            isDark ? 'bg-slate-800/40 border-slate-700 divide-slate-700/70' : 'bg-slate-50/70 border-slate-200 divide-slate-200/80'
+                          }`}>
+                            {sortedTeachers.filter((t) => !(t.leave_date && attendanceDate > t.leave_date)).map((teacher) => {
+                              const assigned = Array.isArray(draftAssignedSessions[teacher.id]) ? draftAssignedSessions[teacher.id] : [];
+                              const isFullTime = assigned.length === 0;
+                              return (
+                                <div key={teacher.id} className="p-2.5 sm:p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <p className={`text-xs font-black font-noto truncate ${isDark ? 'text-slate-100' : 'text-[#1E3A8A]'}`}>
+                                      {teacher.name}
+                                    </p>
+                                    {teacher.designation && (
+                                      <p className="text-[10px] font-bold text-slate-400 truncate">{teacher.designation}</p>
+                                    )}
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => setDraftTeacherFullTime(teacher.id)}
+                                      className={`px-2.5 py-1 rounded-lg text-[10px] font-black font-noto border transition-all cursor-pointer ${
+                                        isFullTime
+                                          ? 'bg-emerald-600 border-emerald-600 text-white shadow-sm'
+                                          : isDark
+                                            ? 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200'
+                                            : 'bg-white border-slate-200 text-slate-500 hover:border-emerald-300'
+                                      }`}
+                                    >
+                                      {lang === 'bn' ? 'ফুল-টাইম (সব বেলা)' : 'Full-time (All)'}
+                                    </button>
+                                    {draftSessions.map((sess) => {
+                                      const selected = assigned.includes(sess.id);
+                                      return (
+                                        <button
+                                          key={sess.id}
+                                          type="button"
+                                          onClick={() => toggleDraftTeacherSession(teacher.id, sess.id)}
+                                          className={`px-2.5 py-1 rounded-lg text-[10px] font-black font-noto border transition-all cursor-pointer ${
+                                            selected
+                                              ? 'bg-[#2563EB] border-[#2563EB] text-white shadow-sm'
+                                              : isDark
+                                                ? 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200'
+                                                : 'bg-white border-slate-200 text-slate-600 hover:border-blue-300'
+                                          }`}
+                                        >
+                                          {sess.name}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                            {sortedTeachers.filter((t) => !(t.leave_date && attendanceDate > t.leave_date)).length === 0 && (
+                              <p className="p-4 text-center text-xs font-bold text-slate-400 font-noto">
+                                {lang === 'bn' ? 'কোনো সক্রিয় শিক্ষক পাওয়া যায়নি।' : 'No active teachers found.'}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
 
-                <div>
-                  <label className={`block text-xs font-black font-noto mb-1.5 ${isDark ? 'text-slate-200' : 'text-slate-700'}`}>
-                    {lang === 'bn'
-                      ? 'কত মিনিট পর আসলে লেট গণ্য হবে (Late Grace Minutes)'
-                      : 'Late Grace Minutes'}
-                  </label>
-                  <input
-                    type="number"
-                    required
-                    min={0}
-                    max={180}
-                    value={draftTeacherLateGrace}
-                    onChange={(e) => setDraftTeacherLateGrace(e.target.value)}
-                    className={`w-full h-11 px-3.5 rounded-xl border-2 text-sm font-black outline-none transition-all ${
-                      isDark
-                        ? 'bg-slate-800 border-slate-700 text-white focus:border-blue-500/60'
-                        : 'bg-slate-50 border-slate-200 text-[#1E3A8A] focus:border-blue-500/50 focus:bg-white'
-                    }`}
-                  />
-                  <p className="text-[10px] font-bold text-slate-400 font-noto mt-1">
-                    {lang === 'bn'
-                      ? 'উদাহরণ: শুরুর সময় ০৮:০০ এবং গ্রেস ১০ মিনিট হলে ০৮:১১ বা তার পরে আসলে লেট গণ্য হবে।'
-                      : 'Example: With 08:00 start and 10m grace, arriving at 08:11 or later counts as late.'}
-                  </p>
-                </div>
-
-                <div>
-                  <label className={`block text-xs font-black font-noto mb-1.5 ${isDark ? 'text-slate-200' : 'text-slate-700'}`}>
-                    {lang === 'bn' ? 'ছুটির সময় (End Time)' : 'End Time'}
-                  </label>
-                  <input
-                    type="time"
-                    required
-                    value={draftTeacherEndTime}
-                    onChange={(e) => setDraftTeacherEndTime(e.target.value)}
-                    className={`w-full h-11 px-3.5 rounded-xl border-2 text-sm font-black outline-none transition-all ${
-                      isDark
-                        ? 'bg-slate-800 border-slate-700 text-white focus:border-blue-500/60'
-                        : 'bg-slate-50 border-slate-200 text-[#1E3A8A] focus:border-blue-500/50 focus:bg-white'
-                    }`}
-                  />
-                </div>
-
-                <div className="flex gap-3 pt-2">
+                <div className="flex gap-3 pt-2 sticky bottom-0 bg-inherit pb-1">
                   <button
                     type="button"
                     disabled={savingAttendanceSettings}
@@ -2984,7 +3770,7 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
                   <button
                     type="submit"
                     disabled={savingAttendanceSettings}
-                    className="flex-1 py-3 bg-[#2563EB] hover:bg-blue-700 disabled:opacity-60 text-white font-black rounded-xl text-xs uppercase tracking-widest shadow-lg shadow-blue-500/25 transition-all active:scale-95 flex items-center justify-center gap-2"
+                    className="flex-1 py-3 bg-[#2563EB] hover:bg-blue-700 disabled:opacity-60 text-white font-black rounded-xl text-xs uppercase tracking-widest shadow-lg shadow-blue-500/25 transition-all active:scale-95 flex items-center justify-center gap-2 cursor-pointer"
                   >
                     {savingAttendanceSettings ? (
                       <Loader2 size={16} className="animate-spin" />

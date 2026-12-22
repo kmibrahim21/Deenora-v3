@@ -37,6 +37,7 @@ interface AdminInstitutionSupportToolsProps {
   canEditSupport: boolean;
   canResetPassword: boolean;
   onDataChanged?: () => void;
+  onPasswordReset?: (newPin: string, email?: string) => void;
 }
 
 interface DuplicateMember {
@@ -70,6 +71,7 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
   canEditSupport,
   canResetPassword,
   onDataChanged,
+  onPasswordReset,
 }) => {
   const [banner, setBanner] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
@@ -514,12 +516,15 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
         institution_id: institution.id,
         new_password: trimmed,
       });
+      const updatedPin = typeof res.user_pin === 'string' && res.user_pin.trim() ? res.user_pin.trim() : trimmed;
+      const updatedEmail = res.email || institution.email || '';
       setNewPassword('');
       setConfirmResetPassword(false);
-      setPasswordSuccessEmail(res.email || institution.email || '');
+      setPasswordSuccessEmail(updatedEmail);
+      onPasswordReset?.(updatedPin, updatedEmail);
       setBanner({
         type: 'success',
-        message: `প্রতিষ্ঠানের এডমিন পাসওয়ার্ড সফলভাবে রিসেট হয়েছে${res.email ? ` (${res.email})` : ''}।`,
+        message: `প্রতিষ্ঠানের এডমিন পাসওয়ার্ড সফলভাবে রিসেট হয়েছে${updatedEmail ? ` (${updatedEmail})` : ''}।`,
       });
     } catch (err: any) {
       setBanner({ type: 'error', message: err.message || 'পাসওয়ার্ড রিসেট করা যায়নি' });

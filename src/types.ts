@@ -668,6 +668,12 @@ export interface PromotionLog {
   status: 'promoted' | 'retained' | 'conditional';
 }
 
+export interface TeacherAttendanceSession {
+  id: string;
+  name: string;
+  start_time?: string;
+}
+
 export interface TeacherPermissions {
   can_manage_attendance?: boolean;
   can_manage_results?: boolean;
@@ -696,6 +702,7 @@ export interface TeacherPermissions {
   can_view_students_only?: boolean;
   can_view_results_only?: boolean;
   allowed_classes?: string[];
+  assigned_sessions?: string[];
   teacher_id_number?: string;
   qualification?: string;
 }

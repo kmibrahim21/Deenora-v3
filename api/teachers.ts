@@ -4,6 +4,137 @@ import * as crypto from 'crypto';
 
 const supabase = getSupabaseAdmin();
 
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const MONTH_FILTER_RE = /^\d{4}(-\d{2})?(-\d{2})?$/;
+const SESSION_ID_RE = /^[a-zA-Z0-9_-]{1,40}$/;
+
+function parseJsonSafe(raw: any): Record<string, any> {
+  if (!raw) return {};
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  return typeof raw === 'object' ? raw : {};
+}
+
+function sanitizeSessionId(raw: any): string | null {
+  if (typeof raw !== 'string') return null;
+  const clean = raw.trim();
+  if (!SESSION_ID_RE.test(clean) || FORBIDDEN_KEYS.has(clean)) return null;
+  return clean;
+}
+
+const TIME_HHMM_RE = /^\d{2}:\d{2}$/;
+
+function sanitizeSessionsList(raw: any): Array<{ id: string; name: string; start_time?: string }> {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: Array<{ id: string; name: string; start_time?: string }> = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const id = sanitizeSessionId(item.id);
+    const name = typeof item.name === 'string' ? item.name.trim().slice(0, 40) : '';
+    if (!id || !name || seen.has(id)) continue;
+    seen.add(id);
+    const rawStart = typeof item.start_time === 'string' ? item.start_time.trim() : '';
+    const entry: { id: string; name: string; start_time?: string } = { id, name };
+    if (rawStart && TIME_HHMM_RE.test(rawStart)) {
+      entry.start_time = rawStart;
+    }
+    out.push(entry);
+    if (out.length >= 10) break;
+  }
+  return out;
+}
+
+function sanitizeAssignedSessions(raw: any): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const v of raw) {
+    const clean = sanitizeSessionId(v);
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
+function sanitizeTeacherAssignedMap(raw: any, validSessionIds?: Set<string>): Record<string, string[]> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, string[]> = {};
+  Object.keys(raw).forEach((tid) => {
+    const cleanTid = String(tid || '').trim();
+    if (!cleanTid || FORBIDDEN_KEYS.has(cleanTid)) return;
+    const list = sanitizeAssignedSessions(raw[tid]).filter((sid) =>
+      validSessionIds && validSessionIds.size > 0 ? validSessionIds.has(sid) : true
+    );
+    if (list.length > 0) {
+      out[cleanTid] = list;
+    }
+  });
+  return out;
+}
+
+function extractAttendanceStatus(raw: any): string | null {
+  if (!raw) return null;
+  const st = typeof raw === 'string' ? raw : typeof raw === 'object' ? raw.status : null;
+  if (typeof st !== 'string') return null;
+  const lower = st.trim().toLowerCase();
+  if (['present', 'late', 'absent', 'leave', 'half_day', 'holiday'].includes(lower)) return lower;
+  return null;
+}
+
+async function authorizeInstitutionCaller(req: any, targetInstitutionId: string): Promise<{ ok: boolean; status: number; error?: string }> {
+  const authHeader = req.headers.authorization;
+  if (!authHeader) return { ok: false, status: 401, error: 'Unauthorized: Missing token' };
+  const token = String(authHeader).replace('Bearer ', '').trim();
+  if (!token || token === 'undefined' || token === 'null') {
+    return { ok: false, status: 401, error: 'Unauthorized: Missing token' };
+  }
+
+  const { data: userData, error: userErr } = await supabase.auth.getUser(token);
+  if (userErr || !userData?.user) {
+    return { ok: false, status: 401, error: 'Unauthorized: Invalid token' };
+  }
+  const caller = userData.user;
+
+  const [{ data: callerProfile }, { data: callerInst }, { data: targetInst }] = await Promise.all([
+    supabase.from('profiles').select('id, role, institution_id, permissions').eq('id', caller.id).maybeSingle(),
+    supabase.from('institutions').select('id, is_super_admin').eq('id', caller.id).maybeSingle(),
+    supabase.from('institutions').select('id, config_json').eq('id', targetInstitutionId).maybeSingle()
+  ]);
+
+  if (!targetInst) return { ok: false, status: 404, error: 'Institution not found' };
+
+  const targetConfig = parseJsonSafe(targetInst.config_json);
+  const targetParentId = targetConfig?.parent_institution_id || null;
+  const callerRole = (callerProfile?.role || caller.app_metadata?.role || '').toString().toLowerCase();
+  const isSuperAdmin = callerRole === 'super_admin' || callerRole === 'manager' || !!callerInst?.is_super_admin;
+  const callerInstIds = new Set([caller.id, callerProfile?.institution_id].filter(Boolean));
+  const isDirectInst = callerInstIds.has(targetInstitutionId);
+  const isParentInst = Boolean(targetParentId && callerInstIds.has(targetParentId));
+
+  if (isSuperAdmin) return { ok: true, status: 200 };
+  if (isDirectInst || isParentInst) {
+    if (callerRole === 'teacher') {
+      const perms = parseJsonSafe(callerProfile?.permissions);
+      if (perms?.can_manage_teachers || perms?.can_manage_attendance || perms?.can_manage_settings) {
+        return { ok: true, status: 200 };
+      }
+      return { ok: false, status: 403, error: 'Forbidden: Insufficient permissions' };
+    }
+    return { ok: true, status: 200 };
+  }
+  return { ok: false, status: 403, error: 'Forbidden: Not authorized for this institution' };
+}
+
 export default async function handler(req, res) {
   const url = new URL(req.url || '', `http://${req.headers.host || 'localhost'}`);
   let pathname = url.pathname;
@@ -168,7 +299,20 @@ export default async function handler(req, res) {
       const passwordHash = crypto.createHash('sha256').update(pin).digest('hex');
       const cleanQualification = qualification ? String(qualification).trim() : "";
 
-      const finalPermissions = { ...permissions, qualification: cleanQualification, address, join_date, leave_date, sort_order, teacher_id_number: teacher_id_number ? String(teacher_id_number).trim() : "", biometric_id: biometric_id ? String(biometric_id).trim() : "", raw_password: pin };
+      const finalPermissions: Record<string, any> = {
+        ...permissions,
+        qualification: cleanQualification,
+        address,
+        join_date,
+        leave_date,
+        sort_order,
+        teacher_id_number: teacher_id_number ? String(teacher_id_number).trim() : "",
+        biometric_id: biometric_id ? String(biometric_id).trim() : "",
+        raw_password: pin
+      };
+      if (Array.isArray(permissions?.assigned_sessions)) {
+        finalPermissions.assigned_sessions = sanitizeAssignedSessions(permissions.assigned_sessions);
+      }
 
       const { data: teacher, error: teacherError } = await supabase.from('teachers').insert({
         institution_id: institute_id,
@@ -184,6 +328,25 @@ export default async function handler(req, res) {
         is_active: true
       }).select().single();
       if (teacherError) throw teacherError;
+
+      // Sync teacher_assigned_sessions inside institution config_json if provided
+      if (Array.isArray(permissions?.assigned_sessions) && teacher?.id && !FORBIDDEN_KEYS.has(String(teacher.id))) {
+        try {
+          const { data: instRow } = await supabase.from('institutions').select('config_json').eq('id', institute_id).maybeSingle();
+          const instCfg = { ...parseJsonSafe(instRow?.config_json) };
+          const assignedMap = sanitizeTeacherAssignedMap(instCfg.teacher_assigned_sessions);
+          if (finalPermissions.assigned_sessions.length > 0) {
+            assignedMap[String(teacher.id)] = finalPermissions.assigned_sessions;
+          } else {
+            delete assignedMap[String(teacher.id)];
+          }
+          instCfg.teacher_assigned_sessions = assignedMap;
+          await supabase.from('institutions').update({ config_json: instCfg }).eq('id', institute_id);
+        } catch (syncErr) {
+          console.warn('Non-fatal: failed to sync teacher_assigned_sessions on create:', syncErr);
+        }
+      }
+
       return res.status(201).json({ success: true, teacher: {
         ...teacher,
         name: teacher.teacher_name,
@@ -223,61 +386,287 @@ export default async function handler(req, res) {
       return res.status(200).json({ success: true });
     }
 
-    if (action === 'attendance' && req.method === 'GET') {
-      const institute_id = req.query.institute_id || url.searchParams.get('institute_id');
-      const date = req.query.date || url.searchParams.get('date');
+    if ((action === 'attendance' || action === 'get-attendance') && req.method === 'GET') {
+      const institute_id = String(req.query.institute_id || url.searchParams.get('institute_id') || '').trim();
+      const date = String(req.query.date || url.searchParams.get('date') || '').trim();
+      const rawSession = req.query.session || url.searchParams.get('session') || '';
+      const session = rawSession ? String(rawSession).trim() : '';
       if (!institute_id || !date) return res.status(400).json({ error: 'Institute ID and date are required' });
+      if (!DATE_RE.test(date)) return res.status(400).json({ error: 'Invalid date format (expected YYYY-MM-DD)' });
       
       const { data: instData, error: instError } = await supabase.from('institutions').select('config_json').eq('id', institute_id).single();
       if (instError) throw instError;
       
-      const config = instData.config_json || {};
-      const attendanceData = config.teacher_attendance?.[date] || {};
+      const config = parseJsonSafe(instData.config_json);
+      const configuredSessions = sanitizeSessionsList(config.teacher_attendance_sessions);
+      const multiSessionEnabled = Boolean(config.teacher_multi_session_enabled);
+      const teacherAssignedSessions = sanitizeTeacherAssignedMap(config.teacher_assigned_sessions);
+      const allSessionsForDate =
+        config.teacher_attendance_by_session && typeof config.teacher_attendance_by_session[date] === 'object'
+          ? config.teacher_attendance_by_session[date]
+          : {};
+
+      let attendanceData: Record<string, any> = {};
+      if (session && session !== 'default') {
+        const cleanSession = sanitizeSessionId(session);
+        if (!cleanSession) return res.status(400).json({ error: 'Invalid session ID' });
+        attendanceData = allSessionsForDate?.[cleanSession] || {};
+      } else {
+        attendanceData = config.teacher_attendance?.[date] || {};
+      }
       
-      return res.status(200).json({ attendance: attendanceData });
+      return res.status(200).json({
+        attendance: attendanceData,
+        all_sessions_for_date: allSessionsForDate,
+        configured_sessions: configuredSessions,
+        teacher_multi_session_enabled: multiSessionEnabled,
+        teacher_assigned_sessions: teacherAssignedSessions
+      });
     }
 
     if (action === 'save-attendance' && req.method === 'POST') {
-      const { institute_id, date, attendance } = body;
-      if (!institute_id || !date || !attendance) return res.status(400).json({ error: 'Missing required fields' });
+      const { institute_id, date, attendance, session } = body;
+      if (!institute_id || !date || !attendance || typeof attendance !== 'object' || Array.isArray(attendance)) {
+        return res.status(400).json({ error: 'Missing required fields' });
+      }
+      const cleanDate = String(date).trim();
+      if (!DATE_RE.test(cleanDate)) {
+        return res.status(400).json({ error: 'Invalid date format (expected YYYY-MM-DD)' });
+      }
       
       const { data: instData, error: instError } = await supabase.from('institutions').select('config_json').eq('id', institute_id).single();
       if (instError) throw instError;
       
-      const config = instData.config_json || {};
-      if (!config.teacher_attendance) config.teacher_attendance = {};
-      
-      config.teacher_attendance[date] = attendance;
+      const config = { ...parseJsonSafe(instData.config_json) };
+      if (!config.teacher_attendance || typeof config.teacher_attendance !== 'object') {
+        config.teacher_attendance = {};
+      }
+
+      const rawSession = session !== undefined && session !== null ? String(session).trim() : '';
+      if (rawSession && rawSession !== 'default') {
+        const cleanSession = sanitizeSessionId(rawSession);
+        if (!cleanSession) {
+          return res.status(400).json({ error: 'Invalid session ID' });
+        }
+
+        const bySessionAll =
+          config.teacher_attendance_by_session && typeof config.teacher_attendance_by_session === 'object'
+            ? { ...config.teacher_attendance_by_session }
+            : {};
+        const daySessions =
+          bySessionAll[cleanDate] && typeof bySessionAll[cleanDate] === 'object'
+            ? { ...bySessionAll[cleanDate] }
+            : {};
+
+        // Sanitize incoming session attendance map against forbidden keys
+        const cleanAttMap: Record<string, any> = {};
+        Object.keys(attendance).forEach((tid) => {
+          if (FORBIDDEN_KEYS.has(tid)) return;
+          cleanAttMap[tid] = attendance[tid];
+        });
+
+        daySessions[cleanSession] = cleanAttMap;
+        bySessionAll[cleanDate] = daySessions;
+        config.teacher_attendance_by_session = bySessionAll;
+
+        // Compute daily summary rollup into config.teacher_attendance[date][teacherId]
+        const { data: instTeachers } = await supabase
+          .from('teachers')
+          .select('id, permissions')
+          .eq('institution_id', institute_id);
+
+        const configAssignedMap = sanitizeTeacherAssignedMap(config.teacher_assigned_sessions);
+        const teacherAssignedMap = new Map<string, string[]>();
+        (instTeachers || []).forEach((t: any) => {
+          const tid = String(t.id);
+          if (Object.prototype.hasOwnProperty.call(configAssignedMap, tid)) {
+            teacherAssignedMap.set(tid, configAssignedMap[tid]);
+          } else {
+            const perms = parseJsonSafe(t.permissions);
+            teacherAssignedMap.set(tid, sanitizeAssignedSessions(perms?.assigned_sessions));
+          }
+        });
+        Object.keys(configAssignedMap).forEach((tid) => {
+          if (!teacherAssignedMap.has(tid)) {
+            teacherAssignedMap.set(tid, configAssignedMap[tid]);
+          }
+        });
+
+        const existingRollupDay =
+          config.teacher_attendance[cleanDate] && typeof config.teacher_attendance[cleanDate] === 'object'
+            ? { ...config.teacher_attendance[cleanDate] }
+            : {};
+
+        const allTeacherIds = new Set<string>(Object.keys(existingRollupDay));
+        Object.keys(daySessions).forEach((sKey) => {
+          const sMap = daySessions[sKey];
+          if (sMap && typeof sMap === 'object') {
+            Object.keys(sMap).forEach((tid) => {
+              if (!FORBIDDEN_KEYS.has(tid)) allTeacherIds.add(tid);
+            });
+          }
+        });
+
+        const configuredSessionIds = sanitizeSessionsList(config.teacher_attendance_sessions).map((s) => s.id);
+
+        allTeacherIds.forEach((tid) => {
+          const entries: Array<{ status: string; raw: any }> = [];
+          Object.keys(daySessions).forEach((sKey) => {
+            const val = daySessions[sKey]?.[tid];
+            const st = extractAttendanceStatus(val);
+            if (st) entries.push({ status: st, raw: val });
+          });
+          if (entries.length === 0) return;
+
+          const assigned = teacherAssignedMap.get(tid) || [];
+          const expectedSessionIds = assigned.length > 0 ? assigned : configuredSessionIds;
+
+          const presentEntry = entries.find((e) => e.status === 'present');
+          const lateEntry = entries.find((e) => e.status === 'late');
+          const halfDayEntry = entries.find((e) => e.status === 'half_day');
+          const allHoliday = entries.every((e) => e.status === 'holiday');
+          const allLeave = entries.every((e) => e.status === 'leave');
+          const allAbsent = entries.every((e) => e.status === 'absent');
+
+          if (presentEntry) {
+            existingRollupDay[tid] = 'present';
+          } else if (lateEntry) {
+            existingRollupDay[tid] = typeof lateEntry.raw === 'object' && lateEntry.raw !== null ? lateEntry.raw : 'late';
+          } else if (halfDayEntry) {
+            existingRollupDay[tid] = 'half_day';
+          } else if (allHoliday) {
+            existingRollupDay[tid] = 'holiday';
+          } else if (allLeave && (expectedSessionIds.length === 0 || entries.length >= expectedSessionIds.length || entries.every((e) => e.status === 'leave'))) {
+            existingRollupDay[tid] = 'leave';
+          } else if (allAbsent) {
+            existingRollupDay[tid] = 'absent';
+          } else if (entries.some((e) => e.status === 'leave') && !entries.some((e) => e.status === 'absent')) {
+            existingRollupDay[tid] = 'leave';
+          } else {
+            existingRollupDay[tid] = 'absent';
+          }
+        });
+
+        config.teacher_attendance[cleanDate] = existingRollupDay;
+      } else {
+        const cleanAttMap: Record<string, any> = {};
+        Object.keys(attendance).forEach((tid) => {
+          if (FORBIDDEN_KEYS.has(tid)) return;
+          cleanAttMap[tid] = attendance[tid];
+        });
+        config.teacher_attendance[cleanDate] = cleanAttMap;
+      }
       
       const { error: updateError } = await supabase.from('institutions').update({ config_json: config }).eq('id', institute_id);
       if (updateError) throw updateError;
       
-      return res.status(200).json({ success: true });
+      return res.status(200).json({
+        success: true,
+        all_sessions_for_date: config.teacher_attendance_by_session?.[cleanDate] || {},
+        daily_rollup: config.teacher_attendance?.[cleanDate] || {}
+      });
+    }
+
+    if (action === 'save-teacher-sessions' && req.method === 'POST') {
+      const { institute_id, sessions, enabled, teacher_assigned_sessions, attendance_settings } = body;
+      if (!institute_id) return res.status(400).json({ error: 'Institute ID is required' });
+
+      const authCheck = await authorizeInstitutionCaller(req, String(institute_id));
+      if (!authCheck.ok) {
+        return res.status(authCheck.status).json({ error: authCheck.error });
+      }
+
+      const cleanSessions = sanitizeSessionsList(sessions);
+      const nextEnabled = Boolean(enabled);
+      const validSessionIds = new Set(cleanSessions.map((s) => s.id));
+
+      const { data: instData, error: instError } = await supabase.from('institutions').select('config_json').eq('id', institute_id).single();
+      if (instError) throw instError;
+
+      const existingConfig = parseJsonSafe(instData.config_json);
+      const updatedConfig: Record<string, any> = {
+        ...existingConfig,
+        teacher_attendance_sessions: cleanSessions,
+        teacher_multi_session_enabled: nextEnabled && cleanSessions.length > 0
+      };
+
+      if (teacher_assigned_sessions && typeof teacher_assigned_sessions === 'object' && !Array.isArray(teacher_assigned_sessions)) {
+        updatedConfig.teacher_assigned_sessions = sanitizeTeacherAssignedMap(teacher_assigned_sessions, validSessionIds);
+      }
+
+      if (attendance_settings && typeof attendance_settings === 'object' && !Array.isArray(attendance_settings)) {
+        const existingAtt = parseJsonSafe(existingConfig.attendance_settings);
+        const nextAtt = { ...existingAtt };
+        if (typeof attendance_settings.teacher_start_time === 'string' && TIME_HHMM_RE.test(attendance_settings.teacher_start_time.trim())) {
+          nextAtt.teacher_start_time = attendance_settings.teacher_start_time.trim();
+        }
+        if (typeof attendance_settings.teacher_end_time === 'string' && TIME_HHMM_RE.test(attendance_settings.teacher_end_time.trim())) {
+          nextAtt.teacher_end_time = attendance_settings.teacher_end_time.trim();
+        }
+        if (attendance_settings.teacher_late_grace_minutes !== undefined) {
+          const grace = Number(attendance_settings.teacher_late_grace_minutes);
+          if (!Number.isNaN(grace) && grace >= 0 && grace <= 180) {
+            nextAtt.teacher_late_grace_minutes = Math.floor(grace);
+          }
+        }
+        updatedConfig.attendance_settings = nextAtt;
+      }
+
+      const { error: updateError } = await supabase.from('institutions').update({ config_json: updatedConfig }).eq('id', institute_id);
+      if (updateError) throw updateError;
+
+      return res.status(200).json({
+        success: true,
+        teacher_attendance_sessions: updatedConfig.teacher_attendance_sessions,
+        teacher_multi_session_enabled: updatedConfig.teacher_multi_session_enabled,
+        teacher_assigned_sessions: sanitizeTeacherAssignedMap(updatedConfig.teacher_assigned_sessions),
+        attendance_settings: updatedConfig.attendance_settings || {}
+      });
     }
 
     if (action === 'attendance-report' && req.method === 'GET') {
-      const institute_id = req.query.institute_id || url.searchParams.get('institute_id');
-      const month = req.query.month || url.searchParams.get('month'); // YYYY-MM
+      const institute_id = String(req.query.institute_id || url.searchParams.get('institute_id') || '').trim();
+      const month = String(req.query.month || url.searchParams.get('month') || '').trim(); // YYYY-MM or YYYY-MM-DD or YYYY
       if (!institute_id) return res.status(400).json({ error: 'Institute ID is required' });
+      if (month && !MONTH_FILTER_RE.test(month)) {
+        return res.status(400).json({ error: 'Invalid month filter format' });
+      }
       
       const { data: instData, error: instError } = await supabase.from('institutions').select('config_json').eq('id', institute_id).single();
       if (instError) throw instError;
       
-      const config = instData.config_json || {};
-      const allAttendance = config.teacher_attendance || {};
+      const config = parseJsonSafe(instData.config_json);
+      const allAttendance = config.teacher_attendance && typeof config.teacher_attendance === 'object' ? config.teacher_attendance : {};
+      const allSessionAttendance = config.teacher_attendance_by_session && typeof config.teacher_attendance_by_session === 'object' ? config.teacher_attendance_by_session : {};
+      const configuredSessions = sanitizeSessionsList(config.teacher_attendance_sessions);
+      const multiSessionEnabled = Boolean(config.teacher_multi_session_enabled);
+      const teacherAssignedSessions = sanitizeTeacherAssignedMap(config.teacher_assigned_sessions);
       
-      // Filter by month if provided
-      let result = allAttendance;
+      // Filter by month/date/year if provided
+      let result: Record<string, any> = allAttendance;
+      let sessionResult: Record<string, any> = allSessionAttendance;
       if (month) {
         result = {};
         Object.keys(allAttendance).forEach(date => {
-          if (date.startsWith(month as string)) {
+          if (date.startsWith(month)) {
             result[date] = allAttendance[date];
+          }
+        });
+        sessionResult = {};
+        Object.keys(allSessionAttendance).forEach(date => {
+          if (date.startsWith(month)) {
+            sessionResult[date] = allSessionAttendance[date];
           }
         });
       }
       
-      return res.status(200).json({ report: result });
+      return res.status(200).json({
+        report: result,
+        session_report: sessionResult,
+        configured_sessions: configuredSessions,
+        teacher_multi_session_enabled: multiSessionEnabled,
+        teacher_assigned_sessions: teacherAssignedSessions
+      });
     }
 
     if (action === 'update' && req.method === 'PUT') {
@@ -288,7 +677,7 @@ export default async function handler(req, res) {
         ? String(qualification).trim()
         : (typeof permissions?.qualification === 'string' ? permissions.qualification.trim() : "");
 
-      const finalPermissions = {
+      const finalPermissions: Record<string, any> = {
         ...permissions,
         qualification: cleanQualification,
         address,
@@ -298,6 +687,9 @@ export default async function handler(req, res) {
         teacher_id_number: teacher_id_number !== undefined ? String(teacher_id_number).trim() : (permissions?.teacher_id_number || ""),
         biometric_id: biometric_id !== undefined ? String(biometric_id).trim() : (permissions?.biometric_id || "")
       };
+      if (Array.isArray(permissions?.assigned_sessions)) {
+        finalPermissions.assigned_sessions = sanitizeAssignedSessions(permissions.assigned_sessions);
+      }
       if (pin) {
         finalPermissions.raw_password = pin;
       }
@@ -331,6 +723,28 @@ export default async function handler(req, res) {
 
       if (teacherResult.error) throw teacherResult.error;
       if (profileResult.error) throw profileResult.error;
+
+      // Sync teacher_assigned_sessions inside institution config_json if assigned_sessions was sent
+      if (Array.isArray(permissions?.assigned_sessions) && !FORBIDDEN_KEYS.has(String(id))) {
+        try {
+          const { data: teacherRow } = await supabase.from('teachers').select('institution_id').eq('id', id).maybeSingle();
+          const instId = teacherRow?.institution_id;
+          if (instId) {
+            const { data: instRow } = await supabase.from('institutions').select('config_json').eq('id', instId).maybeSingle();
+            const instCfg = { ...parseJsonSafe(instRow?.config_json) };
+            const assignedMap = sanitizeTeacherAssignedMap(instCfg.teacher_assigned_sessions);
+            if (finalPermissions.assigned_sessions.length > 0) {
+              assignedMap[String(id)] = finalPermissions.assigned_sessions;
+            } else {
+              delete assignedMap[String(id)];
+            }
+            instCfg.teacher_assigned_sessions = assignedMap;
+            await supabase.from('institutions').update({ config_json: instCfg }).eq('id', instId);
+          }
+        } catch (syncErr) {
+          console.warn('Non-fatal: failed to sync teacher_assigned_sessions on update:', syncErr);
+        }
+      }
 
       return res.status(200).json({
         success: true,

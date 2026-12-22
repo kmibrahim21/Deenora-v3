@@ -282,12 +282,61 @@ export const TeacherPayrollManager: React.FC<TeacherPayrollManagerProps> = ({
 
   const payrollSettings = useMemo(() => getEffectivePayrollSettings(liveConfig), [liveConfig]);
 
-  const attendanceMap = useMemo(
-    () => (liveConfig?.teacher_attendance && typeof liveConfig.teacher_attendance === 'object'
-      ? liveConfig.teacher_attendance
-      : {}),
-    [liveConfig]
-  );
+  const attendanceMap = useMemo(() => {
+    const baseDaily =
+      liveConfig?.teacher_attendance && typeof liveConfig.teacher_attendance === 'object'
+        ? liveConfig.teacher_attendance
+        : {};
+    const bySession =
+      liveConfig?.teacher_attendance_by_session && typeof liveConfig.teacher_attendance_by_session === 'object'
+        ? liveConfig.teacher_attendance_by_session
+        : null;
+
+    if (!bySession) return baseDaily;
+
+    const merged: Record<string, Record<string, any>> = { ...baseDaily };
+    Object.keys(bySession).forEach((dateStr) => {
+      const daySessions = bySession[dateStr];
+      if (!daySessions || typeof daySessions !== 'object') return;
+      const existingDay =
+        merged[dateStr] && typeof merged[dateStr] === 'object' ? { ...merged[dateStr] } : {};
+
+      const teacherIds = new Set<string>();
+      Object.keys(daySessions).forEach((sKey) => {
+        const sMap = daySessions[sKey];
+        if (sMap && typeof sMap === 'object') {
+          Object.keys(sMap).forEach((tid) => teacherIds.add(tid));
+        }
+      });
+
+      teacherIds.forEach((tid) => {
+        if (existingDay[tid] !== undefined) return;
+        const statuses: Array<{ status: string; raw: any }> = [];
+        Object.keys(daySessions).forEach((sKey) => {
+          const raw = daySessions[sKey]?.[tid];
+          const st = typeof raw === 'string' ? raw : typeof raw === 'object' ? raw?.status : null;
+          if (typeof st === 'string' && st) statuses.push({ status: st.toLowerCase(), raw });
+        });
+        if (statuses.length === 0) return;
+
+        if (statuses.some((e) => e.status === 'present')) existingDay[tid] = 'present';
+        else if (statuses.some((e) => e.status === 'late')) {
+          const lateObj = statuses.find((e) => e.status === 'late')?.raw;
+          existingDay[tid] = typeof lateObj === 'object' && lateObj !== null ? lateObj : 'late';
+        } else if (statuses.some((e) => e.status === 'half_day')) existingDay[tid] = 'half_day';
+        else if (statuses.every((e) => e.status === 'holiday')) existingDay[tid] = 'holiday';
+        else if (statuses.every((e) => e.status === 'leave')) existingDay[tid] = 'leave';
+        else if (statuses.every((e) => e.status === 'absent')) existingDay[tid] = 'absent';
+        else if (statuses.some((e) => e.status === 'leave') && !statuses.some((e) => e.status === 'absent')) {
+          existingDay[tid] = 'leave';
+        } else existingDay[tid] = 'absent';
+      });
+
+      merged[dateStr] = existingDay;
+    });
+
+    return merged;
+  }, [liveConfig]);
 
   const monthAdjustments = useMemo<Record<string, TeacherPayrollAdjustment>>(() => {
     const allAdj = liveConfig?.payroll_adjustments;

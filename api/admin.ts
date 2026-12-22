@@ -3828,7 +3828,7 @@ export default async function handler(req, res) {
 
       const { data: inst, error: instErr } = await supabase
         .from('institutions')
-        .select('id, name, email, is_super_admin')
+        .select('id, name, email, is_super_admin, config_json')
         .eq('id', targetInstId)
         .maybeSingle();
 
@@ -3893,10 +3893,43 @@ export default async function handler(req, res) {
 
       if (resetErr) throw resetErr;
 
+      // Sync institutions.config_json.user_pin cleanly (preserving all other keys)
+      let currentConfig: Record<string, any> = {};
+      if (inst.config_json && typeof inst.config_json === 'object' && !Array.isArray(inst.config_json)) {
+        currentConfig = { ...inst.config_json };
+      } else if (typeof inst.config_json === 'string') {
+        try {
+          const parsed = JSON.parse(inst.config_json);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            currentConfig = parsed;
+          }
+        } catch {
+          currentConfig = {};
+        }
+      }
+
+      const { error: pinSyncErr } = await supabase
+        .from('institutions')
+        .update({
+          config_json: {
+            ...currentConfig,
+            user_pin: newPassword,
+          },
+        })
+        .eq('id', targetInstId);
+
+      if (pinSyncErr) {
+        console.error('Password updated in auth.users, failed to sync config_json.user_pin:', pinSyncErr);
+        return res.status(500).json({
+          error: 'লগইন পাসওয়ার্ড আপডেট হয়েছে, তবে প্রদর্শিত PIN সিঙ্ক করতে সমস্যা হয়েছে। আবার চেষ্টা করুন।',
+        });
+      }
+
       return res.status(200).json({
         success: true,
         updated_user_id: targetAuthUserId,
         email: targetAuthEmail,
+        user_pin: newPassword,
       });
     }
 
