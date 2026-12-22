@@ -1260,141 +1260,73 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className={`border-b ${isDark ? 'border-slate-700' : 'border-slate-200'}`}>
-                    <th rowSpan={hasActiveBreakdown ? 2 : 1} className="py-3 text-[10px] font-black text-slate-400 uppercase pr-3 align-middle whitespace-nowrap">Rank</th>
-                    <th rowSpan={hasActiveBreakdown ? 2 : 1} className={`py-3 text-[10px] font-black text-slate-400 uppercase pr-3 align-middle whitespace-nowrap ${hasActiveBreakdown ? (isDark ? 'border-r border-slate-800' : 'border-r border-slate-200') : ''}`}>Roll/Name</th>
+                    <th className="py-3 text-[10px] font-black text-slate-400 uppercase pr-3 align-middle whitespace-nowrap">Rank</th>
+                    <th className="py-3 text-[10px] font-black text-slate-400 uppercase pr-3 align-middle whitespace-nowrap">Roll/Name</th>
                     {subjects.map(s => (
                       <th
                         key={s}
-                        colSpan={hasActiveBreakdown ? termLegendItems.length + 1 : 1}
-                        className={`py-2.5 px-2 text-[10px] font-black uppercase text-center align-middle ${
-                          hasActiveBreakdown
-                            ? `${isDark ? 'text-slate-200 border-r-2 border-slate-700 border-b border-slate-800' : 'text-[#1E3A8A] border-r-2 border-slate-200 border-b border-slate-200'}`
-                            : 'text-slate-400 min-w-[90px]'
-                        }`}
+                        className="py-2.5 px-2 text-[10px] font-black text-slate-400 uppercase text-center align-middle min-w-[90px]"
                       >
                         {s}
                       </th>
                     ))}
-                    <th rowSpan={hasActiveBreakdown ? 2 : 1} className="py-3 px-2 text-[10px] font-black text-blue-400 uppercase text-center align-middle whitespace-nowrap">Total</th>
-                    <th rowSpan={hasActiveBreakdown ? 2 : 1} className="py-3 px-2 text-[10px] font-black text-purple-400 uppercase text-center align-middle whitespace-nowrap">GPA</th>
-                    <th rowSpan={hasActiveBreakdown ? 2 : 1} className="py-3 px-2 text-[10px] font-black text-emerald-400 uppercase text-center align-middle whitespace-nowrap">Grade</th>
-                    <th rowSpan={hasActiveBreakdown ? 2 : 1} className="py-3 px-2 text-[10px] font-black text-slate-400 uppercase text-center align-middle whitespace-nowrap">Action</th>
+                    <th className="py-3 px-2 text-[10px] font-black text-blue-400 uppercase text-center align-middle whitespace-nowrap">Total</th>
+                    <th className="py-3 px-2 text-[10px] font-black text-purple-400 uppercase text-center align-middle whitespace-nowrap">GPA</th>
+                    <th className="py-3 px-2 text-[10px] font-black text-emerald-400 uppercase text-center align-middle whitespace-nowrap">Grade</th>
+                    <th className="py-3 px-2 text-[10px] font-black text-slate-400 uppercase text-center align-middle whitespace-nowrap">Action</th>
                   </tr>
-                  {hasActiveBreakdown && (
-                    <tr className={`border-b ${isDark ? 'border-slate-700 bg-slate-800/50' : 'border-slate-200 bg-slate-50'}`}>
-                      {subjects.map(s => (
-                        <React.Fragment key={`${s}-subhdr`}>
-                          {termLegendItems.map((term, ti) => (
-                            <th
-                              key={`${s}-w-${ti}`}
-                              className={`py-1.5 px-2 text-center text-[10px] font-bold whitespace-nowrap ${
-                                isDark ? 'text-slate-300 border-r border-slate-800' : 'text-slate-600 border-r border-slate-200/80'
-                              }`}
-                            >
-                              {toDisplayNum(term.weight)}%
-                            </th>
-                          ))}
-                          <th
-                            className={`py-1.5 px-2 text-center text-[10px] font-black whitespace-nowrap ${
-                              isDark
-                                ? 'text-blue-300 bg-blue-950/40 border-r-2 border-slate-700'
-                                : 'text-[#1E3A8A] bg-blue-50/70 border-r-2 border-slate-200'
-                            }`}
-                          >
-                            {lang === 'bn' ? 'মোট' : 'Tot'}
-                          </th>
-                        </React.Fragment>
-                      ))}
-                    </tr>
-                  )}
                 </thead>
                 <tbody>
                   {calculatedData.map((student) => (
                     <tr key={student.id} className={`border-b ${isDark ? 'border-slate-800/60 hover:bg-slate-800/30' : 'border-slate-100 hover:bg-slate-50/60'} last:border-0 transition-colors`}>
                       <td className={`py-3 pr-3 font-black whitespace-nowrap ${isDark ? 'text-blue-400' : 'text-[#2563EB]'}`}>#{student.rank}</td>
-                      <td className={`py-3 pr-3 ${hasActiveBreakdown ? (isDark ? 'border-r border-slate-800' : 'border-r border-slate-200') : ''}`}>
+                      <td className="py-3 pr-3">
                         <div className="flex flex-col">
                           <span className="text-[10px] font-black text-slate-400 leading-none mb-0.5">Roll: {student.roll}</span>
                           <span className={`font-black ${isDark ? 'text-slate-200' : 'text-[#1E3A8A]'} text-xs font-noto truncate max-w-[140px]`}>{student.student_name}</span>
                         </div>
                       </td>
-                      {hasActiveBreakdown ? (
-                        subjects.map(sub => {
-                          const det = student.subjectDetails?.[sub];
-                          const isSubFailed = Boolean(det?.failed) || det?.grade === 'F';
-                          const failedParts: string[] = [];
-                          if (det?.cq_failed) failedParts.push('CQ');
-                          if (det?.mcq_failed) failedParts.push('MCQ');
-                          if (det?.practical_failed) failedParts.push('PR');
-                          return (
-                            <React.Fragment key={`${student.id}-${sub}`}>
-                              {termLegendItems.map((term, ti) => {
-                                const tb = getTermEntry(student, sub, term, ti);
-                                const val = tb?.weightedMark;
-                                return (
-                                  <td
-                                    key={`${sub}-m-${ti}`}
-                                    className={`py-3 px-2 text-center font-mono text-xs font-semibold whitespace-nowrap ${
-                                      isSubFailed
-                                        ? isDark
-                                          ? 'bg-red-950/20 text-red-300 border-r border-slate-800'
-                                          : 'bg-red-50/50 text-red-700 border-r border-slate-200/80'
-                                        : isDark
-                                          ? 'text-slate-300 border-r border-slate-800'
-                                          : 'text-slate-600 border-r border-slate-200/80'
-                                    }`}
-                                  >
-                                    {val !== undefined && val !== null && val !== '' ? val : '-'}
-                                  </td>
-                                );
-                              })}
-                              <td
-                                className={`py-3 px-2 text-center font-mono text-xs font-black whitespace-nowrap ${
-                                  isSubFailed
-                                    ? isDark
-                                      ? 'bg-red-950/30 text-red-400 border-r-2 border-slate-700'
-                                      : 'bg-red-50/80 text-red-600 border-r-2 border-slate-200'
-                                    : isDark
-                                      ? 'bg-blue-950/25 text-blue-300 border-r-2 border-slate-700'
-                                      : 'bg-blue-50/50 text-[#2563EB] border-r-2 border-slate-200'
-                                }`}
-                              >
-                                <div className="flex flex-col items-center">
-                                  <span>{student.marks[sub] || '-'}</span>
-                                  {isSubFailed && (
-                                    <span className="text-[9px] font-black text-red-600 dark:text-red-400 bg-red-100 dark:bg-red-950/70 px-1 rounded mt-0.5 leading-tight">
-                                      {failedParts.length > 0 ? `F (${failedParts.join('/')})` : 'F'}
-                                    </span>
-                                  )}
-                                </div>
-                              </td>
-                            </React.Fragment>
-                          );
-                        })
-                      ) : (
-                        subjects.map(sub => {
-                          const det = student.subjectDetails?.[sub];
-                          const isSubFailed = Boolean(det?.failed) || det?.grade === 'F';
-                          const failedParts: string[] = [];
-                          if (det?.cq_failed) failedParts.push('CQ');
-                          if (det?.mcq_failed) failedParts.push('MCQ');
-                          if (det?.practical_failed) failedParts.push('PR');
-                          return (
-                            <td key={sub} className={`py-3 px-2 text-center align-middle ${isSubFailed ? 'bg-red-50/60 dark:bg-red-950/20' : ''}`}>
-                              <div className="flex flex-col items-center">
+                      {subjects.map(sub => {
+                        const det = student.subjectDetails?.[sub];
+                        const isSubFailed = Boolean(det?.failed) || det?.grade === 'F';
+                        const failedParts: string[] = [];
+                        if (det?.cq_failed) failedParts.push('CQ');
+                        if (det?.mcq_failed) failedParts.push('MCQ');
+                        if (det?.practical_failed) failedParts.push('PR');
+                        const subTerms = Array.isArray(student.termBreakdown?.[sub]) ? student.termBreakdown[sub] : [];
+                        return (
+                          <td key={sub} className={`py-3 px-2 text-center align-middle ${isSubFailed ? 'bg-red-50/60 dark:bg-red-950/20' : ''}`}>
+                            <div className="flex flex-col items-center">
+                              {hasActiveBreakdown && subTerms.length > 0 ? (
+                                <>
+                                  <div className="flex flex-col gap-0.5 w-full mb-1">
+                                    {subTerms.map((tb: any, ti: number) => (
+                                      <div key={ti} className="flex items-center justify-between gap-1.5 text-[10px] leading-tight">
+                                        <span className="font-bold text-slate-400">T{ti + 1}:</span>
+                                        <span className={`font-mono font-semibold ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
+                                          {tb?.weightedMark !== undefined && tb?.weightedMark !== null && tb?.weightedMark !== '' ? tb.weightedMark : '-'}
+                                        </span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                  <div className={`w-full border-t ${isDark ? 'border-slate-700' : 'border-slate-200'} pt-0.5 font-black text-xs ${isSubFailed ? 'text-red-600 dark:text-red-400' : (isDark ? 'text-blue-300' : 'text-[#2563EB]')}`}>
+                                    {student.marks[sub] || '-'}
+                                  </div>
+                                </>
+                              ) : (
                                 <span className={`font-black text-xs ${isSubFailed ? 'text-red-600 dark:text-red-400' : (isDark ? 'text-slate-300' : 'text-slate-700')}`}>
                                   {student.marks[sub] || '-'}
                                 </span>
-                                {isSubFailed && (
-                                  <span className="text-[9px] font-black text-red-600 dark:text-red-400 bg-red-100 dark:bg-red-950/70 px-1 rounded mt-0.5">
-                                    {failedParts.length > 0 ? `F (${failedParts.join('/')})` : 'F'}
-                                  </span>
-                                )}
-                              </div>
-                            </td>
-                          );
-                        })
-                      )}
+                              )}
+                              {isSubFailed && (
+                                <span className="text-[9px] font-black text-red-600 dark:text-red-400 bg-red-100 dark:bg-red-950/70 px-1 rounded mt-0.5">
+                                  {failedParts.length > 0 ? `F (${failedParts.join('/')})` : 'F'}
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                        );
+                      })}
                       <td className={`py-3 px-2 text-center font-black whitespace-nowrap ${isDark ? 'text-blue-400' : 'text-[#2563EB]'} text-xs`}>{student.total}</td>
                       <td className={`py-3 px-2 text-center font-black whitespace-nowrap text-xs ${student.grade === 'F' ? 'text-red-600 dark:text-red-400' : 'text-purple-600'}`}>{student.gpa}</td>
                       <td className={`py-3 px-2 text-center font-black whitespace-nowrap text-xs ${student.grade === 'F' ? 'text-red-600 dark:text-red-400' : 'text-emerald-500'}`}>{student.grade}</td>

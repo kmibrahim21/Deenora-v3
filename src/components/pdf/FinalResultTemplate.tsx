@@ -95,17 +95,28 @@ export const FinalResultTemplate: React.FC<FinalResultProps> = ({ title, classNa
   }, [includeBreakdown, students, subjects]);
 
   const hasTermBreakdown = includeBreakdown && termLegendItems.length > 0;
-  const termCount = termLegendItems.length;
-  const subColsPerSubject = termCount + 1;
-  const totalSubCols = hasTermBreakdown ? subjects.length * subColsPerSubject : subjects.length;
+  const maxTermRows = React.useMemo(() => {
+    if (!includeBreakdown) return 0;
+    let max = termLegendItems.length;
+    for (const std of students || []) {
+      const bd = std?.termBreakdown;
+      if (!bd || typeof bd !== 'object') continue;
+      for (const sub of subjects || []) {
+        const list = bd[sub];
+        if (Array.isArray(list) && list.length > max) {
+          max = list.length;
+        }
+      }
+    }
+    return max;
+  }, [includeBreakdown, termLegendItems.length, students, subjects]);
 
   const subjectCount = subjects.length;
-  const isDense = subjectCount >= 9 || (hasTermBreakdown && totalSubCols >= 24);
-  const isUltraDense = subjectCount >= 12 || (hasTermBreakdown && totalSubCols >= 36);
+  const isDense = subjectCount >= 9;
+  const isUltraDense = subjectCount >= 12;
 
-  // Because each student row is now a single clean horizontal line, fit 14–15 rows per page comfortably
-  const ROWS_PER_PAGE = hasTermBreakdown
-    ? (isDense ? 14 : 15)
+  const ROWS_PER_PAGE = includeBreakdown
+    ? (maxTermRows >= 4 ? 7 : maxTermRows === 3 ? 8 : 10)
     : 15;
   const totalPages = Math.ceil(students.length / ROWS_PER_PAGE) || 1;
 
@@ -118,21 +129,6 @@ export const FinalResultTemplate: React.FC<FinalResultProps> = ({ title, classNa
     gpa: isBefaq ? 44 : (isUltraDense ? 36 : 42),
     attendance: isUltraDense ? 36 : isDense ? 40 : 48,
     rank: isUltraDense ? 32 : isDense ? 36 : 42,
-  };
-
-  // Helper to match a term entry safely without shifting columns when a term is absent
-  const getTermEntry = (std: any, sub: string, term: { examName: string; weight: number | string }, idx: number) => {
-    const list = std?.termBreakdown?.[sub];
-    if (!Array.isArray(list) || list.length === 0) return null;
-    const exact = list.find(
-      (tb: any) =>
-        String(tb?.examName || '').trim() === term.examName.trim() &&
-        String(tb?.weight ?? '') === String(term.weight ?? '')
-    );
-    if (exact) return exact;
-    if (list.length === termLegendItems.length) return list[idx] || null;
-    const byName = list.find((tb: any) => String(tb?.examName || '').trim() === term.examName.trim());
-    return byName || null;
   };
 
   return (
@@ -204,18 +200,7 @@ export const FinalResultTemplate: React.FC<FinalResultProps> = ({ title, classNa
                 <colgroup>
                   <col style={{ width: `${colWidths.roll}px` }} />
                   <col style={{ width: `${colWidths.name}px` }} />
-                  {hasTermBreakdown ? (
-                    subjects.map((s) => (
-                      <React.Fragment key={s}>
-                        {termLegendItems.map((_, ti) => (
-                          <col key={`${s}-t${ti}`} />
-                        ))}
-                        <col key={`${s}-tot`} />
-                      </React.Fragment>
-                    ))
-                  ) : (
-                    subjects.map((s) => <col key={s} />)
-                  )}
+                  {subjects.map((s) => <col key={s} />)}
                   <col style={{ width: `${colWidths.total}px` }} />
                   <col style={{ width: `${colWidths.grade}px` }} />
                   <col style={{ width: `${colWidths.gpa}px` }} />
@@ -224,97 +209,72 @@ export const FinalResultTemplate: React.FC<FinalResultProps> = ({ title, classNa
                 </colgroup>
                 <thead>
                   <tr className="bg-slate-900 text-white">
-                    <th rowSpan={hasTermBreakdown ? 2 : 1} className="px-0.5 py-1.5 text-center font-black border-r border-slate-700 text-[9.5px] align-middle">{t.roll}</th>
-                    <th rowSpan={hasTermBreakdown ? 2 : 1} className="px-1.5 py-1.5 text-left font-black border-r border-slate-700 text-[9.5px] align-middle">{t.name}</th>
+                    <th className="px-0.5 py-1.5 text-center font-black border-r border-slate-700 text-[9.5px] align-middle">{t.roll}</th>
+                    <th className="px-1.5 py-1.5 text-left font-black border-r border-slate-700 text-[9.5px] align-middle">{t.name}</th>
                     {subjects.map((s) => (
                       <th
                         key={s}
-                        colSpan={hasTermBreakdown ? subColsPerSubject : 1}
-                        className={`px-0.5 ${hasTermBreakdown ? 'py-1 border-b border-slate-700' : 'py-1.5'} text-center ${hasTermBreakdown ? 'border-r-2 border-slate-500' : 'border-r border-slate-700'} align-middle overflow-hidden`}
+                        className="px-0.5 py-1.5 text-center border-r border-slate-700 align-middle overflow-hidden"
                       >
                         <div className={`mx-auto font-black uppercase leading-tight break-words whitespace-normal text-center ${
-                          isUltraDense ? 'text-[7px]' : isDense ? 'text-[7.5px]' : 'text-[8.5px]'
+                          isUltraDense ? 'text-[7.5px]' : isDense ? 'text-[8px]' : 'text-[9px]'
                         }`}>
                           {s}
                         </div>
                       </th>
                     ))}
-                    <th rowSpan={hasTermBreakdown ? 2 : 1} className="px-0.5 py-1.5 text-center font-black border-r border-slate-700 bg-slate-800 text-[9.5px] align-middle">{t.total}</th>
-                    <th rowSpan={hasTermBreakdown ? 2 : 1} className="px-0.5 py-1.5 text-center font-black border-r border-slate-700 bg-slate-800 text-[9.5px] align-middle">{t.grade}</th>
-                    <th rowSpan={hasTermBreakdown ? 2 : 1} className="px-0.5 py-1.5 text-center font-black border-r border-slate-700 bg-slate-800 text-[9.5px] align-middle">{t.gpa}</th>
-                    <th rowSpan={hasTermBreakdown ? 2 : 1} className="px-0.5 py-1.5 text-center font-black border-r border-slate-700 bg-amber-900 text-[8.5px] leading-tight align-middle">{t.attendance}</th>
-                    <th rowSpan={hasTermBreakdown ? 2 : 1} className="px-0.5 py-1.5 text-center font-black bg-slate-800 text-[9.5px] align-middle">{t.rank}</th>
+                    <th className="px-0.5 py-1.5 text-center font-black border-r border-slate-700 bg-slate-800 text-[9.5px] align-middle">{t.total}</th>
+                    <th className="px-0.5 py-1.5 text-center font-black border-r border-slate-700 bg-slate-800 text-[9.5px] align-middle">{t.grade}</th>
+                    <th className="px-0.5 py-1.5 text-center font-black border-r border-slate-700 bg-slate-800 text-[9.5px] align-middle">{t.gpa}</th>
+                    <th className="px-0.5 py-1.5 text-center font-black border-r border-slate-700 bg-amber-900 text-[8.5px] leading-tight align-middle">{t.attendance}</th>
+                    <th className="px-0.5 py-1.5 text-center font-black bg-slate-800 text-[9.5px] align-middle">{t.rank}</th>
                   </tr>
-                  {hasTermBreakdown && (
-                    <tr className="bg-slate-800 text-slate-100">
-                      {subjects.map((s) => (
-                        <React.Fragment key={`${s}-subhdr`}>
-                          {termLegendItems.map((term, ti) => (
-                            <th
-                              key={`${s}-w-${ti}`}
-                              className={`px-0 py-1 text-center font-bold border-r border-slate-700 whitespace-nowrap ${
-                                isUltraDense ? 'text-[6.5px]' : isDense ? 'text-[7px]' : 'text-[8px]'
-                              }`}
-                            >
-                              {toBnNum(term.weight)}%
-                            </th>
-                          ))}
-                          <th
-                            className={`px-0 py-1 text-center font-black bg-blue-900/90 text-white border-r-2 border-slate-500 whitespace-nowrap ${
-                              isUltraDense ? 'text-[6.5px]' : isDense ? 'text-[7px]' : 'text-[8px]'
-                            }`}
-                          >
-                            {isBangla ? 'মোট' : 'Tot'}
-                          </th>
-                        </React.Fragment>
-                      ))}
-                    </tr>
-                  )}
                 </thead>
                 <tbody className="divide-y divide-slate-200">
                   {pageData.map((std, idx) => (
                     <tr key={std.id || idx} className={idx % 2 === 0 ? 'bg-white' : 'bg-slate-50/60'}>
-                      <td className={`px-0.5 ${hasTermBreakdown ? 'py-1.5' : 'py-1'} text-center font-mono font-bold text-slate-900 border-r border-slate-200 ${isUltraDense ? 'text-[10px]' : isDense ? 'text-[10.5px]' : 'text-[12px]'}`}>
+                      <td className={`px-0.5 ${includeBreakdown ? 'py-1.5' : 'py-1'} text-center font-mono font-bold text-slate-900 border-r border-slate-200 ${isUltraDense ? 'text-[10px]' : isDense ? 'text-[10.5px]' : 'text-[12px]'}`}>
                         {std.roll ? toBnNum(std.roll) : '-'}
                       </td>
-                      <td className={`px-1.5 ${hasTermBreakdown ? 'py-1.5' : 'py-1'} font-bold text-slate-900 border-r border-slate-200 break-words leading-tight ${isUltraDense ? 'text-[9.5px]' : isDense ? 'text-[10px]' : 'text-[11px]'}`}>
+                      <td className={`px-1.5 ${includeBreakdown ? 'py-1.5' : 'py-1'} font-bold text-slate-900 border-r border-slate-200 break-words leading-tight ${isUltraDense ? 'text-[9.5px]' : isDense ? 'text-[10px]' : 'text-[11px]'}`}>
                         {std.student_name}
                       </td>
-                      {hasTermBreakdown ? (
-                        subjects.map((sub) => (
-                          <React.Fragment key={`${std.id || idx}-${sub}`}>
-                            {termLegendItems.map((term, ti) => {
-                              const tb = getTermEntry(std, sub, term, ti);
-                              const cleanMark = tb ? formatCleanNumber(tb.weightedMark) : '';
-                              return (
-                                <td
-                                  key={`${sub}-m-${ti}`}
-                                  className={`px-0 py-1.5 text-center font-mono font-medium text-slate-700 border-r border-slate-200 align-middle whitespace-nowrap ${
-                                    isUltraDense ? 'text-[7.5px]' : isDense ? 'text-[8.5px]' : 'text-[9.5px]'
-                                  }`}
-                                >
-                                  {cleanMark !== '' ? cleanMark : '-'}
-                                </td>
-                              );
-                            })}
-                            <td
-                              className={`px-0 py-1.5 text-center font-mono font-black text-blue-900 bg-blue-50/40 border-r-2 border-slate-300 align-middle whitespace-nowrap ${
-                                isUltraDense ? 'text-[8px]' : isDense ? 'text-[9px]' : 'text-[10px]'
-                              }`}
-                            >
-                              {formatCleanNumber(std.marks?.[sub]) || '-'}
-                            </td>
-                          </React.Fragment>
-                        ))
-                      ) : (
-                        subjects.map(sub => (
-                          <td key={sub} className={`${isDense ? 'px-1 py-0.5' : 'px-1.5 py-1'} text-center font-mono text-slate-900 border-r border-slate-200 align-middle overflow-hidden`}>
-                            <span className={`${isDense ? 'text-[11px]' : 'text-[12.5px]'} font-bold whitespace-nowrap`}>
-                              {formatCleanNumber(std.marks?.[sub]) || '-'}
-                            </span>
+                      {subjects.map(sub => {
+                        const subTerms = Array.isArray(std.termBreakdown?.[sub]) ? std.termBreakdown[sub] : [];
+                        const finalVal = formatCleanNumber(std.marks?.[sub]);
+                        return (
+                          <td key={sub} className={`${isDense ? 'px-1 py-1' : 'px-1.5 py-1'} text-center font-mono text-slate-900 border-r border-slate-200 align-middle overflow-hidden`}>
+                            {includeBreakdown && subTerms.length > 0 ? (
+                              <div className="flex flex-col items-center justify-center gap-0.5 leading-tight">
+                                {subTerms.map((tb: any, ti: number) => {
+                                  const wMark = formatCleanNumber(tb?.weightedMark);
+                                  const termLabel = `T${ti + 1}`;
+                                  return (
+                                    <div
+                                      key={ti}
+                                      className={`flex items-center justify-between gap-1 w-full px-0.5 text-slate-600 ${
+                                        isUltraDense ? 'text-[7px]' : isDense ? 'text-[7.5px]' : 'text-[8.5px]'
+                                      }`}
+                                    >
+                                      <span className="font-bold text-slate-500 shrink-0">{termLabel}:</span>
+                                      <span className="font-bold text-slate-800 whitespace-nowrap">{wMark !== '' ? wMark : '-'}</span>
+                                    </div>
+                                  );
+                                })}
+                                <div className={`w-full border-t border-slate-300 mt-0.5 pt-0.5 font-black text-blue-900 whitespace-nowrap ${
+                                  isUltraDense ? 'text-[8px]' : isDense ? 'text-[9px]' : 'text-[10px]'
+                                }`}>
+                                  {isBangla ? 'মোট' : 'Tot'}: {finalVal || '-'}
+                                </div>
+                              </div>
+                            ) : (
+                              <span className={`${isDense ? 'text-[11px]' : 'text-[12.5px]'} font-bold whitespace-nowrap`}>
+                                {finalVal || '-'}
+                              </span>
+                            )}
                           </td>
-                        ))
-                      )}
+                        );
+                      })}
                       <td className={`px-0.5 py-1.5 text-center font-mono font-bold text-blue-900 border-r border-slate-200 bg-blue-50/30 ${isUltraDense ? 'text-[9.5px]' : isDense ? 'text-[10.5px]' : 'text-[12px]'} whitespace-nowrap`}>
                         {toBnNum(formatCleanNumber(std.total))}
                       </td>

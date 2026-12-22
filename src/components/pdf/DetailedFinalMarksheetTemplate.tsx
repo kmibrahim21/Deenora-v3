@@ -713,51 +713,61 @@ export const DetailedFinalMarksheetTemplate: React.FC<DetailedFinalMarksheetProp
             <table className="w-full border-collapse table-fixed">
               <thead>
                 <tr className={`bg-[#1E3A8A] text-white ${headerText} font-black`}>
-                  <th className={`border border-blue-800/70 ${cellPy} px-1 text-center w-[34px]`}>
+                  <th rowSpan={2} className={`border border-blue-800/70 ${cellPy} px-1 text-center w-[34px] align-middle`}>
                     {t.sl}
                   </th>
-                  <th className={`border border-blue-800/70 ${cellPy} px-2 text-left`}>
+                  <th rowSpan={2} className={`border border-blue-800/70 ${cellPy} px-2 text-left align-middle`}>
                     {t.subject}
                   </th>
-                  <th className={`border border-blue-800/70 ${cellPy} px-1 text-center w-[46px]`}>
+                  <th rowSpan={2} className={`border border-blue-800/70 ${cellPy} px-1 text-center w-[46px] align-middle`}>
                     {t.full}
                   </th>
                   {terms.map((tm, tIdx) => (
                     <th
                       key={tIdx}
-                      className={`border border-blue-800/70 ${cellPy} px-1 text-center leading-tight`}
+                      colSpan={2}
+                      className={`border border-blue-800/70 ${cellPy} px-1 text-center leading-tight align-middle`}
                       style={{
                         width:
                           terms.length >= 5
-                            ? "70px"
+                            ? "76px"
                             : terms.length === 4
-                              ? "82px"
+                              ? "90px"
                               : terms.length === 3
-                                ? "96px"
-                                : "112px",
+                                ? "104px"
+                                : "120px",
                       }}
                     >
                       <div className="font-black leading-tight break-words">{tm.examName}</div>
-                      <div className="text-blue-200 font-bold text-[9px] mt-0.5">
-                        ({toBnNum(tm.weight)}%)
-                      </div>
                     </th>
                   ))}
-                  <th className={`border border-blue-800/70 ${cellPy} px-1 text-center bg-blue-950/50 leading-tight w-[68px]`}>
+                  <th rowSpan={2} className={`border border-blue-800/70 ${cellPy} px-1 text-center bg-blue-950/50 leading-tight w-[68px] align-middle`}>
                     <div>{t.finalTotal}</div>
                     <div className="text-blue-200 text-[8.5px] font-bold">
                       ({toBnNum(totalWeightPercent)}%)
                     </div>
                   </th>
-                  <th className={`border border-blue-800/70 ${cellPy} px-1 text-center ${isBefaq ? "w-[74px]" : "w-[44px]"}`}>
+                  <th rowSpan={2} className={`border border-blue-800/70 ${cellPy} px-1 text-center ${isBefaq ? "w-[74px]" : "w-[44px]"} align-middle`}>
                     {t.grade}
                   </th>
-                  <th className={`border border-blue-800/70 ${cellPy} px-1 text-center w-[48px]`}>
+                  <th rowSpan={2} className={`border border-blue-800/70 ${cellPy} px-1 text-center w-[48px] align-middle`}>
                     {t.point}
                   </th>
-                  <th className={`border border-blue-800/70 ${cellPy} px-1 text-center w-[48px] leading-tight`}>
+                  <th rowSpan={2} className={`border border-blue-800/70 ${cellPy} px-1 text-center w-[48px] leading-tight align-middle`}>
                     {t.highest}
                   </th>
+                </tr>
+                <tr className="bg-[#173073] text-blue-100 text-[9px] font-bold">
+                  {terms.map((tm, tIdx) => (
+                    <React.Fragment key={`subhdr-${tIdx}`}>
+                      <th className="border border-blue-800/70 py-1 px-0.5 text-center whitespace-nowrap">
+                        {isBangla ? "প্রাপ্ত" : "Obt"}
+                      </th>
+                      <th className="border border-blue-800/70 py-1 px-0.5 text-center bg-blue-900/60 text-blue-100 font-black whitespace-nowrap">
+                        {toBnNum(tm.weight)}%
+                      </th>
+                    </React.Fragment>
+                  ))}
                 </tr>
               </thead>
               <tbody>
@@ -808,25 +818,18 @@ export const DetailedFinalMarksheetTemplate: React.FC<DetailedFinalMarksheetProp
                           String(match.weightedMark).trim() !== "-";
 
                         return (
-                          <td
-                            key={tIdx}
-                            className={`border border-slate-300 ${cellPy} px-1 text-center leading-tight`}
-                          >
-                            {hasRaw ? (
-                              <div className="flex flex-col items-center justify-center leading-none">
-                                <span className={`font-black text-slate-900 ${primaryMarkText}`}>
-                                  {formatMark(match.rawMark)}
-                                </span>
-                                {hasWeighted && (
-                                  <span className={`${subWeightText} font-bold text-indigo-700/90 mt-[2px] whitespace-nowrap`}>
-                                    {toBnNum(tm.weight)}%: {formatMark(match.weightedMark)}
-                                  </span>
-                                )}
-                              </div>
-                            ) : (
-                              <span className="text-slate-400 font-bold">-</span>
-                            )}
-                          </td>
+                          <React.Fragment key={tIdx}>
+                            <td
+                              className={`border border-slate-300 ${cellPy} px-0.5 text-center font-bold text-slate-900 whitespace-nowrap`}
+                            >
+                              {hasRaw ? formatMark(match.rawMark) : "-"}
+                            </td>
+                            <td
+                              className={`border border-slate-300 ${cellPy} px-0.5 text-center font-black text-indigo-800 bg-indigo-50/35 whitespace-nowrap`}
+                            >
+                              {hasWeighted ? formatMark(match.weightedMark) : "-"}
+                            </td>
+                          </React.Fragment>
                         );
                       })}
 
@@ -876,23 +879,14 @@ export const DetailedFinalMarksheetTemplate: React.FC<DetailedFinalMarksheetProp
                     {formatMark(totalFullNum)}
                   </td>
                   {termTotals.map((tt, tIdx) => (
-                    <td
-                      key={tIdx}
-                      className={`border border-slate-300 ${cellPy} px-1 text-center leading-tight`}
-                    >
-                      {tt.hasAnyRaw ? (
-                        <div className="flex flex-col items-center leading-none">
-                          <span className="font-black text-slate-900">
-                            {toBnNum(formatCleanNumber(tt.rawSum))}
-                          </span>
-                          <span className={`${subWeightText} font-bold text-indigo-700 mt-[2px]`}>
-                            = {toBnNum(formatCleanNumber(tt.weightedSum))}
-                          </span>
-                        </div>
-                      ) : (
-                        "-"
-                      )}
-                    </td>
+                    <React.Fragment key={tIdx}>
+                      <td className={`border border-slate-300 ${cellPy} px-0.5 text-center font-black text-slate-900 whitespace-nowrap`}>
+                        {tt.hasAnyRaw ? toBnNum(formatCleanNumber(tt.rawSum)) : "-"}
+                      </td>
+                      <td className={`border border-slate-300 ${cellPy} px-0.5 text-center font-black text-indigo-800 bg-indigo-50/50 whitespace-nowrap`}>
+                        {tt.hasAnyRaw ? toBnNum(formatCleanNumber(tt.weightedSum)) : "-"}
+                      </td>
+                    </React.Fragment>
                   ))}
                   <td className={`border border-slate-300 ${cellPy} px-1 text-center bg-blue-100/80 text-[#1E3A8A] ${primaryMarkText}`}>
                     {hasAnyMark ? toBnNum(formatCleanNumber(totalObtainedNum)) : "-"}
