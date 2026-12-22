@@ -1049,7 +1049,7 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
       admit_card: config.modules?.admit_card ?? true,
       seat_plan: config.modules?.seat_plan ?? true,
       accounting: config.modules?.accounting ?? true,
-      academic_year_promotion: config.modules?.academic_year_promotion ?? false,
+      academic_year_promotion: config.modules?.academic_year_promotion ?? true,
       voice_broadcast: config.modules?.voice_broadcast ?? true,
       sms: config.modules?.sms ?? true,
       exam_routine: config.modules?.exam_routine ?? true,

@@ -201,7 +201,7 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
     resultSystem === "grading" || resultSystem === "high_school";
 
   const isPromotionActive = React.useMemo(() => {
-    return institutionConfig.modules?.academic_year_promotion ?? false;
+    return institutionConfig.modules?.academic_year_promotion ?? true;
   }, [institutionConfig]);
 
   const isSystemAdmin =
@@ -209,7 +209,7 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
   const canUsePromotionWidget =
     userRole === "super_admin" ||
     userRole === "manager" ||
-    Boolean(institutionConfig?.modules?.academic_year_promotion);
+    (institutionConfig?.modules?.academic_year_promotion ?? true);
   const allowSelfPromotion =
     institutionConfig?.allow_self_promotion !== false;
   const isPromotionLockedByAdmin =
@@ -366,7 +366,7 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
         return;
       }
       try {
-        let res = await supabase
+        let res: any = await supabase
           .from("promotion_logs")
           .select("student_id, from_class")
           .eq("institution_id", institution.id)
@@ -1478,6 +1478,7 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
   };
 
   const handleCreateYear = async () => {
+    if (!isSystemAdmin) return;
     if (!isPromotionActive || creatingYearLockRef.current) return;
     const trimmedName = newYearName.trim();
     if (!trimmedName || !startDate || !endDate) return;
@@ -2806,6 +2807,13 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
               .eq("id", newYearId);
             if (activateErr) throw activateErr;
           } else {
+            if (!isSystemAdmin) {
+              throw new Error(
+                lang === "bn"
+                  ? "প্রমোশনের জন্য পরবর্তী শিক্ষাবর্ষ এখনো যুক্ত করা হয়নি। অনুগ্রহ করে সাপোর্ট টিমের সাথে যোগাযোগ করুন—নতুন শিক্ষাবর্ষ যুক্ত করে দিলেই আপনি প্রমোশন সম্পন্ন করতে পারবেন।"
+                  : "No target academic year exists yet. Please contact the support team to add the next academic year before running promotion.",
+              );
+            }
             const { data: createdYear, error: createError } = await supabase
               .from("academic_years")
               .insert({
@@ -3127,25 +3135,27 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
               >
                 {lang === "bn" ? "সকল শিক্ষাবর্ষ" : "All Academic Years"}
               </h3>
-              <button
-                onClick={() => {
-                  if (!canUsePromotionWidget) return;
-                  setNewYearName("");
-                  setStartDate("");
-                  setEndDate("");
-                  setHijriStartDate("");
-                  setHijriEndDate("");
-                  setNewYearCopySourceId(currentYear?.id || academicYears[0]?.id || "");
-                  setNewYearCopyFees(true);
-                  setNewYearCopyExams(false);
-                  setShowNewYearModal(true);
-                }}
-                disabled={!canUsePromotionWidget}
-                className={`px-4 py-2 text-white font-black rounded-xl text-[10px] uppercase tracking-widest flex items-center gap-2 shadow-premium ${!canUsePromotionWidget ? "opacity-50 cursor-not-allowed bg-slate-400" : "bg-[#2563EB]"}`}
-              >
-                <Plus size={14} />{" "}
-                {lang === "bn" ? "নতুন শিক্ষাবর্ষ" : "New Year"}
-              </button>
+              {isSystemAdmin && (
+                <button
+                  onClick={() => {
+                    if (!canUsePromotionWidget) return;
+                    setNewYearName("");
+                    setStartDate("");
+                    setEndDate("");
+                    setHijriStartDate("");
+                    setHijriEndDate("");
+                    setNewYearCopySourceId(currentYear?.id || academicYears[0]?.id || "");
+                    setNewYearCopyFees(true);
+                    setNewYearCopyExams(false);
+                    setShowNewYearModal(true);
+                  }}
+                  disabled={!canUsePromotionWidget}
+                  className={`px-4 py-2 text-white font-black rounded-xl text-[10px] uppercase tracking-widest flex items-center gap-2 shadow-premium ${!canUsePromotionWidget ? "opacity-50 cursor-not-allowed bg-slate-400" : "bg-[#2563EB]"}`}
+                >
+                  <Plus size={14} />{" "}
+                  {lang === "bn" ? "নতুন শিক্ষাবর্ষ" : "New Year"}
+                </button>
+              )}
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -3765,24 +3775,30 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
                           ? "কোনো টার্গেট শিক্ষাবর্ষ পাওয়া যায়নি"
                           : "No Target Academic Year Found"}
                       </h4>
-                      <p className="text-xs font-semibold leading-relaxed">
-                        {lang === "bn"
-                          ? "প্রমোশন শুরু করার আগে অনুগ্রহ করে শিক্ষাবর্ষ তালিকা থেকে নতুন শিক্ষাবর্ষ তৈরি করুন।"
-                          : "Please create a new target academic year in the Academic Years tab before running promotion."}
+                      <p className="text-xs font-semibold leading-relaxed font-noto">
+                        {isSystemAdmin
+                          ? lang === "bn"
+                            ? "প্রমোশন শুরু করার আগে অনুগ্রহ করে শিক্ষাবর্ষ তালিকা থেকে নতুন শিক্ষাবর্ষ তৈরি করুন।"
+                            : "Please create a new target academic year in the Academic Years tab before running promotion."
+                          : lang === "bn"
+                            ? "প্রমোশনের জন্য পরবর্তী শিক্ষাবর্ষ এখনো যুক্ত করা হয়নি। অনুগ্রহ করে সাপোর্ট টিমের সাথে যোগাযোগ করুন—নতুন শিক্ষাবর্ষ যুক্ত করে দিলেই আপনি প্রমোশন সম্পন্ন করতে পারবেন।"
+                            : "The next academic year for promotion has not been added yet. Please contact the support team—once they add the new academic year, you will be able to complete promotion."}
                       </p>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setStep("status");
-                      setActiveTab("years");
-                    }}
-                    className="px-4 py-2.5 bg-[#2563EB] text-white font-black rounded-xl text-xs shrink-0 flex items-center justify-center gap-1.5 shadow-sm hover:bg-blue-700 transition-colors"
-                  >
-                    <Plus size={14} />
-                    {lang === "bn" ? "নতুন শিক্ষাবর্ষ যোগ করুন" : "Add New Academic Year"}
-                  </button>
+                  {isSystemAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStep("status");
+                        setActiveTab("years");
+                      }}
+                      className="px-4 py-2.5 bg-[#2563EB] text-white font-black rounded-xl text-xs shrink-0 flex items-center justify-center gap-1.5 shadow-sm hover:bg-blue-700 transition-colors"
+                    >
+                      <Plus size={14} />
+                      {lang === "bn" ? "নতুন শিক্ষাবর্ষ যোগ করুন" : "Add New Academic Year"}
+                    </button>
+                  )}
                 </div>
               ) : availableTargetYears.length === 1 && selectedTargetYear ? (
                 <div
@@ -5460,7 +5476,7 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
       </div>
 
       {/* New Year Modal */}
-      {showNewYearModal && (
+      {isSystemAdmin && showNewYearModal && (
         <div className="fixed inset-0 bg-slate-950/40 backdrop-blur-sm z-[10000] flex items-center justify-center p-4">
           <div
             className={`w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-[2.5rem] p-6 sm:p-8 shadow-2xl space-y-5 animate-in zoom-in-95 duration-300 ${isDark ? "bg-slate-900 border border-slate-800" : "bg-white"}`}

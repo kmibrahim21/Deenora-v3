@@ -1150,6 +1150,7 @@ const AuthenticatedApp: React.FC = () => {
           lang={lang}
           onUpdate={triggerRefresh}
           isAdmin={isAdmin}
+          userRole={role}
         />
       );
     }

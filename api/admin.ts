@@ -4371,7 +4371,7 @@ async function setupInstitution(supabase, userId, body, res) {
         seat_plan: true,
         exam_routine: true,
         accounting: true,
-        academic_year_promotion: false,
+        academic_year_promotion: true,
         voice_broadcast: true,
         sms: true,
         messages: false,

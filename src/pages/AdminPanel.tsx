@@ -618,7 +618,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
     exam: true,
     accounting: true,
     library: false,
-    academic_year_promotion: false,
+    academic_year_promotion: true,
     voice_broadcast: false,
     sms: true,
     messages: false,
@@ -745,7 +745,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
       exam: false,
       accounting: false,
       library: false,
-      academic_year_promotion: false,
+      academic_year_promotion: true,
       voice_broadcast: false,
       sms: false,
       messages: false,
@@ -2574,7 +2574,6 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
           exam: cleanUserModules.exam ?? isExamActive,
           accounting: cleanUserModules.accounting ?? false,
           library: cleanUserModules.library ?? false,
-          academic_year_promotion: cleanUserModules.academic_year_promotion ?? false,
           voice_broadcast: cleanUserModules.voice_broadcast ?? false,
           sms: cleanUserModules.sms ?? false,
           messages: cleanUserModules.messages ?? false,
@@ -2593,7 +2592,8 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
           hostel_management: cleanUserModules.hostel_management ?? false,
           public_website: cleanUserModules.public_website ?? false,
           ai_voice_autopilot: cleanUserModules.ai_voice_autopilot ?? false,
-          ...cleanUserModules
+          ...cleanUserModules,
+          academic_year_promotion: cleanUserModules.academic_year_promotion ?? true,
         });
       } else {
         setEditModules({
@@ -2601,7 +2601,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
           exam: isExamActive,
           accounting: true,
           library: false,
-          academic_year_promotion: false,
+          academic_year_promotion: true,
           voice_broadcast: true,
           sms: true,
           messages: false,

@@ -9,13 +9,15 @@ interface AcademicYearSetupRequiredProps {
   lang: Language;
   onUpdate: () => void;
   isAdmin: boolean;
+  userRole?: string;
 }
 
-export const AcademicYearSetupRequired: React.FC<AcademicYearSetupRequiredProps> = ({ madrasah, lang, onUpdate, isAdmin }) => {
+export const AcademicYearSetupRequired: React.FC<AcademicYearSetupRequiredProps> = ({ madrasah, lang, onUpdate, isAdmin, userRole }) => {
   const [showManager, setShowManager] = useState(false);
   const isDark = madrasah.theme === 'dark';
+  const canCreateYear = userRole === 'super_admin' || userRole === 'manager';
 
-  if (showManager && isAdmin) {
+  if (showManager && canCreateYear && isAdmin) {
     return (
       <div className="fixed inset-0 z-[100] bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
         <div className="w-full max-w-4xl max-h-[90vh] overflow-hidden rounded-3xl shadow-2xl">
@@ -24,6 +26,7 @@ export const AcademicYearSetupRequired: React.FC<AcademicYearSetupRequiredProps>
             onClose={() => setShowManager(false)} 
             onUpdate={onUpdate}
             lang={lang === 'bn' ? 'bn' : 'en'}
+            userRole={userRole}
           />
         </div>
       </div>
@@ -45,11 +48,11 @@ export const AcademicYearSetupRequired: React.FC<AcademicYearSetupRequiredProps>
 
       <p className={`text-lg max-w-lg mb-12 leading-relaxed font-medium ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
         {lang === 'bn' 
-          ? 'আপনার প্রতিষ্ঠানের কার্যক্রম শুরু করার জন্য প্রথমে একটি শিক্ষাবর্ষ তৈরি করুন। এটি শিক্ষার্থী ভর্তি, হাজিরা এবং ফি ম্যানেজমেন্টের জন্য অপরিহার্য।' 
-          : 'To start your institution\'s operations, please create an academic year first. This is essential for student enrollment, attendance, and fee management.'}
+          ? 'আপনার প্রতিষ্ঠানের কার্যক্রম শুরু করার জন্য প্রথমে একটি শিক্ষাবর্ষ সেটআপ করতে হবে। এটি শিক্ষার্থী ভর্তি, হাজিরা এবং ফি ম্যানেজমেন্টের জন্য অপরিহার্য।' 
+          : 'To start your institution\'s operations, an academic year must be set up first. This is essential for student enrollment, attendance, and fee management.'}
       </p>
 
-      {isAdmin ? (
+      {canCreateYear && isAdmin ? (
         <button
           onClick={() => setShowManager(true)}
           className="group relative flex items-center gap-4 px-12 py-5 bg-[#2563EB] hover:bg-blue-700 text-white rounded-[2rem] font-black text-xl shadow-2xl shadow-blue-600/30 transition-all hover:scale-105 active:scale-95"
@@ -59,12 +62,12 @@ export const AcademicYearSetupRequired: React.FC<AcademicYearSetupRequiredProps>
           <ArrowRight size={24} className="ml-2 group-hover:translate-x-2 transition-transform" />
         </button>
       ) : (
-        <div className={`flex items-center gap-4 p-6 rounded-[2rem] border ${isDark ? 'bg-amber-500/10 text-amber-400 border-amber-500/20' : 'bg-amber-50 text-amber-700 border-amber-100'}`}>
-          <AlertCircle size={32} />
-          <p className="font-black text-lg">
+        <div className={`flex items-center gap-4 p-6 rounded-[2rem] border max-w-xl ${isDark ? 'bg-amber-500/10 text-amber-400 border-amber-500/20' : 'bg-amber-50 text-amber-700 border-amber-100'}`}>
+          <AlertCircle size={32} className="shrink-0" />
+          <p className="font-black text-base sm:text-lg font-noto leading-relaxed">
             {lang === 'bn' 
-              ? 'অনুগ্রহ করে আপনার অ্যাডমিনকে শিক্ষাবর্ষ সেটআপ করতে বলুন।' 
-              : 'Please ask your administrator to setup the academic year.'}
+              ? 'আপনার প্রতিষ্ঠানের শিক্ষাবর্ষ সেটআপের জন্য অনুগ্রহ করে Deenora সাপোর্ট টিমের সাথে যোগাযোগ করুন।' 
+              : 'Please contact the Deenora support team to set up your institution\'s academic year.'}
           </p>
         </div>
       )}
