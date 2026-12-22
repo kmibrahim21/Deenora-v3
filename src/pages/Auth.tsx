@@ -190,14 +190,30 @@ const Auth: React.FC<AuthProps> = ({ lang }) => {
       clearAllLoginSessions();
 
       const cleanEmail = email.trim();
+      const normalizeShortAuthPassword = (raw: string) =>
+        raw.length > 0 && raw.length < 6 ? `${raw}__dnra` : raw;
+      const primaryPassword = normalizeShortAuthPassword(code);
       let authUser: any = null;
 
       // 1. Attempt direct client-side Supabase login
       try {
-        const { data, error } = await (supabase.auth as any).signInWithPassword({
+        let { data, error } = await (supabase.auth as any).signInWithPassword({
           email: cleanEmail,
-          password: code,
+          password: primaryPassword,
         });
+
+        if (
+          error &&
+          primaryPassword !== code &&
+          String(error.message || '').includes('Invalid login credentials')
+        ) {
+          const retryRes = await (supabase.auth as any).signInWithPassword({
+            email: cleanEmail,
+            password: code,
+          });
+          data = retryRes.data;
+          error = retryRes.error;
+        }
 
         if (error) {
           const errMsg = error.message || '';

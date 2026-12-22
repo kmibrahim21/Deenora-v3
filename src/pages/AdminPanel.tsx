@@ -2922,16 +2922,17 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
       const data = result.data ? [result.data] : [];
       if (!data || data.length === 0) throw new Error('Update failed: No rows updated. Check permissions or if the institution exists.');
 
-      // Update auth password via verified /api/admin endpoint only if newly entered/changed AND >= 6 chars
+      // Update auth password via verified /api/admin endpoint whenever entered/changed (>= 4 chars with allow_short_pin)
       let syncedPinValue: string | null = null;
-      if (passwordWasModified && trimmedPassword.length >= 6) {
+      if (passwordWasModified && trimmedPassword.length >= 4) {
         const pwRes = await fetch('/api/admin', {
           method: 'POST',
           headers: authHeaders,
           body: JSON.stringify({
             action: 'reset_institution_password',
             institution_id: selectedUser.id,
-            new_password: trimmedPassword
+            new_password: trimmedPassword,
+            allow_short_pin: true,
           })
         });
         const pwJson = await pwRes.json().catch(() => ({}));
@@ -2942,9 +2943,6 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
           ? pwJson.user_pin.trim()
           : trimmedPassword;
         handleSyncPasswordAcrossTabs(syncedPinValue);
-      } else if (passwordWasModified && trimmedPassword.length >= 4) {
-        // 4- or 5-char PIN already saved cleanly into config_json.user_pin via update_institution above
-        handleSyncPasswordAcrossTabs(trimmedPassword);
       }
 
       clearAdminPanelCache();
@@ -2982,8 +2980,8 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
         show: true,
         type: 'success',
         title: 'সফল',
-        message: passwordWasModified && trimmedPassword.length >= 4 && trimmedPassword.length < 6
-          ? 'মাদরাসা প্রোফাইল ও ইউজার পিন সফলভাবে সংরক্ষিত হয়েছে।'
+        message: passwordWasModified
+          ? 'মাদরাসা প্রোফাইল ও লগইন পাসওয়ার্ড সফলভাবে আপডেট হয়েছে।'
           : 'মাদরাসা প্রোফাইল আপডেট হয়েছে।'
       });
 
@@ -3060,63 +3058,35 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
         throw new Error('লগইন সেশন পাওয়া যায়নি। অনুগ্রহ করে পুনরায় লগইন করুন।');
       }
 
-      if (trimmed.length >= 6) {
-        const res = await fetch('/api/admin', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${session.access_token}`,
-          },
-          body: JSON.stringify({
-            action: 'reset_institution_password',
-            institution_id: selectedUser.id,
-            new_password: trimmed,
-          }),
-        });
-        const json = await res.json().catch(() => ({}));
-        if (!res.ok || json?.error) {
-          throw new Error(json?.error || 'পাসওয়ার্ড আপডেট করা যায়নি।');
-        }
-        const updatedPin = typeof json?.user_pin === 'string' && json.user_pin.trim()
-          ? json.user_pin.trim()
-          : trimmed;
-        handleSyncPasswordAcrossTabs(updatedPin);
-        clearAdminPanelCache();
-        requestManager.invalidate(`institution:${selectedUser.id}`);
-        setStatusModal({
-          show: true,
-          type: 'success',
-          title: 'সফল',
-          message: `পাসওয়ার্ড সফলভাবে আপডেট হয়েছে${json?.email ? ` (${json.email})` : ''}।`,
-        });
-      } else {
-        // 4- or 5-char PIN: save cleanly into institutions.config_json.user_pin via update_institution
-        const res = await fetch('/api/admin', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${session.access_token}`,
-          },
-          body: JSON.stringify({
-            action: 'update_institution',
-            id: selectedUser.id,
-            config_json: { user_pin: trimmed },
-          }),
-        });
-        const json = await res.json().catch(() => ({}));
-        if (!res.ok || json?.error) {
-          throw new Error(json?.error || 'ইউজার পিন সংরক্ষণ করা যায়নি।');
-        }
-        handleSyncPasswordAcrossTabs(trimmed);
-        clearAdminPanelCache();
-        requestManager.invalidate(`institution:${selectedUser.id}`);
-        setStatusModal({
-          show: true,
-          type: 'success',
-          title: 'সফল',
-          message: 'ইউজার পিন সফলভাবে সংরক্ষিত হয়েছে',
-        });
+      const res = await fetch('/api/admin', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({
+          action: 'reset_institution_password',
+          institution_id: selectedUser.id,
+          new_password: trimmed,
+          allow_short_pin: true,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || json?.error) {
+        throw new Error(json?.error || 'পাসওয়ার্ড আপডেট করা যায়নি।');
       }
+      const updatedPin = typeof json?.user_pin === 'string' && json.user_pin.trim()
+        ? json.user_pin.trim()
+        : trimmed;
+      handleSyncPasswordAcrossTabs(updatedPin);
+      clearAdminPanelCache();
+      requestManager.invalidate(`institution:${selectedUser.id}`);
+      setStatusModal({
+        show: true,
+        type: 'success',
+        title: 'সফল',
+        message: `পাসওয়ার্ড/পিন সফলভাবে আপডেট হয়েছে${json?.email ? ` (${json.email})` : ''}।`,
+      });
     } catch (err: any) {
       setStatusModal({
         show: true,
@@ -5512,22 +5482,18 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                                          }`}
                                        >
                                          {isUpdatingPasswordInline ? <Loader2 size={16} className="animate-spin" /> : <CheckCircle2 size={16} />}
-                                         <span>
-                                           {editPassword.trim().length >= 4 && editPassword.trim().length < 6
-                                             ? (lang === 'bn' ? 'পিন সংরক্ষণ' : 'Save PIN')
-                                             : (lang === 'bn' ? 'পাসওয়ার্ড আপডেট' : 'Update Password')}
-                                         </span>
+                                         <span>{lang === 'bn' ? 'পাসওয়ার্ড আপডেট' : 'Update Password'}</span>
                                        </button>
                                     )}
                                  </div>
                                  {editPassword.trim().length > 0 && editPassword.trim().length < 4 && editPassword.trim() !== initialUserPinRef.current && (
                                    <p className="text-[11px] font-bold text-red-500 px-2 font-noto">
-                                     {lang === 'bn' ? 'ইউজার পিন কমপক্ষে ৪ অক্ষরের হতে হবে' : 'PIN must be at least 4 characters'}
+                                     {lang === 'bn' ? 'কমপক্ষে ৪ অক্ষরের পাসওয়ার্ড/পিন দিন' : 'PIN/Password must be at least 4 characters'}
                                    </p>
                                  )}
                                  {editPassword.trim().length >= 4 && editPassword.trim().length < 6 && editPassword.trim() !== initialUserPinRef.current && (
-                                   <p className="text-[11px] font-bold text-amber-500 px-2 font-noto">
-                                     {lang === 'bn' ? '৪–৫ অক্ষরের পিন শুধু সংরক্ষণ হবে; লগইন পাসওয়ার্ড বদলাতে কমপক্ষে ৬ অক্ষর দিন' : '4–5 char PIN saves only to profile; use 6+ chars to update login password'}
+                                   <p className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 px-2 font-noto">
+                                     {lang === 'bn' ? '৪–৫ অক্ষরের পিন/পাসওয়ার্ড লগইন অ্যাকাউন্টেও আপডেট হবে' : '4–5 char PIN/Password will also update the login account'}
                                    </p>
                                  )}
                               </div>

@@ -3820,9 +3820,16 @@ export default async function handler(req, res) {
 
       const targetInstId = String(body.institution_id || body.id || '').trim();
       const newPassword = typeof body.new_password === 'string' ? body.new_password.trim() : '';
+      const allowShortPin = body.allow_short_pin === true;
+      const normalizeShortAuthPassword = (raw: string) =>
+        raw.length > 0 && raw.length < 6 ? `${raw}__dnra` : raw;
 
       if (!targetInstId) return res.status(400).json({ error: 'Institution ID is required' });
-      if (!newPassword || newPassword.length < 6) {
+      if (allowShortPin) {
+        if (!newPassword || newPassword.length < 4) {
+          return res.status(400).json({ error: 'কমপক্ষে ৪ অক্ষরের পাসওয়ার্ড/পিন দিন' });
+        }
+      } else if (!newPassword || newPassword.length < 6) {
         return res.status(400).json({ error: 'নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে' });
       }
 
@@ -3886,8 +3893,13 @@ export default async function handler(req, res) {
         });
       }
 
+      const authPasswordToStore =
+        allowShortPin && newPassword.length < 6
+          ? normalizeShortAuthPassword(newPassword)
+          : newPassword;
+
       const { error: resetErr } = await supabase.auth.admin.updateUserById(targetAuthUserId, {
-        password: newPassword,
+        password: authPasswordToStore,
         email_confirm: true,
       });
 

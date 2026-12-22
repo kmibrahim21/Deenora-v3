@@ -470,12 +470,29 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     const cleanEmail = String(email).trim().toLowerCase();
+    const rawPassword = String(password);
+    const normalizeShortAuthPassword = (raw: string) =>
+      raw.length > 0 && raw.length < 6 ? `${raw}__dnra` : raw;
 
     try {
-      const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
+      const primaryPassword = normalizeShortAuthPassword(rawPassword);
+      let { data: authData, error: authError } = await supabase.auth.signInWithPassword({
         email: cleanEmail,
-        password: String(password)
+        password: primaryPassword
       });
+
+      if (
+        authError &&
+        primaryPassword !== rawPassword &&
+        String(authError.message || '').includes('Invalid login credentials')
+      ) {
+        const retryRes = await supabase.auth.signInWithPassword({
+          email: cleanEmail,
+          password: rawPassword
+        });
+        authData = retryRes.data;
+        authError = retryRes.error;
+      }
 
       if (authError || !authData?.user) {
         console.error('Server-side auth login error:', authError);
