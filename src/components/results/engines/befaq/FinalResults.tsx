@@ -50,7 +50,9 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
   const [isDownloading, setIsDownloading] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState(0);
   const [showDownloadLangModal, setShowDownloadLangModal] = useState(false);
-  const [downloadAction, setDownloadAction] = useState<((lang: 'en' | 'bn') => void) | null>(null);
+  const [downloadModalPurpose, setDownloadModalPurpose] = useState<'resultlist' | 'marksheet'>('resultlist');
+  const [marksheetDetailMode, setMarksheetDetailMode] = useState<'detailed' | 'compact'>('detailed');
+  const [downloadAction, setDownloadAction] = useState<((lang: 'en' | 'bn', includeBreakdown: boolean) => void) | null>(null);
 
   useEffect(() => {
     if (madrasah) {
@@ -213,8 +215,8 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
       if (!students) throw new Error('No students found');
 
       // 2. Fetch Marks and Subjects for all exams (paginated to prevent 1,000-row truncation)
-      const examDataPromises = result.exams.map(async (config) => {
-        const [{ data: marks }, { data: subjects }] = await Promise.all([
+      const examDataPromises = result.exams.map(async (config, idx) => {
+        const [{ data: marks }, { data: subjects }, examMetaRes] = await Promise.all([
           fetchAllPaginated(() =>
             supabase
               .from('befaq_results')
@@ -224,11 +226,24 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
           supabase
             .from('befaq_subjects')
             .select('*')
-            .eq('exam_id', config.exam_id)
+            .eq('exam_id', config.exam_id),
+          config.exam?.exam_name
+            ? Promise.resolve({ data: { exam_name: config.exam.exam_name } })
+            : supabase
+                .from('befaq_exams')
+                .select('exam_name')
+                .eq('id', config.exam_id)
+                .maybeSingle()
         ]);
-          
+
+        const examName =
+          config.exam?.exam_name ||
+          (examMetaRes as any)?.data?.exam_name ||
+          `পরীক্ষা ${idx + 1}`;
+
         return {
           examId: config.exam_id,
+          examName,
           weight: config.weight,
           marks: marks || [],
           subjects: subjects || []
@@ -267,12 +282,26 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
       const processed = students.map(student => {
         const studentMarks: any = {};
         const subjectDetails: Record<string, any> = {};
+        const termBreakdown: Record<string, Array<{
+          examName: string;
+          weight: number;
+          rawMark: number | string;
+          fullMarks: number;
+          weightedMark: string;
+        }>> = {};
         let totalWeightedMarks = 0;
 
         subjectList.forEach(subName => {
           const subKey = normalizeSubjectKey(subName);
           let weightedSum = 0;
           let subjectMaxWeighted = 0;
+          const subTerms: Array<{
+            examName: string;
+            weight: number;
+            rawMark: number | string;
+            fullMarks: number;
+            weightedMark: string;
+          }> = [];
           
           examsData.forEach(exam => {
             const subject = (exam.subjects || []).find((s: any) => normalizeSubjectKey(s?.subject_name) === subKey);
@@ -285,10 +314,24 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
                  m.subject_id === subject.id
                );
                
-               if (markEntry && markEntry.marks_obtained !== '' && markEntry.marks_obtained !== null && markEntry.marks_obtained !== undefined) {
-                 const obtained = parseFloat(markEntry.marks_obtained) || 0;
-                 weightedSum += (obtained * exam.weight) / 100;
+               const hasRaw =
+                 markEntry &&
+                 markEntry.marks_obtained !== '' &&
+                 markEntry.marks_obtained !== null &&
+                 markEntry.marks_obtained !== undefined;
+               const obtained = hasRaw ? parseFloat(markEntry.marks_obtained) || 0 : 0;
+               const contribution = (obtained * exam.weight) / 100;
+               if (hasRaw) {
+                 weightedSum += contribution;
                }
+
+               subTerms.push({
+                 examName: exam.examName,
+                 weight: exam.weight,
+                 rawMark: hasRaw ? obtained : '-',
+                 fullMarks: full,
+                 weightedMark: hasRaw ? formatCleanMark(contribution) : '-'
+               });
             }
           });
           
@@ -299,6 +342,7 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
           const subDiv = getDivision(subPct);
 
           studentMarks[subName] = cleanWeighted;
+          termBreakdown[subName] = subTerms;
           subjectDetails[subName] = {
             full_marks: effectiveFull,
             pass_marks: effectivePass,
@@ -326,6 +370,7 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
           class_name: resolvedClassName || (student as any).class_name || '',
           marks: studentMarks,
           subjectDetails,
+          termBreakdown,
           total: formatCleanMark(totalWeightedMarks),
           total_full_marks: formatCleanMark(grandTotalPossible),
           percentage: cleanPct,
@@ -432,7 +477,11 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
     }
   };
 
-  const handleDownloadIndividualMarksheet = async (student: any, downloadLang: 'en' | 'bn' = lang) => {
+  const handleDownloadIndividualMarksheet = async (
+    student: any,
+    downloadLang: 'en' | 'bn' = lang,
+    includeTermBreakdown: boolean = marksheetDetailMode === 'detailed'
+  ) => {
     if (!viewResult || !madrasah) return;
     setIsDownloading(true);
     setDownloadProgress(0);
@@ -449,7 +498,8 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
           classId: viewResult.class_id,
           className,
           isBefaq: true,
-          resultEngine: 'befaq'
+          resultEngine: 'befaq',
+          includeTermBreakdown
         }
       );
     } catch (error) {
@@ -461,7 +511,10 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
     }
   };
 
-  const handleDownloadMassMarksheets = async (downloadLang: 'en' | 'bn' = lang) => {
+  const handleDownloadMassMarksheets = async (
+    downloadLang: 'en' | 'bn' = lang,
+    includeTermBreakdown: boolean = marksheetDetailMode === 'detailed'
+  ) => {
     if (!viewResult || !madrasah || calculatedData.length === 0) return;
     setIsDownloading(true);
     setDownloadProgress(0);
@@ -479,7 +532,8 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
           classId: viewResult.class_id,
           className,
           isBefaq: true,
-          resultEngine: 'befaq'
+          resultEngine: 'befaq',
+          includeTermBreakdown
         }
       );
     } catch (error) {
@@ -548,10 +602,43 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
           </button>
         )}
         {viewResult && (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Quick Detailed vs Compact Marksheet Toggle */}
+            <div className={`flex items-center p-1 rounded-xl border text-[11px] font-black ${
+              madrasah?.theme === 'dark'
+                ? 'bg-slate-800 border-slate-700'
+                : 'bg-slate-100 border-slate-200'
+            }`}>
+              <button
+                type="button"
+                onClick={() => setMarksheetDetailMode('detailed')}
+                className={`px-2.5 py-1.5 rounded-lg transition-all whitespace-nowrap ${
+                  marksheetDetailMode === 'detailed'
+                    ? 'bg-indigo-600 text-white shadow-sm'
+                    : (madrasah?.theme === 'dark' ? 'text-slate-300 hover:text-white' : 'text-slate-600 hover:text-slate-900')
+                }`}
+              >
+                {lang === 'bn' ? 'বিস্তারিত' : 'Detailed'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setMarksheetDetailMode('compact')}
+                className={`px-2.5 py-1.5 rounded-lg transition-all whitespace-nowrap ${
+                  marksheetDetailMode === 'compact'
+                    ? 'bg-slate-700 text-white shadow-sm dark:bg-slate-600'
+                    : (madrasah?.theme === 'dark' ? 'text-slate-300 hover:text-white' : 'text-slate-600 hover:text-slate-900')
+                }`}
+              >
+                {lang === 'bn' ? 'সংক্ষিপ্ত' : 'Compact'}
+              </button>
+            </div>
+
             <button
               onClick={() => {
-                setDownloadAction(() => (l: 'en' | 'bn') => handleDownloadMassMarksheets(l));
+                setDownloadModalPurpose('marksheet');
+                setDownloadAction(() => (l: 'en' | 'bn', includeBreakdown: boolean) =>
+                  handleDownloadMassMarksheets(l, includeBreakdown)
+                );
                 setShowDownloadLangModal(true);
               }}
               className={`h-10 px-3 rounded-xl flex items-center justify-center gap-1.5 font-black text-xs border transition-all active:scale-95 ${
@@ -565,6 +652,7 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
               <span className="hidden sm:inline">{lang === 'bn' ? 'সকল মার্কশীট' : 'Marksheets'}</span>
             </button>
             <button onClick={() => {
+                setDownloadModalPurpose('resultlist');
                 setDownloadAction(() => (l: 'en' | 'bn') => handleDownloadPDF(l));
                 setShowDownloadLangModal(true);
             }} className="w-10 h-10 bg-emerald-600 text-white rounded-xl shadow-premium flex items-center justify-center active:scale-95 transition-all" title={lang === 'bn' ? 'রেজাল্ট শীট PDF' : 'Result Sheet PDF'}>
@@ -645,7 +733,10 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
                       <td className="py-4 px-2 text-center">
                         <button
                           onClick={() => {
-                            setDownloadAction(() => (l: 'en' | 'bn') => handleDownloadIndividualMarksheet(student, l));
+                            setDownloadModalPurpose('marksheet');
+                            setDownloadAction(() => (l: 'en' | 'bn', includeBreakdown: boolean) =>
+                              handleDownloadIndividualMarksheet(student, l, includeBreakdown)
+                            );
                             setShowDownloadLangModal(true);
                           }}
                           className={`w-8 h-8 rounded-lg flex items-center justify-center transition-all mx-auto ${
@@ -671,32 +762,79 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
       {/* Modals */}
       {showDownloadLangModal && (
           <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-              <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border border-slate-800' : 'bg-white'} rounded-[2rem] p-6 w-full max-w-sm shadow-2xl`}>
-                  <h3 className={`text-lg font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E293B]'} mb-4 text-center`}>Select Language / ভাষা নির্বাচন করুন</h3>
+              <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border border-slate-800' : 'bg-white'} rounded-[2rem] p-6 w-full max-w-md shadow-2xl`}>
+                  <h3 className={`text-lg font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E293B]'} mb-4 text-center`}>
+                    {downloadModalPurpose === 'marksheet'
+                      ? (lang === 'bn' ? 'মার্কশীট ফরমেট ও ভাষা নির্বাচন করুন' : 'Select Marksheet Format & Language')
+                      : 'Select Language / ভাষা নির্বাচন করুন'}
+                  </h3>
+
+                  {downloadModalPurpose === 'marksheet' && (
+                    <div className="mb-5 space-y-2 text-left">
+                      <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest block px-1">
+                        {lang === 'bn' ? '১. মার্কশীটের ধরন নির্বাচন করুন:' : '1. Select Marksheet Format:'}
+                      </label>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setMarksheetDetailMode('detailed')}
+                          className={`p-3 rounded-2xl border text-left transition-all ${
+                            marksheetDetailMode === 'detailed'
+                              ? 'border-indigo-600 bg-indigo-50/90 text-indigo-900 dark:bg-indigo-950/50 dark:border-indigo-500 dark:text-indigo-200 ring-2 ring-indigo-500/20'
+                              : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                          }`}
+                        >
+                          <div className="font-black text-xs leading-snug">
+                            {lang === 'bn' ? 'বিস্তারিত মার্কশিট (সব পরীক্ষাসহ)' : 'Detailed (All Exams)'}
+                          </div>
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 font-bold">
+                            {lang === 'bn' ? 'প্রতি পরীক্ষার নম্বর ও ওয়েটেজ' : 'Per-exam raw & weighted'}
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setMarksheetDetailMode('compact')}
+                          className={`p-3 rounded-2xl border text-left transition-all ${
+                            marksheetDetailMode === 'compact'
+                              ? 'border-blue-600 bg-blue-50/90 text-blue-900 dark:bg-blue-950/50 dark:border-blue-500 dark:text-blue-200 ring-2 ring-blue-500/20'
+                              : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                          }`}
+                        >
+                          <div className="font-black text-xs leading-snug">
+                            {lang === 'bn' ? 'সংক্ষিপ্ত মার্কশিট (শুধু মোট নম্বর)' : 'Compact (Totals Only)'}
+                          </div>
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 font-bold">
+                            {lang === 'bn' ? 'শুধু চূড়ান্ত মোট নম্বর' : 'Final totals only'}
+                          </div>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   <div className="space-y-3">
                       <button 
                           onClick={() => {
-                              if (downloadAction) downloadAction('en');
+                              if (downloadAction) downloadAction('en', marksheetDetailMode === 'detailed');
                               setShowDownloadLangModal(false);
                           }}
-                          className="w-full py-3 bg-blue-50 text-[#2563EB] font-bold rounded-xl border border-blue-100 hover:bg-blue-100 transition-colors"
+                          className="w-full py-3 bg-blue-50 text-[#2563EB] dark:bg-blue-500/15 dark:text-blue-300 dark:border-blue-500/30 font-bold rounded-xl border border-blue-100 hover:bg-blue-100 transition-colors"
                       >
                           English
                       </button>
                       <button 
                           onClick={() => {
-                              if (downloadAction) downloadAction('bn');
+                              if (downloadAction) downloadAction('bn', marksheetDetailMode === 'detailed');
                               setShowDownloadLangModal(false);
                           }}
-                          className="w-full py-3 bg-emerald-50 text-emerald-600 font-bold rounded-xl border border-emerald-100 hover:bg-emerald-100 transition-colors"
+                          className="w-full py-3 bg-emerald-50 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30 font-bold rounded-xl border border-emerald-100 hover:bg-emerald-100 transition-colors"
                       >
                           বাংলা (Bengali)
                       </button>
                       <button 
                           onClick={() => setShowDownloadLangModal(false)}
-                          className="w-full py-3 bg-slate-50 text-slate-500 font-bold rounded-xl border border-slate-200 hover:bg-slate-100 transition-colors mt-4"
+                          className="w-full py-3 bg-slate-50 text-slate-500 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700 font-bold rounded-xl border border-slate-200 hover:bg-slate-100 transition-colors mt-4"
                       >
-                          Cancel
+                          {lang === 'bn' ? 'বাতিল' : 'Cancel'}
                       </button>
                   </div>
               </div>

@@ -42,6 +42,7 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
   const [showDownloadLangModal, setShowDownloadLangModal] = useState(false);
   const [downloadModalType, setDownloadModalType] = useState<'resultlist' | 'marksheet' | 'single_marksheet'>('resultlist');
   const [marksheetLayoutMode, setMarksheetLayoutMode] = useState<'a4_one' | 'a4_two'>('a4_one');
+  const [marksheetDetailMode, setMarksheetDetailMode] = useState<'detailed' | 'compact'>('detailed');
   const [pdfFormatSelection, setPdfFormatSelection] = useState<'compact' | 'breakdown'>('compact');
   const [selectedStudentForDownload, setSelectedStudentForDownload] = useState<any>(null);
   const [downloadAction, setDownloadAction] = useState<((lang: 'en' | 'bn') => Promise<void>) | null>(null);
@@ -904,7 +905,11 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
     }
   };
 
-  const handleDownloadIndividualPDF = async (student: any, downloadLang: 'en' | 'bn' = lang) => {
+  const handleDownloadIndividualPDF = async (
+    student: any,
+    downloadLang: 'en' | 'bn' = lang,
+    includeTermBreakdown: boolean = marksheetDetailMode === 'detailed'
+  ) => {
     if (!viewResult || !madrasah) return;
 
     setIsDownloading(true);
@@ -921,7 +926,8 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
           {
             classId: viewResult.class_id,
             className,
-            academicYear: activeYear?.year_name || ''
+            academicYear: activeYear?.year_name || '',
+            includeTermBreakdown
           }
       );
     } catch (error) {
@@ -933,7 +939,11 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
     }
   };
 
-  const handleMassDownloadMarksheets = async (downloadLang: 'en' | 'bn' = lang, layoutMode: 'a4_two' | 'a4_one' = marksheetLayoutMode) => {
+  const handleMassDownloadMarksheets = async (
+    downloadLang: 'en' | 'bn' = lang,
+    layoutMode: 'a4_two' | 'a4_one' = marksheetLayoutMode,
+    includeTermBreakdown: boolean = marksheetDetailMode === 'detailed'
+  ) => {
     if (!viewResult || !madrasah || calculatedData.length === 0) return;
 
     setIsDownloading(true);
@@ -947,11 +957,12 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
         madrasah,
         downloadLang,
         (p) => setDownloadProgress(p),
-        layoutMode,
+        includeTermBreakdown ? 'a4_one' : layoutMode,
         {
           classId: viewResult.class_id,
           className,
-          academicYear: activeYear?.year_name || ''
+          academicYear: activeYear?.year_name || '',
+          includeTermBreakdown
         }
       );
     } catch (error) {
@@ -1030,7 +1041,37 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
           </button>
         )}
         {viewResult && (
-          <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 w-full md:w-auto">
+          <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
+            {/* Quick Detailed vs Compact Marksheet Toggle */}
+            <div className={`h-11 flex items-center p-1 rounded-xl border text-[11px] font-black ${
+              madrasah?.theme === 'dark'
+                ? 'bg-slate-800 border-slate-700'
+                : 'bg-slate-100 border-slate-200'
+            }`}>
+              <button
+                type="button"
+                onClick={() => setMarksheetDetailMode('detailed')}
+                className={`h-full px-3 rounded-lg transition-all whitespace-nowrap ${
+                  marksheetDetailMode === 'detailed'
+                    ? 'bg-indigo-600 text-white shadow-sm'
+                    : (madrasah?.theme === 'dark' ? 'text-slate-300 hover:text-white' : 'text-slate-600 hover:text-slate-900')
+                }`}
+              >
+                {lang === 'bn' ? 'বিস্তারিত' : 'Detailed'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setMarksheetDetailMode('compact')}
+                className={`h-full px-3 rounded-lg transition-all whitespace-nowrap ${
+                  marksheetDetailMode === 'compact'
+                    ? 'bg-slate-700 text-white shadow-sm dark:bg-slate-600'
+                    : (madrasah?.theme === 'dark' ? 'text-slate-300 hover:text-white' : 'text-slate-600 hover:text-slate-900')
+                }`}
+              >
+                {lang === 'bn' ? 'সংক্ষিপ্ত' : 'Compact'}
+              </button>
+            </div>
+
             <button 
               onClick={() => setShowBreakdown(!showBreakdown)}
               className={`h-11 px-3 sm:px-4 rounded-xl flex items-center justify-center gap-2 font-black text-xs transition-all border ${
@@ -1256,11 +1297,55 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
               </div>
             )}
 
-            {/* Page Layout selection if downloading mass marksheets */}
-            {downloadModalType === 'marksheet' && (
+            {/* Detailed vs Compact selector for Final Marksheet downloads */}
+            {(downloadModalType === 'marksheet' || downloadModalType === 'single_marksheet') && (
               <div className="mb-5 space-y-2 text-left">
                 <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest block px-1">
-                  {lang === 'bn' ? '১. পেইজ ফরমেট নির্বাচন (Page Format)' : '1. Select Page Format'}
+                  {lang === 'bn' ? '১. মার্কশিটের ধরন নির্বাচন করুন:' : '1. Select Marksheet Format:'}
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setMarksheetDetailMode('detailed')}
+                    className={`p-3 rounded-2xl border text-left transition-all ${
+                      marksheetDetailMode === 'detailed'
+                        ? 'border-indigo-600 bg-indigo-50/90 dark:bg-indigo-950/50 text-indigo-900 dark:text-indigo-200 ring-2 ring-indigo-500/20 shadow-sm'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                    }`}
+                  >
+                    <div className="font-black text-xs leading-snug">
+                      {lang === 'bn' ? 'বিস্তারিত মার্কশিট (সব পরীক্ষাসহ)' : 'Detailed (All Exams)'}
+                    </div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 font-bold">
+                      {lang === 'bn' ? 'প্রতি পরীক্ষার নম্বর, ওয়েটেজ ও অগ্রগতি' : 'Per-exam raw & weighted'}
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setMarksheetDetailMode('compact')}
+                    className={`p-3 rounded-2xl border text-left transition-all ${
+                      marksheetDetailMode === 'compact'
+                        ? 'border-blue-600 bg-blue-50/80 dark:bg-blue-950/50 text-blue-900 dark:text-blue-200 ring-2 ring-blue-500/20 shadow-sm'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                    }`}
+                  >
+                    <div className="font-black text-xs leading-snug">
+                      {lang === 'bn' ? 'সংক্ষিপ্ত মার্কশিট (শুধু মোট নম্বর)' : 'Compact (Totals Only)'}
+                    </div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 font-bold">
+                      {lang === 'bn' ? 'শুধু চূড়ান্ত মোট নম্বর ও GPA' : 'Final totals & GPA only'}
+                    </div>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Page Layout selection if downloading compact mass marksheets */}
+            {downloadModalType === 'marksheet' && marksheetDetailMode === 'compact' && (
+              <div className="mb-5 space-y-2 text-left">
+                <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest block px-1">
+                  {lang === 'bn' ? '২. পেইজ ফরমেট নির্বাচন (Page Format)' : '2. Select Page Format'}
                 </label>
                 <div className="grid grid-cols-2 gap-2.5">
                   <button
@@ -1302,21 +1387,32 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
               </div>
             )}
 
+            {downloadModalType === 'marksheet' && marksheetDetailMode === 'detailed' && (
+              <div className="mb-4 px-3 py-2 rounded-xl bg-indigo-50/80 dark:bg-indigo-950/40 border border-indigo-200/70 dark:border-indigo-800/60 text-[11px] font-bold text-indigo-800 dark:text-indigo-200 text-center">
+                {lang === 'bn'
+                  ? 'বিস্তারিত মার্কশিট স্পষ্টভাবে পড়ার জন্য স্বয়ংক্রিয়ভাবে A4 (১ পেজে ১জন) ফরম্যাটে তৈরি হবে।'
+                  : 'Detailed marksheets automatically export in A4 (1 per page) format for readability.'}
+              </div>
+            )}
+
             <div className="space-y-3">
               <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest block px-1">
-                {(downloadModalType === 'resultlist' || downloadModalType === 'marksheet') ? (lang === 'bn' ? '২. ভাষা নির্বাচন করুন:' : '2. Select Language:') : (lang === 'bn' ? 'ভাষা নির্বাচন করুন:' : 'Select Language:')}
+                {downloadModalType === 'marksheet' && marksheetDetailMode === 'compact'
+                  ? (lang === 'bn' ? '৩. ভাষা নির্বাচন করুন:' : '3. Select Language:')
+                  : (lang === 'bn' ? '২. ভাষা নির্বাচন করুন:' : '2. Select Language:')}
               </label>
               
               <button 
                 onClick={async () => {
                   setShowDownloadLangModal(false);
+                  const includeBreakdown = marksheetDetailMode === 'detailed';
                   setTimeout(async () => {
                     if (downloadModalType === 'resultlist') {
                       await handleDownloadPDF('en', pdfFormatSelection === 'breakdown');
                     } else if (downloadModalType === 'marksheet') {
-                      await handleMassDownloadMarksheets('en', marksheetLayoutMode);
+                      await handleMassDownloadMarksheets('en', marksheetLayoutMode, includeBreakdown);
                     } else if (downloadModalType === 'single_marksheet' && selectedStudentForDownload) {
-                      await handleDownloadIndividualPDF(selectedStudentForDownload, 'en');
+                      await handleDownloadIndividualPDF(selectedStudentForDownload, 'en', includeBreakdown);
                     }
                   }, 50);
                 }}
@@ -1328,13 +1424,14 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
               <button 
                 onClick={async () => {
                   setShowDownloadLangModal(false);
+                  const includeBreakdown = marksheetDetailMode === 'detailed';
                   setTimeout(async () => {
                     if (downloadModalType === 'resultlist') {
                       await handleDownloadPDF('bn', pdfFormatSelection === 'breakdown');
                     } else if (downloadModalType === 'marksheet') {
-                      await handleMassDownloadMarksheets('bn', marksheetLayoutMode);
+                      await handleMassDownloadMarksheets('bn', marksheetLayoutMode, includeBreakdown);
                     } else if (downloadModalType === 'single_marksheet' && selectedStudentForDownload) {
-                      await handleDownloadIndividualPDF(selectedStudentForDownload, 'bn');
+                      await handleDownloadIndividualPDF(selectedStudentForDownload, 'bn', includeBreakdown);
                     }
                   }, 50);
                 }}

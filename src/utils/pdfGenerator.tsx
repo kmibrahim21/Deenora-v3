@@ -5,6 +5,7 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { toJpeg, toPng } from 'html-to-image';
 import { ResultSheetTemplate } from '../components/pdf/ResultSheetTemplate';
+import { DetailedFinalMarksheetTemplate } from '../components/pdf/DetailedFinalMarksheetTemplate';
 import { PremiumResultSheetTemplate } from '../components/pdf/PremiumResultSheetTemplate';
 import { ClassResultTemplate } from '../components/pdf/ClassResultTemplate';
 import { ClassFeeReportTemplate } from '../components/pdf/ClassFeeReportTemplate';
@@ -2159,7 +2160,14 @@ export interface FinalMarksheetOptions {
     academicYear?: string;
     isBefaq?: boolean;
     resultEngine?: string;
+    includeTermBreakdown?: boolean;
 }
+
+const hasStudentTermBreakdown = (student: any): boolean => {
+    const tb = student?.termBreakdown;
+    if (!tb || typeof tb !== 'object') return false;
+    return Object.values(tb).some((entries) => Array.isArray(entries) && entries.length > 0);
+};
 
 // --- FINAL INDIVIDUAL MARKSHEET GENERATOR ---
 export const generateFinalIndividualResultPDF = async (
@@ -2225,8 +2233,29 @@ export const generateFinalIndividualResultPDF = async (
             explicit_total_full: student.total_full_marks
         };
 
+        const useDetailedTemplate =
+            (options?.includeTermBreakdown ?? true) && hasStudentTermBreakdown(studentWithFinalData);
+
         await new Promise<void>((resolve) => {
-            root.render(<ResultSheetTemplate student={studentWithFinalData} exam={exam} marks={marks} madrasah={preparedMadrasah} lang={lang} />);
+            root.render(
+                useDetailedTemplate ? (
+                    <DetailedFinalMarksheetTemplate
+                        student={studentWithFinalData}
+                        exam={exam}
+                        marks={marks}
+                        madrasah={preparedMadrasah}
+                        lang={lang}
+                    />
+                ) : (
+                    <ResultSheetTemplate
+                        student={studentWithFinalData}
+                        exam={exam}
+                        marks={marks}
+                        madrasah={preparedMadrasah}
+                        lang={lang}
+                    />
+                )
+            );
             setTimeout(resolve, 150);
         });
         await waitForElementReady(container, 450);
@@ -2349,20 +2378,39 @@ export const generateFinalMassMarksheetsPDF = async (
             return { studentWithFinalData, marks };
         });
 
+        const wantDetailed = options?.includeTermBreakdown ?? true;
+        const anyDetailed =
+            wantDetailed && preppedStudents.some((item) => hasStudentTermBreakdown(item.studentWithFinalData));
+        const effectiveLayoutMode: 'a4_one' | 'a4_two' = anyDetailed ? 'a4_one' : layoutMode;
+
         await new Promise<void>((resolve) => {
             root.render(
                 <div id="pdf-wrapper">
-                    {preppedStudents.map((item, idx) => (
-                        <div key={idx} className="pdf-page-container">
-                            <ResultSheetTemplate 
-                                student={item.studentWithFinalData} 
-                                exam={exam} 
-                                marks={item.marks} 
-                                madrasah={preparedMadrasah} 
-                                lang={lang} 
-                            />
-                        </div>
-                    ))}
+                    {preppedStudents.map((item, idx) => {
+                        const useDetailed =
+                            wantDetailed && hasStudentTermBreakdown(item.studentWithFinalData);
+                        return (
+                            <div key={idx} className="pdf-page-container">
+                                {useDetailed ? (
+                                    <DetailedFinalMarksheetTemplate
+                                        student={item.studentWithFinalData}
+                                        exam={exam}
+                                        marks={item.marks}
+                                        madrasah={preparedMadrasah}
+                                        lang={lang}
+                                    />
+                                ) : (
+                                    <ResultSheetTemplate
+                                        student={item.studentWithFinalData}
+                                        exam={exam}
+                                        marks={item.marks}
+                                        madrasah={preparedMadrasah}
+                                        lang={lang}
+                                    />
+                                )}
+                            </div>
+                        );
+                    })}
                 </div>
             );
             setTimeout(resolve, 250);
@@ -2375,7 +2423,7 @@ export const generateFinalMassMarksheetsPDF = async (
         const preferFmt: 'png' | 'jpeg' = preppedStudents.length > 15 ? 'jpeg' : 'png';
         const ratio = preppedStudents.length > 25 ? 1.8 : 2.2;
 
-        if (layoutMode === 'a4_two') {
+        if (effectiveLayoutMode === 'a4_two') {
             const doc = new jsPDF('l', 'mm', 'a4');
             const pageWidth = doc.internal.pageSize.getWidth();
             const pageHeight = doc.internal.pageSize.getHeight();
