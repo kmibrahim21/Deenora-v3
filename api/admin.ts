@@ -2922,6 +2922,31 @@ export default async function handler(req, res) {
       return res.status(200).json({ success: true, message: 'সফলভাবে ডিলিট করা হয়েছে।' });
     }
 
+    const normalizeAcademicYearNameLocal = (raw: string | null | undefined): string => {
+      const bn: Record<string, string> = {
+        '০': '0', '১': '1', '২': '2', '৩': '3', '৪': '4',
+        '৫': '5', '৬': '6', '৭': '7', '৮': '8', '৯': '9',
+      };
+      return String(raw ?? '')
+        .replace(/[০-৯]/g, (ch) => bn[ch] ?? ch)
+        .trim()
+        .replace(/\s+/g, ' ')
+        .toLowerCase();
+    };
+
+    const isMissingColumnOrTable = (err: any) => {
+      const code = String(err?.code || '');
+      const msg = String(err?.message || '').toLowerCase();
+      return (
+        code === '42703' ||
+        code === '42P01' ||
+        code === 'PGRST204' ||
+        code === 'PGRST205' ||
+        msg.includes('does not exist') ||
+        msg.includes('could not find')
+      );
+    };
+
     if (action === 'get_institution_academic_years') {
       const targetInstId = String(body.institution_id || body.id || '').trim();
       if (!targetInstId) return res.status(400).json({ error: 'Institution ID is required' });
@@ -2937,7 +2962,24 @@ export default async function handler(req, res) {
 
       const instCfg = parseConfigJson(inst.config_json);
 
-      const [{ data: years, error: yearsErr }, studentRows, classesRes] = await Promise.all([
+      const safeFetchYearIds = async (tableName: string): Promise<Array<{ academic_year_id: string | null }>> => {
+        try {
+          const rows = await fetchAllRows<{ academic_year_id: string | null }>((from, to) =>
+            supabase
+              .from(tableName)
+              .select('academic_year_id')
+              .eq('institution_id', targetInstId)
+              .range(from, to)
+          );
+          return rows || [];
+        } catch (err: any) {
+          if (isMissingColumnOrTable(err)) return [];
+          console.warn(`[get_institution_academic_years] Optional count skipped for ${tableName}:`, err?.message || err);
+          return [];
+        }
+      };
+
+      const [{ data: years, error: yearsErr }, studentRows, feeRows, examRows, feeStructRows, classesRes] = await Promise.all([
         supabase
           .from('academic_years')
           .select('*')
@@ -2950,6 +2992,9 @@ export default async function handler(req, res) {
             .eq('institution_id', targetInstId)
             .range(from, to)
         ),
+        safeFetchYearIds('fees'),
+        safeFetchYearIds('exams'),
+        safeFetchYearIds('fee_structures'),
         supabase
           .from('classes')
           .select('id, class_name, sort_order')
@@ -2960,13 +3005,31 @@ export default async function handler(req, res) {
       if (yearsErr) throw yearsErr;
 
       const countsByYear: Record<string, number> = {};
+      const linkedCountsByYear: Record<string, { students: number; fees: number; exams: number; fee_structures: number }> = {};
+      const ensureLinkedBucket = (yId: string) => {
+        if (!linkedCountsByYear[yId]) {
+          linkedCountsByYear[yId] = { students: 0, fees: 0, exams: 0, fee_structures: 0 };
+        }
+        return linkedCountsByYear[yId];
+      };
+
       let unassignedCount = 0;
       for (const s of studentRows || []) {
         if (s.academic_year_id) {
           countsByYear[s.academic_year_id] = (countsByYear[s.academic_year_id] || 0) + 1;
+          ensureLinkedBucket(s.academic_year_id).students += 1;
         } else {
           unassignedCount += 1;
         }
+      }
+      for (const r of feeRows) {
+        if (r.academic_year_id) ensureLinkedBucket(r.academic_year_id).fees += 1;
+      }
+      for (const r of examRows) {
+        if (r.academic_year_id) ensureLinkedBucket(r.academic_year_id).exams += 1;
+      }
+      for (const r of feeStructRows) {
+        if (r.academic_year_id) ensureLinkedBucket(r.academic_year_id).fee_structures += 1;
       }
 
       const activeYearRow = (years || []).find((y: any) => y.status === 'active') || null;
@@ -2975,6 +3038,7 @@ export default async function handler(req, res) {
         years: years || [],
         classes: classesRes.data || [],
         counts_by_year: countsByYear,
+        linked_counts_by_year: linkedCountsByYear,
         unassigned_students_count: unassignedCount,
         total_students_count: (studentRows || []).length,
         active_academic_year_id: instCfg.active_academic_year_id || activeYearRow?.id || null,
@@ -3018,10 +3082,20 @@ export default async function handler(req, res) {
 
       const existingYearsRes = await supabase
         .from('academic_years')
-        .select('id, status')
+        .select('id, year_name, status')
         .eq('institution_id', targetInstId);
       if (existingYearsRes.error) throw existingYearsRes.error;
       const existingYears = existingYearsRes.data || [];
+
+      const normalizedIncomingName = normalizeAcademicYearNameLocal(yearName);
+      const duplicateYear = existingYears.find(
+        (y: any) => y.id !== yearId && normalizeAcademicYearNameLocal(y.year_name) === normalizedIncomingName
+      );
+      if (duplicateYear) {
+        return res.status(400).json({
+          error: `এই নামে (${yearName}) ইতিমধ্যে একটি শিক্ষাবর্ষ তৈরি করা আছে! একই শিক্ষাবর্ষ দ্বিতীয়বার তৈরি করা যাবে না।`,
+        });
+      }
 
       const isFirstYear = existingYears.length === 0 && !yearId;
       const effectiveStatus: 'active' | 'archived' = requestedStatus || (isFirstYear ? 'active' : 'archived');
@@ -3116,6 +3190,304 @@ export default async function handler(req, res) {
       }
 
       return res.status(200).json({ success: true, year: savedYear });
+    }
+
+    if (action === 'delete_institution_academic_year') {
+      const allowed = await ensureManagerWriteAccess(['institution_info', 'institutions']);
+      if (!allowed) {
+        return res.status(403).json({ error: 'Forbidden: শুধুমাত্র সুপার অ্যাডমিন / অনুমোদিত ম্যানেজার শিক্ষাবর্ষ ডিলিট করতে পারবেন' });
+      }
+
+      const targetInstId = String(body.institution_id || body.id || '').trim();
+      const yearId = String(body.year_id || '').trim();
+      if (!targetInstId || !yearId) {
+        return res.status(400).json({ error: 'Institution ID এবং Year ID আবশ্যক' });
+      }
+
+      const [{ data: inst, error: instErr }, { data: targetYear, error: yrErr }] = await Promise.all([
+        supabase
+          .from('institutions')
+          .select('id, config_json')
+          .eq('id', targetInstId)
+          .maybeSingle(),
+        supabase
+          .from('academic_years')
+          .select('*')
+          .eq('id', yearId)
+          .eq('institution_id', targetInstId)
+          .maybeSingle(),
+      ]);
+
+      if (instErr) throw instErr;
+      if (!inst) return res.status(404).json({ error: 'Institution not found' });
+      if (yrErr) throw yrErr;
+      if (!targetYear) {
+        return res.status(404).json({ error: 'এই প্রতিষ্ঠানের জন্য শিক্ষাবর্ষটি পাওয়া যায়নি' });
+      }
+
+      const { data: allInstYears, error: allYrsErr } = await supabase
+        .from('academic_years')
+        .select('*')
+        .eq('institution_id', targetInstId)
+        .order('start_date', { ascending: false });
+      if (allYrsErr) throw allYrsErr;
+
+      const remainingYears = (allInstYears || []).filter((y: any) => y.id !== yearId);
+      const fallbackYear =
+        remainingYears.find((y: any) => y.status === 'active') || remainingYears[0] || null;
+      const fallbackYearId: string | null = fallbackYear ? fallbackYear.id : null;
+
+      // Count students in deleted year before reassigning (NEVER delete students/fees/ledger/attendance)
+      const { count: studentCountBefore } = await supabase
+        .from('students')
+        .select('id', { count: 'exact', head: true })
+        .eq('institution_id', targetInstId)
+        .eq('academic_year_id', yearId);
+
+      const safeReassignYearColumn = async (tableName: string) => {
+        const { error: updErr } = await supabase
+          .from(tableName)
+          .update({ academic_year_id: fallbackYearId })
+          .eq('institution_id', targetInstId)
+          .eq('academic_year_id', yearId);
+        if (updErr && !isMissingColumnOrTable(updErr)) {
+          throw updErr;
+        }
+      };
+
+      // 1. Preserve ALL core student & financial/attendance rows by reassigning academic_year_id
+      await safeReassignYearColumn('students');
+      await safeReassignYearColumn('fees');
+      await safeReassignYearColumn('ledger');
+      await safeReassignYearColumn('attendance');
+
+      // 2. fee_structures: delete unreferenced rows for this year, else reassign academic_year_id
+      try {
+        const { data: yearFeeStructs, error: fsErr } = await supabase
+          .from('fee_structures')
+          .select('id')
+          .eq('institution_id', targetInstId)
+          .eq('academic_year_id', yearId);
+
+        if (fsErr && !isMissingColumnOrTable(fsErr)) {
+          throw fsErr;
+        }
+        const fsIds = (yearFeeStructs || []).map((r: any) => r.id).filter(Boolean);
+        if (fsIds.length > 0) {
+          const referencedFsIds = new Set<string>();
+          for (let i = 0; i < fsIds.length; i += 200) {
+            const chunk = fsIds.slice(i, i + 200);
+            const { data: usedRows, error: usedErr } = await supabase
+              .from('fees')
+              .select('fee_structure_id')
+              .eq('institution_id', targetInstId)
+              .in('fee_structure_id', chunk);
+            if (!usedErr && Array.isArray(usedRows)) {
+              for (const u of usedRows) {
+                if (u.fee_structure_id) referencedFsIds.add(String(u.fee_structure_id));
+              }
+            } else if (usedErr && !isMissingColumnOrTable(usedErr)) {
+              throw usedErr;
+            }
+          }
+
+          const toDeleteFs = fsIds.filter((id: string) => !referencedFsIds.has(String(id)));
+          const toReassignFs = fsIds.filter((id: string) => referencedFsIds.has(String(id)));
+
+          if (toDeleteFs.length > 0) {
+            const { error: delFsErr } = await supabase
+              .from('fee_structures')
+              .delete()
+              .eq('institution_id', targetInstId)
+              .in('id', toDeleteFs);
+            if (delFsErr) throw delFsErr;
+          }
+          if (toReassignFs.length > 0) {
+            const { error: updFsErr } = await supabase
+              .from('fee_structures')
+              .update({ academic_year_id: fallbackYearId })
+              .eq('institution_id', targetInstId)
+              .in('id', toReassignFs);
+            if (updFsErr && !isMissingColumnOrTable(updFsErr)) throw updFsErr;
+          }
+        }
+      } catch (fsCleanupErr: any) {
+        if (!isMissingColumnOrTable(fsCleanupErr)) throw fsCleanupErr;
+      }
+
+      // 3. exams: delete 0-mark exams (+ subjects), reassign exams with marks
+      try {
+        const { data: yearExams, error: exErr } = await supabase
+          .from('exams')
+          .select('id')
+          .eq('institution_id', targetInstId)
+          .eq('academic_year_id', yearId);
+
+        if (exErr && !isMissingColumnOrTable(exErr)) {
+          throw exErr;
+        }
+        for (const ex of yearExams || []) {
+          const { count: markCount, error: mErr } = await supabase
+            .from('exam_marks')
+            .select('id', { count: 'exact', head: true })
+            .eq('exam_id', ex.id);
+          if (mErr && !isMissingColumnOrTable(mErr)) throw mErr;
+
+          if (!markCount || markCount === 0) {
+            const { error: subDelErr } = await supabase.from('exam_subjects').delete().eq('exam_id', ex.id);
+            if (subDelErr && !isMissingColumnOrTable(subDelErr)) throw subDelErr;
+            const { error: bSubDelErr } = await supabase.from('befaq_subjects').delete().eq('exam_id', ex.id);
+            if (bSubDelErr && !isMissingColumnOrTable(bSubDelErr)) throw bSubDelErr;
+            const { error: exDelErr } = await supabase
+              .from('exams')
+              .delete()
+              .eq('id', ex.id)
+              .eq('institution_id', targetInstId);
+            if (exDelErr) throw exDelErr;
+          } else {
+            const { error: exUpdErr } = await supabase
+              .from('exams')
+              .update({ academic_year_id: fallbackYearId })
+              .eq('id', ex.id)
+              .eq('institution_id', targetInstId);
+            if (exUpdErr && !isMissingColumnOrTable(exUpdErr)) throw exUpdErr;
+          }
+        }
+      } catch (exCleanupErr: any) {
+        if (!isMissingColumnOrTable(exCleanupErr)) throw exCleanupErr;
+      }
+
+      // 4. befaq_exams: delete 0-mark exams (+ subjects), reassign exams with marks
+      try {
+        const { data: yearBefaqExams, error: bExErr } = await supabase
+          .from('befaq_exams')
+          .select('id')
+          .eq('institution_id', targetInstId)
+          .eq('academic_year_id', yearId);
+
+        if (bExErr && !isMissingColumnOrTable(bExErr)) {
+          throw bExErr;
+        }
+        for (const bex of yearBefaqExams || []) {
+          const { count: bResCount, error: brErr } = await supabase
+            .from('befaq_results')
+            .select('id', { count: 'exact', head: true })
+            .eq('exam_id', bex.id);
+          if (brErr && !isMissingColumnOrTable(brErr)) throw brErr;
+
+          let totalMarks = bResCount || 0;
+          if (totalMarks === 0) {
+            const { count: bMarkCount, error: bmErr } = await supabase
+              .from('befaq_exam_marks')
+              .select('id', { count: 'exact', head: true })
+              .eq('exam_id', bex.id);
+            if (bmErr && !isMissingColumnOrTable(bmErr)) throw bmErr;
+            totalMarks += bMarkCount || 0;
+          }
+
+          if (totalMarks === 0) {
+            const { error: bsDelErr } = await supabase.from('befaq_subjects').delete().eq('exam_id', bex.id);
+            if (bsDelErr && !isMissingColumnOrTable(bsDelErr)) throw bsDelErr;
+            const { error: bexDelErr } = await supabase
+              .from('befaq_exams')
+              .delete()
+              .eq('id', bex.id)
+              .eq('institution_id', targetInstId);
+            if (bexDelErr) throw bexDelErr;
+          } else {
+            const { error: bexUpdErr } = await supabase
+              .from('befaq_exams')
+              .update({ academic_year_id: fallbackYearId })
+              .eq('id', bex.id)
+              .eq('institution_id', targetInstId);
+            if (bexUpdErr && !isMissingColumnOrTable(bexUpdErr)) throw bexUpdErr;
+          }
+        }
+      } catch (bExCleanupErr: any) {
+        if (!isMissingColumnOrTable(bExCleanupErr)) throw bExCleanupErr;
+      }
+
+      // 5. Delete referencing promotion_logs (primary + legacy column names)
+      try {
+        const { error: pl1 } = await supabase
+          .from('promotion_logs')
+          .delete()
+          .eq('institution_id', targetInstId)
+          .eq('academic_year_from', yearId);
+        if (pl1 && !isMissingColumnOrTable(pl1)) throw pl1;
+
+        const { error: pl2 } = await supabase
+          .from('promotion_logs')
+          .delete()
+          .eq('institution_id', targetInstId)
+          .eq('academic_year_to', yearId);
+        if (pl2 && !isMissingColumnOrTable(pl2)) throw pl2;
+
+        if ((pl1 && isMissingColumnOrTable(pl1)) || (pl2 && isMissingColumnOrTable(pl2))) {
+          const { error: plLeg1 } = await supabase
+            .from('promotion_logs')
+            .delete()
+            .eq('institution_id', targetInstId)
+            .eq('academic_year_from_id', yearId);
+          if (plLeg1 && !isMissingColumnOrTable(plLeg1)) throw plLeg1;
+
+          const { error: plLeg2 } = await supabase
+            .from('promotion_logs')
+            .delete()
+            .eq('institution_id', targetInstId)
+            .eq('academic_year_to_id', yearId);
+          if (plLeg2 && !isMissingColumnOrTable(plLeg2)) throw plLeg2;
+        }
+      } catch (plErr: any) {
+        if (!isMissingColumnOrTable(plErr)) throw plErr;
+      }
+
+      // 6. Delete the academic_years row
+      const { error: deleteYearErr } = await supabase
+        .from('academic_years')
+        .delete()
+        .eq('id', yearId)
+        .eq('institution_id', targetInstId);
+      if (deleteYearErr) throw deleteYearErr;
+
+      // 7. If deleted year was active (or referenced in config_json), sync fallback year
+      const instCfg = parseConfigJson(inst.config_json);
+      const wasActive = targetYear.status === 'active' || instCfg.active_academic_year_id === yearId;
+      if (wasActive) {
+        const nextConfig: Record<string, any> = { ...instCfg };
+        if (fallbackYear) {
+          if (fallbackYear.status !== 'active') {
+            const { error: promoteErr } = await supabase
+              .from('academic_years')
+              .update({ status: 'active' })
+              .eq('id', fallbackYear.id)
+              .eq('institution_id', targetInstId);
+            if (promoteErr) throw promoteErr;
+            fallbackYear.status = 'active';
+          }
+          nextConfig.active_academic_year_id = fallbackYear.id;
+          nextConfig.academic_year_start = fallbackYear.start_date;
+          nextConfig.academic_year_end = fallbackYear.end_date;
+        } else {
+          delete nextConfig.active_academic_year_id;
+          delete nextConfig.academic_year_start;
+          delete nextConfig.academic_year_end;
+        }
+        const { error: cfgUpdErr } = await supabase
+          .from('institutions')
+          .update({ config_json: nextConfig })
+          .eq('id', targetInstId);
+        if (cfgUpdErr) throw cfgUpdErr;
+      }
+
+      return res.status(200).json({
+        success: true,
+        deleted_year_id: yearId,
+        deleted_year_name: targetYear.year_name,
+        fallback_year_id: fallbackYearId,
+        fallback_year_name: fallbackYear?.year_name || null,
+        reassigned_students_count: studentCountBefore || 0,
+      });
     }
 
     if (action === 'admin_excel_import_students') {

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from 'supabase';
 import { Institution, Class } from 'types';
 import { Loader2, Plus, X, DollarSign, Tag, CheckCircle2, Download, ChevronDown, RefreshCw, AlertCircle, Info, Users, HandHeart, Bell, Edit3, Trash2, Calendar, Phone, Check, Printer, Layers, Sparkles, Hash } from 'lucide-react';
@@ -8,6 +8,7 @@ import { requestManager, CACHE_TTLS } from '../../services/RequestManager';
 import { OfflineService } from '../../services/OfflineService';
 import { ThermalReceiptPreviewModal } from './ThermalReceiptPreviewModal';
 import { appendVoucherTag } from '../../utils/voucherHelper';
+import { normalizeFeeStructureName } from '../../utils/normalizeNames';
 import { FeeCategory } from 'types';
 import {
   getInstitutionFeeCategories,
@@ -64,6 +65,8 @@ export const QawmiFeeEngine: React.FC<QawmiFeeEngineProps> = ({ activeTab, madra
   const canViewReports = !isTeacher || !!profile?.permissions?.can_view_reports || !!profile?.permissions?.can_view_accounting_only;
   const isHostelEnabled = Boolean(madrasah?.config_json?.modules?.hostel_management === true);
   const [classes, setClasses] = useState<Class[]>(initialClasses || []);
+  const collectFeeLockRef = useRef(false);
+  const saveStructureLockRef = useRef(false);
 
   const configActiveYearId = React.useMemo(() => {
     if (!madrasah?.config_json) return null;
@@ -666,7 +669,7 @@ export const QawmiFeeEngine: React.FC<QawmiFeeEngineProps> = ({ activeTab, madra
   };
 
   const handleCollectFee = async () => {
-    if (isReadOnly) return;
+    if (isReadOnly || collectFeeLockRef.current) return;
     if (!selectedStudent || collectAmount === '') return;
     
     // Capture student for SMS before clearing state
@@ -681,6 +684,7 @@ export const QawmiFeeEngine: React.FC<QawmiFeeEngineProps> = ({ activeTab, madra
         return;
     }
 
+    collectFeeLockRef.current = true;
     setCollectError(null);
     setIsSaving(true);
     try {
@@ -927,6 +931,7 @@ export const QawmiFeeEngine: React.FC<QawmiFeeEngineProps> = ({ activeTab, madra
          setActionError(err.message); 
       }
     } finally { 
+      collectFeeLockRef.current = false;
       setIsSaving(false); 
     }
   };
@@ -2156,12 +2161,14 @@ export const QawmiFeeEngine: React.FC<QawmiFeeEngineProps> = ({ activeTab, madra
                       type="button"
                       disabled={isSaving}
                       onClick={async () => {
+                        if (saveStructureLockRef.current) return;
                         setActionError(null);
                         const finalFeeName = activeSelectedCat?.name || category || (lang === 'bn' ? 'ফি' : 'Fee');
                         if (!finalFeeName) {
                             setActionError(lang === 'bn' ? 'দয়া করে ফি ক্যাটাগরি নির্ধারণ করুন।' : 'Please select fee category.');
                             return;
                         }
+                        saveStructureLockRef.current = true;
                         setIsSaving(true);
                         try {
                             let finalStartDate: string | null = null;
@@ -2189,6 +2196,35 @@ export const QawmiFeeEngine: React.FC<QawmiFeeEngineProps> = ({ activeTab, madra
                             }
                             if (structureCategoryId) {
                                 payload.category_id = structureCategoryId;
+                            }
+
+                            // Anti-duplication check: same institution, target academic year, class scope & normalized fee_name
+                            const targetClassKey = payload.class_id || 'all';
+                            const normalizedTargetFee = normalizeFeeStructureName(payload.fee_name);
+                            let dupQuery = supabase
+                              .from('fee_structures')
+                              .select('id, fee_name, class_id')
+                              .eq('institution_id', madrasah.id);
+                            if (targetYearId) {
+                              dupQuery = dupQuery.eq('academic_year_id', targetYearId);
+                            }
+                            let { data: existingFeeRows, error: dupErr } = await dupQuery;
+                            if (dupErr && (dupErr.message?.includes('academic_year_id') || dupErr.code === '42703')) {
+                              const fallbackRes = await supabase
+                                .from('fee_structures')
+                                .select('id, fee_name, class_id')
+                                .eq('institution_id', madrasah.id);
+                              existingFeeRows = fallbackRes.data;
+                            }
+                            const isDuplicateFee = (existingFeeRows || []).some(
+                              (row: any) =>
+                                row.id !== editingStructureId &&
+                                (row.class_id || 'all') === targetClassKey &&
+                                normalizeFeeStructureName(row.fee_name) === normalizedTargetFee
+                            );
+                            if (isDuplicateFee) {
+                              setActionError(`এই ক্লাসে ও শিক্ষাবর্ষে '${payload.fee_name}' নামে ইতিমধ্যে ফি সেটিং করা আছে! দ্বিতীয়বার যোগ না করে আগের ফি সেটিংটি এডিট করুন।`);
+                              return;
                             }
                             
                             let error: any;
@@ -2246,7 +2282,7 @@ export const QawmiFeeEngine: React.FC<QawmiFeeEngineProps> = ({ activeTab, madra
                             clearGlobalQawmiFeeCache();
                             if (triggerRefresh) triggerRefresh();
                             fetchData();
-                        } catch (e: any) { setActionError(e.message); } finally { setIsSaving(false); }
+                        } catch (e: any) { setActionError(e.message); } finally { saveStructureLockRef.current = false; setIsSaving(false); }
                       }} 
                       className="w-full py-3.5 sm:py-4 bg-[#2563EB] hover:bg-blue-700 text-white font-black rounded-xl sm:rounded-2xl shadow-lg active:scale-95 transition-all text-sm flex items-center justify-center gap-2"
                     >

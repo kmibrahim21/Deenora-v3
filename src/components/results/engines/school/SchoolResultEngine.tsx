@@ -8,6 +8,7 @@ import { t } from 'translations';
 import { sortMadrasahClasses } from '../../../../pages/Classes';
 import SmartResultAnalytics from '../../../../components/SmartResultAnalytics';
 import FinalResults from './FinalResults';
+import { normalizeExamName } from '../../../../utils/normalizeNames';
 import { generateSeatPlanPDF, generateResultPDF, generateClassResultPDF, generateExamRoutinePDF, generateMassMarksheetPDF } from '../../../../utils/pdfGenerator';
 import { generateAdmitCardPDF } from '../../../../utils/admitCardGenerator';
 import { getComponentPassMark, resolvePassMark, hasHighSchoolComponentFailure, getHighSchoolComponentFailureDetails, getCombinedComponentFailureDetails, getSubjectGradeAndPoint, getOptionalBonusMarks } from '../../../../utils/resultCalculations';
@@ -84,6 +85,7 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
 
   const [loading, setLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
+  const saveExamLockRef = useRef(false);
   const [isDownloading, setIsDownloading] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState(0);
   const [showAddExam, setShowAddExam] = useState(false);
@@ -2072,19 +2074,50 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
   };
 
   const handleAddExam = async () => {
-    if (!madrasah || !examName || !classId) return;
+    if (!madrasah || !examName.trim() || !classId || saveExamLockRef.current) return;
+    saveExamLockRef.current = true;
     setIsSaving(true);
     try {
+      const trimmedExamName = examName.trim();
       const activeYearId = activeYear?.id || madrasah.config_json?.active_academic_year_id;
       
       // Validate UUID format for academic_year_id
       const isValidUUID = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+      const validYearId = (activeYearId && isValidUUID(activeYearId)) ? activeYearId : null;
+
+      // Anti-duplication check: same institution, academic year, and class (excluding currently edited exam)
+      let dupExamQuery = supabase
+        .from('exams')
+        .select('id, exam_name')
+        .eq('institution_id', madrasah.id)
+        .eq('class_id', classId);
+      if (validYearId) {
+        dupExamQuery = dupExamQuery.eq('academic_year_id', validYearId);
+      }
+      const { data: existingExamRows, error: dupExamErr } = await dupExamQuery;
+      let checkRows = existingExamRows;
+      if (dupExamErr && (dupExamErr.message?.includes('academic_year_id') || dupExamErr.code === '42703')) {
+        const fbRes = await supabase
+          .from('exams')
+          .select('id, exam_name')
+          .eq('institution_id', madrasah.id)
+          .eq('class_id', classId);
+        checkRows = fbRes.data;
+      }
+      const normalizedNewExam = normalizeExamName(trimmedExamName);
+      const hasDupExam = (checkRows || []).some(
+        (ex: any) => ex.id !== editingExam?.id && normalizeExamName(ex.exam_name) === normalizedNewExam
+      );
+      if (hasDupExam) {
+        alert(`এই ক্লাসে ও শিক্ষাবর্ষে '${trimmedExamName}' নামে ইতিমধ্যে একটি পরীক্ষা তৈরি করা আছে! ডুপ্লিকেট পরীক্ষা তৈরি করা যাবে না।`);
+        return;
+      }
       
       const examData: any = {
         institution_id: madrasah.id,
-        academic_year_id: (activeYearId && isValidUUID(activeYearId)) ? activeYearId : null,
+        academic_year_id: validYearId,
         class_id: classId,
-        exam_name: examName,
+        exam_name: trimmedExamName,
         exam_date: examDate,
         is_published: isPublished
       };
@@ -2137,6 +2170,7 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
         console.error('Unexpected error:', e);
         alert('An unexpected error occurred');
     } finally {
+        saveExamLockRef.current = false;
         setIsSaving(false);
     }
   };

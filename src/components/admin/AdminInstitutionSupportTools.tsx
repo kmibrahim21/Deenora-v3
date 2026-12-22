@@ -29,6 +29,7 @@ import {
   parseStudentExcelBuffer,
   ParsedExcelResult,
 } from '../../utils/studentExcelUtils';
+import { normalizeAcademicYearName } from '../../utils/normalizeNames';
 
 interface AdminInstitutionSupportToolsProps {
   institution: Institution;
@@ -79,6 +80,9 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
   const [loadingYears, setLoadingYears] = useState(true);
   const [academicYears, setAcademicYears] = useState<AcademicYear[]>([]);
   const [countsByYear, setCountsByYear] = useState<Record<string, number>>({});
+  const [linkedCountsByYear, setLinkedCountsByYear] = useState<
+    Record<string, { students: number; fees: number; exams: number; fee_structures: number }>
+  >({});
   const [unassignedCount, setUnassignedCount] = useState(0);
   const [totalStudentsCount, setTotalStudentsCount] = useState(0);
   const [activeYearIdConfig, setActiveYearIdConfig] = useState<string | null>(null);
@@ -95,6 +99,10 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
   const [setYearActive, setSetYearActive] = useState(true);
   const [savingYear, setSavingYear] = useState(false);
   const [activatingYearId, setActivatingYearId] = useState<string | null>(null);
+  const [confirmDeleteYearId, setConfirmDeleteYearId] = useState<string | null>(null);
+  const [deletingYearId, setDeletingYearId] = useState<string | null>(null);
+  const savingYearLockRef = useRef(false);
+  const deletingYearLockRef = useRef(false);
 
   // Excel Import & Export State
   const [targetYearId, setTargetYearId] = useState<string>('');
@@ -178,6 +186,7 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
       const years: AcademicYear[] = data.years || [];
       setAcademicYears(years);
       setCountsByYear(data.counts_by_year || {});
+      setLinkedCountsByYear(data.linked_counts_by_year || {});
       setUnassignedCount(Number(data.unassigned_students_count || 0));
       setTotalStudentsCount(Number(data.total_students_count || 0));
       setActiveYearIdConfig(data.active_academic_year_id || null);
@@ -213,6 +222,7 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
     setPasswordSuccessEmail(null);
     setShowYearForm(false);
     setEditingYearId(null);
+    setConfirmDeleteYearId(null);
     fetchYearsAndMeta();
   }, [institution?.id, fetchYearsAndMeta]);
 
@@ -243,8 +253,9 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
 
   const handleSaveYear = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canEditSupport) return;
-    if (!yearName.trim() || !startDate || !endDate) {
+    if (!canEditSupport || savingYearLockRef.current) return;
+    const trimmedName = yearName.trim();
+    if (!trimmedName || !startDate || !endDate) {
       setBanner({ type: 'error', message: 'শিক্ষাবর্ষের নাম, শুরুর তারিখ ও শেষের তারিখ দিন' });
       return;
     }
@@ -252,6 +263,18 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
       setBanner({ type: 'error', message: 'শুরুর তারিখ শেষের তারিখের চেয়ে বড় হতে পারবে না' });
       return;
     }
+    const normalizedName = normalizeAcademicYearName(trimmedName);
+    const hasDuplicate = academicYears.some(
+      (y) => y.id !== editingYearId && normalizeAcademicYearName(y.year_name) === normalizedName
+    );
+    if (hasDuplicate) {
+      setBanner({
+        type: 'error',
+        message: `এই নামে (${trimmedName}) ইতিমধ্যে একটি শিক্ষাবর্ষ তৈরি করা আছে! একই শিক্ষাবর্ষ দ্বিতীয়বার তৈরি করা যাবে না।`,
+      });
+      return;
+    }
+    savingYearLockRef.current = true;
     setSavingYear(true);
     setBanner(null);
     try {
@@ -259,7 +282,7 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
         action: 'upsert_institution_academic_year',
         institution_id: institution.id,
         year_id: editingYearId || undefined,
-        year_name: yearName.trim(),
+        year_name: trimmedName,
         start_date: startDate,
         end_date: endDate,
         hijri_start_date: hijriStartDate.trim() || null,
@@ -280,6 +303,7 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
     } catch (err: any) {
       setBanner({ type: 'error', message: err.message || 'শিক্ষাবর্ষ সংরক্ষণ করা যায়নি' });
     } finally {
+      savingYearLockRef.current = false;
       setSavingYear(false);
     }
   };
@@ -311,6 +335,37 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
       setBanner({ type: 'error', message: err.message || 'শিক্ষাবর্ষ সক্রিয় করতে সমস্যা হয়েছে' });
     } finally {
       setActivatingYearId(null);
+    }
+  };
+
+  const handleDeleteYear = async (yr: AcademicYear) => {
+    if (!canEditSupport || deletingYearLockRef.current) return;
+    deletingYearLockRef.current = true;
+    setDeletingYearId(yr.id);
+    setBanner(null);
+    try {
+      const res = await callAdminApi({
+        action: 'delete_institution_academic_year',
+        institution_id: institution.id,
+        year_id: yr.id,
+      });
+      setConfirmDeleteYearId(null);
+      const reassigned = Number(res.reassigned_students_count || 0);
+      const fallbackName = res.fallback_year_name ? `"${res.fallback_year_name}"` : null;
+      setBanner({
+        type: 'success',
+        message:
+          reassigned > 0
+            ? `"${yr.year_name}" শিক্ষাবর্ষটি নিরাপদে ডিলিট করা হয়েছে। ${reassigned.toLocaleString('bn-BD')} জন শিক্ষার্থী ও তাদের হিসাব/উপস্থিতির তথ্য ডিলিট না হয়ে ${fallbackName ? `${fallbackName} শিক্ষাবর্ষে স্থানান্তরিত` : 'অরক্ষিত ছাড়াই সংরক্ষিত'} হয়েছে।`
+            : `"${yr.year_name}" শিক্ষাবর্ষটি সফলভাবে ডিলিট করা হয়েছে।${fallbackName ? ` সক্রিয় শিক্ষাবর্ষ: ${fallbackName}।` : ''}`,
+      });
+      await fetchYearsAndMeta();
+      onDataChanged?.();
+    } catch (err: any) {
+      setBanner({ type: 'error', message: err.message || 'শিক্ষাবর্ষ ডিলিট করা যায়নি' });
+    } finally {
+      deletingYearLockRef.current = false;
+      setDeletingYearId(null);
     }
   };
 
@@ -827,32 +882,99 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
                     </div>
 
                     {canEditSupport && (
-                      <div className="flex items-center gap-2 pt-2 border-t border-slate-200/50 dark:border-slate-800">
-                        {yr.status !== 'active' && (
+                      <div className="space-y-2.5 pt-2 border-t border-slate-200/50 dark:border-slate-800">
+                        <div className="flex items-center gap-2">
+                          {yr.status !== 'active' && (
+                            <button
+                              type="button"
+                              disabled={activatingYearId === yr.id || deletingYearId === yr.id}
+                              onClick={() => handleActivateYear(yr)}
+                              className="flex-1 py-1.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                            >
+                              {activatingYearId === yr.id ? (
+                                <Loader2 size={12} className="animate-spin" />
+                              ) : (
+                                <CheckCircle2 size={12} />
+                              )}
+                              <span>সক্রিয় করুন</span>
+                            </button>
+                          )}
                           <button
                             type="button"
-                            disabled={activatingYearId === yr.id}
-                            onClick={() => handleActivateYear(yr)}
-                            className="flex-1 py-1.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                            disabled={deletingYearId === yr.id}
+                            onClick={() => openEditYearForm(yr)}
+                            className={`py-1.5 px-3 rounded-xl border text-[11px] font-black flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 ${
+                              yr.status === 'active' ? 'flex-1' : ''
+                            } ${inputSurface}`}
                           >
-                            {activatingYearId === yr.id ? (
-                              <Loader2 size={12} className="animate-spin" />
-                            ) : (
-                              <CheckCircle2 size={12} />
-                            )}
-                            <span>সক্রিয় করুন</span>
+                            <Edit2 size={12} />
+                            <span>সম্পাদনা</span>
                           </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => openEditYearForm(yr)}
-                          className={`py-1.5 px-3 rounded-xl border text-[11px] font-black flex items-center justify-center gap-1.5 cursor-pointer ${
-                            yr.status === 'active' ? 'flex-1' : ''
-                          } ${inputSurface}`}
-                        >
-                          <Edit2 size={12} />
-                          <span>সম্পাদনা</span>
-                        </button>
+                          <button
+                            type="button"
+                            disabled={deletingYearId === yr.id}
+                            onClick={() =>
+                              setConfirmDeleteYearId((prev) => (prev === yr.id ? null : yr.id))
+                            }
+                            className={`py-1.5 px-3 rounded-xl border text-[11px] font-black flex items-center justify-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50 ${
+                              isDark
+                                ? 'bg-rose-950/30 border-rose-800/60 text-rose-300 hover:bg-rose-900/40'
+                                : 'bg-rose-50 border-rose-200 text-rose-600 hover:bg-rose-100'
+                            }`}
+                            title="নিরাপদে শিক্ষাবর্ষ ডিলিট করুন"
+                          >
+                            <Trash2 size={12} />
+                            <span>ডিলিট</span>
+                          </button>
+                        </div>
+
+                        {confirmDeleteYearId === yr.id && (() => {
+                          const linked = linkedCountsByYear[yr.id];
+                          const extraInfo = linked
+                            ? ` (ফি রেকর্ড: ${linked.fees.toLocaleString('bn-BD')}, পরীক্ষা: ${linked.exams.toLocaleString('bn-BD')}, ফি সেটিং: ${linked.fee_structures.toLocaleString('bn-BD')})`
+                            : '';
+                          return (
+                            <div
+                              className={`p-3 rounded-2xl border space-y-2.5 animate-in fade-in duration-150 ${
+                                isDark
+                                  ? 'bg-rose-950/40 border-rose-800/70 text-rose-200'
+                                  : 'bg-rose-50 border-rose-200 text-rose-800'
+                              }`}
+                            >
+                              <div className="flex items-start gap-2">
+                                <AlertTriangle size={14} className="shrink-0 mt-0.5 text-rose-500" />
+                                <p className="text-[11px] font-bold leading-relaxed">
+                                  <strong>&ldquo;{yr.year_name}&rdquo;</strong> শিক্ষাবর্ষটি ডিলিট করতে চান?
+                                  এই বর্ষে <strong>{yrStudents.toLocaleString('bn-BD')} জন</strong> শিক্ষার্থী রয়েছে{extraInfo}।
+                                  কোনো শিক্ষার্থী, ফি, লেজার বা হাজিরার তথ্য ডিলিট হবে না—সেগুলো নিরাপদে অবশিষ্ট সক্রিয় শিক্ষাবর্ষে (যদি থাকে) স্থানান্তরিত হবে।
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  disabled={deletingYearId === yr.id}
+                                  onClick={() => handleDeleteYear(yr)}
+                                  className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-black flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                                >
+                                  {deletingYearId === yr.id ? (
+                                    <Loader2 size={12} className="animate-spin" />
+                                  ) : (
+                                    <Trash2 size={12} />
+                                  )}
+                                  <span>হ্যাঁ, শিক্ষাবর্ষ ডিলিট করুন</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={deletingYearId === yr.id}
+                                  onClick={() => setConfirmDeleteYearId(null)}
+                                  className={`px-3 py-1.5 rounded-xl border text-[11px] font-black cursor-pointer disabled:opacity-50 ${inputSurface}`}
+                                >
+                                  বাতিল
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })()}
                       </div>
                     )}
                   </div>

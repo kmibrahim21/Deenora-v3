@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import { supabase } from "lib/supabase";
 import { requestManager } from "services/RequestManager";
@@ -47,6 +47,11 @@ import {
   formatMeritPosition,
   normalizeDigitsToAscii,
 } from "utils/promotionEngine";
+import {
+  normalizeAcademicYearName,
+  normalizeFeeStructureName,
+  normalizeExamName,
+} from "utils/normalizeNames";
 
 interface CopySetupOptions {
   copyFeeStructures: boolean;
@@ -267,6 +272,11 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
   // New Year Modal State
   const [showNewYearModal, setShowNewYearModal] = useState(false);
   const [isCreatingYear, setIsCreatingYear] = useState(false);
+  const [alreadyPromotedStudentIds, setAlreadyPromotedStudentIds] = useState<Set<string>>(new Set());
+  const [alreadyPromotedFromClasses, setAlreadyPromotedFromClasses] = useState<Set<string>>(new Set());
+  const creatingYearLockRef = useRef(false);
+  const copyingSetupLockRef = useRef(false);
+  const executingPromotionLockRef = useRef(false);
 
   // 1-Click Setup Copy State (New Year Modal, Promotion Wizard, and Existing Year Mini Modal)
   const [newYearCopySourceId, setNewYearCopySourceId] = useState<string>("");
@@ -342,6 +352,58 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
   useEffect(() => {
     fetchData();
   }, [institution.id]);
+
+  // Track students/classes already promoted into the selected target year to prevent double promotion
+  useEffect(() => {
+    let cancelled = false;
+    const loadExistingPromotions = async () => {
+      const targetId = selectedTargetYear?.id;
+      if (!institution?.id || !targetId) {
+        if (!cancelled) {
+          setAlreadyPromotedStudentIds(new Set());
+          setAlreadyPromotedFromClasses(new Set());
+        }
+        return;
+      }
+      try {
+        let res = await supabase
+          .from("promotion_logs")
+          .select("student_id, from_class")
+          .eq("institution_id", institution.id)
+          .eq("academic_year_to", targetId);
+
+        if (res.error && isMissingColumnErr(res.error)) {
+          res = await supabase
+            .from("promotion_logs")
+            .select("student_id, from_class_id")
+            .eq("institution_id", institution.id)
+            .eq("academic_year_to_id", targetId);
+        }
+
+        if (cancelled) return;
+        const stdIds = new Set<string>();
+        const fromClasses = new Set<string>();
+        if (!res.error && Array.isArray(res.data)) {
+          res.data.forEach((row: any) => {
+            if (row?.student_id) stdIds.add(String(row.student_id));
+            if (row?.from_class) fromClasses.add(String(row.from_class));
+            if (row?.from_class_id) fromClasses.add(String(row.from_class_id));
+          });
+        }
+        setAlreadyPromotedStudentIds(stdIds);
+        setAlreadyPromotedFromClasses(fromClasses);
+      } catch {
+        if (!cancelled) {
+          setAlreadyPromotedStudentIds(new Set());
+          setAlreadyPromotedFromClasses(new Set());
+        }
+      }
+    };
+    loadExistingPromotions();
+    return () => {
+      cancelled = true;
+    };
+  }, [institution?.id, selectedTargetYear?.id]);
 
   const fetchPromotionStudents = async () => {
     setLoadingPromoStudents(true);
@@ -449,12 +511,18 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
     });
   }, [eligiblePromoStudents, studentClassFilter, studentSearchQuery]);
 
+  const selectableFilteredPromoStudents = React.useMemo(
+    () => filteredPromoStudents.filter((s) => !alreadyPromotedStudentIds.has(String(s.id))),
+    [filteredPromoStudents, alreadyPromotedStudentIds],
+  );
+
   const allFilteredSelected = React.useMemo(() => {
-    if (filteredPromoStudents.length === 0) return false;
-    return filteredPromoStudents.every((s) => selectedStudentIds.has(s.id));
-  }, [filteredPromoStudents, selectedStudentIds]);
+    if (selectableFilteredPromoStudents.length === 0) return false;
+    return selectableFilteredPromoStudents.every((s) => selectedStudentIds.has(s.id));
+  }, [selectableFilteredPromoStudents, selectedStudentIds]);
 
   const toggleSelectStudent = (student: Student) => {
+    if (alreadyPromotedStudentIds.has(String(student.id))) return;
     setPromotionFormError("");
     setSelectedStudentIds((prev) => {
       const next = new Set(prev);
@@ -479,18 +547,18 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
     if (allFilteredSelected) {
       setSelectedStudentIds((prev) => {
         const next = new Set(prev);
-        filteredPromoStudents.forEach((s) => next.delete(s.id));
+        selectableFilteredPromoStudents.forEach((s) => next.delete(s.id));
         return next;
       });
     } else {
       setSelectedStudentIds((prev) => {
         const next = new Set(prev);
-        filteredPromoStudents.forEach((s) => next.add(s.id));
+        selectableFilteredPromoStudents.forEach((s) => next.add(s.id));
         return next;
       });
       setStudentNextClassMap((prev) => {
         const updated = { ...prev };
-        filteredPromoStudents.forEach((s) => {
+        selectableFilteredPromoStudents.forEach((s) => {
           if (!updated[s.id]) {
             updated[s.id] = getDefaultNextClassId(s.class_id);
           }
@@ -1026,7 +1094,7 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
         const existingFeeKeys = new Set<string>(
           (existingTargetFees || []).map(
             (row: any) =>
-              `${String(row.fee_name || "").trim().toLowerCase()}|${row.class_id || ""}|${Number(row.amount || 0)}`,
+              `${normalizeFeeStructureName(row.fee_name)}|${row.class_id || "all"}`,
           ),
         );
 
@@ -1035,7 +1103,7 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
         const newCategoryMappings: Record<string, string> = {};
 
         for (const src of srcFees) {
-          const dedupKey = `${String(src.fee_name || "").trim().toLowerCase()}|${src.class_id || ""}|${Number(src.amount || 0)}`;
+          const dedupKey = `${normalizeFeeStructureName(src.fee_name)}|${src.class_id || "all"}`;
           if (existingFeeKeys.has(dedupKey)) {
             result.skippedDuplicateFees += 1;
             continue;
@@ -1159,12 +1227,12 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
         const existingExamKeys = new Set<string>(
           (targetExams || []).map(
             (e: any) =>
-              `${String(e.exam_name || "").trim().toLowerCase()}|${e.class_id || ""}`,
+              `${normalizeExamName(e.exam_name)}|${e.class_id || ""}`,
           ),
         );
 
         for (const srcExam of srcExams) {
-          const examKey = `${String(srcExam.exam_name || "").trim().toLowerCase()}|${srcExam.class_id || ""}`;
+          const examKey = `${normalizeExamName(srcExam.exam_name)}|${srcExam.class_id || ""}`;
           if (existingExamKeys.has(examKey)) {
             result.skippedDuplicateExams += 1;
             continue;
@@ -1304,12 +1372,12 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
           const existingBefaqKeys = new Set<string>(
             (targetBefaqExams || []).map(
               (e: any) =>
-                `${String(e.exam_name || "").trim().toLowerCase()}|${e.marhala_id || ""}`,
+                `${normalizeExamName(e.exam_name)}|${e.marhala_id || ""}`,
             ),
           );
 
           for (const srcBExam of srcBefaqExams) {
-            const bKey = `${String(srcBExam.exam_name || "").trim().toLowerCase()}|${srcBExam.marhala_id || ""}`;
+            const bKey = `${normalizeExamName(srcBExam.exam_name)}|${srcBExam.marhala_id || ""}`;
             if (existingBefaqKeys.has(bKey)) {
               result.skippedDuplicateExams += 1;
               continue;
@@ -1410,8 +1478,24 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
   };
 
   const handleCreateYear = async () => {
-    if (!isPromotionActive) return;
-    if (!newYearName || !startDate || !endDate) return;
+    if (!isPromotionActive || creatingYearLockRef.current) return;
+    const trimmedName = newYearName.trim();
+    if (!trimmedName || !startDate || !endDate) return;
+
+    const normalizedName = normalizeAcademicYearName(trimmedName);
+    const duplicate = academicYears.some(
+      (y) => normalizeAcademicYearName(y.year_name) === normalizedName,
+    );
+    if (duplicate) {
+      alert(
+        lang === "bn"
+          ? `এই নামে (${trimmedName}) ইতিমধ্যে একটি শিক্ষাবর্ষ তৈরি করা আছে! একই শিক্ষাবর্ষ দ্বিতীয়বার তৈরি করা যাবে না।`
+          : `An academic year named "${trimmedName}" already exists! Duplicate academic years are not allowed.`,
+      );
+      return;
+    }
+
+    creatingYearLockRef.current = true;
     setIsCreatingYear(true);
     try {
       const isFirstYear = academicYears.length === 0;
@@ -1419,7 +1503,7 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
         .from("academic_years")
         .insert({
           institution_id: institution.id,
-          year_name: newYearName,
+          year_name: trimmedName,
           start_date: startDate,
           end_date: endDate,
           hijri_start_date: hijriStartDate || null,
@@ -1499,12 +1583,13 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
     } catch (error: any) {
       alert(error.message);
     } finally {
+      creatingYearLockRef.current = false;
       setIsCreatingYear(false);
     }
   };
 
   const handleRunManualCopySetup = async () => {
-    if (!copyModalTargetYear || !copyModalSourceId) return;
+    if (!copyModalTargetYear || !copyModalSourceId || copyingSetupLockRef.current) return;
     if (!copyModalCopyFees && !copyModalCopyExams) {
       setCopyModalError(
         lang === "bn"
@@ -1514,6 +1599,7 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
       return;
     }
 
+    copyingSetupLockRef.current = true;
     setCopyModalError("");
     setIsCopyingSetup(true);
     try {
@@ -1541,12 +1627,13 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
             : "Failed to copy setup. Please try again."),
       );
     } finally {
+      copyingSetupLockRef.current = false;
       setIsCopyingSetup(false);
     }
   };
 
   const handleSetActive = async (yearId: string) => {
-    if (!isPromotionActive) return;
+    if (!isSystemAdmin || !isPromotionActive) return;
     setConfirmModal({
       show: true,
       type: "active",
@@ -1559,6 +1646,7 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
   };
 
   const executeSetActive = async (yearId: string) => {
+    if (!isSystemAdmin) return;
     setConfirmModal({ ...confirmModal, show: false });
     setLoading(true);
     try {
@@ -1622,7 +1710,7 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
   };
 
   const handleArchive = async (yearId: string) => {
-    if (!isPromotionActive) return;
+    if (!isSystemAdmin || !isPromotionActive) return;
     setConfirmModal({
       show: true,
       type: "archive",
@@ -1635,6 +1723,7 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
   };
 
   const executeArchive = async (yearId: string) => {
+    if (!isSystemAdmin) return;
     setConfirmModal({ ...confirmModal, show: false });
     setLoading(true);
     try {
@@ -1672,7 +1761,7 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
   };
 
   const handleDeleteYear = async (yearId: string) => {
-    if (!isPromotionActive) return;
+    if (userRole !== "super_admin") return;
     setConfirmModal({
       show: true,
       type: "delete",
@@ -1685,6 +1774,7 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
   };
 
   const executeDelete = async (yearId: string) => {
+    if (userRole !== "super_admin") return;
     setConfirmModal({ ...confirmModal, show: false });
     setLoading(true);
     try {
@@ -1720,11 +1810,24 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
   const handleGeneratePreview = async () => {
     if (!canRunPromotion) return;
     setPromotionFormError("");
-    if (!selectedTargetYear) {
+    if (!currentYear?.id || !selectedTargetYear?.id || currentYear.id === selectedTargetYear.id) {
       setPromotionFormError(
         lang === "bn"
-          ? "অনুগ্রহ করে প্রথমে একটি টার্গেট শিক্ষাবর্ষ নির্বাচন করুন।"
-          : "Please select a valid target academic year first.",
+          ? "অনুগ্রহ করে প্রথমে একটি বৈধ ও ভিন্ন টার্গেট শিক্ষাবর্ষ নির্বাচন করুন।"
+          : "Please select a valid target academic year different from the current year.",
+      );
+      return;
+    }
+
+    if (
+      currentYear.start_date &&
+      selectedTargetYear.start_date &&
+      selectedTargetYear.start_date < currentYear.start_date
+    ) {
+      setPromotionFormError(
+        lang === "bn"
+          ? "পুরনো শিক্ষাবর্ষে উল্টো প্রমোশন দেওয়া সম্ভব নয়। অনুগ্রহ করে পরবর্তী শিক্ষাবর্ষ নির্বাচন করুন।"
+          : "Reverse promotion into an older academic year is not allowed. Please select a newer academic year.",
       );
       return;
     }
@@ -1775,23 +1878,66 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
       });
       setExistingMaxRollByClass(maxRollMap);
 
-      // 2. Determine source student pool based on promotionMode
+      // 2. Refresh already-promoted logs for selectedTargetYear to strictly block duplicate promotion
+      let promotedToTargetSet = new Set<string>(alreadyPromotedStudentIds);
+      try {
+        let logRes = await supabase
+          .from("promotion_logs")
+          .select("student_id")
+          .eq("institution_id", institution.id)
+          .eq("academic_year_to", selectedTargetYear.id);
+        if (logRes.error && isMissingColumnErr(logRes.error)) {
+          logRes = await supabase
+            .from("promotion_logs")
+            .select("student_id")
+            .eq("institution_id", institution.id)
+            .eq("academic_year_to_id", selectedTargetYear.id);
+        }
+        if (!logRes.error && Array.isArray(logRes.data)) {
+          promotedToTargetSet = new Set<string>(
+            logRes.data.map((r: any) => String(r.student_id || "")).filter(Boolean),
+          );
+          setAlreadyPromotedStudentIds(promotedToTargetSet);
+        }
+      } catch {
+        // Use previously loaded set if query fails transiently
+      }
+
+      // 3. Determine source student pool based on promotionMode (excluding already promoted students)
+      let candidateStudents: any[] = [];
       let sourceStudents: any[] = [];
       if (promotionMode === "students") {
-        sourceStudents = eligiblePromoStudents.filter((s) =>
+        candidateStudents = eligiblePromoStudents.filter((s) =>
           selectedStudentIds.has(s.id),
         );
+        sourceStudents = candidateStudents.filter(
+          (s: any) => !promotedToTargetSet.has(String(s.id)),
+        );
       } else {
-        sourceStudents = safeAllStudents.filter((s: any) => {
+        candidateStudents = safeAllStudents.filter((s: any) => {
           if (s.is_active === false) return false;
           if (selectedTargetYear && s.academic_year_id === selectedTargetYear.id) {
             return false;
           }
           return true;
         });
+        sourceStudents = candidateStudents.filter(
+          (s: any) => !promotedToTargetSet.has(String(s.id)),
+        );
       }
 
       if (sourceStudents.length === 0) {
+        if (
+          (candidateStudents.length > 0 && promotedToTargetSet.size > 0) ||
+          (promotionMode === "class" && promotedToTargetSet.size > 0)
+        ) {
+          setPromotionFormError(
+            lang === "bn"
+              ? `এই শিক্ষাবর্ষে (${selectedTargetYear.year_name}) ইতিমধ্যে শিক্ষার্থী প্রমোশন সম্পন্ন হয়েছে! একই শিক্ষাবর্ষে দ্বিতীয়বার প্রমোশন করা যাবে না।`
+              : `Students have already been promoted to ${selectedTargetYear.year_name}! Duplicate promotion into the same year is blocked.`,
+          );
+          return;
+        }
         setPreviewData([]);
         setStep("preview");
         return;
@@ -2234,6 +2380,7 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
 
   const executePromotion = async () => {
     setConfirmModal({ ...confirmModal, show: false });
+    if (executingPromotionLockRef.current) return;
     if (!canUsePromotionWidget) {
       setPromotionFormError(
         lang === "bn"
@@ -2242,9 +2389,39 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
       );
       return;
     }
-    const activePreviewItems = previewData.filter((p) => p.selected !== false);
-    if (activePreviewItems.length === 0) return;
+    if (!currentYear?.id || !selectedTargetYear?.id || currentYear.id === selectedTargetYear.id) {
+      setPromotionFormError(
+        lang === "bn"
+          ? "অনুগ্রহ করে প্রথমে একটি বৈধ ও ভিন্ন টার্গেট শিক্ষাবর্ষ নির্বাচন করুন।"
+          : "Please select a valid target academic year different from the current year."
+      );
+      return;
+    }
+    if (
+      currentYear.start_date &&
+      selectedTargetYear.start_date &&
+      selectedTargetYear.start_date < currentYear.start_date
+    ) {
+      setPromotionFormError(
+        lang === "bn"
+          ? "পুরনো শিক্ষাবর্ষে উল্টো প্রমোশন দেওয়া সম্ভব নয়। অনুগ্রহ করে পরবর্তী শিক্ষাবর্ষ নির্বাচন করুন।"
+          : "Reverse promotion into an older academic year is not allowed. Please select a newer academic year."
+      );
+      return;
+    }
+    const activePreviewItems = previewData.filter(
+      (p) => p.selected !== false && !alreadyPromotedStudentIds.has(String(p.student_id)),
+    );
+    if (activePreviewItems.length === 0) {
+      setPromotionFormError(
+        lang === "bn"
+          ? `এই শিক্ষাবর্ষে (${selectedTargetYear.year_name}) ইতিমধ্যে শিক্ষার্থী প্রমোশন সম্পন্ন হয়েছে! একই শিক্ষাবর্ষে দ্বিতীয়বার প্রমোশন করা যাবে না।`
+          : `Students have already been promoted to ${selectedTargetYear.year_name}! Duplicate promotion is blocked.`
+      );
+      return;
+    }
 
+    executingPromotionLockRef.current = true;
     setStep("executing");
     setExecutingLog([
       lang === "bn"
@@ -2740,6 +2917,55 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
         }
       }
 
+      // Step 2.8: Auto-lock promotion widget when full promotion runs or 0 unpromoted active students remain in currentYear
+      try {
+        let shouldAutoLock = promotionMode === "class";
+        if (!shouldAutoLock && currentYear?.id) {
+          const { count: remainingInCurrent } = await supabase
+            .from("students")
+            .select("id", { count: "exact", head: true })
+            .eq("institution_id", institution.id)
+            .eq("academic_year_id", currentYear.id)
+            .neq("is_active", false);
+          if ((remainingInCurrent ?? 0) === 0) {
+            shouldAutoLock = true;
+          }
+        }
+        if (shouldAutoLock) {
+          const { data: latestInstRow } = await supabase
+            .from("institutions")
+            .select("config_json")
+            .eq("id", institution.id)
+            .maybeSingle();
+          let latestCfg: Record<string, any> = {};
+          if (latestInstRow?.config_json) {
+            if (typeof latestInstRow.config_json === "string") {
+              try {
+                latestCfg = JSON.parse(latestInstRow.config_json);
+              } catch {
+                latestCfg = {};
+              }
+            } else {
+              latestCfg = { ...latestInstRow.config_json };
+            }
+          }
+          await supabase
+            .from("institutions")
+            .update({
+              config_json: {
+                ...latestCfg,
+                modules: {
+                  ...(latestCfg.modules || {}),
+                  academic_year_promotion: false,
+                },
+              },
+            })
+            .eq("id", institution.id);
+        }
+      } catch (lockErr) {
+        console.warn("[executePromotion] Non-fatal promotion auto-lock warning:", lockErr);
+      }
+
       // Step 3: Clear caches
       requestManager.invalidatePattern(`academic_years:${institution.id}`);
       requestManager.invalidatePattern(`students:${institution.id}`);
@@ -2783,6 +3009,8 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
     } catch (error: any) {
       console.error(error);
       setExecutingLog((prev) => [...prev, `Error: ${error.message}`]);
+    } finally {
+      executingPromotionLockRef.current = false;
     }
   };
 
@@ -3043,7 +3271,7 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
                           </button>
                         )
                       )}
-                      {year.status !== "active" && (
+                      {isSystemAdmin && year.status !== "active" && (
                         <button
                           onClick={() => {
                             if (!isPromotionActive) return;
@@ -3061,7 +3289,7 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
                           <span>{lang === "bn" ? "সক্রিয় করুন (স্থায়ী)" : "Set Active (Perm)"}</span>
                         </button>
                       )}
-                      {year.status === "active" && (
+                      {isSystemAdmin && year.status === "active" && (
                         <button
                           onClick={() => {
                             if (!isPromotionActive) return;
@@ -3105,23 +3333,21 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
                           <span className="font-noto">{lang === "bn" ? "সেটআপ কপি" : "Copy Setup"}</span>
                         </button>
                       )}
-                      <button
-                        onClick={() => {
-                          if (!isPromotionActive) return;
-                          handleDeleteYear(year.id);
-                        }}
-                        disabled={!isPromotionActive}
-                        className={`w-10 h-10 rounded-xl flex items-center justify-center transition-all border shrink-0 ${
-                          !isPromotionActive
-                            ? "opacity-40 bg-slate-400 text-slate-200 border-slate-300 cursor-not-allowed"
-                            : isDark
+                      {userRole === "super_admin" && (
+                        <button
+                          onClick={() => {
+                            handleDeleteYear(year.id);
+                          }}
+                          className={`w-10 h-10 rounded-xl flex items-center justify-center transition-all border shrink-0 cursor-pointer ${
+                            isDark
                               ? "bg-red-900/20 text-red-400 border-red-900/30 hover:bg-red-900/40"
                               : "bg-red-50 text-red-500 border-red-100 hover:bg-red-100"
-                        }`}
-                        title={lang === "bn" ? "ডিলিট করুন" : "Delete"}
-                      >
-                        <Trash2 size={16} />
-                      </button>
+                          }`}
+                          title={lang === "bn" ? "ডিলিট করুন" : "Delete"}
+                        >
+                          <Trash2 size={16} />
+                        </button>
+                      )}
                     </div>
                   </div>
                 );
@@ -4192,7 +4418,8 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
                   ) : (
                     <div className="max-h-[420px] overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
                       {filteredPromoStudents.map((student) => {
-                        const isSelected = selectedStudentIds.has(student.id);
+                        const isAlreadyPromoted = alreadyPromotedStudentIds.has(String(student.id));
+                        const isSelected = !isAlreadyPromoted && selectedStudentIds.has(student.id);
                         const currentClassName =
                           classNameMap.get(student.class_id) ||
                           (lang === "bn" ? "অনির্ধারিত" : "Unassigned");
@@ -4207,29 +4434,43 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
                           <div
                             key={student.id}
                             className={`p-3 sm:p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
-                              isSelected
+                              isAlreadyPromoted
                                 ? isDark
-                                  ? "bg-blue-950/30"
-                                  : "bg-blue-50/70"
-                                : isDark
-                                  ? "hover:bg-slate-800/40"
-                                  : "hover:bg-slate-50/70"
+                                  ? "bg-slate-900/40 opacity-60"
+                                  : "bg-slate-100/70 opacity-70"
+                                : isSelected
+                                  ? isDark
+                                    ? "bg-blue-950/30"
+                                    : "bg-blue-50/70"
+                                  : isDark
+                                    ? "hover:bg-slate-800/40"
+                                    : "hover:bg-slate-50/70"
                             }`}
                           >
                             <div
-                              onClick={() => toggleSelectStudent(student)}
-                              className="flex items-center gap-3 cursor-pointer flex-1 min-w-0"
+                              onClick={() => {
+                                if (!isAlreadyPromoted) toggleSelectStudent(student);
+                              }}
+                              className={`flex items-center gap-3 flex-1 min-w-0 ${
+                                isAlreadyPromoted ? "cursor-not-allowed" : "cursor-pointer"
+                              }`}
                             >
                               <div
                                 className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition-all ${
-                                  isSelected
-                                    ? "bg-[#2563EB] border-[#2563EB] text-white"
-                                    : isDark
-                                      ? "border-slate-600 bg-slate-800"
-                                      : "border-slate-300 bg-white"
+                                  isAlreadyPromoted
+                                    ? "bg-emerald-500/20 border-emerald-500/40 text-emerald-600"
+                                    : isSelected
+                                      ? "bg-[#2563EB] border-[#2563EB] text-white"
+                                      : isDark
+                                        ? "border-slate-600 bg-slate-800"
+                                        : "border-slate-300 bg-white"
                                 }`}
                               >
-                                {isSelected && <Check size={13} strokeWidth={3} />}
+                                {isAlreadyPromoted ? (
+                                  <Lock size={11} />
+                                ) : (
+                                  isSelected && <Check size={13} strokeWidth={3} />
+                                )}
                               </div>
                               <div
                                 className={`w-9 h-9 rounded-xl flex items-center justify-center text-xs font-black shrink-0 ${
@@ -4262,6 +4503,11 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
                                   >
                                     {currentClassName}
                                   </span>
+                                  {isAlreadyPromoted && (
+                                    <span className="px-2 py-0.5 rounded-md text-[10px] font-black bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-noto">
+                                      ইতিমধ্যে প্রমোটকৃত
+                                    </span>
+                                  )}
                                   {studentYearName &&
                                     student.academic_year_id !== currentYear?.id && (
                                       <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300">

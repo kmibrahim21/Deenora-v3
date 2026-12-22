@@ -8,6 +8,7 @@ import SmartResultAnalytics from '../../../../components/SmartResultAnalytics';
 import { generateAdmitCardPDF } from '../../../../utils/admitCardGenerator';
 import { generateSeatPlanPDF, generateExamRoutinePDF, generateFinalResultPDF, generateClassResultPDF, generateResultPDF, generateMassMarksheetPDF } from '../../../../utils/pdfGenerator';
 import { SeatAssignment, ExamRoom } from 'types';
+import { normalizeExamName } from '../../../../utils/normalizeNames';
 import { sortMadrasahClasses } from '../../../../pages/Classes';
 import FinalResults from './FinalResults';
 import ExamSettingsModal from '../../ExamSettingsModal';
@@ -63,6 +64,7 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
   const [students, setStudents] = useState<Student[]>([]);
   const [loading, setLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
+  const saveExamLockRef = useRef(false);
   const [showAddExam, setShowAddExam] = useState(false);
   const [editingExam, setEditingExam] = useState<BefaqExam | null>(null);
   const [showAddSubject, setShowAddSubject] = useState(false);
@@ -1165,23 +1167,55 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
   };
 
   const handleAddExam = async () => {
-    if (!madrasah || !examName || !classId) {
+    if (saveExamLockRef.current) return;
+    const trimmedExamName = examName.trim();
+    if (!madrasah || !trimmedExamName || !classId) {
         alert('Please fill all fields');
         return;
     }
+    saveExamLockRef.current = true;
     setIsSaving(true);
     try {
         const activeYearId = activeYear?.id || madrasah.config_json?.active_academic_year_id;
         
         // Validate UUID format for academic_year_id
         const isValidUUID = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+        const validYearId = (activeYearId && isValidUUID(activeYearId)) ? activeYearId : null;
+
+        // Anti-duplication check: same institution, academic year, and marhala (excluding currently edited exam)
+        let dupExamQuery = supabase
+          .from('befaq_exams')
+          .select('id, exam_name')
+          .eq('institution_id', madrasah.id)
+          .eq('marhala_id', classId);
+        if (validYearId) {
+          dupExamQuery = dupExamQuery.eq('academic_year_id', validYearId);
+        }
+        const { data: existingBefaqRows, error: dupBefaqErr } = await dupExamQuery;
+        let checkRows = existingBefaqRows;
+        if (dupBefaqErr && (dupBefaqErr.message?.includes('academic_year_id') || dupBefaqErr.code === '42703')) {
+          const fbRes = await supabase
+            .from('befaq_exams')
+            .select('id, exam_name')
+            .eq('institution_id', madrasah.id)
+            .eq('marhala_id', classId);
+          checkRows = fbRes.data;
+        }
+        const normalizedNewExam = normalizeExamName(trimmedExamName);
+        const hasDupExam = (checkRows || []).some(
+          (ex: any) => ex.id !== editingExam?.id && normalizeExamName(ex.exam_name) === normalizedNewExam
+        );
+        if (hasDupExam) {
+          alert(`এই ক্লাসে ও শিক্ষাবর্ষে '${trimmedExamName}' নামে ইতিমধ্যে একটি পরীক্ষা তৈরি করা আছে! ডুপ্লিকেট পরীক্ষা তৈরি করা যাবে না।`);
+          return;
+        }
 
         const examData: any = {
           institution_id: madrasah.id,
-          academic_year_id: (activeYearId && isValidUUID(activeYearId)) ? activeYearId : null,
+          academic_year_id: validYearId,
           marhala_id: classId,
           class_name: classes.find(c => c.id === classId)?.class_name || '',
-          exam_name: examName,
+          exam_name: trimmedExamName,
           exam_year: examYear,
           is_published: isPublished,
           is_active: true
@@ -1286,6 +1320,7 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
         console.error('Unexpected error:', e);
         alert('An unexpected error occurred');
     } finally {
+        saveExamLockRef.current = false;
         setIsSaving(false);
     }
   };
