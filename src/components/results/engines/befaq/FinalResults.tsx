@@ -358,6 +358,7 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
           weightedMark: string;
         }>> = {};
         let totalWeightedMarks = 0;
+        let grandTotalPossible = 0;
 
         subjectList.forEach(subName => {
           const subKey = normalizeSubjectKey(subName);
@@ -370,12 +371,25 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
             fullMarks: number;
             weightedMark: string;
           }> = [];
+
+          // Determine target full marks for this subject across selected exams (max total_marks, fallback 100)
+          let targetFullMarks = 0;
+          examsData.forEach(exam => {
+            const sDef = (exam.subjects || []).find((s: any) => normalizeSubjectKey(s?.subject_name) === subKey);
+            if (!sDef) return;
+            const fm = Number(sDef.total_marks) > 0 ? Number(sDef.total_marks) : 0;
+            if (fm > targetFullMarks) targetFullMarks = fm;
+          });
+          if (targetFullMarks <= 0) targetFullMarks = 100;
           
           examsData.forEach(exam => {
             const subject = (exam.subjects || []).find((s: any) => normalizeSubjectKey(s?.subject_name) === subKey);
             if (subject) {
-               const full = Number(subject.total_marks) > 0 ? Number(subject.total_marks) : 100;
-               subjectMaxWeighted += (full * exam.weight) / 100;
+               const termFullMarks = Number(subject.total_marks) > 0 ? Number(subject.total_marks) : targetFullMarks;
+               const scaleRatio = termFullMarks > 0 ? (targetFullMarks / termFullMarks) : 1;
+               const weightFactor = exam.weight / 100;
+               const maxContribution = targetFullMarks * weightFactor;
+               subjectMaxWeighted += maxContribution;
 
                const markEntry = exam.marks.find((m: any) => 
                  m.student_id === student.id && 
@@ -388,7 +402,7 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
                  markEntry.marks_obtained !== null &&
                  markEntry.marks_obtained !== undefined;
                const obtained = hasRaw ? parseFloat(markEntry.marks_obtained) || 0 : 0;
-               const contribution = (obtained * exam.weight) / 100;
+               const contribution = (obtained * scaleRatio) * weightFactor;
                if (hasRaw) {
                  weightedSum += contribution;
                }
@@ -397,7 +411,7 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
                  examName: exam.examName,
                  weight: exam.weight,
                  rawMark: hasRaw ? obtained : '-',
-                 fullMarks: full,
+                 fullMarks: termFullMarks,
                  weightedMark: hasRaw ? formatCleanMark(contribution) : '-'
                });
             }
@@ -420,12 +434,7 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
             is_optional: false
           };
           totalWeightedMarks += weightedSum;
-        });
-
-        let grandTotalPossible = 0;
-        examsData.forEach(exam => {
-            const examTotal = exam.subjects.reduce((sum: number, s: any) => sum + (Number(s.total_marks) > 0 ? Number(s.total_marks) : 100), 0);
-            grandTotalPossible += (examTotal * exam.weight) / 100;
+          grandTotalPossible += subjectMaxWeighted;
         });
 
         const percentage = grandTotalPossible > 0 ? (totalWeightedMarks / grandTotalPossible) * 100 : 0;

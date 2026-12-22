@@ -516,14 +516,27 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
           let isOptional = false;
           const subTerms: any[] = [];
 
+          // Determine target full marks for this subject across selected exams (max full_marks, fallback 100)
+          let targetFullMarks = 0;
+          examsData.forEach(exam => {
+            const sDef =
+              (exam.subjects || []).find((s: any) => normalizeSubjectKey(s?.subject_name) === subKey) ||
+              exam.marks.find((m: any) => normalizeSubjectKey(m.exam_subjects?.subject_name) === subKey)?.exam_subjects;
+            if (!sDef) return;
+            const fm = Number(sDef.full_marks) > 0 ? Number(sDef.full_marks) : 0;
+            if (fm > targetFullMarks) targetFullMarks = fm;
+          });
+          if (targetFullMarks <= 0) targetFullMarks = 100;
+
           examsData.forEach(exam => {
             const subDef =
               (exam.subjects || []).find((s: any) => normalizeSubjectKey(s?.subject_name) === subKey) ||
               exam.marks.find((m: any) => normalizeSubjectKey(m.exam_subjects?.subject_name) === subKey)?.exam_subjects;
             if (!subDef) return;
 
-            const fullMarks = Number(subDef.full_marks) > 0 ? Number(subDef.full_marks) : 100;
-            const passMarks = resolvePassMark(subDef.pass_marks, fullMarks);
+            const termFullMarks = Number(subDef.full_marks) > 0 ? Number(subDef.full_marks) : targetFullMarks;
+            const scaleRatio = termFullMarks > 0 ? (targetFullMarks / termFullMarks) : 1;
+            const passMarks = resolvePassMark(subDef.pass_marks, termFullMarks);
             if (resultSystem === 'high_school') {
               const effectiveClassId = result.class_id || selectedClassId;
               const studentOptSubId =
@@ -545,15 +558,16 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
             }
 
             const weightFactor = exam.weight / 100;
-            const maxContribution = fullMarks * weightFactor;
-            const passContribution = passMarks * weightFactor;
+            const normalizedWeightFactor = scaleRatio * weightFactor;
+            const maxContribution = targetFullMarks * weightFactor;
+            const passContribution = (passMarks * scaleRatio) * weightFactor;
 
             subjectMaxMarks += maxContribution;
             subjectPassMarks += passContribution;
 
-            if (Number(subDef.cq_pass_marks || 0) > 0) weightedCqPass += Number(subDef.cq_pass_marks) * weightFactor;
-            if (Number(subDef.mcq_pass_marks || 0) > 0) weightedMcqPass += Number(subDef.mcq_pass_marks) * weightFactor;
-            if (Number(subDef.practical_pass_marks || 0) > 0) weightedPracticalPass += Number(subDef.practical_pass_marks) * weightFactor;
+            if (Number(subDef.cq_pass_marks || 0) > 0) weightedCqPass += Number(subDef.cq_pass_marks) * normalizedWeightFactor;
+            if (Number(subDef.mcq_pass_marks || 0) > 0) weightedMcqPass += Number(subDef.mcq_pass_marks) * normalizedWeightFactor;
+            if (Number(subDef.practical_pass_marks || 0) > 0) weightedPracticalPass += Number(subDef.practical_pass_marks) * normalizedWeightFactor;
 
             const markEntry = exam.marks.find((m: any) =>
               m.student_id === student.id &&
@@ -567,26 +581,26 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
             if (markEntry) {
               if (markEntry.cq_marks !== '' && markEntry.cq_marks !== null && markEntry.cq_marks !== undefined) {
                 hasAnyCq = true;
-                weightedCq += (parseFloat(markEntry.cq_marks) || 0) * weightFactor;
+                weightedCq += (parseFloat(markEntry.cq_marks) || 0) * normalizedWeightFactor;
               }
               if (markEntry.mcq_marks !== '' && markEntry.mcq_marks !== null && markEntry.mcq_marks !== undefined) {
                 hasAnyMcq = true;
-                weightedMcq += (parseFloat(markEntry.mcq_marks) || 0) * weightFactor;
+                weightedMcq += (parseFloat(markEntry.mcq_marks) || 0) * normalizedWeightFactor;
               }
               if (markEntry.practical_marks !== '' && markEntry.practical_marks !== null && markEntry.practical_marks !== undefined) {
                 hasAnyPractical = true;
-                weightedPractical += (parseFloat(markEntry.practical_marks) || 0) * weightFactor;
+                weightedPractical += (parseFloat(markEntry.practical_marks) || 0) * normalizedWeightFactor;
               }
             }
 
-            const contribution = obtained * weightFactor;
+            const contribution = (obtained * scaleRatio) * weightFactor;
             weightedSum += contribution;
 
             subTerms.push({
               examName: exam.examName,
               weight: exam.weight,
               rawMark: obtained,
-              fullMarks: fullMarks,
+              fullMarks: termFullMarks,
               weightedMark: formatCleanMark(contribution)
             });
           });
