@@ -68,6 +68,16 @@ export const ClassResultTemplate: React.FC<ClassResultProps> = ({ exam, subjects
     return rounded % 1 === 0 ? String(Math.round(rounded)) : rounded.toFixed(1);
   };
 
+  const formatGpa = (val: number | string | undefined | null): string => {
+    if (val === undefined || val === null || val === '') return '0.00';
+    const str = String(val).trim();
+    if (str.includes('%')) return str;
+    const normalized = str.replace(/[০-৯]/g, d => String('০১২৩৪৫৬৭৮৯'.indexOf(d)));
+    const num = typeof val === 'number' ? val : parseFloat(normalized.replace(/[^0-9.-]/g, ''));
+    if (isNaN(num)) return str;
+    return num.toFixed(2);
+  };
+
   const t = {
     title: isBangla ? 'শ্রেণি ভিত্তিক ফলাফল বিবরণী' : 'Class Result Summary',
     rank: isBangla ? 'মেধা স্থান' : 'Merit Position',
@@ -192,7 +202,9 @@ export const ClassResultTemplate: React.FC<ClassResultProps> = ({ exam, subjects
                         const total = hasAnyMark ? (student._total !== undefined && student._total !== '' ? student._total : 0) : '';
                         const cleanAvg = formatCleanNumber(student._avg);
                         const avgDisplay = hasAnyMark && cleanAvg !== '' ? `${toBnNum(cleanAvg)}%` : '';
-                        const gpa = hasAnyMark ? (student._gpa || '0.0') : '';
+                        const gpa = hasAnyMark
+                          ? (isBefaq ? (student._gpa || '') : formatGpa(student._gpa))
+                          : '';
                         const grade = hasAnyMark ? (student._grade || student._division || 'F') : '';
                         const rank = hasAnyMark ? (student._rank && student._rank !== '-' ? student._rank : '') : '';
                         const attendance = studentMarks['attendance'] !== undefined && String(studentMarks['attendance']).trim() !== ''

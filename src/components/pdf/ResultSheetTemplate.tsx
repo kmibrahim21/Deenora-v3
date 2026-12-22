@@ -150,9 +150,16 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
       );
   
   const hasExplicitStudentGpa = student.gpa !== undefined && student.gpa !== null && String(student.gpa).trim() !== '';
+  const formatExplicitGpa = (raw: any): string => {
+    const str = String(raw).trim();
+    if (str.includes('%')) return str;
+    const normalized = str.replace(/[০-৯]/g, d => String('০১২৩৪৫৬৭৮৯'.indexOf(d)));
+    const num = parseFloat(normalized.replace(/[^0-9.-]/g, ''));
+    return isNaN(num) ? str : num.toFixed(2);
+  };
   const averageGpa = hasAnyMark ? (
     hasExplicitStudentGpa
-      ? String(student.gpa).trim()
+      ? formatExplicitGpa(student.gpa)
       : marks.length > 0
         ? marks.some(m => m.grade === 'F' || m.grade === 'ফেল') ? '0.00' : (marks.reduce((sum, m) => sum + Number(m.grade_point || 0), 0) / marks.length).toFixed(2)
         : '0.00'

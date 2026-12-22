@@ -332,17 +332,27 @@ export const PremiumResultSheetTemplate: React.FC<PremiumResultSheetProps> = ({
         };
       }
 
-      // Calculate GPA
-      let calculatedGpa = '0.0';
+      // Calculate GPA (always 2 decimal places for non-Befaq grading systems)
+      const formatGpa2 = (val: number | string | undefined | null): string => {
+        if (val === undefined || val === null || val === '') return '0.00';
+        const str = String(val).trim();
+        if (str.includes('%')) return str;
+        const normalized = str.replace(/[০-৯]/g, d => String('০১২৩৪৫৬৭৮৯'.indexOf(d)));
+        const num = typeof val === 'number' ? val : parseFloat(normalized.replace(/[^0-9.-]/g, ''));
+        if (isNaN(num)) return str;
+        return num.toFixed(2);
+      };
+
+      let calculatedGpa = '0.00';
       if (std.rawGpa !== undefined && std.rawGpa !== null && std.rawGpa !== '') {
-        calculatedGpa = String(std.rawGpa);
+        calculatedGpa = isBefaq ? String(std.rawGpa) : formatGpa2(std.rawGpa);
       } else if (isBefaq) {
         calculatedGpa = std.percentage !== '' && std.percentage !== undefined ? `${toBnNum(std.percentage)}%` : '-';
       } else if (!std.isPassed || std.grade === 'F') {
-        calculatedGpa = '0.0';
+        calculatedGpa = '0.00';
       } else {
         const gMap: Record<string, number> = { 'A+': 5.0, 'A': 4.0, 'A-': 3.5, 'B+': 3.5, 'B': 3.0, 'C': 2.0, 'D': 1.0 };
-        calculatedGpa = (gMap[std.grade] || 0.0).toFixed(1);
+        calculatedGpa = (gMap[std.grade] || 0.0).toFixed(2);
       }
 
       // Calculate Rank

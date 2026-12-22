@@ -1112,11 +1112,11 @@ export const generateClassResultPDF = async (
             // ৩৫ - ৪৯ : মাকবুল
             // ১ - ৩৪ : রাসিব (ফেল)
             // এক বিষয়ে ফেল করলেও সামগ্রিক রেজাল্ট ফেল হবে না, গড়ের উপর রেজাল্ট ও গ্রেডিং হবে
-            if (avgPercentage >= 80) { grade = 'মুমতায'; gpa = '5.0'; }
-            else if (avgPercentage >= 65) { grade = 'জা. জিদ্দান'; gpa = '4.0'; }
-            else if (avgPercentage >= 50) { grade = 'জায়্যিদ'; gpa = '3.0'; }
-            else if (avgPercentage >= 35) { grade = 'মাকবুল'; gpa = '2.0'; }
-            else { grade = 'রাসিব'; gpa = '0.0'; }
+            if (avgPercentage >= 80) { grade = 'মুমতায'; gpa = '5.00'; }
+            else if (avgPercentage >= 65) { grade = 'জা. জিদ্দান'; gpa = '4.00'; }
+            else if (avgPercentage >= 50) { grade = 'জায়্যিদ'; gpa = '3.00'; }
+            else if (avgPercentage >= 35) { grade = 'মাকবুল'; gpa = '2.00'; }
+            else { grade = 'রাসিব'; gpa = '0.00'; }
 
             hasFailed = grade === 'রাসিব' || avgPercentage < 35;
         } else if (numMainSubjects > 0) {
@@ -1124,7 +1124,7 @@ export const generateClassResultPDF = async (
                 if (resultSystem === 'grading' || resultSystem === 'grading_optional' || resultSystem === 'high_school') {
                     let avgGp = pointsSum / numMainSubjects;
                     if (avgGp > 5.0) avgGp = 5.0;
-                    gpa = avgGp.toFixed(1);
+                    gpa = avgGp.toFixed(2);
                     if (avgGp >= 5.0) grade = 'A+';
                     else if (avgGp >= 4.0) grade = 'A';
                     else if (avgGp >= 3.5) grade = 'A-';
@@ -1134,12 +1134,12 @@ export const generateClassResultPDF = async (
                     else grade = 'F';
                 } else {
                     const overallPct = totalPossible > 0 ? (total / totalPossible) * 100 : 0;
-                    if (overallPct >= 80) { gpa = '5.0'; grade = 'A+'; }
-                    else if (overallPct >= 70) { gpa = '4.0'; grade = 'A'; }
-                    else if (overallPct >= 60) { gpa = '3.5'; grade = 'A-'; }
-                    else if (overallPct >= 50) { gpa = '3.0'; grade = 'B'; }
-                    else if (overallPct >= 40) { gpa = '2.0'; grade = 'C'; }
-                    else if (overallPct >= 33) { gpa = '1.0'; grade = 'D'; }
+                    if (overallPct >= 80) { gpa = '5.00'; grade = 'A+'; }
+                    else if (overallPct >= 70) { gpa = '4.00'; grade = 'A'; }
+                    else if (overallPct >= 60) { gpa = '3.50'; grade = 'A-'; }
+                    else if (overallPct >= 50) { gpa = '3.00'; grade = 'B'; }
+                    else if (overallPct >= 40) { gpa = '2.00'; grade = 'C'; }
+                    else if (overallPct >= 33) { gpa = '1.00'; grade = 'D'; }
                 }
             }
         }
