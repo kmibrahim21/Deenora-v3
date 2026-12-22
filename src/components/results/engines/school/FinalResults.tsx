@@ -39,6 +39,45 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
   const [downloadProgress, setDownloadProgress] = useState(0);
   const [subjects, setSubjects] = useState<string[]>([]);
   const [showBreakdown, setShowBreakdown] = useState(false);
+
+  const termLegendItems = React.useMemo(() => {
+    let best: Array<{ examName: string; weight: number | string }> = [];
+    for (const std of calculatedData || []) {
+      const bd = std?.termBreakdown;
+      if (!bd || typeof bd !== 'object') continue;
+      for (const sub of subjects || []) {
+        const list = bd[sub];
+        if (Array.isArray(list) && list.length > best.length) {
+          best = list.map((tb: any, idx: number) => ({
+            examName: String(tb?.examName || `Term ${idx + 1}`),
+            weight: tb?.weight ?? '',
+          }));
+        }
+      }
+    }
+    return best;
+  }, [calculatedData, subjects]);
+
+  const toDisplayNum = (n: number | string) =>
+    lang === 'bn' ? String(n).replace(/\d/g, (d) => '০১২৩৪৫৬৭৮৯'[Number(d)]) : String(n);
+
+  const getTermEntry = (
+    std: any,
+    sub: string,
+    term: { examName: string; weight: number | string },
+    idx: number
+  ) => {
+    const list = std?.termBreakdown?.[sub];
+    if (!Array.isArray(list) || list.length === 0) return null;
+    const exact = list.find(
+      (tb: any) =>
+        String(tb?.examName || '').trim() === term.examName.trim() &&
+        String(tb?.weight ?? '') === String(term.weight ?? '')
+    );
+    if (exact) return exact;
+    if (list.length === termLegendItems.length) return list[idx] || null;
+    return list.find((tb: any) => String(tb?.examName || '').trim() === term.examName.trim()) || null;
+  };
   const [showDownloadLangModal, setShowDownloadLangModal] = useState(false);
   const [downloadModalType, setDownloadModalType] = useState<'resultlist' | 'marksheet' | 'single_marksheet'>('resultlist');
   const [marksheetLayoutMode, setMarksheetLayoutMode] = useState<'a4_one' | 'a4_two'>('a4_one');
@@ -1149,85 +1188,182 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
         <div className="space-y-4">
           {resultLoading ? (
             <div className="flex justify-center py-20"><Loader2 className="animate-spin text-[#2563EB]" size={40} /></div>
-          ) : (
-            <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100'} p-5 rounded-[2.5rem] shadow-bubble border overflow-x-auto no-scrollbar`}>
-              <table className="w-full text-left">
+          ) : (() => {
+            const hasActiveBreakdown = showBreakdown && termLegendItems.length > 0;
+            const isDark = madrasah?.theme === 'dark';
+            return (
+            <div className={`${isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100'} p-4 sm:p-5 rounded-[2.5rem] shadow-bubble border space-y-3`}>
+              {/* Top Term Legend Bar (shown once when term breakdown is active) */}
+              {hasActiveBreakdown && (
+                <div className={`px-4 py-2.5 rounded-2xl border flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs font-bold ${
+                  isDark
+                    ? 'bg-slate-800/80 border-slate-700 text-slate-200'
+                    : 'bg-slate-50 border-slate-200 text-slate-700'
+                }`}>
+                  {termLegendItems.map((item, idx) => (
+                    <React.Fragment key={`${item.examName}-${idx}`}>
+                      {idx > 0 && <span className="text-slate-400">•</span>}
+                      <span className="whitespace-nowrap">
+                        {item.examName}{' '}
+                        <span className={isDark ? 'text-blue-400 font-black' : 'text-blue-700 font-black'}>
+                          ({toDisplayNum(item.weight)}%)
+                        </span>
+                      </span>
+                    </React.Fragment>
+                  ))}
+                </div>
+              )}
+
+              <div className="overflow-x-auto no-scrollbar">
+              <table className="w-full text-left border-collapse">
                 <thead>
-                  <tr className={`border-b ${madrasah?.theme === 'dark' ? 'border-slate-800' : 'border-slate-50'}`}>
-                    <th className="py-4 text-[10px] font-black text-slate-400 uppercase pr-4">Rank</th>
-                    <th className="py-4 text-[10px] font-black text-slate-400 uppercase pr-4">Roll/Name</th>
+                  <tr className={`border-b ${isDark ? 'border-slate-700' : 'border-slate-200'}`}>
+                    <th rowSpan={hasActiveBreakdown ? 2 : 1} className="py-3 text-[10px] font-black text-slate-400 uppercase pr-3 align-middle whitespace-nowrap">Rank</th>
+                    <th rowSpan={hasActiveBreakdown ? 2 : 1} className={`py-3 text-[10px] font-black text-slate-400 uppercase pr-3 align-middle whitespace-nowrap ${hasActiveBreakdown ? (isDark ? 'border-r border-slate-800' : 'border-r border-slate-200') : ''}`}>Roll/Name</th>
                     {subjects.map(s => (
-                      <th key={s} className="py-4 text-[10px] font-black text-slate-400 uppercase text-center min-w-[100px]">{s}</th>
+                      <th
+                        key={s}
+                        colSpan={hasActiveBreakdown ? termLegendItems.length + 1 : 1}
+                        className={`py-2.5 px-2 text-[10px] font-black uppercase text-center align-middle ${
+                          hasActiveBreakdown
+                            ? `${isDark ? 'text-slate-200 border-r-2 border-slate-700 border-b border-slate-800' : 'text-[#1E3A8A] border-r-2 border-slate-200 border-b border-slate-200'}`
+                            : 'text-slate-400 min-w-[90px]'
+                        }`}
+                      >
+                        {s}
+                      </th>
                     ))}
-                    <th className="py-4 text-[10px] font-black text-blue-400 uppercase text-center">Total</th>
-                    <th className="py-4 text-[10px] font-black text-purple-400 uppercase text-center">GPA</th>
-                    <th className="py-4 text-[10px] font-black text-emerald-400 uppercase text-center">Grade</th>
-                    <th className="py-4 text-[10px] font-black text-slate-400 uppercase text-center">Action</th>
+                    <th rowSpan={hasActiveBreakdown ? 2 : 1} className="py-3 px-2 text-[10px] font-black text-blue-400 uppercase text-center align-middle whitespace-nowrap">Total</th>
+                    <th rowSpan={hasActiveBreakdown ? 2 : 1} className="py-3 px-2 text-[10px] font-black text-purple-400 uppercase text-center align-middle whitespace-nowrap">GPA</th>
+                    <th rowSpan={hasActiveBreakdown ? 2 : 1} className="py-3 px-2 text-[10px] font-black text-emerald-400 uppercase text-center align-middle whitespace-nowrap">Grade</th>
+                    <th rowSpan={hasActiveBreakdown ? 2 : 1} className="py-3 px-2 text-[10px] font-black text-slate-400 uppercase text-center align-middle whitespace-nowrap">Action</th>
                   </tr>
+                  {hasActiveBreakdown && (
+                    <tr className={`border-b ${isDark ? 'border-slate-700 bg-slate-800/50' : 'border-slate-200 bg-slate-50'}`}>
+                      {subjects.map(s => (
+                        <React.Fragment key={`${s}-subhdr`}>
+                          {termLegendItems.map((term, ti) => (
+                            <th
+                              key={`${s}-w-${ti}`}
+                              className={`py-1.5 px-2 text-center text-[10px] font-bold whitespace-nowrap ${
+                                isDark ? 'text-slate-300 border-r border-slate-800' : 'text-slate-600 border-r border-slate-200/80'
+                              }`}
+                            >
+                              {toDisplayNum(term.weight)}%
+                            </th>
+                          ))}
+                          <th
+                            className={`py-1.5 px-2 text-center text-[10px] font-black whitespace-nowrap ${
+                              isDark
+                                ? 'text-blue-300 bg-blue-950/40 border-r-2 border-slate-700'
+                                : 'text-[#1E3A8A] bg-blue-50/70 border-r-2 border-slate-200'
+                            }`}
+                          >
+                            {lang === 'bn' ? 'মোট' : 'Tot'}
+                          </th>
+                        </React.Fragment>
+                      ))}
+                    </tr>
+                  )}
                 </thead>
                 <tbody>
                   {calculatedData.map((student) => (
-                    <tr key={student.id} className={`border-b ${madrasah?.theme === 'dark' ? 'border-slate-800/50' : 'border-slate-50'} last:border-0`}>
-                      <td className={`py-4 pr-4 font-black ${madrasah?.theme === 'dark' ? 'text-blue-400' : 'text-[#2563EB]'}`}>#{student.rank}</td>
-                      <td className="py-4 pr-4">
+                    <tr key={student.id} className={`border-b ${isDark ? 'border-slate-800/60 hover:bg-slate-800/30' : 'border-slate-100 hover:bg-slate-50/60'} last:border-0 transition-colors`}>
+                      <td className={`py-3 pr-3 font-black whitespace-nowrap ${isDark ? 'text-blue-400' : 'text-[#2563EB]'}`}>#{student.rank}</td>
+                      <td className={`py-3 pr-3 ${hasActiveBreakdown ? (isDark ? 'border-r border-slate-800' : 'border-r border-slate-200') : ''}`}>
                         <div className="flex flex-col">
-                          <span className="text-[10px] font-black text-slate-400 leading-none mb-1">Roll: {student.roll}</span>
-                          <span className={`font-black ${madrasah?.theme === 'dark' ? 'text-slate-200' : 'text-[#1E3A8A]'} text-xs font-noto truncate max-w-[120px]`}>{student.student_name}</span>
+                          <span className="text-[10px] font-black text-slate-400 leading-none mb-0.5">Roll: {student.roll}</span>
+                          <span className={`font-black ${isDark ? 'text-slate-200' : 'text-[#1E3A8A]'} text-xs font-noto truncate max-w-[140px]`}>{student.student_name}</span>
                         </div>
                       </td>
-                      {subjects.map(sub => {
-                        const det = student.subjectDetails?.[sub];
-                        const isSubFailed = Boolean(det?.failed) || det?.grade === 'F';
-                        const failedParts: string[] = [];
-                        if (det?.cq_failed) failedParts.push('CQ');
-                        if (det?.mcq_failed) failedParts.push('MCQ');
-                        if (det?.practical_failed) failedParts.push('PR');
-                        return (
-                        <td key={sub} className={`py-3 px-2 text-center align-top ${isSubFailed ? 'bg-red-50/60 dark:bg-red-950/20' : ''}`}>
-                          {showBreakdown ? (
-                            <div className={`space-y-1 text-[11px] p-2 rounded-xl border min-w-[110px] ${isSubFailed ? 'bg-red-50/70 dark:bg-red-950/30 border-red-200 dark:border-red-800/60' : 'bg-slate-50 dark:bg-slate-800/60 border-slate-100 dark:border-slate-800'}`}>
-                              {student.termBreakdown?.[sub]?.map((tb: any, i: number) => (
-                                <div key={i} className="flex justify-between items-center text-[10px] text-slate-500 dark:text-slate-400">
-                                  <span className="truncate max-w-[65px]" title={tb.examName}>{tb.examName} ({tb.weight}%):</span>
-                                  <span className="font-mono font-bold text-slate-700 dark:text-slate-300">{tb.weightedMark}</span>
+                      {hasActiveBreakdown ? (
+                        subjects.map(sub => {
+                          const det = student.subjectDetails?.[sub];
+                          const isSubFailed = Boolean(det?.failed) || det?.grade === 'F';
+                          const failedParts: string[] = [];
+                          if (det?.cq_failed) failedParts.push('CQ');
+                          if (det?.mcq_failed) failedParts.push('MCQ');
+                          if (det?.practical_failed) failedParts.push('PR');
+                          return (
+                            <React.Fragment key={`${student.id}-${sub}`}>
+                              {termLegendItems.map((term, ti) => {
+                                const tb = getTermEntry(student, sub, term, ti);
+                                const val = tb?.weightedMark;
+                                return (
+                                  <td
+                                    key={`${sub}-m-${ti}`}
+                                    className={`py-3 px-2 text-center font-mono text-xs font-semibold whitespace-nowrap ${
+                                      isSubFailed
+                                        ? isDark
+                                          ? 'bg-red-950/20 text-red-300 border-r border-slate-800'
+                                          : 'bg-red-50/50 text-red-700 border-r border-slate-200/80'
+                                        : isDark
+                                          ? 'text-slate-300 border-r border-slate-800'
+                                          : 'text-slate-600 border-r border-slate-200/80'
+                                    }`}
+                                  >
+                                    {val !== undefined && val !== null && val !== '' ? val : '-'}
+                                  </td>
+                                );
+                              })}
+                              <td
+                                className={`py-3 px-2 text-center font-mono text-xs font-black whitespace-nowrap ${
+                                  isSubFailed
+                                    ? isDark
+                                      ? 'bg-red-950/30 text-red-400 border-r-2 border-slate-700'
+                                      : 'bg-red-50/80 text-red-600 border-r-2 border-slate-200'
+                                    : isDark
+                                      ? 'bg-blue-950/25 text-blue-300 border-r-2 border-slate-700'
+                                      : 'bg-blue-50/50 text-[#2563EB] border-r-2 border-slate-200'
+                                }`}
+                              >
+                                <div className="flex flex-col items-center">
+                                  <span>{student.marks[sub] || '-'}</span>
+                                  {isSubFailed && (
+                                    <span className="text-[9px] font-black text-red-600 dark:text-red-400 bg-red-100 dark:bg-red-950/70 px-1 rounded mt-0.5 leading-tight">
+                                      {failedParts.length > 0 ? `F (${failedParts.join('/')})` : 'F'}
+                                    </span>
+                                  )}
                                 </div>
-                              ))}
-                              <div className={`pt-1 border-t flex justify-between font-black text-xs ${isSubFailed ? 'border-red-200 dark:border-red-800 text-red-600 dark:text-red-400' : 'border-slate-200 dark:border-slate-700 text-[#2563EB]'}`}>
-                                <span>মোট:</span>
-                                <span>{student.marks[sub] || '-'}{isSubFailed ? ' (F)' : ''}</span>
-                              </div>
-                              {failedParts.length > 0 && (
-                                <div className="text-[9px] font-black text-red-600 dark:text-red-400 text-right">
-                                  ফেল: {failedParts.join(', ')}
-                                </div>
-                              )}
-                            </div>
-                          ) : (
-                            <div className="flex flex-col items-center">
-                              <span className={`font-black text-xs ${isSubFailed ? 'text-red-600 dark:text-red-400' : (madrasah?.theme === 'dark' ? 'text-slate-300' : 'text-slate-700')}`}>
-                                {student.marks[sub] || '-'}
-                              </span>
-                              {isSubFailed && (
-                                <span className="text-[9px] font-black text-red-600 dark:text-red-400 bg-red-100 dark:bg-red-950/70 px-1 rounded mt-0.5">
-                                  {failedParts.length > 0 ? `F (${failedParts.join('/')})` : 'F'}
+                              </td>
+                            </React.Fragment>
+                          );
+                        })
+                      ) : (
+                        subjects.map(sub => {
+                          const det = student.subjectDetails?.[sub];
+                          const isSubFailed = Boolean(det?.failed) || det?.grade === 'F';
+                          const failedParts: string[] = [];
+                          if (det?.cq_failed) failedParts.push('CQ');
+                          if (det?.mcq_failed) failedParts.push('MCQ');
+                          if (det?.practical_failed) failedParts.push('PR');
+                          return (
+                            <td key={sub} className={`py-3 px-2 text-center align-middle ${isSubFailed ? 'bg-red-50/60 dark:bg-red-950/20' : ''}`}>
+                              <div className="flex flex-col items-center">
+                                <span className={`font-black text-xs ${isSubFailed ? 'text-red-600 dark:text-red-400' : (isDark ? 'text-slate-300' : 'text-slate-700')}`}>
+                                  {student.marks[sub] || '-'}
                                 </span>
-                              )}
-                            </div>
-                          )}
-                        </td>
-                        );
-                      })}
-                      <td className={`py-4 px-2 text-center font-black ${madrasah?.theme === 'dark' ? 'text-blue-400' : 'text-[#2563EB]'} text-xs`}>{student.total}</td>
-                      <td className={`py-4 px-2 text-center font-black text-xs ${student.grade === 'F' ? 'text-red-600 dark:text-red-400' : 'text-purple-600'}`}>{student.gpa}</td>
-                      <td className={`py-4 px-2 text-center font-black text-xs ${student.grade === 'F' ? 'text-red-600 dark:text-red-400' : 'text-emerald-500'}`}>{student.grade}</td>
-                      <td className="py-4 px-2 text-center">
+                                {isSubFailed && (
+                                  <span className="text-[9px] font-black text-red-600 dark:text-red-400 bg-red-100 dark:bg-red-950/70 px-1 rounded mt-0.5">
+                                    {failedParts.length > 0 ? `F (${failedParts.join('/')})` : 'F'}
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                          );
+                        })
+                      )}
+                      <td className={`py-3 px-2 text-center font-black whitespace-nowrap ${isDark ? 'text-blue-400' : 'text-[#2563EB]'} text-xs`}>{student.total}</td>
+                      <td className={`py-3 px-2 text-center font-black whitespace-nowrap text-xs ${student.grade === 'F' ? 'text-red-600 dark:text-red-400' : 'text-purple-600'}`}>{student.gpa}</td>
+                      <td className={`py-3 px-2 text-center font-black whitespace-nowrap text-xs ${student.grade === 'F' ? 'text-red-600 dark:text-red-400' : 'text-emerald-500'}`}>{student.grade}</td>
+                      <td className="py-3 px-2 text-center">
                         <button 
                           onClick={() => {
                             setSelectedStudentForDownload(student);
                             setDownloadModalType('single_marksheet');
                             setShowDownloadLangModal(true);
                           }}
-                          className={`w-8 h-8 rounded-lg flex items-center justify-center transition-all mx-auto ${madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700' : 'bg-slate-50 text-slate-500 border border-slate-200 hover:bg-blue-50 hover:text-blue-600'}`}
+                          className={`w-8 h-8 rounded-lg flex items-center justify-center transition-all mx-auto ${isDark ? 'bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700' : 'bg-slate-50 text-slate-500 border border-slate-200 hover:bg-blue-50 hover:text-blue-600'}`}
                           title="Download Mark Sheet"
                         >
                           <FileText size={16} />
@@ -1237,8 +1373,10 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
                   ))}
                 </tbody>
               </table>
+              </div>
             </div>
-          )}
+            );
+          })()}
         </div>
       )}
 

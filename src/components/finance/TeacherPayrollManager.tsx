@@ -56,6 +56,8 @@ import {
   generateMonthlyPayrollSheetPDF,
   generateTeacherPayslipPDF,
 } from '../../utils/pdfGenerator';
+import { isCoachingInstitution } from '../../utils/coachingHelper';
+import { TeacherLectureLogPanel } from '../coaching/TeacherLectureLogPanel';
 
 interface TeacherPayrollManagerProps {
   madrasah: Institution | null;
@@ -94,6 +96,9 @@ export const TeacherPayrollManager: React.FC<TeacherPayrollManagerProps> = ({
 }) => {
   const isBn = lang === 'bn';
   const isDark = madrasah?.theme === 'dark';
+  const isCoaching = isCoachingInstitution(madrasah);
+
+  const [payrollSubTab, setPayrollSubTab] = useState<'monthly' | 'lecture'>('monthly');
 
   const canConfigureRules =
     !readOnly && (role === 'madrasah_admin' || role === 'super_admin' || role === 'manager');
@@ -778,6 +783,53 @@ export const TeacherPayrollManager: React.FC<TeacherPayrollManagerProps> = ({
 
   return (
     <div className="space-y-4 font-noto animate-in fade-in duration-300">
+      {/* Coaching-Only Sub-Tab Switcher */}
+      {isCoaching && (
+        <div
+          className={`flex p-1 rounded-2xl border w-full sm:w-fit ${
+            isDark ? 'bg-slate-900 border-slate-700/80' : 'bg-slate-100 border-slate-200'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => setPayrollSubTab('monthly')}
+            className={`flex-1 sm:flex-none px-4 py-2 rounded-xl text-xs font-black transition-all ${
+              payrollSubTab === 'monthly'
+                ? isDark
+                  ? 'bg-slate-800 text-blue-400 shadow-md'
+                  : 'bg-white text-[#1E3A8A] shadow-sm'
+                : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-300'
+            }`}
+          >
+            {isBn ? 'মাসিক বেতন (Monthly)' : 'Monthly Salary'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setPayrollSubTab('lecture')}
+            className={`flex-1 sm:flex-none px-4 py-2 rounded-xl text-xs font-black transition-all ${
+              payrollSubTab === 'lecture'
+                ? isDark
+                  ? 'bg-indigo-600 text-white shadow-md'
+                  : 'bg-indigo-600 text-white shadow-sm'
+                : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-300'
+            }`}
+          >
+            {isBn ? 'ক্লাস / লেকচার হিসাব' : 'Lecture Payroll'}
+          </button>
+        </div>
+      )}
+
+      {isCoaching && payrollSubTab === 'lecture' ? (
+        <TeacherLectureLogPanel
+          madrasah={madrasah}
+          lang={lang}
+          teachers={teachers}
+          liveConfig={liveConfig}
+          readOnly={readOnly}
+          triggerRefresh={triggerRefresh}
+        />
+      ) : (
+        <>
       {/* Feedback Banner */}
       {feedback && (
         <div
@@ -2121,6 +2173,8 @@ export const TeacherPayrollManager: React.FC<TeacherPayrollManagerProps> = ({
           </div>,
           document.body
         )}
+        </>
+      )}
     </div>
   );
 };

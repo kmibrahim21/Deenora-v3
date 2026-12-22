@@ -713,6 +713,8 @@ export interface Teacher {
   qualification?: string;
   basic_salary?: number;
   monthly_salary?: number;
+  salary_type?: 'monthly' | 'per_class';
+  per_class_rate?: number;
   address?: string;
   join_date?: string;
   leave_date?: string;
@@ -721,6 +723,29 @@ export interface Teacher {
   photo_url?: string;
   permissions?: TeacherPermissions;
   created_at: string;
+}
+
+export interface TeacherLectureLog {
+  id: string;
+  institution_id: string;
+  teacher_id: string;
+  class_id?: string | null;
+  lecture_date: string;
+  lecture_count: number;
+  rate_snapshot: number;
+  subject_note?: string | null;
+  created_at?: string;
+}
+
+export interface StudentExtraBatch {
+  id: string;
+  institution_id: string;
+  student_id: string;
+  class_id: string;
+  joined_date?: string | null;
+  monthly_fee?: number | null;
+  is_active: boolean;
+  created_at?: string;
 }
 
 export interface ClassRoutine {

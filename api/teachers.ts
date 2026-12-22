@@ -147,6 +147,8 @@ export default async function handler(req, res) {
           sort_order: parsedPermissions.sort_order ?? t.sort_order ?? 0,
           teacher_id_number: parsedPermissions.teacher_id_number || t.teacher_id_number || t.teacher_id || "",
           biometric_id: parsedPermissions.biometric_id || t.biometric_id || "",
+          salary_type: t.salary_type === 'per_class' ? 'per_class' : 'monthly',
+          per_class_rate: t.per_class_rate != null ? Number(t.per_class_rate) : 0,
           permissions: parsedPermissions
         };
       });
@@ -154,10 +156,14 @@ export default async function handler(req, res) {
     }
 
     if (action === 'create' && req.method === 'POST') {
-      const { institute_id, name, phone, pin, designation, qualification, basic_salary, photo_url, permissions, address, join_date, leave_date, sort_order, teacher_id_number, biometric_id } = body;
+      const { institute_id, name, phone, pin, designation, qualification, basic_salary, salary_type, per_class_rate, photo_url, permissions, address, join_date, leave_date, sort_order, teacher_id_number, biometric_id } = body;
       if (!institute_id || !name || !phone || !pin) return res.status(400).json({ error: 'Required fields missing' });
       
-      console.log('Creating teacher:', { institute_id, name, phone, basic_salary });
+      const normalizedSalaryType = salary_type === 'per_class' ? 'per_class' : 'monthly';
+      const parsedPerClassRate = per_class_rate !== undefined && per_class_rate !== null && per_class_rate !== ''
+        ? Math.max(0, Number(per_class_rate) || 0)
+        : 0;
+      console.log('Creating teacher:', { institute_id, name, phone, basic_salary, salary_type: normalizedSalaryType, per_class_rate: parsedPerClassRate });
 
       const passwordHash = crypto.createHash('sha256').update(pin).digest('hex');
       const cleanQualification = qualification ? String(qualification).trim() : "";
@@ -171,6 +177,8 @@ export default async function handler(req, res) {
         password_hash: passwordHash,
         designation,
         basic_salary: basic_salary ? Number(basic_salary) : null,
+        salary_type: normalizedSalaryType,
+        per_class_rate: parsedPerClassRate,
         photo_url,
         permissions: finalPermissions || {},
         is_active: true
@@ -183,6 +191,8 @@ export default async function handler(req, res) {
         qualification: cleanQualification,
         address,
         join_date,
+        salary_type: teacher.salary_type === 'per_class' ? 'per_class' : 'monthly',
+        per_class_rate: teacher.per_class_rate != null ? Number(teacher.per_class_rate) : 0,
         teacher_id_number: teacher_id_number ? String(teacher_id_number).trim() : "",
         biometric_id: biometric_id ? String(biometric_id).trim() : "",
         permissions: finalPermissions
@@ -271,7 +281,7 @@ export default async function handler(req, res) {
     }
 
     if (action === 'update' && req.method === 'PUT') {
-      const { id, name, phone, pin, designation, qualification, basic_salary, photo_url, is_active, permissions, address, join_date, leave_date, sort_order, teacher_id_number, biometric_id } = body;
+      const { id, name, phone, pin, designation, qualification, basic_salary, salary_type, per_class_rate, photo_url, is_active, permissions, address, join_date, leave_date, sort_order, teacher_id_number, biometric_id } = body;
       if (!id) return res.status(400).json({ error: 'Teacher ID is required' });
       
       const cleanQualification = qualification !== undefined
@@ -293,6 +303,14 @@ export default async function handler(req, res) {
       }
 
       const updateData: any = { teacher_name: name, mobile: phone, designation, basic_salary: basic_salary ? Number(basic_salary) : null, is_active, permissions: finalPermissions };
+      if (salary_type !== undefined) {
+        updateData.salary_type = salary_type === 'per_class' ? 'per_class' : 'monthly';
+      }
+      if (per_class_rate !== undefined) {
+        updateData.per_class_rate = per_class_rate !== null && per_class_rate !== ''
+          ? Math.max(0, Number(per_class_rate) || 0)
+          : 0;
+      }
       if (photo_url !== undefined) {
         updateData.photo_url = photo_url;
       }

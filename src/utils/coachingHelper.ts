@@ -1,4 +1,5 @@
 import { Institution, Language, Student } from 'types';
+import { supabase } from 'supabase';
 
 export const COACHING_WEEK_DAYS_BN = ['শনি', 'রবি', 'সোম', 'মঙ্গল', 'বুধ', 'বৃহঃ', 'শুক্র'] as const;
 
@@ -203,4 +204,83 @@ export const buildCoachingReminderMessage = (params: {
   else if (expiryStr) parts.push(`কোর্সের মেয়াদ শেষের তারিখ: ${expiryStr}।`);
   parts.push('দ্রুত পরিশোধের অনুরোধ করা হলো। ধন্যবাদ।');
   return parts.join(' ');
+};
+
+/**
+ * Fetches active student IDs enrolled in a coaching batch via `student_extra_batches`.
+ */
+export const fetchBatchStudentIdsWithExtras = async (
+  institutionId: string,
+  classId: string
+): Promise<string[]> => {
+  if (!institutionId || !classId) return [];
+  try {
+    const { data, error } = await supabase
+      .from('student_extra_batches')
+      .select('student_id')
+      .eq('institution_id', institutionId)
+      .eq('class_id', classId)
+      .eq('is_active', true);
+    if (error || !data) {
+      if (error) console.warn('[Coaching] fetchBatchStudentIdsWithExtras warning:', error.message);
+      return [];
+    }
+    return Array.from(new Set(data.map((r: any) => String(r.student_id)).filter(Boolean)));
+  } catch (err) {
+    console.warn('[Coaching] fetchBatchStudentIdsWithExtras failed:', err);
+    return [];
+  }
+};
+
+/**
+ * Fetches active extra batch class IDs for a single student.
+ */
+export const fetchStudentExtraBatchIds = async (
+  institutionId: string,
+  studentId: string
+): Promise<string[]> => {
+  if (!institutionId || !studentId) return [];
+  try {
+    const { data, error } = await supabase
+      .from('student_extra_batches')
+      .select('class_id')
+      .eq('institution_id', institutionId)
+      .eq('student_id', studentId)
+      .eq('is_active', true);
+    if (error || !data) return [];
+    return Array.from(new Set(data.map((r: any) => String(r.class_id)).filter(Boolean)));
+  } catch {
+    return [];
+  }
+};
+
+/**
+ * Fetches a map of student_id -> array of active extra batch class_ids for multiple students.
+ */
+export const fetchExtraBatchesByStudentIds = async (
+  institutionId: string,
+  studentIds: string[]
+): Promise<Record<string, string[]>> => {
+  const map: Record<string, string[]> = {};
+  const uniqueIds = Array.from(new Set(studentIds.filter(Boolean)));
+  if (!institutionId || uniqueIds.length === 0) return map;
+  try {
+    const { data, error } = await supabase
+      .from('student_extra_batches')
+      .select('student_id, class_id')
+      .eq('institution_id', institutionId)
+      .in('student_id', uniqueIds)
+      .eq('is_active', true);
+    if (error || !data) return map;
+    data.forEach((row: any) => {
+      const sid = String(row.student_id || '');
+      const cid = String(row.class_id || '');
+      if (!sid || !cid) return;
+      if (!map[sid]) map[sid] = [];
+      if (!map[sid].includes(cid)) map[sid].push(cid);
+    });
+    return map;
+  } catch {
+    return map;
+  }
 };

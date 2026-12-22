@@ -70,6 +70,7 @@ import { sortMadrasahClasses } from "pages/Classes";
 
 import { TeacherProfile } from '../components/TeacherProfile';
 import { TeacherPayrollManager } from '../components/finance/TeacherPayrollManager';
+import { isCoachingInstitution, formatMoney } from '../utils/coachingHelper';
 
 interface TeacherManagementProps {
   lang: Language;
@@ -161,6 +162,7 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
   const [error, setError] = useState<string | null>(null);
 
   // Form states
+  const isCoaching = isCoachingInstitution(madrasah);
   const [formData, setFormData] = useState({
     teacher_id_number: "",
     biometric_id: "",
@@ -170,6 +172,8 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
     designation: "",
     qualification: "",
     basic_salary: "",
+    salary_type: "monthly" as "monthly" | "per_class",
+    per_class_rate: "",
     address: "",
     join_date: getTodayDateString(),
     leave_date: "",
@@ -1068,6 +1072,8 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
         id: tempId,
         institution_id: madrasah.id,
         ...formData,
+        salary_type: isCoaching ? formData.salary_type : 'monthly',
+        per_class_rate: isCoaching ? Number(formData.per_class_rate || 0) : 0,
         permissions,
         created_at: new Date().toISOString()
       };
@@ -1078,6 +1084,8 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...formData,
+          salary_type: isCoaching ? formData.salary_type : 'monthly',
+          per_class_rate: isCoaching ? Number(formData.per_class_rate || 0) : 0,
           institute_id: madrasah.id,
           permissions,
         }),
@@ -1136,6 +1144,8 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
         ...t, 
         ...formData, 
         basic_salary: Number(formData.basic_salary),
+        salary_type: isCoaching ? formData.salary_type : (t.salary_type || 'monthly'),
+        per_class_rate: isCoaching ? Number(formData.per_class_rate || 0) : (t.per_class_rate || 0),
         permissions 
       } : t));
 
@@ -1145,6 +1155,8 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
         body: JSON.stringify({
           id: selectedTeacher.id,
           ...formData,
+          salary_type: isCoaching ? formData.salary_type : undefined,
+          per_class_rate: isCoaching ? Number(formData.per_class_rate || 0) : undefined,
           permissions,
         }),
       });
@@ -1177,6 +1189,8 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
           ...prev, 
           ...formData, 
           basic_salary: Number(formData.basic_salary),
+          salary_type: isCoaching ? formData.salary_type : (prev.salary_type || 'monthly'),
+          per_class_rate: isCoaching ? Number(formData.per_class_rate || 0) : (prev.per_class_rate || 0),
           ...(uploadedPhotoUrl ? { photo_url: `${uploadedPhotoUrl}?t=${Date.now()}` } : {}),
           permissions 
         } : null);
@@ -1234,6 +1248,8 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
       designation: "",
       qualification: "",
       basic_salary: "",
+      salary_type: "monthly",
+      per_class_rate: "",
       address: "",
       join_date: getTodayDateString(),
       leave_date: "",
@@ -1257,6 +1273,8 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
       designation: teacher.designation || "",
       qualification: teacher.qualification || (teacher.permissions as any)?.qualification || "",
       basic_salary: (teacher.basic_salary || teacher.monthly_salary) ? (teacher.basic_salary || teacher.monthly_salary)!.toString() : "",
+      salary_type: teacher.salary_type === "per_class" ? "per_class" : "monthly",
+      per_class_rate: teacher.per_class_rate ? String(teacher.per_class_rate) : "",
       address: teacher.address || "",
       join_date: teacher.join_date || getTodayDateString(),
       leave_date: teacher.leave_date || "",
@@ -1485,6 +1503,11 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
                       {(teacher.biometric_id || (teacher.permissions as any)?.biometric_id) && (
                         <span className={`px-2 py-0.5 rounded-md text-[10px] font-black font-mono tracking-wider shrink-0 ${isDark ? "bg-emerald-900/40 text-emerald-300 border border-emerald-800/60" : "bg-emerald-50 text-emerald-700 border border-emerald-100"}`}>
                           BIO: {teacher.biometric_id || (teacher.permissions as any)?.biometric_id}
+                        </span>
+                      )}
+                      {isCoaching && teacher.salary_type === 'per_class' && (
+                        <span className={`px-2 py-0.5 rounded-md text-[10px] font-black font-noto tracking-wide shrink-0 ${isDark ? "bg-indigo-900/40 text-indigo-300 border border-indigo-700/50" : "bg-indigo-50 text-indigo-700 border border-indigo-200"}`}>
+                          {formatMoney(Number(teacher.per_class_rate || 0), lang)} / {lang === 'bn' ? 'ক্লাস' : 'Class'}
                         </span>
                       )}
                     </div>
@@ -2094,24 +2117,83 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
                       />
                     </div>
 
-                    <div className="space-y-2">
-                      <label className={`flex items-center gap-2 text-[9px] font-black ${isDark ? 'text-blue-400' : 'text-[#1E40AF]'} uppercase tracking-wider px-2`}>
-                        <span className="font-bold text-[#2563EB]">৳</span> 
-                        {lang === 'bn' ? 'বেসিক স্যালারি' : 'Basic Salary'}
-                      </label>
-                      <input
-                        type="number"
-                        placeholder="Amount"
-                        className={`w-full h-[54px] px-5 ${isDark ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500 focus:border-blue-500' : 'bg-slate-50 border-slate-100 text-[#1E293B] focus:border-[#2563EB]'} border-2 rounded-[1.2rem] outline-none font-black text-sm focus:bg-transparent focus:ring-4 focus:ring-[#2563EB]/5 transition-all shadow-sm`}
-                        value={formData.basic_salary || ""}
-                        onChange={(e) =>
-                          setFormData({
-                            ...formData,
-                            basic_salary: e.target.value,
-                          })
-                        }
-                      />
-                    </div>
+                    {isCoaching && (
+                      <div className="space-y-2 lg:col-span-2">
+                        <label className={`flex items-center gap-2 text-[9px] font-black ${isDark ? 'text-indigo-400' : 'text-indigo-700'} uppercase tracking-wider px-2`}>
+                          <span className="font-bold text-indigo-500">৳</span>
+                          {lang === 'bn' ? 'বেতন ধরন (Salary Type)' : 'Salary Type'}
+                        </label>
+                        <div className="grid grid-cols-2 gap-2.5">
+                          <button
+                            type="button"
+                            onClick={() => setFormData({ ...formData, salary_type: 'monthly' })}
+                            className={`h-[48px] px-3 rounded-[1.1rem] border-2 text-xs font-black font-noto transition-all flex items-center justify-center gap-1.5 ${
+                              formData.salary_type === 'monthly'
+                                ? 'bg-[#2563EB] border-[#2563EB] text-white shadow-md'
+                                : isDark
+                                  ? 'bg-slate-900 border-slate-700 text-slate-300 hover:border-blue-500/50'
+                                  : 'bg-slate-50 border-slate-200 text-slate-700 hover:border-blue-300'
+                            }`}
+                          >
+                            {lang === 'bn' ? 'মাসিক ফিক্সড (Monthly)' : 'Monthly Fixed'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setFormData({ ...formData, salary_type: 'per_class' })}
+                            className={`h-[48px] px-3 rounded-[1.1rem] border-2 text-xs font-black font-noto transition-all flex items-center justify-center gap-1.5 ${
+                              formData.salary_type === 'per_class'
+                                ? 'bg-indigo-600 border-indigo-600 text-white shadow-md'
+                                : isDark
+                                  ? 'bg-slate-900 border-slate-700 text-slate-300 hover:border-indigo-500/50'
+                                  : 'bg-slate-50 border-slate-200 text-slate-700 hover:border-indigo-300'
+                            }`}
+                          >
+                            {lang === 'bn' ? 'প্রতি ক্লাস / লেকচার' : 'Per Class / Lecture'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {(!isCoaching || formData.salary_type !== 'per_class') ? (
+                      <div className="space-y-2">
+                        <label className={`flex items-center gap-2 text-[9px] font-black ${isDark ? 'text-blue-400' : 'text-[#1E40AF]'} uppercase tracking-wider px-2`}>
+                          <span className="font-bold text-[#2563EB]">৳</span> 
+                          {lang === 'bn' ? 'বেসিক স্যালারি' : 'Basic Salary'}
+                        </label>
+                        <input
+                          type="number"
+                          placeholder="Amount"
+                          className={`w-full h-[54px] px-5 ${isDark ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500 focus:border-blue-500' : 'bg-slate-50 border-slate-100 text-[#1E293B] focus:border-[#2563EB]'} border-2 rounded-[1.2rem] outline-none font-black text-sm focus:bg-transparent focus:ring-4 focus:ring-[#2563EB]/5 transition-all shadow-sm`}
+                          value={formData.basic_salary || ""}
+                          onChange={(e) =>
+                            setFormData({
+                              ...formData,
+                              basic_salary: e.target.value,
+                            })
+                          }
+                        />
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        <label className={`flex items-center gap-2 text-[9px] font-black ${isDark ? 'text-indigo-400' : 'text-indigo-700'} uppercase tracking-wider px-2`}>
+                          <span className="font-bold text-indigo-500">৳</span>
+                          {lang === 'bn' ? 'প্রতি ক্লাস রেট (৳)' : 'Per Class Rate (BDT)'}
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          placeholder={lang === 'bn' ? 'উদা: ৫০০' : 'e.g. 500'}
+                          className={`w-full h-[54px] px-5 ${isDark ? 'bg-slate-900 border-indigo-700/70 text-white placeholder:text-slate-500 focus:border-indigo-500' : 'bg-indigo-50/40 border-indigo-200 text-[#1E293B] focus:border-indigo-500'} border-2 rounded-[1.2rem] outline-none font-black text-sm focus:bg-transparent focus:ring-4 focus:ring-indigo-500/10 transition-all shadow-sm`}
+                          value={formData.per_class_rate || ""}
+                          onChange={(e) =>
+                            setFormData({
+                              ...formData,
+                              per_class_rate: e.target.value,
+                            })
+                          }
+                        />
+                      </div>
+                    )}
 
                     <div className="space-y-2">
                       <label className={`flex items-center gap-2 text-[9px] font-black ${isDark ? 'text-blue-400' : 'text-[#1E40AF]'} uppercase tracking-wider px-2`}>

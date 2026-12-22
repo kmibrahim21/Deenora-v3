@@ -19,6 +19,7 @@ import { checkStudentLimit } from '../utils/studentLimitChecker';
 import {
   COACHING_DURATION_PRESETS,
   addMonthsToIsoDate,
+  fetchStudentExtraBatchIds,
   formatMoney,
   getTodayIsoDate,
   isCoachingInstitution,
@@ -145,6 +146,7 @@ const StudentForm: React.FC<StudentFormProps> = ({
   const [address, setAddress] = useState(student?.address || '');
   const [classId, setClassId] = useState(student?.class_id || defaultClassId || '');
   const [subClassId, setSubClassId] = useState<string>(student?.sub_class_id || '');
+  const [extraBatchIds, setExtraBatchIds] = useState<string[]>([]);
   const [classes, setClasses] = useState<Class[]>([]);
   const [academicYears, setAcademicYears] = useState<any[]>([]);
   const [selectedAcademicYearId, setSelectedAcademicYearId] = useState<string>(student?.academic_year_id || activeYear?.id || '');
@@ -420,6 +422,20 @@ const StudentForm: React.FC<StudentFormProps> = ({
       setSubClassId('');
     }
   }, [classId, subClassId]);
+
+  useEffect(() => {
+    let active = true;
+    if (isCoaching && isEditing && student?.id && madrasah?.id && navigator.onLine) {
+      fetchStudentExtraBatchIds(madrasah.id, student.id).then((ids) => {
+        if (active) {
+          setExtraBatchIds(ids.filter((id) => id !== (student.class_id || classId)));
+        }
+      });
+    } else if (!isEditing) {
+      setExtraBatchIds([]);
+    }
+    return () => { active = false; };
+  }, [isCoaching, isEditing, student?.id, student?.class_id, madrasah?.id]);
 
   // Hydrate residential status from active hostel allocation when editing (keeps StudentForm synced with HostelManagement)
   useEffect(() => {
@@ -847,6 +863,48 @@ const StudentForm: React.FC<StudentFormProps> = ({
           }
         } catch (hostelSyncErr) {
           console.warn('Hostel allocation auto-sync skipped:', hostelSyncErr);
+        }
+      }
+
+      // Sync coaching extra batches (multi-batch enrollment)
+      if (isCoaching && navigator.onLine && madrasah?.id && enrichedStudent.id) {
+        try {
+          const cleanSelected = Array.from(new Set(extraBatchIds.filter((id) => id && id !== classId)));
+          const existingIds = isEditing
+            ? await fetchStudentExtraBatchIds(madrasah.id, enrichedStudent.id)
+            : [];
+
+          if (cleanSelected.length > 0) {
+            const todayStr = getTodayIsoDate();
+            const upsertRows = cleanSelected.map((batchId) => ({
+              institution_id: madrasah.id,
+              student_id: enrichedStudent.id,
+              class_id: batchId,
+              joined_date: todayStr,
+              is_active: true,
+            }));
+            const { error: upsertErr } = await supabase
+              .from('student_extra_batches')
+              .upsert(upsertRows, { onConflict: 'student_id,class_id' });
+            if (upsertErr) console.warn('Extra batch upsert warning:', upsertErr.message);
+          }
+
+          const toDeactivate = existingIds.filter((id) => !cleanSelected.includes(id));
+          if (toDeactivate.length > 0) {
+            await supabase
+              .from('student_extra_batches')
+              .update({ is_active: false })
+              .eq('institution_id', madrasah.id)
+              .eq('student_id', enrichedStudent.id)
+              .in('class_id', toDeactivate);
+          }
+
+          // Invalidate caches for affected batches
+          [...cleanSelected, ...toDeactivate].forEach((bid) => {
+            if (bid) requestManager.invalidatePattern(bid);
+          });
+        } catch (extraBatchErr) {
+          console.warn('Coaching extra batch sync skipped:', extraBatchErr);
         }
       }
       
@@ -1401,7 +1459,9 @@ const StudentForm: React.FC<StudentFormProps> = ({
               <div className="space-y-2">
                 <label className={`flex items-center gap-2 text-[9px] font-black ${isDark ? 'text-blue-400' : 'text-[#1E40AF]'} uppercase tracking-wider px-2`}>
                   <List size={11} className="text-[#2563EB]" /> 
-                  {lang === 'bn' ? 'মূল শ্রেণি' : 'Main Class'}
+                  {isCoaching
+                    ? (lang === 'bn' ? 'মূল ব্যাচ (Primary Batch)' : 'Primary Batch')
+                    : (lang === 'bn' ? 'মূল শ্রেণি' : 'Main Class')}
                 </label>
                 <div 
                   onClick={() => setShowClassModal(true)} 
@@ -1412,32 +1472,82 @@ const StudentForm: React.FC<StudentFormProps> = ({
                 </div>
               </div>
 
-              <div className="space-y-2">
-                <label className={`flex items-center gap-2 text-[9px] font-black ${isDark ? 'text-indigo-400' : 'text-indigo-700'} uppercase tracking-wider px-2`}>
-                  <BookOpen size={11} className="text-indigo-500" /> 
-                  {lang === 'bn' ? 'সাব-ক্লাস / অতিরিক্ত ক্লাস (ঐচ্ছিক)' : 'Sub-Class (Optional)'}
-                </label>
-                <div className="relative">
-                  <select
-                    className={`w-full h-[54px] px-4 pr-10 ${isDark ? 'bg-slate-900 border-slate-700 text-white focus:border-indigo-500' : 'bg-slate-50 border-slate-100 text-[#1E293B] focus:border-indigo-500'} border-2 rounded-[1.2rem] outline-none font-black text-sm focus:bg-transparent focus:ring-4 focus:ring-indigo-500/5 transition-all shadow-sm appearance-none cursor-pointer font-noto`}
-                    value={subClassId}
-                    onChange={(e) => setSubClassId(e.target.value)}
-                  >
-                    <option value="">{lang === 'bn' ? 'কোনোটি নয় (None)' : 'None'}</option>
-                    {classes.filter(c => c.id !== classId).map(cls => (
-                      <option key={cls.id} value={cls.id}>
-                        {cls.class_name}
-                      </option>
-                    ))}
-                  </select>
-                  <ChevronDown size={16} className="text-indigo-500 absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+              {isCoaching ? (
+                <div className="space-y-2">
+                  <label className={`flex items-center gap-2 text-[9px] font-black ${isDark ? 'text-indigo-400' : 'text-indigo-700'} uppercase tracking-wider px-2`}>
+                    <BookOpen size={11} className="text-indigo-500" />
+                    {lang === 'bn' ? 'অতিরিক্ত ব্যাচসমূহ (Extra Batches — ঐচ্ছিক)' : 'Extra Batches (Optional)'}
+                  </label>
+                  <div className={`min-h-[54px] p-2.5 rounded-[1.2rem] border-2 ${isDark ? 'bg-slate-900 border-slate-700' : 'bg-slate-50 border-slate-100'} flex flex-wrap gap-1.5 items-center`}>
+                    {classes.filter((c) => c.id !== classId).length === 0 ? (
+                      <span className="text-[11px] font-bold text-slate-400 px-1.5 font-noto">
+                        {lang === 'bn' ? 'অন্য কোনো ব্যাচ নেই' : 'No other batches available'}
+                      </span>
+                    ) : (
+                      classes
+                        .filter((c) => c.id !== classId)
+                        .map((cls) => {
+                          const selected = extraBatchIds.includes(cls.id);
+                          return (
+                            <button
+                              key={cls.id}
+                              type="button"
+                              onClick={() =>
+                                setExtraBatchIds((prev) =>
+                                  prev.includes(cls.id)
+                                    ? prev.filter((id) => id !== cls.id)
+                                    : [...prev, cls.id]
+                                )
+                              }
+                              className={`px-3 py-1.5 rounded-xl text-[11px] font-black font-noto border transition-all active:scale-95 flex items-center gap-1 ${
+                                selected
+                                  ? 'bg-indigo-600 border-indigo-600 text-white shadow-sm'
+                                  : isDark
+                                    ? 'bg-slate-800 border-slate-700 text-slate-300 hover:border-indigo-500/60'
+                                    : 'bg-white border-slate-200 text-slate-700 hover:border-indigo-300'
+                              }`}
+                            >
+                              {selected && <Check size={12} strokeWidth={3} />}
+                              <span>{cls.class_name}</span>
+                            </button>
+                          );
+                        })
+                    )}
+                  </div>
+                  <p className={`text-[10px] font-bold leading-snug px-2 font-noto ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                    {lang === 'bn'
+                      ? '💡 নির্বাচিত অতিরিক্ত ব্যাচগুলোতেও এই শিক্ষার্থীর হাজিরা ও মডেল টেস্ট নেওয়া যাবে।'
+                      : '💡 Student will appear in attendance and quick model tests for selected extra batches.'}
+                  </p>
                 </div>
-                <p className={`text-[10px] font-bold leading-snug px-2 font-noto ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                  {lang === 'bn'
-                    ? '💡 শিক্ষার্থী মূলত মূল শ্রেণিতে থাকবে ও সেখান থেকে বেতন/হিসাব পরিচালিত হবে; সাব-ক্লাস শুধু হাজিরা ও তালিকার জন্য যুক্ত হবে।'
-                    : '💡 Fees & accounting remain under the Main Class; Sub-Class only includes the student in attendance and class lists.'}
-                </p>
-              </div>
+              ) : (
+                <div className="space-y-2">
+                  <label className={`flex items-center gap-2 text-[9px] font-black ${isDark ? 'text-indigo-400' : 'text-indigo-700'} uppercase tracking-wider px-2`}>
+                    <BookOpen size={11} className="text-indigo-500" /> 
+                    {lang === 'bn' ? 'সাব-ক্লাস / অতিরিক্ত ক্লাস (ঐচ্ছিক)' : 'Sub-Class (Optional)'}
+                  </label>
+                  <div className="relative">
+                    <select
+                      className={`w-full h-[54px] px-4 pr-10 ${isDark ? 'bg-slate-900 border-slate-700 text-white focus:border-indigo-500' : 'bg-slate-50 border-slate-100 text-[#1E293B] focus:border-indigo-500'} border-2 rounded-[1.2rem] outline-none font-black text-sm focus:bg-transparent focus:ring-4 focus:ring-indigo-500/5 transition-all shadow-sm appearance-none cursor-pointer font-noto`}
+                      value={subClassId}
+                      onChange={(e) => setSubClassId(e.target.value)}
+                    >
+                      <option value="">{lang === 'bn' ? 'কোনোটি নয় (None)' : 'None'}</option>
+                      {classes.filter(c => c.id !== classId).map(cls => (
+                        <option key={cls.id} value={cls.id}>
+                          {cls.class_name}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown size={16} className="text-indigo-500 absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  </div>
+                  <p className={`text-[10px] font-bold leading-snug px-2 font-noto ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                    {lang === 'bn'
+                      ? '💡 শিক্ষার্থী মূলত মূল শ্রেণিতে থাকবে ও সেখান থেকে বেতন/হিসাব পরিচালিত হবে; সাব-ক্লাস শুধু হাজিরা ও তালিকার জন্য যুক্ত হবে।'
+                      : '💡 Fees & accounting remain under the Main Class; Sub-Class only includes the student in attendance and class lists.'}
+                  </p>
+                </div>
+              )}
 
               <div className="space-y-2">
                 <label className={`flex items-center gap-2 text-[9px] font-black ${isDark ? 'text-blue-400' : 'text-[#1E40AF]'} uppercase tracking-wider px-2`}>
@@ -2011,7 +2121,7 @@ const StudentForm: React.FC<StudentFormProps> = ({
 
             <div className="space-y-2.5 max-h-72 overflow-y-auto pr-2 custom-scrollbar">
                {classes.map(cls => (
-                 <button key={cls.id} type="button" onClick={() => { setClassId(cls.id); if (subClassId === cls.id) setSubClassId(''); setShowClassModal(false); }} className={`w-full p-4 rounded-[1.5rem] font-black transition-all flex items-center justify-between border-2 ${classId === cls.id ? 'bg-[#2563EB] border-[#2563EB] text-white shadow-xl' : isDark ? 'bg-slate-900 border-slate-700 text-blue-400' : 'bg-slate-50 border-slate-100 text-[#1E3A8A]'}`}>
+                 <button key={cls.id} type="button" onClick={() => { setClassId(cls.id); if (subClassId === cls.id) setSubClassId(''); setExtraBatchIds((prev) => prev.filter((id) => id !== cls.id)); setShowClassModal(false); }} className={`w-full p-4 rounded-[1.5rem] font-black transition-all flex items-center justify-between border-2 ${classId === cls.id ? 'bg-[#2563EB] border-[#2563EB] text-white shadow-xl' : isDark ? 'bg-slate-900 border-slate-700 text-blue-400' : 'bg-slate-50 border-slate-100 text-[#1E3A8A]'}`}>
                     <span className="font-noto text-base">{cls.class_name}</span>
                     {classId === cls.id && <Check size={18} strokeWidth={4} />}
                  </button>

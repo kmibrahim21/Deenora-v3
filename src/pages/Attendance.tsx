@@ -31,6 +31,7 @@ import { DEFAULT_GLOBAL_SMS_TEMPLATES } from '../constants/defaultSmsTemplates';
 import { ShortcodeService } from 'services/ShortcodeService';
 import { getSmsLengthInfo } from 'utils/smsUtils';
 import { QrAttendanceScannerModal } from '../components/attendance/QrAttendanceScannerModal';
+import { fetchBatchStudentIdsWithExtras, isCoachingInstitution } from '../utils/coachingHelper';
 
 interface AttendanceProps {
   lang: Language;
@@ -143,6 +144,7 @@ const Attendance: React.FC<AttendanceProps> = ({
   const [allClassesMap, setAllClassesMap] = useState<Record<string, string>>({});
   const [selectedClass, setSelectedClass] = useState<Class | null>(null);
   const [students, setStudents] = useState<Student[]>([]);
+  const [extraBatchStudentIds, setExtraBatchStudentIds] = useState<Set<string>>(new Set());
   const [attendance, setAttendance] = useState<Record<string, 'present' | 'absent' | 'late' | 'half_day' | 'leave'>>({});
   const [arrivalTime, setArrivalTime] = useState<Record<string, string>>({});
   const [reportData, setReportData] = useState<any[]>([]);
@@ -1104,6 +1106,35 @@ const Attendance: React.FC<AttendanceProps> = ({
         });
       }
 
+      // Coaching multi-batch enrollment support
+      const extraSet = new Set<string>();
+      if (isCoachingInstitution(madrasah) && isOnline && cid && cid !== 'all') {
+        try {
+          const extraIds = await fetchBatchStudentIdsWithExtras(madrasah.id, cid);
+          const missingExtraIds = extraIds.filter((id) => !studentMap.has(id));
+          if (missingExtraIds.length > 0) {
+            let extraQuery = supabase
+              .from('students')
+              .select('*')
+              .eq('institution_id', madrasah.id)
+              .in('id', missingExtraIds);
+            if ((window as any)._hasIsActive !== false) {
+              extraQuery = extraQuery.eq('is_active', true);
+            }
+            const { data: extraRows } = await extraQuery;
+            (extraRows || []).forEach((s: any) => {
+              if (s?.id && !studentMap.has(s.id)) {
+                studentMap.set(s.id, s);
+                if (s.class_id !== cid) extraSet.add(s.id);
+              }
+            });
+          }
+        } catch (extraErr) {
+          console.warn('[Coaching] Attendance extra batch fetch skipped:', extraErr);
+        }
+      }
+      setExtraBatchStudentIds(extraSet);
+
       // Ensure robust numeric sorting in case database sorting is lexicographical
       const finalStdData = Array.from(studentMap.values()).sort((a: any, b: any) => {
         const rollA = a.roll != null ? Number(a.roll) : 999999;
@@ -1253,6 +1284,24 @@ const Attendance: React.FC<AttendanceProps> = ({
         subDailyData.forEach((s: any) => {
           if (s?.id && !dailyStudentMap.has(s.id)) dailyStudentMap.set(s.id, s);
         });
+        if (isCoachingInstitution(madrasah) && madrasah?.id && cid && cid !== 'all') {
+          try {
+            const extraIds = await fetchBatchStudentIdsWithExtras(madrasah.id, cid);
+            const missingExtraIds = extraIds.filter((id) => !dailyStudentMap.has(id));
+            if (missingExtraIds.length > 0) {
+              let eq = supabase
+                .from('students')
+                .select('id, student_name, roll, guardian_phone, class_id')
+                .eq('institution_id', madrasah.id)
+                .in('id', missingExtraIds);
+              if ((window as any)._hasIsActive !== false) eq = eq.eq('is_active', true);
+              const { data: extraRows } = await eq;
+              (extraRows || []).forEach((s: any) => {
+                if (s?.id && !dailyStudentMap.has(s.id)) dailyStudentMap.set(s.id, s);
+              });
+            }
+          } catch {}
+        }
         const classStudents = Array.from(dailyStudentMap.values());
 
         if (classStudents.length === 0) {
@@ -1507,6 +1556,24 @@ const Attendance: React.FC<AttendanceProps> = ({
         subPeriodData.forEach((s: any) => {
           if (s?.id && !periodStudentMap.has(s.id)) periodStudentMap.set(s.id, s);
         });
+        if (isCoachingInstitution(madrasah) && madrasah?.id && cid && cid !== 'all') {
+          try {
+            const extraIds = await fetchBatchStudentIdsWithExtras(madrasah.id, cid);
+            const missingExtraIds = extraIds.filter((id) => !periodStudentMap.has(id));
+            if (missingExtraIds.length > 0) {
+              let eq = supabase
+                .from('students')
+                .select('id, student_name, roll, class_id')
+                .eq('institution_id', madrasah.id)
+                .in('id', missingExtraIds);
+              if ((window as any)._hasIsActive !== false) eq = eq.eq('is_active', true);
+              const { data: extraRows } = await eq;
+              (extraRows || []).forEach((s: any) => {
+                if (s?.id && !periodStudentMap.has(s.id)) periodStudentMap.set(s.id, s);
+              });
+            }
+          } catch {}
+        }
         const activeStudents = Array.from(periodStudentMap.values());
 
         const activeStudentIds = activeStudents?.map((s: any) => s.id) || [];
@@ -2965,6 +3032,7 @@ const Attendance: React.FC<AttendanceProps> = ({
                    <div className="grid grid-cols-1 xl:grid-cols-2 gap-3.5">
                    {students.map(s => {
                      const isSubClassStudent = Boolean(selectedClass && selectedClass.id !== 'all' && s.class_id !== selectedClass.id && s.sub_class_id === selectedClass.id);
+                     const isExtraBatchStudent = Boolean(isCoachingInstitution(madrasah) && selectedClass && selectedClass.id !== 'all' && s.class_id !== selectedClass.id && extraBatchStudentIds.has(s.id));
                      const mainClassName = allClassesMap[s.class_id] || classes.find(c => c.id === s.class_id)?.class_name || '';
                      return (
                      <div key={s.id} className={`p-3.5 sm:p-4 rounded-[1.8rem] border shadow-bubble flex flex-wrap items-center justify-between gap-3 group transition-all ${isDark ? 'bg-slate-800/50 border-slate-700 hover:bg-slate-800' : 'bg-white border-slate-100 hover:border-blue-100'}`}>
@@ -2983,6 +3051,15 @@ const Attendance: React.FC<AttendanceProps> = ({
                                   {lang === 'bn'
                                     ? `সাব-ক্লাস (${mainClassName || '...'})`
                                     : `Sub-Class (${mainClassName || '...'})`}
+                                </span>
+                              )}
+                              {isExtraBatchStudent && !isSubClassStudent && (
+                                <span className={`text-[9px] font-black px-2 py-0.5 rounded-md border font-noto whitespace-nowrap ${
+                                  isDark ? 'bg-indigo-900/40 text-indigo-300 border-indigo-700/50' : 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                }`}>
+                                  {lang === 'bn'
+                                    ? `অতিরিক্ত ব্যাচ${mainClassName ? ` (${mainClassName})` : ''}`
+                                    : `Extra Batch${mainClassName ? ` (${mainClassName})` : ''}`}
                                 </span>
                               )}
                             </div>

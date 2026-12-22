@@ -17,6 +17,7 @@ import {
   AttendanceProgressPoint,
 } from '../components/common/StudentProgressCharts';
 import {
+  fetchStudentExtraBatchIds,
   formatMoney,
   formatShortCoachingDate,
   getCoachingAlertState,
@@ -120,6 +121,7 @@ const StudentDetails: React.FC<StudentDetailsProps> = ({ student, madrasah, onEd
   const [showPhotoDeleteConfirm, setShowPhotoDeleteConfirm] = useState(false);
   const [photoAlert, setPhotoAlert] = useState<{ show: boolean; type: 'success' | 'error'; message: string } | null>(null);
   const [subClassName, setSubClassName] = useState<string>('');
+  const [extraBatchNames, setExtraBatchNames] = useState<string[]>([]);
   const [isProgressExpanded, setIsProgressExpanded] = useState(true);
   const [progressLoading, setProgressLoading] = useState(false);
   const [examSeries, setExamSeries] = useState<ExamProgressPoint[]>([]);
@@ -210,6 +212,29 @@ const StudentDetails: React.FC<StudentDetailsProps> = ({ student, madrasah, onEd
     }
     return () => { active = false; };
   }, [student?.sub_class_id, student?.class_id]);
+
+  useEffect(() => {
+    let active = true;
+    if (isCoachingInstitution(madrasah) && student?.id && effectiveInstitutionId) {
+      fetchStudentExtraBatchIds(effectiveInstitutionId, student.id).then(async (ids) => {
+        const otherIds = ids.filter((id) => id && id !== student.class_id);
+        if (otherIds.length === 0) {
+          if (active) setExtraBatchNames([]);
+          return;
+        }
+        const { data } = await supabase
+          .from('classes')
+          .select('id, class_name')
+          .in('id', otherIds);
+        if (active && data) {
+          setExtraBatchNames(data.map((c: any) => c.class_name).filter(Boolean));
+        }
+      });
+    } else {
+      setExtraBatchNames([]);
+    }
+    return () => { active = false; };
+  }, [madrasah?.institution_type, student?.id, student?.class_id, effectiveInstitutionId]);
 
   useEffect(() => {
     if (!student?.id || !isProgressExpanded) return;
@@ -675,6 +700,11 @@ const StudentDetails: React.FC<StudentDetailsProps> = ({ student, madrasah, onEd
                     {lang === 'bn' ? `+ সাব-ক্লাস: ${subClassName}` : `+ Sub-Class: ${subClassName}`}
                   </span>
                 )}
+                {extraBatchNames.map((bName, i) => (
+                  <span key={i} className="px-2 py-0.5 rounded-md bg-indigo-500/80 text-white text-[10px] font-black font-noto">
+                    {lang === 'bn' ? `+ ${bName}` : `+ ${bName}`}
+                  </span>
+                ))}
               </div>
             </div>
           </div>
@@ -836,6 +866,13 @@ const StudentDetails: React.FC<StudentDetailsProps> = ({ student, madrasah, onEd
                 <span className="text-xs font-black text-indigo-600 dark:text-indigo-400 font-noto">{lang === 'bn' ? 'সাব-ক্লাস' : 'Sub-Class'}: {subClassName}</span>
               </div>
             )}
+            {extraBatchNames.map((bName, i) => (
+              <div key={i} className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-[0.7rem] border-2 shadow-inner ${isDark ? 'bg-indigo-900/30 border-indigo-500/40' : 'bg-indigo-50 border-indigo-200'}`}>
+                <span className="text-xs font-black text-indigo-600 dark:text-indigo-300 font-noto">
+                  + {bName}
+                </span>
+              </div>
+            ))}
             <div className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-[0.7rem] border-2 shadow-inner ${isDark ? 'bg-blue-900/20 border-[#2563EB]/20' : 'bg-blue-50 border-[#2563EB]/10'}`}>
               <span className="text-xs font-black text-[#2563EB] uppercase tracking-[0.15em]">{t('roll', lang)}: {student.roll || '-'}</span>
             </div>

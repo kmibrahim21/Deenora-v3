@@ -15,7 +15,14 @@ import { isValidUUID } from 'utils/validation';
 import { useVoiceCall } from '../context/CallContext';
 import { BranchStudentTransferModal, TransferBranchOption } from '../components/branch/BranchStudentTransferModal';
 import { parseRegPattern, formatAutoRegPattern, saveInstitutionAutoRegConfig } from '../utils/autoRegHelper';
-import { formatMoney, formatShortCoachingDate, getCoachingAlertState, isCoachingInstitution } from '../utils/coachingHelper';
+import {
+  fetchBatchStudentIdsWithExtras,
+  fetchExtraBatchesByStudentIds,
+  formatMoney,
+  formatShortCoachingDate,
+  getCoachingAlertState,
+  isCoachingInstitution,
+} from '../utils/coachingHelper';
 import { AdmissionInquiryManager } from '../components/coaching/AdmissionInquiryManager';
 
 interface StudentsProps {
@@ -66,6 +73,8 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
   const { startCall } = useVoiceCall();
   const [academicYears, setAcademicYears] = useState<any[]>([]);
   const [allClassesMap, setAllClassesMap] = useState<Record<string, string>>({});
+  const [extraBatchStudentIds, setExtraBatchStudentIds] = useState<Set<string>>(new Set());
+  const [studentExtraBatchesMap, setStudentExtraBatchesMap] = useState<Record<string, string[]>>({});
   const [childBranches, setChildBranches] = useState<TransferBranchOption[]>([]);
   const [showBranchTransferModal, setShowBranchTransferModal] = useState(false);
 
@@ -807,6 +816,43 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
         const mainFormatted = formatRows((data as any[]) || []);
         const subFormatted = (!subRes?.error && Array.isArray(subRes?.data)) ? formatRows(subRes.data as any[]) : [];
 
+        let extraFormatted: Student[] = [];
+        const isCoachingNow = isCoachingInstitution(madrasah);
+        if (isCoachingNow && isOnline && (reset || hasSearch) && selectedClass?.id) {
+          try {
+            const extraIds = await fetchBatchStudentIdsWithExtras(effectiveInstitutionId, selectedClass.id);
+            const existingSet = new Set<string>([
+              ...mainFormatted.map(s => s.id),
+              ...subFormatted.map(s => s.id),
+            ]);
+            const missingExtraIds = extraIds.filter(id => !existingSet.has(id));
+            const nextExtraIdSet = new Set<string>();
+            if (missingExtraIds.length > 0) {
+              let extraQuery = supabase
+                .from('students')
+                .select(selectFields)
+                .eq('institution_id', effectiveInstitutionId)
+                .in('id', missingExtraIds);
+              if (!showInactive && (window as any)._hasIsActive !== false) {
+                extraQuery = extraQuery.eq('is_active', true);
+              }
+              const { data: extraRows } = await extraQuery;
+              if (Array.isArray(extraRows)) {
+                extraFormatted = formatRows(extraRows as any[]);
+                extraFormatted.forEach(s => {
+                  if (s.class_id !== selectedClass.id) nextExtraIdSet.add(s.id);
+                });
+              }
+            }
+            setExtraBatchStudentIds(nextExtraIdSet);
+          } catch (extraErr) {
+            console.warn('[Coaching] Extra batch load warning:', extraErr);
+            setExtraBatchStudentIds(new Set());
+          }
+        } else if (!isCoachingNow && reset) {
+          setExtraBatchStudentIds(new Set());
+        }
+
         const mergeAndSort = (listA: Student[], listB: Student[]) => {
           const map = new Map<string, Student>();
           listA.forEach(s => map.set(s.id, s));
@@ -822,21 +868,36 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
           return merged;
         };
 
+        const combinedSecondary = [...subFormatted, ...extraFormatted];
+        let finalDisplayed: Student[] = [];
+
         if (hasSearch) {
-          const mergedAll = mergeAndSort(mainFormatted, subFormatted);
+          const mergedAll = mergeAndSort(mainFormatted, combinedSecondary);
           const matched = filterAndRankStudents(mergedAll, searchQuery);
+          finalDisplayed = matched;
           setStudents(matched);
           setHasMore(false);
           setPage(1);
         } else {
           if (reset) {
-            const merged = mergeAndSort(mainFormatted, subFormatted);
+            const merged = mergeAndSort(mainFormatted, combinedSecondary);
+            finalDisplayed = merged;
             setStudents(merged);
           } else {
             setStudents(prev => mergeAndSort(prev, mainFormatted));
+            finalDisplayed = mainFormatted;
           }
           setHasMore(mainFormatted.length === PAGE_SIZE);
           setPage(currentPage + 1);
+        }
+
+        if (isCoachingNow && isOnline && finalDisplayed.length > 0) {
+          const ids = finalDisplayed.map(s => s.id).filter(Boolean);
+          fetchExtraBatchesByStudentIds(effectiveInstitutionId, ids).then((map) => {
+            setStudentExtraBatchesMap(prev => (reset || hasSearch ? map : { ...prev, ...map }));
+          });
+        } else if (!isCoachingNow) {
+          setStudentExtraBatchesMap({});
         }
       } else if (!isOnline && reset) {
          setStudents([]);
@@ -1180,9 +1241,16 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
           const sectionText = student.section?.trim() || '';
           const regText = student.registration_number?.trim() || '';
           const isSubClassStudent = student.class_id !== selectedClass.id && student.sub_class_id === selectedClass.id;
+          const isExtraBatchStudent = isCoachingInstitution(madrasah) && student.class_id !== selectedClass.id && extraBatchStudentIds.has(student.id);
           const mainClassName = student.classes?.class_name || allClassesMap[student.class_id] || '';
           const subClassName = student.sub_class_id && student.sub_class_id !== student.class_id ? (allClassesMap[student.sub_class_id] || '') : '';
-          const hasSubtitle = Boolean(guardianText || sectionText || regText || isSubClassStudent || subClassName);
+          const enrolledExtraNames = isCoachingInstitution(madrasah)
+            ? (studentExtraBatchesMap[student.id] || [])
+                .filter((cid) => cid !== student.class_id && cid !== selectedClass.id)
+                .map((cid) => allClassesMap[cid])
+                .filter(Boolean)
+            : [];
+          const hasSubtitle = Boolean(guardianText || sectionText || regText || isSubClassStudent || isExtraBatchStudent || subClassName || enrolledExtraNames.length > 0);
 
           return (
             <div 
@@ -1267,6 +1335,22 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
                             {lang === 'bn' ? `+ সাব: ${subClassName}` : `+ Sub: ${subClassName}`}
                           </span>
                         )}
+                        {isExtraBatchStudent && !isSubClassStudent && (
+                          <span className={`text-[9px] font-black px-2 py-0.5 rounded-md border font-noto whitespace-nowrap ${
+                            isDark ? 'bg-indigo-900/40 text-indigo-300 border-indigo-700/50' : 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                          }`}>
+                            {lang === 'bn'
+                              ? `অতিরিক্ত ব্যাচ${mainClassName ? ` • মূল: ${mainClassName}` : ''}`
+                              : `Extra Batch${mainClassName ? ` • Main: ${mainClassName}` : ''}`}
+                          </span>
+                        )}
+                        {enrolledExtraNames.map((bName, i) => (
+                          <span key={i} className={`text-[9px] font-black px-2 py-0.5 rounded-md border font-noto whitespace-nowrap ${
+                            isDark ? 'bg-indigo-900/35 text-indigo-300 border-indigo-700/50' : 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                          }`}>
+                            + {bName}
+                          </span>
+                        ))}
                       </div>
                     )}
                     {isCoachingInstitution(madrasah) && (() => {

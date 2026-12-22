@@ -37,6 +37,7 @@ import {
   UserRole,
 } from 'types';
 import {
+  fetchBatchStudentIdsWithExtras,
   formatFullCoachingDate,
   getTodayIsoDate,
   isCoachingInstitution,
@@ -216,21 +217,49 @@ export const QuickModelTestManager: React.FC<QuickModelTestManagerProps> = ({
     }
   }, [autoOpenCreate, readOnly, classes, activeTest]);
 
+  const [extraBatchStudentIds, setExtraBatchStudentIds] = useState<Set<string>>(new Set());
+
   const loadStudentsForTest = useCallback(
     async (test: CoachingQuickTest) => {
       if (!institutionId) return;
       setLoadingStudents(true);
       try {
-        const { data, error } = await supabase
-          .from('students')
-          .select('*')
-          .eq('institution_id', institutionId)
-          .eq('class_id', test.class_id)
-          .eq('status', 'active')
-          .order('roll', { ascending: true });
+        const [{ data, error }, extraIds] = await Promise.all([
+          supabase
+            .from('students')
+            .select('*')
+            .eq('institution_id', institutionId)
+            .eq('class_id', test.class_id)
+            .eq('status', 'active')
+            .order('roll', { ascending: true }),
+          fetchBatchStudentIdsWithExtras(institutionId, test.class_id),
+        ]);
 
         if (error) throw error;
-        const list = (data || []) as Student[];
+        const studentMap = new Map<string, Student>();
+        ((data || []) as Student[]).forEach((s) => {
+          if (s?.id) studentMap.set(s.id, s);
+        });
+
+        const extraIdSet = new Set<string>();
+        const missingExtraIds = extraIds.filter((id) => !studentMap.has(id));
+        if (missingExtraIds.length > 0) {
+          const { data: extraRows } = await supabase
+            .from('students')
+            .select('*')
+            .eq('institution_id', institutionId)
+            .in('id', missingExtraIds)
+            .eq('status', 'active');
+          ((extraRows || []) as Student[]).forEach((s) => {
+            if (s?.id && !studentMap.has(s.id)) {
+              studentMap.set(s.id, s);
+              extraIdSet.add(s.id);
+            }
+          });
+        }
+        setExtraBatchStudentIds(extraIdSet);
+
+        const list = Array.from(studentMap.values());
         list.sort((a, b) => (Number(a.roll) || 99999) - (Number(b.roll) || 99999));
         setStudents(list);
 
@@ -1009,13 +1038,26 @@ export const QuickModelTestManager: React.FC<QuickModelTestManagerProps> = ({
                         {lang === 'bn' ? toBengaliDigits(student.roll || '-') : student.roll || '-'}
                       </div>
                       <div className="min-w-0 flex-1">
-                        <p
-                          className={`text-sm font-black truncate ${
-                            isDark ? 'text-white' : 'text-slate-800'
-                          }`}
-                        >
-                          {student.student_name}
-                        </p>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <p
+                            className={`text-sm font-black truncate ${
+                              isDark ? 'text-white' : 'text-slate-800'
+                            }`}
+                          >
+                            {student.student_name}
+                          </p>
+                          {extraBatchStudentIds.has(student.id) && (
+                            <span
+                              className={`text-[9px] font-black px-1.5 py-0.5 rounded-md border whitespace-nowrap ${
+                                isDark
+                                  ? 'bg-indigo-900/40 text-indigo-300 border-indigo-700/50'
+                                  : 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                              }`}
+                            >
+                              {lang === 'bn' ? 'অতিরিক্ত ব্যাচ' : 'Extra Batch'}
+                            </span>
+                          )}
+                        </div>
                         <p className="text-[11px] font-bold text-slate-400 truncate">
                           {student.guardian_phone || (lang === 'bn' ? 'ফোন নেই' : 'No phone')}
                         </p>
