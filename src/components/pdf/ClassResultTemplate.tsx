@@ -96,7 +96,14 @@ export const ClassResultTemplate: React.FC<ClassResultProps> = ({ exam, subjects
 
   const toBnNum = (n: number | string) => isBangla ? String(n).replace(/\d/g, d => '০১২৩৪৫৬৭৮৯'[Number(d)]) : String(n);
 
-  const ROWS_PER_PAGE = 18;
+  const visibleSubjects = React.useMemo(
+    () => subjects.filter(s => !isHighSchool || !s.pair_with_id),
+    [subjects, isHighSchool]
+  );
+  const subjectHeaderSizeClass = visibleSubjects.length > 10 ? 'text-[9.5px]' : 'text-[10.5px]';
+  const cellFontClass = visibleSubjects.length > 12 ? 'text-[13.5px]' : 'text-[14.5px]';
+
+  const ROWS_PER_PAGE = 15;
   const totalPages = Math.ceil(students.length / ROWS_PER_PAGE) || 1;
 
   return (
@@ -130,11 +137,11 @@ export const ClassResultTemplate: React.FC<ClassResultProps> = ({ exam, subjects
               <h1 className="text-[8rem] font-black uppercase tracking-[0.2em] text-center leading-tight">{madrasah.name}</h1>
             </div>
 
-            <div className="relative z-10 flex flex-col h-full px-9 py-4">
+            <div className="relative z-10 flex flex-col h-full px-4 py-3">
               <div className="flex-1">
                 {/* Header */}
-                <div className="text-center mb-2 px-12">
-                  <h1 className="text-[24px] font-black text-slate-900 mb-0 uppercase tracking-tight leading-tight">{madrasah.name}</h1>
+                <div className="text-center mb-2 px-6">
+                  <h1 className="text-[26px] font-black text-slate-900 mb-0 uppercase tracking-tight leading-tight">{madrasah.name}</h1>
                   <div className="inline-flex items-center gap-3 mb-1">
                       <div className="h-[1px] w-12 bg-slate-300"></div>
                       <div className="px-6 py-0.5 bg-blue-700 rounded-full text-[11px] font-black uppercase tracking-[0.2em] text-white shadow-sm">
@@ -162,15 +169,13 @@ export const ClassResultTemplate: React.FC<ClassResultProps> = ({ exam, subjects
                 <div className="overflow-hidden rounded-sm border border-slate-300 bg-white">
                   <table className="w-full border-collapse text-[12.5px] table-fixed">
                     <thead>
-                      <tr className="bg-[#1E3A8A] text-white">
-                        <th className="px-1 py-1 text-left font-black uppercase border-r border-white/10 w-11">{t.roll}</th>
-                        <th className="px-2 py-1 text-left font-black uppercase border-r border-white/10 w-44">{t.name}</th>
-                        {subjects.filter(s => {
-                          return !isHighSchool || !s.pair_with_id;
-                        }).map(s => {
+                      <tr className="bg-[#1E3A8A] text-white text-[11px]">
+                        <th className="px-1 py-1.5 text-left font-black uppercase border-r border-white/10 w-12 text-[11px]">{t.roll}</th>
+                        <th className="px-2 py-1.5 text-left font-black uppercase border-r border-white/10 w-48 text-[11px]">{t.name}</th>
+                        {visibleSubjects.map(s => {
                           return (
-                            <th key={s.id} className="px-0.5 py-1 text-center border-r border-white/10">
-                              <div className="mx-auto font-black uppercase tracking-tight text-[9.5px] max-w-[85px] leading-none break-words whitespace-normal text-center">
+                            <th key={s.id} className="px-0.5 py-1.5 text-center border-r border-white/10">
+                              <div className={`mx-auto font-black uppercase tracking-tight ${subjectHeaderSizeClass} max-w-[92px] leading-tight break-words whitespace-normal text-center`}>
                                 {s.subject_name}
                                 {isHighSchool && (
                                   <div className="flex justify-center gap-0.5 mt-0.5 opacity-70 text-[5px]">
@@ -181,14 +186,14 @@ export const ClassResultTemplate: React.FC<ClassResultProps> = ({ exam, subjects
                             </th>
                           );
                         })}
-                        <th className="px-1 py-1 text-center font-black uppercase border-r border-white/10 bg-blue-900 w-12">{t.total}</th>
-                        <th className={`px-1 py-1 text-center font-black uppercase border-r border-white/10 bg-blue-900 ${isBefaq ? 'w-16' : 'w-13'}`}>{t.avg}</th>
-                        <th className={`px-1 py-1 text-center font-black uppercase border-r border-white/10 bg-blue-900 ${isBefaq ? 'w-20' : 'w-11'}`}>{t.grade}</th>
+                        <th className="px-1 py-1.5 text-center font-black uppercase border-r border-white/10 bg-blue-900 w-14 text-[11px]">{t.total}</th>
+                        <th className={`px-1 py-1.5 text-center font-black uppercase border-r border-white/10 bg-blue-900 text-[11px] ${isBefaq ? 'w-16' : 'w-14'}`}>{t.avg}</th>
+                        <th className={`px-1 py-1.5 text-center font-black uppercase border-r border-white/10 bg-blue-900 text-[11px] ${isBefaq ? 'w-20' : 'w-12'}`}>{t.grade}</th>
                         {!isBefaq && (
-                          <th className="px-1 py-1 text-center font-black uppercase border-r border-white/10 bg-blue-900 w-12 min-w-[44px]">{t.gpa}</th>
+                          <th className="px-1 py-1.5 text-center font-black uppercase border-r border-white/10 bg-blue-900 w-13 min-w-[48px] text-[11px]">{t.gpa}</th>
                         )}
-                        <th className="px-1 py-1 text-center font-black uppercase border-r border-white/10 bg-amber-900 w-12">{isBangla ? 'উপস্থিতি' : 'Att.'}</th>
-                        <th className="px-1 py-1 text-center font-black uppercase bg-blue-900 w-12">{t.rank}</th>
+                        <th className="px-1 py-1.5 text-center font-black uppercase border-r border-white/10 bg-amber-900 w-13 text-[11px]">{isBangla ? 'উপস্থিতি' : 'Att.'}</th>
+                        <th className="px-1 py-1.5 text-center font-black uppercase bg-blue-900 w-13 text-[11px]">{t.rank}</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200">
@@ -215,11 +220,9 @@ export const ClassResultTemplate: React.FC<ClassResultProps> = ({ exam, subjects
 
                         return (
                           <tr key={student.id} className={idx % 2 === 0 ? 'bg-white' : 'bg-slate-50/60'}>
-                            <td className="px-1 py-[3px] font-black text-slate-900 border-r border-slate-200 text-[13.5px]">{toBnNum(student.roll)}</td>
-                            <td className="px-2 py-[3px] font-black text-slate-900 border-r border-slate-200 uppercase tracking-tight break-words max-w-[210px] text-[13px] leading-tight">{student.student_name}</td>
-                            {subjects.filter(sub => {
-                              return !isHighSchool || !sub.pair_with_id;
-                            }).map(s => {
+                            <td className={`px-1 py-1 font-black text-slate-900 border-r border-slate-200 ${cellFontClass}`}>{toBnNum(student.roll)}</td>
+                            <td className="px-2 py-1 font-black text-slate-900 border-r border-slate-200 uppercase tracking-tight break-words max-w-[220px] text-[14px] leading-snug">{student.student_name}</td>
+                            {visibleSubjects.map(s => {
                               const rawVal = typeof studentMarks[s.id] === 'object' ? studentMarks[s.id]?.obtained : studentMarks[s.id];
                               const hasMark = rawVal !== undefined && rawVal !== '' && rawVal !== null;
                               let totalVal: number | string = hasMark ? Number(rawVal) : '';
@@ -246,7 +249,7 @@ export const ClassResultTemplate: React.FC<ClassResultProps> = ({ exam, subjects
                               };
 
                               return (
-                                <td key={s.id} className="px-0.5 py-[3px] text-center font-bold text-slate-900 border-r border-slate-200 text-[13.5px]">
+                                <td key={s.id} className={`px-0.5 py-1 text-center font-bold text-slate-900 border-r border-slate-200 ${cellFontClass}`}>
                                   {isHighSchool ? (
                                     <div className="flex flex-col leading-none">
                                       <span>{toBnNum(totalVal)}</span>
@@ -260,20 +263,20 @@ export const ClassResultTemplate: React.FC<ClassResultProps> = ({ exam, subjects
                                 </td>
                               );
                             })}
-                            <td className="px-1 py-[3px] text-center font-black text-blue-900 border-r border-slate-200 bg-blue-50/40 text-[14px] whitespace-nowrap">{toBnNum(total)}</td>
-                            <td className="px-1 py-[3px] text-center font-black text-slate-900 border-r border-slate-200 bg-slate-50/40 text-[12.5px] whitespace-nowrap">{avgDisplay}</td>
-                            <td className={`px-1 py-[3px] text-center font-black border-r border-slate-200 bg-slate-50/40 text-[12px] whitespace-nowrap ${grade === 'F' || grade === 'রাসিব' ? 'text-red-800' : 'text-emerald-800'}`}>
+                            <td className={`px-1 py-1 text-center font-black text-blue-900 border-r border-slate-200 bg-blue-50/40 ${cellFontClass} whitespace-nowrap`}>{toBnNum(total)}</td>
+                            <td className={`px-1 py-1 text-center font-black text-slate-900 border-r border-slate-200 bg-slate-50/40 ${cellFontClass} whitespace-nowrap`}>{avgDisplay}</td>
+                            <td className={`px-1 py-1 text-center font-black border-r border-slate-200 bg-slate-50/40 ${cellFontClass} whitespace-nowrap ${grade === 'F' || grade === 'রাসিব' ? 'text-red-800' : 'text-emerald-800'}`}>
                               {grade ? (
-                                <span className={`inline-flex items-center justify-center px-1.5 py-0.5 rounded bg-white border border-slate-200 shadow-xs text-[10px] font-black ${grade === 'রাসিব' || grade === 'F' ? 'text-red-700' : 'text-emerald-700'}`}>
+                                <span className={`inline-flex items-center justify-center px-1.5 py-0.5 rounded bg-white border border-slate-200 shadow-xs text-[11px] font-black ${grade === 'রাসিব' || grade === 'F' ? 'text-red-700' : 'text-emerald-700'}`}>
                                   {grade}
                                 </span>
                               ) : ''}
                             </td>
                             {!isBefaq && (
-                              <td className="px-1 py-[3px] text-center font-black text-slate-900 border-r border-slate-200 bg-slate-50/40 text-[13px] whitespace-nowrap">{toBnNum(gpa)}</td>
+                              <td className={`px-1 py-1 text-center font-black text-slate-900 border-r border-slate-200 bg-slate-50/40 ${cellFontClass} whitespace-nowrap`}>{toBnNum(gpa)}</td>
                             )}
-                            <td className="px-1 py-[3px] text-center font-black text-amber-900 border-r border-slate-200 bg-amber-50/40 text-[12px] whitespace-nowrap">{toBnNum(attendance)}</td>
-                            <td className="px-1 py-[3px] text-center font-black text-[#2563EB] bg-blue-50/30 text-[13.5px] whitespace-nowrap">{toBnNum(rank)}</td>
+                            <td className={`px-1 py-1 text-center font-black text-amber-900 border-r border-slate-200 bg-amber-50/40 ${cellFontClass} whitespace-nowrap`}>{toBnNum(attendance)}</td>
+                            <td className={`px-1 py-1 text-center font-black text-[#2563EB] bg-blue-50/30 ${cellFontClass} whitespace-nowrap`}>{toBnNum(rank)}</td>
                           </tr>
                         );
                       })}

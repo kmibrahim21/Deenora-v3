@@ -116,19 +116,19 @@ export const FinalResultTemplate: React.FC<FinalResultProps> = ({ title, classNa
   const isUltraDense = subjectCount >= 12;
 
   const ROWS_PER_PAGE = includeBreakdown
-    ? (maxTermRows >= 4 ? 7 : maxTermRows === 3 ? 8 : 10)
-    : 15;
+    ? (maxTermRows >= 4 ? 6 : maxTermRows === 3 ? 7 : 9)
+    : 13;
   const totalPages = Math.ceil(students.length / ROWS_PER_PAGE) || 1;
 
   // Deterministic pixel widths for fixed columns so table-fixed strictly fits 100% of page width
   const colWidths = {
-    roll: isUltraDense ? 28 : isDense ? 32 : 40,
-    name: isUltraDense ? 82 : isDense ? 96 : 122,
-    total: isUltraDense ? 40 : isDense ? 44 : 52,
-    grade: isBefaq ? (isDense ? 48 : 58) : (isUltraDense ? 30 : 36),
-    gpa: isBefaq ? 44 : (isUltraDense ? 36 : 42),
-    attendance: isUltraDense ? 36 : isDense ? 40 : 48,
-    rank: isUltraDense ? 32 : isDense ? 36 : 42,
+    roll: isUltraDense ? 32 : isDense ? 36 : 42,
+    name: isUltraDense ? 90 : isDense ? 104 : 128,
+    total: isUltraDense ? 46 : isDense ? 50 : 56,
+    grade: isBefaq ? (isDense ? 56 : 64) : (isUltraDense ? 34 : 40),
+    gpa: isBefaq ? 50 : (isUltraDense ? 40 : 46),
+    attendance: isUltraDense ? 40 : isDense ? 44 : 52,
+    rank: isUltraDense ? 36 : isDense ? 40 : 44,
   };
 
   return (
@@ -162,7 +162,7 @@ export const FinalResultTemplate: React.FC<FinalResultProps> = ({ title, classNa
             style={{
               width: '1123px',
               height: '794px',
-              padding: isDense ? '18px 16px 62px 16px' : '24px 24px 66px 24px',
+              padding: isDense ? '18px 16px 62px 16px' : '22px 16px 64px 16px',
               backgroundColor: '#fff',
               color: '#000',
               fontFamily: isBangla ? "'SolaimanLipi', 'Noto Sans Bengali', sans-serif" : 'system-ui, sans-serif',
@@ -209,34 +209,34 @@ export const FinalResultTemplate: React.FC<FinalResultProps> = ({ title, classNa
                 </colgroup>
                 <thead>
                   <tr className="bg-slate-900 text-white">
-                    <th className="px-0.5 py-1.5 text-center font-black border-r border-slate-700 text-[9.5px] align-middle">{t.roll}</th>
-                    <th className="px-1.5 py-1.5 text-left font-black border-r border-slate-700 text-[9.5px] align-middle">{t.name}</th>
+                    <th className="px-0.5 py-1.5 text-center font-black border-r border-slate-700 text-[10.5px] align-middle">{t.roll}</th>
+                    <th className="px-1.5 py-1.5 text-left font-black border-r border-slate-700 text-[10.5px] align-middle">{t.name}</th>
                     {subjects.map((s) => (
                       <th
                         key={s}
                         className="px-0.5 py-1.5 text-center border-r border-slate-700 align-middle overflow-hidden"
                       >
                         <div className={`mx-auto font-black uppercase leading-tight break-words whitespace-normal text-center ${
-                          isUltraDense ? 'text-[7.5px]' : isDense ? 'text-[8px]' : 'text-[9px]'
+                          isUltraDense ? 'text-[9px]' : isDense ? 'text-[9.5px]' : 'text-[10.5px]'
                         }`}>
                           {s}
                         </div>
                       </th>
                     ))}
-                    <th className="px-0.5 py-1.5 text-center font-black border-r border-slate-700 bg-slate-800 text-[9.5px] align-middle">{t.total}</th>
-                    <th className="px-0.5 py-1.5 text-center font-black border-r border-slate-700 bg-slate-800 text-[9.5px] align-middle">{t.grade}</th>
-                    <th className="px-0.5 py-1.5 text-center font-black border-r border-slate-700 bg-slate-800 text-[9.5px] align-middle">{t.gpa}</th>
-                    <th className="px-0.5 py-1.5 text-center font-black border-r border-slate-700 bg-amber-900 text-[8.5px] leading-tight align-middle">{t.attendance}</th>
-                    <th className="px-0.5 py-1.5 text-center font-black bg-slate-800 text-[9.5px] align-middle">{t.rank}</th>
+                    <th className="px-0.5 py-1.5 text-center font-black border-r border-slate-700 bg-slate-800 text-[10.5px] align-middle">{t.total}</th>
+                    <th className="px-0.5 py-1.5 text-center font-black border-r border-slate-700 bg-slate-800 text-[10.5px] align-middle">{t.grade}</th>
+                    <th className="px-0.5 py-1.5 text-center font-black border-r border-slate-700 bg-slate-800 text-[10.5px] align-middle">{t.gpa}</th>
+                    <th className="px-0.5 py-1.5 text-center font-black border-r border-slate-700 bg-amber-900 text-[10.5px] leading-tight align-middle">{t.attendance}</th>
+                    <th className="px-0.5 py-1.5 text-center font-black bg-slate-800 text-[10.5px] align-middle">{t.rank}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
                   {pageData.map((std, idx) => (
                     <tr key={std.id || idx} className={idx % 2 === 0 ? 'bg-white' : 'bg-slate-50/60'}>
-                      <td className={`px-0.5 ${includeBreakdown ? 'py-1.5' : 'py-1'} text-center font-mono font-bold text-slate-900 border-r border-slate-200 ${isUltraDense ? 'text-[10px]' : isDense ? 'text-[10.5px]' : 'text-[12px]'}`}>
+                      <td className={`px-0.5 ${includeBreakdown ? 'py-1.5' : 'py-1'} text-center font-mono font-bold text-slate-900 border-r border-slate-200 ${isUltraDense ? 'text-[11.5px]' : isDense ? 'text-[12.5px]' : 'text-[13.5px]'}`}>
                         {std.roll ? toBnNum(std.roll) : '-'}
                       </td>
-                      <td className={`px-1.5 ${includeBreakdown ? 'py-1.5' : 'py-1'} font-bold text-slate-900 border-r border-slate-200 break-words leading-tight ${isUltraDense ? 'text-[9.5px]' : isDense ? 'text-[10px]' : 'text-[11px]'}`}>
+                      <td className={`px-1.5 ${includeBreakdown ? 'py-1.5' : 'py-1'} font-bold text-slate-900 border-r border-slate-200 break-words leading-tight ${isUltraDense ? 'text-[11px]' : isDense ? 'text-[12px]' : 'text-[13px]'}`}>
                         {std.student_name}
                       </td>
                       {subjects.map(sub => {
@@ -253,7 +253,7 @@ export const FinalResultTemplate: React.FC<FinalResultProps> = ({ title, classNa
                                     <div
                                       key={ti}
                                       className={`flex items-center justify-between gap-1 w-full px-0.5 text-slate-600 ${
-                                        isUltraDense ? 'text-[7px]' : isDense ? 'text-[7.5px]' : 'text-[8.5px]'
+                                        isUltraDense ? 'text-[8.5px]' : isDense ? 'text-[9px]' : 'text-[10px]'
                                       }`}
                                     >
                                       <span className="font-bold text-slate-500 shrink-0">{termLabel}:</span>
@@ -262,32 +262,32 @@ export const FinalResultTemplate: React.FC<FinalResultProps> = ({ title, classNa
                                   );
                                 })}
                                 <div className={`w-full border-t border-slate-300 mt-0.5 pt-0.5 font-black text-blue-900 whitespace-nowrap ${
-                                  isUltraDense ? 'text-[8px]' : isDense ? 'text-[9px]' : 'text-[10px]'
+                                  isUltraDense ? 'text-[9.5px]' : 'text-[10.5px]'
                                 }`}>
                                   {isBangla ? 'মোট' : 'Tot'}: {finalVal || '-'}
                                 </div>
                               </div>
                             ) : (
-                              <span className={`${isDense ? 'text-[11px]' : 'text-[12.5px]'} font-bold whitespace-nowrap`}>
+                              <span className={`${isDense ? 'text-[12.5px]' : 'text-[14px]'} font-bold whitespace-nowrap`}>
                                 {finalVal || '-'}
                               </span>
                             )}
                           </td>
                         );
                       })}
-                      <td className={`px-0.5 py-1.5 text-center font-mono font-bold text-blue-900 border-r border-slate-200 bg-blue-50/30 ${isUltraDense ? 'text-[9.5px]' : isDense ? 'text-[10.5px]' : 'text-[12px]'} whitespace-nowrap`}>
+                      <td className={`px-0.5 py-1.5 text-center font-mono font-bold text-blue-900 border-r border-slate-200 bg-blue-50/30 ${isUltraDense ? 'text-[11.5px]' : isDense ? 'text-[12.5px]' : 'text-[13.5px]'} whitespace-nowrap`}>
                         {toBnNum(formatCleanNumber(std.total))}
                       </td>
-                      <td className={`px-0.5 py-1.5 text-center font-black border-r border-slate-200 bg-slate-50/30 ${isUltraDense ? 'text-[10px]' : isDense ? 'text-[11px]' : 'text-[12px]'} whitespace-nowrap ${std.grade === 'F' || std.grade === 'রাসিব' ? 'text-red-700' : 'text-emerald-800'}`}>
+                      <td className={`px-0.5 py-1.5 text-center font-black border-r border-slate-200 bg-slate-50/30 ${isUltraDense ? 'text-[11.5px]' : isDense ? 'text-[12.5px]' : 'text-[13.5px]'} whitespace-nowrap ${std.grade === 'F' || std.grade === 'রাসিব' ? 'text-red-700' : 'text-emerald-800'}`}>
                         {std.grade}
                       </td>
-                      <td className={`px-0.5 py-1.5 text-center font-mono font-bold text-slate-900 border-r border-slate-200 bg-slate-50/30 ${isUltraDense ? 'text-[9.5px]' : isDense ? 'text-[10.5px]' : 'text-[12px]'} whitespace-nowrap`}>
+                      <td className={`px-0.5 py-1.5 text-center font-mono font-bold text-slate-900 border-r border-slate-200 bg-slate-50/30 ${isUltraDense ? 'text-[11.5px]' : isDense ? 'text-[12.5px]' : 'text-[13.5px]'} whitespace-nowrap`}>
                         {formatGpaValue(std.gpa)}
                       </td>
-                      <td className={`px-0.5 py-1.5 text-center font-mono font-bold text-amber-900 border-r border-slate-200 bg-amber-50/30 ${isUltraDense ? 'text-[9px]' : isDense ? 'text-[10px]' : 'text-[11px]'} whitespace-nowrap`}>
+                      <td className={`px-0.5 py-1.5 text-center font-mono font-bold text-amber-900 border-r border-slate-200 bg-amber-50/30 ${isUltraDense ? 'text-[11.5px]' : isDense ? 'text-[12.5px]' : 'text-[13.5px]'} whitespace-nowrap`}>
                         {std.attendance ? (isBangla ? toBnNum(std.attendance) : std.attendance) : '-'}
                       </td>
-                      <td className={`px-0.5 py-1.5 text-center font-black text-[#2563EB] bg-blue-50/20 ${isUltraDense ? 'text-[10px]' : isDense ? 'text-[11px]' : 'text-[12px]'} whitespace-nowrap`}>
+                      <td className={`px-0.5 py-1.5 text-center font-black text-[#2563EB] bg-blue-50/20 ${isUltraDense ? 'text-[11.5px]' : isDense ? 'text-[12.5px]' : 'text-[13.5px]'} whitespace-nowrap`}>
                         #{toBnNum(std.rank)}
                       </td>
                     </tr>
@@ -297,7 +297,7 @@ export const FinalResultTemplate: React.FC<FinalResultProps> = ({ title, classNa
             </div>
 
             {/* Footer */}
-            <div className="absolute bottom-3.5 left-6 right-6 flex justify-between items-end px-2 z-10">
+            <div className="absolute bottom-3.5 left-4 right-4 flex justify-between items-end px-2 z-10">
               <div className="text-[10px] font-black text-slate-400">
                 {t.page} {toBnNum(pageIndex + 1)} / {toBnNum(totalPages)}
               </div>
