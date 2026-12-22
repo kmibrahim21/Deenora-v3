@@ -12,6 +12,7 @@ interface FinalResultsProps {
   madrasah: Institution | null;
   onBack: () => void;
   role: UserRole;
+  activeYear?: any;
   profile?: Profile | null;
 }
 

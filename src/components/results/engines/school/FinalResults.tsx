@@ -8,6 +8,7 @@ import { sortMadrasahClasses } from 'pages/Classes';
 import { FileText } from 'lucide-react';
 import { fetchAllPaginated } from '../../../../utils/paginatedQuery';
 import { resolvePassMark, getSubjectGradeAndPoint, getHighSchoolComponentFailureDetails, getOptionalBonusMarks } from '../../../../utils/resultCalculations';
+import { resolveExamStudents, isAcademicYearActive } from '../../../../utils/historicalExamStudents';
 
 interface FinalResultsProps {
   lang: Language;
@@ -110,11 +111,28 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
     }
   }, [madrasah]);
 
+  const visibleResults = React.useMemo(() => {
+    if (!activeYear?.id) return results;
+    const isActiveSelected = !activeYear.status || activeYear.status === 'active';
+    const targetId = String(activeYear.id);
+    return results.filter((r: any) => {
+      const resultYearId = r?.academic_year_id ? String(r.academic_year_id) : '';
+      const examYearIds = (r?.exams || [])
+        .map((e: any) => (e?.exam?.academic_year_id ? String(e.exam.academic_year_id) : ''))
+        .filter(Boolean);
+      if (resultYearId === targetId) return true;
+      if (examYearIds.includes(targetId)) return true;
+      // Show legacy results without any academic_year_id only when viewing the active year
+      if (isActiveSelected && !resultYearId && examYearIds.length === 0) return true;
+      return false;
+    });
+  }, [results, activeYear?.id, activeYear?.status]);
+
   useEffect(() => {
     if (selectedClassId) {
       fetchExamsForClass(selectedClassId);
     }
-  }, [selectedClassId]);
+  }, [selectedClassId, activeYear?.id]);
 
   useEffect(() => {
     if (viewResult) {
@@ -221,6 +239,9 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
       class_id: selectedClassId,
       title,
       created_at: new Date().toISOString(),
+      ...(activeYear?.id || (madrasah?.config_json as any)?.active_academic_year_id
+        ? { academic_year_id: activeYear?.id || (madrasah?.config_json as any)?.active_academic_year_id }
+        : {}),
       exams: selectedExams.map(e => ({
         id: crypto.randomUUID(),
         final_result_id: '',
@@ -228,7 +249,7 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
         weight: e.weight,
         exam: availableExams.find(ex => ex.id === e.examId)
       }))
-    };
+    } as FinalResult;
 
     const updated = [newResult, ...results];
     setResults(updated);
@@ -283,38 +304,85 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
   const calculateResult = async (result: FinalResult) => {
     setResultLoading(true);
     try {
-      // 1. Fetch Students
-      let stdQuery = supabase
-        .from('students')
-        .select('*')
-        .eq('class_id', result.class_id)
-        .order('roll', { ascending: true });
-      
-      if (activeYear) {
-        stdQuery = stdQuery.or(`academic_year_id.eq.${activeYear.id},academic_year_id.is.null`);
-      }
+      if (!madrasah) throw new Error('Institution not found');
 
-      if ((window as any)._hasIsActive !== false) {
-        stdQuery = stdQuery.eq('is_active', true);
-      }
+      // 1. Fetch Marks, Subjects, exam metadata (for academic_year_id), and institution config FIRST
+      const examDataPromises = result.exams!.map(async (examCfg) => {
+        const [{ data: marks }, { data: examSubjects }, examMetaRes] = await Promise.all([
+          fetchAllPaginated(() =>
+            supabase
+              .from('exam_marks')
+              .select('*, exam_subjects(id, subject_name, full_marks, pass_marks, cq_full_marks, mcq_full_marks, practical_full_marks, cq_pass_marks, mcq_pass_marks, practical_pass_marks, is_optional, pair_with_id)')
+              .eq('exam_id', examCfg.exam_id)
+          ),
+          supabase
+            .from('exam_subjects')
+            .select('id, subject_name, full_marks, pass_marks, cq_full_marks, mcq_full_marks, practical_full_marks, cq_pass_marks, mcq_pass_marks, practical_pass_marks, is_optional, pair_with_id')
+            .eq('exam_id', examCfg.exam_id),
+          examCfg.exam?.academic_year_id && examCfg.exam?.exam_name
+            ? Promise.resolve({ data: { exam_name: examCfg.exam.exam_name, academic_year_id: examCfg.exam.academic_year_id } })
+            : supabase
+                .from('exams')
+                .select('exam_name, academic_year_id')
+                .eq('id', examCfg.exam_id)
+                .maybeSingle()
+        ]);
 
-      const { data: students } = await stdQuery;
+        const examMeta = (examMetaRes as any)?.data;
+        return {
+          examId: examCfg.exam_id,
+          examName: examCfg.exam?.exam_name || examMeta?.exam_name || 'Exam',
+          academicYearId: examCfg.exam?.academic_year_id || examMeta?.academic_year_id || null,
+          weight: examCfg.weight,
+          marks: marks || [],
+          subjects: examSubjects || []
+        };
+      });
 
-      if (!students) throw new Error('No students found');
+      const [examsData, instRes] = await Promise.all([
+        Promise.all(examDataPromises),
+        supabase.from('institutions').select('config_json').eq('id', madrasah.id).single()
+      ]);
 
-      // Fetch fresh institution config for manual attendance overrides
-      const { data: instData } = await supabase.from('institutions').select('config_json').eq('id', madrasah?.id).single();
-      const currentConfig = instData?.config_json || madrasah?.config_json || {};
+      const currentConfig = instRes?.data?.config_json || madrasah.config_json || {};
       const manualAttendanceConfig = currentConfig?.exam_manual_attendance || {};
+      const configActiveYearId = currentConfig?.active_academic_year_id || madrasah?.config_json?.active_academic_year_id || null;
+
+      // 2. Collect all distinct student_ids from constituent exams' marks & resolve historical roster
+      const markStudentIds = Array.from(
+        new Set(
+          examsData.flatMap((e) => (e.marks || []).map((m: any) => m?.student_id)).filter(Boolean).map(String)
+        )
+      );
+      const firstExamYearId = examsData.find((e) => e.academicYearId)?.academicYearId || null;
+      const resultYearId = (result as any).academic_year_id || firstExamYearId || activeYear?.id || configActiveYearId || null;
+      const isResultYearActive = isAcademicYearActive(resultYearId, activeYear, configActiveYearId);
+      const targetClassName = classes.find((c) => c.id === result.class_id)?.class_name || '';
+
+      const students = await resolveExamStudents({
+        supabase,
+        institutionId: madrasah.id,
+        classId: result.class_id,
+        className: targetClassName,
+        academicYearId: resultYearId,
+        isActiveYear: isResultYearActive,
+        markStudentIds
+      });
+
+      if (!students || students.length === 0) {
+        setCalculatedData([]);
+        setResultLoading(false);
+        return;
+      }
 
       // Fetch class attendance stats
       let attStatsMap: Record<string, string> = {};
       try {
-        const studentIds = (students || []).map((s: any) => s.id).filter(Boolean);
+        const studentIds = students.map((s: any) => s.id).filter(Boolean);
         let attQuery = supabase
           .from('attendance')
           .select('student_id, status, date')
-          .eq('institution_id', madrasah?.id);
+          .eq('institution_id', madrasah.id);
         if (studentIds.length > 0) {
           attQuery = attQuery.in('student_id', studentIds);
         } else if (result.class_id) {
@@ -339,32 +407,6 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
       } catch (e) {
         console.error('Error fetching att stats in final results:', e);
       }
-
-      // 2. Fetch Marks and Subjects for all exams (paginated to prevent 1,000-row truncation)
-      const examDataPromises = result.exams!.map(async (config) => {
-        const [{ data: marks }, { data: examSubjects }] = await Promise.all([
-          fetchAllPaginated(() =>
-            supabase
-              .from('exam_marks')
-              .select('*, exam_subjects(id, subject_name, full_marks, pass_marks, cq_full_marks, mcq_full_marks, practical_full_marks, cq_pass_marks, mcq_pass_marks, practical_pass_marks, is_optional, pair_with_id)')
-              .eq('exam_id', config.exam_id)
-          ),
-          supabase
-            .from('exam_subjects')
-            .select('id, subject_name, full_marks, pass_marks, cq_full_marks, mcq_full_marks, practical_full_marks, cq_pass_marks, mcq_pass_marks, practical_pass_marks, is_optional, pair_with_id')
-            .eq('exam_id', config.exam_id)
-        ]);
-        
-        return {
-          examId: config.exam_id,
-          examName: config.exam?.exam_name || 'Exam',
-          weight: config.weight,
-          marks: marks || [],
-          subjects: examSubjects || []
-        };
-      });
-
-      const examsData = await Promise.all(examDataPromises);
 
       // 3. Process Data
       // Collect unique subjects from exam subject definitions first, then marks (normalized against spaces/case)
@@ -1157,12 +1199,12 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
         <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-4">
           {loading ? (
             <div className="col-span-full flex justify-center py-10"><Loader2 className="animate-spin text-[#2563EB]" /></div>
-          ) : results.length === 0 ? (
+          ) : visibleResults.length === 0 ? (
             <div className="col-span-full text-center py-20 text-slate-400">
               {lang === 'bn' ? 'এখনো কোনো চূড়ান্ত ফলাফল তৈরি করা হয়নি।' : 'No final results created yet.'}
             </div>
           ) : (
-            results.map(result => (
+            visibleResults.map(result => (
               <div key={result.id} className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100'} p-5 rounded-[2rem] border shadow-bubble flex items-center justify-between`}>
                 <div>
                   <h3 className={`text-lg font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E3A8A]'} font-noto`}>{result.title}</h3>

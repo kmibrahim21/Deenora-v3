@@ -11,6 +11,7 @@ import FinalResults from './FinalResults';
 import { generateSeatPlanPDF, generateResultPDF, generateClassResultPDF, generateExamRoutinePDF, generateMassMarksheetPDF } from '../../../../utils/pdfGenerator';
 import { generateAdmitCardPDF } from '../../../../utils/admitCardGenerator';
 import { getComponentPassMark, resolvePassMark, hasHighSchoolComponentFailure, getHighSchoolComponentFailureDetails, getCombinedComponentFailureDetails, getSubjectGradeAndPoint, getOptionalBonusMarks } from '../../../../utils/resultCalculations';
+import { resolveExamStudents, isAcademicYearActive } from '../../../../utils/historicalExamStudents';
 
 import ExamSettingsModal from '../../ExamSettingsModal';
 import { SmartDatePicker } from '../../../../components/common/SmartDatePicker';
@@ -1121,17 +1122,28 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
       }
       setSubjectsFor4thSub(curSubjects);
 
-      // 2. Fetch students for this exam's class
+      // 2. Fetch students for this exam's class (including promoted historical students)
       let curStudents = students;
       if (!selectedClassId || selectedClassId !== exam.class_id || students.length === 0) {
-        const { data: stdData } = await supabase
-          .from('students')
-          .select('*')
-          .eq('class_id', exam.class_id)
-          .order('roll', { ascending: true });
-        if (stdData) {
-          curStudents = stdData;
-        }
+        const { data: markIdRows } = await supabase
+          .from('exam_marks')
+          .select('student_id')
+          .eq('exam_id', exam.id);
+        const markStudentIds = Array.from(
+          new Set((markIdRows || []).map((r: any) => r?.student_id).filter(Boolean).map(String))
+        );
+        const configActiveYearId = madrasah?.config_json?.active_academic_year_id;
+        const targetYearId = (exam as any)?.academic_year_id || activeYear?.id || configActiveYearId || null;
+        const resolvedClassName = exam.classes?.class_name || classes.find(c => c.id === exam.class_id)?.class_name || '';
+        curStudents = await resolveExamStudents({
+          supabase,
+          institutionId: madrasah!.id,
+          classId: exam.class_id,
+          className: resolvedClassName,
+          academicYearId: targetYearId,
+          isActiveYear: isAcademicYearActive(targetYearId, activeYear, configActiveYearId),
+          markStudentIds
+        });
       }
       setStudentsFor4thSub(curStudents);
 
@@ -1232,11 +1244,11 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
         fetchExams(selectedClassId);
       }
     }
-  }, [madrasah?.id, selectedClassId, view, activeTab, selectedRoutineClassId, routineSelectionMode]);
+  }, [madrasah?.id, selectedClassId, view, activeTab, selectedRoutineClassId, routineSelectionMode, activeYear?.id]);
 
   const fetchExams = async (targetClassId?: string | null) => {
     if (!madrasah) return;
-    const activeYearId = madrasah?.config_json?.active_academic_year_id;
+    const activeYearId = activeYear?.id || madrasah?.config_json?.active_academic_year_id;
     const classToFetch = targetClassId !== undefined ? targetClassId : selectedClassId;
     
     const cacheKey = `exams:${madrasah.id}:${classToFetch || 'all'}:${activeYearId || 'no-year'}`;
@@ -1298,36 +1310,42 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
   };
 
   const fetchMarkEntryData = async (examId: string, classId: string) => {
+    if (!madrasah) return;
     setLoading(true);
-    const activeYearId = madrasah?.config_json?.active_academic_year_id;
-    
-    // 1. Fetch Students of the exam's class
-    const { data: stds } = await requestManager.cachedFetch('students', (q: any) => {
-      let query = q.select('*').eq('class_id', classId).order('roll', { ascending: true });
-      if (activeYearId) {
-        query = query.or(`academic_year_id.eq.${activeYearId},academic_year_id.is.null`);
-      }
-      if ((window as any)._hasIsActive !== false) {
-        query = query.eq('is_active', true);
-      }
-      return query;
-    }, `students:${classId}:${activeYearId || 'no-year'}`);
+    const configActiveYearId = madrasah?.config_json?.active_academic_year_id;
+    const examObj = exams.find(e => e.id === examId) || (selectedExam?.id === examId ? selectedExam : null);
+    const targetYearId = (examObj as any)?.academic_year_id || activeYear?.id || configActiveYearId || null;
+    const resolvedClassName = examObj?.classes?.class_name || classes.find(c => c.id === classId)?.class_name || '';
 
-    // 2. Fetch existing marks (paginated to avoid 1,000-row truncation)
-    const { data: marks } = await requestManager.cachedFetchAll('exam_marks', (q: any) => 
+    // 1. Fetch existing marks first so historical promoted student IDs can be recovered
+    const { data: marks } = await requestManager.cachedFetchAll('exam_marks', (q: any) =>
       q.eq('exam_id', examId).order('id', { ascending: true }),
       `exam_marks:${examId}`
     );
-    
-    // 3. Load manual attendance from config & live attendance stats
+
+    const markStudentIds: string[] = Array.from(
+      new Set<string>((marks || []).map((m: any) => String(m?.student_id || '')).filter(Boolean))
+    );
+
+    // 2. Resolve students (current class roster + promoted historical students) and live attendance stats
     const manualAttendanceMap = (madrasah?.config_json as any)?.exam_manual_attendance?.[examId] || {};
-    try {
-      const attStats = await fetchClassAttendanceStats(classId);
-      setClassAttStatsMap(attStats);
-    } catch (e) {
-      console.error('Error fetching attendance stats for mark entry:', e);
-    }
-    
+    const [stds, attStats] = await Promise.all([
+      resolveExamStudents({
+        supabase,
+        institutionId: madrasah.id,
+        classId,
+        className: resolvedClassName,
+        academicYearId: targetYearId,
+        isActiveYear: isAcademicYearActive(targetYearId, activeYear, configActiveYearId),
+        markStudentIds
+      }),
+      fetchClassAttendanceStats(classId).catch((e) => {
+        console.error('Error fetching attendance stats for mark entry:', e);
+        return {} as Record<string, string>;
+      })
+    ]);
+
+    setClassAttStatsMap(attStats);
     if (stds) setStudents(stds);
     if (marks) {
         const initialMarks: any = {};
@@ -1433,24 +1451,38 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
   const fetchRanking = async (examId: string, classId: string) => {
     setLoading(true);
     try {
-      const activeYearId = madrasah?.config_json?.active_academic_year_id;
-      
-      // Fetch data for ranking computation
-      const [subsRes, studentsRes, marksRes, attStats] = await Promise.all([
+      const configActiveYearId = madrasah?.config_json?.active_academic_year_id;
+      const examObj = exams.find(e => e.id === examId) || (selectedExam?.id === examId ? selectedExam : null);
+      const targetYearId = (examObj as any)?.academic_year_id || activeYear?.id || configActiveYearId || null;
+      const resolvedClassName = examObj?.classes?.class_name || classes.find(c => c.id === classId)?.class_name || '';
+
+      // Fetch subjects, marks, and attendance stats first so promoted students in exam_marks are recovered
+      const [subsRes, marksRes, attStats] = await Promise.all([
         requestManager.cachedFetch('exam_subjects', (q: any) => q.select('*').eq('exam_id', examId), `exam_subjects:${examId}`),
-        requestManager.cachedFetch('students', (q: any) => {
-          let query = q.select('*').eq('class_id', classId);
-          if (activeYearId) query = query.or(`academic_year_id.eq.${activeYearId},academic_year_id.is.null`);
-          if ((window as any)._hasIsActive !== false) query = query.eq('is_active', true);
-          return query;
-        }, `students:${classId}:${activeYearId || 'no-year'}`),
         requestManager.cachedFetchAll('exam_marks', (q: any) => q.eq('exam_id', examId).order('id', { ascending: true }), `exam_marks:${examId}`),
         fetchClassAttendanceStats(classId)
       ]);
 
       const subs = subsRes.data || [];
-      const stds = studentsRes.data || [];
       const mks = marksRes.data || [];
+      const markStudentIds: string[] = Array.from(
+        new Set<string>(mks.map((m: any) => String(m?.student_id || '')).filter(Boolean))
+      );
+
+      const stds = madrasah
+        ? await resolveExamStudents({
+            supabase,
+            institutionId: madrasah.id,
+            classId,
+            className: resolvedClassName,
+            academicYearId: targetYearId,
+            isActiveYear: isAcademicYearActive(targetYearId, activeYear, configActiveYearId),
+            markStudentIds
+          })
+        : [];
+      if (stds.length > 0) {
+        setStudents(stds);
+      }
 
       const sortedRanked = stds.map(student => {
         const studentMarksForStudent = mks.filter(m => m.student_id === student.id);
@@ -1640,8 +1672,8 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
           if (Math.abs(marksDiff) > 0.001) return marksDiff;
 
           // 3. Attendance (Hajira)
-          const attA = parseFloat(a.attendance) || 0;
-          const attB = parseFloat(b.attendance) || 0;
+          const attA = parseFloat(String(a.attendance ?? '')) || 0;
+          const attB = parseFloat(String(b.attendance ?? '')) || 0;
           const attDiff = attB - attA;
           if (Math.abs(attDiff) > 0.001) return attDiff;
 
@@ -1661,8 +1693,8 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
           if (Math.abs(gpaDiff) > 0.001) return gpaDiff;
 
           // 3. Attendance (Hajira)
-          const attA = parseFloat(a.attendance) || 0;
-          const attB = parseFloat(b.attendance) || 0;
+          const attA = parseFloat(String(a.attendance ?? '')) || 0;
+          const attB = parseFloat(String(b.attendance ?? '')) || 0;
           const attDiff = attB - attA;
           if (Math.abs(attDiff) > 0.001) return attDiff;
 
@@ -1697,7 +1729,7 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
               prev.pass_status === item.pass_status &&
               Math.abs((parseFloat(prev.gpa) || 0) - (parseFloat(item.gpa) || 0)) < 0.001 &&
               Math.abs(prev.total_marks - item.total_marks) < 0.001 &&
-              Math.abs((parseFloat(prev.attendance) || 0) - (parseFloat(item.attendance) || 0)) < 0.001
+              Math.abs((parseFloat(String(prev.attendance ?? '')) || 0) - (parseFloat(String(item.attendance ?? '')) || 0)) < 0.001
             );
           } else {
             isTie = (
@@ -2504,16 +2536,31 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
     if (!selectedExam || !madrasah) return;
     
     setIsDownloading(true);
-    // Ensure we have marks data
-    if (Object.keys(marksData).length === 0) {
+    // Ensure we have marks data and resolved historical students
+    let activeStudents = students;
+    if (Object.keys(marksData).length === 0 || activeStudents.length === 0) {
         await fetchMarkEntryData(selectedExam.id, selectedExam.class_id);
+        const configActiveYearId = madrasah?.config_json?.active_academic_year_id;
+        const targetYearId = (selectedExam as any)?.academic_year_id || activeYear?.id || configActiveYearId || null;
+        const resolvedClassName = selectedExam.classes?.class_name || classes.find(c => c.id === selectedExam.class_id)?.class_name || '';
+        const { data: markIdRows } = await supabase.from('exam_marks').select('student_id').eq('exam_id', selectedExam.id);
+        const markStudentIds = Array.from(new Set((markIdRows || []).map((r: any) => r?.student_id).filter(Boolean).map(String)));
+        activeStudents = await resolveExamStudents({
+          supabase,
+          institutionId: madrasah.id,
+          classId: selectedExam.class_id,
+          className: resolvedClassName,
+          academicYearId: targetYearId,
+          isActiveYear: isAcademicYearActive(targetYearId, activeYear, configActiveYearId),
+          markStudentIds
+        });
     }
 
     const attStats = await fetchClassAttendanceStats(selectedExam.class_id);
     const manualAttMap = (madrasah?.config_json as any)?.exam_manual_attendance?.[selectedExam.id] || {};
 
     const enrichedMarksData = { ...marksData };
-    students.forEach(st => {
+    activeStudents.forEach(st => {
       const currentMarks = { ...(enrichedMarksData[st.id] || {}) };
       if (currentMarks['attendance'] === undefined || String(currentMarks['attendance']).trim() === '') {
         currentMarks['attendance'] = (manualAttMap[st.id] !== undefined && String(manualAttMap[st.id]).trim() !== '') 
@@ -2535,7 +2582,7 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
       await generateClassResultPDF(
           examForPdf,
           subjects,
-          students,
+          activeStudents,
           enrichedMarksData,
           madrasah,
           downloadLang,
@@ -2681,8 +2728,23 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
       
       // Always fetch fresh ranking to guarantee active merit mode is applied to PDF marksheets
       const currentRanking = await fetchRanking(selectedExam.id, selectedExam.class_id);
+
+      const configActiveYearId = madrasah?.config_json?.active_academic_year_id;
+      const targetYearId = (selectedExam as any)?.academic_year_id || activeYear?.id || configActiveYearId || null;
+      const resolvedClassName = selectedExam.classes?.class_name || classes.find(c => c.id === selectedExam.class_id)?.class_name || '';
+      const activeStudents = students.length > 0
+        ? students
+        : await resolveExamStudents({
+            supabase,
+            institutionId: madrasah.id,
+            classId: selectedExam.class_id,
+            className: resolvedClassName,
+            academicYearId: targetYearId,
+            isActiveYear: isAcademicYearActive(targetYearId, activeYear, configActiveYearId),
+            markStudentIds: currentRanking.map((r: any) => String(r?.student_id || '')).filter(Boolean)
+          });
       
-      const validStudents = currentRanking.filter((item: any) => students.find(st => st.id === item.student_id));
+      const validStudents = currentRanking.filter((item: any) => activeStudents.find(st => st.id === item.student_id));
       
       if (validStudents.length === 0) {
         setModalMode('error');
@@ -2693,7 +2755,7 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
       }
 
       const preppedStudents = validStudents.map((item: any) => {
-          const studentObj = students.find(st => st.id === item.student_id);
+          const studentObj = activeStudents.find(st => st.id === item.student_id);
           const resultInfo = calculateStudentResult(item.student_id, subjects);
           
           const studentAtt = (marksData[item.student_id]?.['attendance'] !== undefined && String(marksData[item.student_id]?.['attendance']).trim() !== '')
@@ -2891,7 +2953,7 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
       )}
 
       {activeTab === 'final-results' && (
-          <FinalResults lang={lang} madrasah={madrasah} role={role} onBack={() => setActiveTab('exams')} />
+          <FinalResults lang={lang} madrasah={madrasah} role={role} activeYear={activeYear} profile={profile} onBack={() => setActiveTab('exams')} />
       )}
 
       {activeTab === 'seat-plan' && (

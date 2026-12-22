@@ -6,12 +6,14 @@ import { t } from 'translations';
 import { generateFinalResultPDF, generateFinalIndividualResultPDF, generateFinalMassMarksheetsPDF } from '../../../../utils/pdfGenerator';
 import { sortMadrasahClasses } from 'pages/Classes';
 import { fetchAllPaginated } from '../../../../utils/paginatedQuery';
+import { resolveExamStudents, isAcademicYearActive } from '../../../../utils/historicalExamStudents';
 
 interface FinalResultsProps {
   lang: Language;
   madrasah: Institution | null;
   onBack: () => void;
   role: UserRole;
+  activeYear?: any;
   profile?: Profile | null;
 }
 
@@ -21,6 +23,7 @@ interface BefaqFinalResult {
   class_id: string;
   title: string;
   created_at: string;
+  academic_year_id?: string;
   exams: {
     id: string;
     exam_id: string;
@@ -29,7 +32,7 @@ interface BefaqFinalResult {
   }[];
 }
 
-const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, role, profile }) => {
+const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, role, activeYear, profile }) => {
   const [results, setResults] = useState<BefaqFinalResult[]>([]);
   const [classes, setClasses] = useState<Class[]>([]);
   const [loading, setLoading] = useState(true);
@@ -61,11 +64,27 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
     }
   }, [madrasah]);
 
+  const visibleResults = React.useMemo(() => {
+    if (!activeYear?.id) return results;
+    const isActiveSelected = !activeYear.status || activeYear.status === 'active';
+    const targetId = String(activeYear.id);
+    return results.filter((r: any) => {
+      const resultYearId = r?.academic_year_id ? String(r.academic_year_id) : '';
+      const examYearIds = (r?.exams || [])
+        .map((e: any) => (e?.exam?.academic_year_id ? String(e.exam.academic_year_id) : ''))
+        .filter(Boolean);
+      if (resultYearId === targetId) return true;
+      if (examYearIds.includes(targetId)) return true;
+      if (isActiveSelected && !resultYearId && examYearIds.length === 0) return true;
+      return false;
+    });
+  }, [results, activeYear?.id, activeYear?.status]);
+
   useEffect(() => {
     if (selectedClassId) {
       fetchExamsForClass(selectedClassId);
     }
-  }, [selectedClassId]);
+  }, [selectedClassId, activeYear?.id]);
 
   useEffect(() => {
     if (viewResult) {
@@ -107,14 +126,28 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
   };
 
   const fetchExamsForClass = async (classId: string) => {
+    const targetYearId = activeYear?.id || (madrasah?.config_json as any)?.active_academic_year_id;
     let query = supabase.from('befaq_exams').select('*').eq('marhala_id', classId);
     
-    const yearStart = madrasah?.config_json?.academic_year_start;
-    if (yearStart) {
-      query = query.gte('created_at', yearStart);
+    if (targetYearId) {
+      query = query.eq('academic_year_id', targetYearId);
+    } else {
+      const yearStart = madrasah?.config_json?.academic_year_start;
+      if (yearStart) {
+        query = query.gte('created_at', yearStart);
+      }
     }
 
-    const { data } = await query;
+    let { data, error } = await query;
+    if (error && /academic_year_id/i.test(String(error.message || ''))) {
+      let fallbackQuery = supabase.from('befaq_exams').select('*').eq('marhala_id', classId);
+      const yearStart = madrasah?.config_json?.academic_year_start;
+      if (yearStart) {
+        fallbackQuery = fallbackQuery.gte('created_at', yearStart);
+      }
+      const fallbackRes = await fallbackQuery;
+      data = fallbackRes.data;
+    }
     if (data) setAvailableExams(data);
   };
 
@@ -135,6 +168,9 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
       class_id: selectedClassId,
       title,
       created_at: new Date().toISOString(),
+      ...(activeYear?.id || (madrasah?.config_json as any)?.active_academic_year_id
+        ? { academic_year_id: activeYear?.id || (madrasah?.config_json as any)?.active_academic_year_id }
+        : {}),
       exams: selectedExams.map(e => ({
         id: crypto.randomUUID(),
         exam_id: e.examId,
@@ -204,17 +240,9 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
   const calculateResult = async (result: BefaqFinalResult) => {
     setResultLoading(true);
     try {
-      // 1. Fetch Students
-      const { data: students } = await supabase
-        .from('students')
-        .select('*')
-        .eq('class_id', result.class_id)
-        .eq('is_active', true)
-        .order('roll', { ascending: true });
+      if (!madrasah) throw new Error('Institution not found');
 
-      if (!students) throw new Error('No students found');
-
-      // 2. Fetch Marks and Subjects for all exams (paginated to prevent 1,000-row truncation)
+      // 1. Fetch Marks, Subjects, and exam metadata FIRST so promoted historical students can be recovered
       const examDataPromises = result.exams.map(async (config, idx) => {
         const [{ data: marks }, { data: subjects }, examMetaRes] = await Promise.all([
           fetchAllPaginated(() =>
@@ -227,23 +255,36 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
             .from('befaq_subjects')
             .select('*')
             .eq('exam_id', config.exam_id),
-          config.exam?.exam_name
-            ? Promise.resolve({ data: { exam_name: config.exam.exam_name } })
-            : supabase
+          (async () => {
+            if (config.exam?.exam_name && (config.exam as any)?.academic_year_id) {
+              return { data: { exam_name: config.exam.exam_name, academic_year_id: (config.exam as any).academic_year_id } };
+            }
+            const res = await supabase
+              .from('befaq_exams')
+              .select('exam_name, academic_year_id')
+              .eq('id', config.exam_id)
+              .maybeSingle();
+            if (res.error && /academic_year_id/i.test(String(res.error.message || ''))) {
+              return supabase
                 .from('befaq_exams')
                 .select('exam_name')
                 .eq('id', config.exam_id)
-                .maybeSingle()
+                .maybeSingle();
+            }
+            return res;
+          })()
         ]);
 
+        const examMeta = (examMetaRes as any)?.data;
         const examName =
           config.exam?.exam_name ||
-          (examMetaRes as any)?.data?.exam_name ||
+          examMeta?.exam_name ||
           `পরীক্ষা ${idx + 1}`;
 
         return {
           examId: config.exam_id,
           examName,
+          academicYearId: (config.exam as any)?.academic_year_id || examMeta?.academic_year_id || null,
           weight: config.weight,
           marks: marks || [],
           subjects: subjects || []
@@ -251,6 +292,33 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
       });
 
       const examsData = await Promise.all(examDataPromises);
+
+      // 2. Resolve students (current class roster + promoted historical students from befaq_results & promotion_logs)
+      const markStudentIds = Array.from(
+        new Set(
+          examsData.flatMap((e) => (e.marks || []).map((m: any) => m?.student_id)).filter(Boolean).map(String)
+        )
+      );
+      const configActiveYearId = (madrasah?.config_json as any)?.active_academic_year_id || null;
+      const firstExamYearId = examsData.find((e) => e.academicYearId)?.academicYearId || null;
+      const resultYearId = result.academic_year_id || firstExamYearId || activeYear?.id || configActiveYearId || null;
+      const resolvedClassNameForLookup = classes.find(c => c.id === result.class_id)?.class_name || '';
+
+      const students = await resolveExamStudents({
+        supabase,
+        institutionId: madrasah.id,
+        classId: result.class_id,
+        className: resolvedClassNameForLookup,
+        academicYearId: resultYearId,
+        isActiveYear: isAcademicYearActive(resultYearId, activeYear, configActiveYearId),
+        markStudentIds
+      });
+
+      if (!students || students.length === 0) {
+        setCalculatedData([]);
+        setResultLoading(false);
+        return;
+      }
 
       // 3. Process Data
       // Get unique subjects (by name) to merge across exams if needed, 
@@ -666,13 +734,13 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
         <div className="space-y-4">
           {loading ? (
             <div className="flex justify-center py-10"><Loader2 className="animate-spin text-emerald-600" /></div>
-          ) : results.length === 0 ? (
+          ) : visibleResults.length === 0 ? (
             <div className="text-center py-20 text-slate-400">
                 <Trophy size={48} className="mx-auto mb-4 opacity-20" />
                 <p>কোনো চূড়ান্ত ফলাফল তৈরি করা হয়নি</p>
             </div>
           ) : (
-            results.map(result => (
+            visibleResults.map(result => (
               <div key={result.id} className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100'} p-5 rounded-[2rem] border shadow-bubble flex items-center justify-between`}>
                 <div>
                   <h3 className={`text-lg font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E3A8A]'} font-noto`}>{result.title}</h3>

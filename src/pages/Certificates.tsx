@@ -12,6 +12,7 @@ import { CertificateTemplate, computeAutoInstitutionNameSize } from '../componen
 import { solaimanLipiBase64 } from '../utils/fonts';
 
 import { requestManager } from 'services/RequestManager';
+import { resolveExamStudents } from '../utils/historicalExamStudents';
 
 interface CertificatesProps {
   lang: Language;
@@ -104,7 +105,7 @@ const Certificates: React.FC<CertificatesProps> = ({ lang, madrasah, onBack, pro
     } else {
       setStudents([]);
     }
-  }, [selectedClassId]);
+  }, [selectedClassId, activeYear?.id]);
 
   useEffect(() => {
     if (!selectedStudentId || !selectedClassId || !madrasah) {
@@ -256,26 +257,39 @@ const Certificates: React.FC<CertificatesProps> = ({ lang, madrasah, onBack, pro
     if (!madrasah) return;
     setLoadingStudents(true);
     try {
-      let query = supabase
-        .from('students')
-        .select('*')
-        .eq('institution_id', madrasah.id)
-        .eq('class_id', classId);
-
       const targetYearId = activeYear?.id || (madrasah?.config_json as any)?.active_academic_year_id;
       const isAdvanceOrHistorical = Boolean(activeYear && activeYear.status !== 'active');
-      if (isAdvanceOrHistorical && targetYearId) {
-        query = query.eq('academic_year_id', targetYearId);
-      } else if (targetYearId) {
-        query = query.or(`academic_year_id.eq.${targetYearId},academic_year_id.is.null`);
+
+      let resolvedList: any[] = [];
+      if (isAdvanceOrHistorical) {
+        const className = selectedClassMap[classId] || classes.find(c => c.id === classId)?.class_name || '';
+        resolvedList = await resolveExamStudents({
+          supabase,
+          institutionId: madrasah.id,
+          classId,
+          className,
+          academicYearId: targetYearId || null,
+          isActiveYear: false,
+        });
+      } else {
+        let query = supabase
+          .from('students')
+          .select('*')
+          .eq('institution_id', madrasah.id)
+          .eq('class_id', classId);
+
+        if (targetYearId) {
+          query = query.or(`academic_year_id.eq.${targetYearId},academic_year_id.is.null`);
+        }
+
+        const { data, error } = await query.order('roll', { ascending: true });
+        if (error) throw error;
+        resolvedList = data || [];
       }
 
-      const { data, error } = await query.order('roll', { ascending: true });
-
-      if (error) throw error;
-      setStudents(data || []);
-      if (data && data.length > 0) {
-        setSelectedStudentId(data[0].id);
+      setStudents(resolvedList);
+      if (resolvedList.length > 0) {
+        setSelectedStudentId(resolvedList[0].id);
       } else {
         setSelectedStudentId('');
       }

@@ -14,6 +14,7 @@ import ExamSettingsModal from '../../ExamSettingsModal';
 import { SmartDatePicker } from '../../../../components/common/SmartDatePicker';
 import { getComponentPassMark, resolvePassMark } from '../../../../utils/resultCalculations';
 import { fetchAllPaginated } from '../../../../utils/paginatedQuery';
+import { resolveExamStudents, isAcademicYearActive } from '../../../../utils/historicalExamStudents';
 
 interface BefaqResultEngineProps {
   lang: Language;
@@ -868,10 +869,10 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
     if (madrasah && (selectedClassId || view !== 'list' || activeTab === 'seat-plan')) {
       fetchExams();
     }
-  }, [madrasah?.id, selectedClassId, view, activeTab]);
+  }, [madrasah?.id, selectedClassId, view, activeTab, activeYear?.id]);
 
   const fetchExams = async () => {
-    const activeYearId = madrasah?.config_json?.active_academic_year_id;
+    const activeYearId = activeYear?.id || madrasah?.config_json?.active_academic_year_id;
     let query = supabase.from('befaq_exams').select('*, classes(class_name)').eq('institution_id', madrasah?.id);
     
     if (activeYearId) {
@@ -940,19 +941,29 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
   };
 
   const fetchMarkEntryData = async (examId: string, classId: string) => {
+    if (!madrasah) return;
     setLoading(true);
-    const activeYearId = madrasah?.config_json?.active_academic_year_id;
-    let studentQuery = supabase.from('students').select('*').eq('class_id', classId).order('roll', { ascending: true });
-    if ((window as any)._hasIsActive !== false) {
-      studentQuery = studentQuery.eq('is_active', true);
-    }
-    if (activeYearId) {
-      studentQuery = studentQuery.or(`academic_year_id.eq.${activeYearId},academic_year_id.is.null`);
-    }
-    const { data: stds } = await studentQuery;
+    const configActiveYearId = madrasah?.config_json?.active_academic_year_id;
+    const examObj = exams.find(e => e.id === examId) || (selectedExam?.id === examId ? selectedExam : null);
+    const targetYearId = (examObj as any)?.academic_year_id || activeYear?.id || configActiveYearId || null;
+    const resolvedClassName = examObj?.classes?.class_name || classes.find(c => c.id === classId)?.class_name || '';
+
     const { data: marks } = await fetchAllPaginated(() =>
       supabase.from('befaq_results').select('*').eq('exam_id', examId)
     );
+    const markStudentIds = Array.from(
+      new Set((marks || []).map((m: any) => m?.student_id).filter(Boolean).map(String))
+    );
+
+    const stds = await resolveExamStudents({
+      supabase,
+      institutionId: madrasah.id,
+      classId,
+      className: resolvedClassName,
+      academicYearId: targetYearId,
+      isActiveYear: isAcademicYearActive(targetYearId, activeYear, configActiveYearId),
+      markStudentIds
+    });
     
     if (stds) setStudents(stds);
     if (marks) {
@@ -977,25 +988,34 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
   };
 
   const fetchRankData = async (examId: string, classId: string) => {
+    if (!madrasah) return;
     setLoading(true);
     try {
-      const activeYearId = madrasah?.config_json?.active_academic_year_id;
-      let studentQuery = supabase.from('students').select('*').eq('class_id', classId).order('roll', { ascending: true });
-      if ((window as any)._hasIsActive !== false) {
-        studentQuery = studentQuery.eq('is_active', true);
-      }
-      if (activeYearId) {
-        studentQuery = studentQuery.or(`academic_year_id.eq.${activeYearId},academic_year_id.is.null`);
-      }
+      const configActiveYearId = madrasah?.config_json?.active_academic_year_id;
+      const examObj = exams.find(e => e.id === examId) || (selectedExam?.id === examId ? selectedExam : null);
+      const targetYearId = (examObj as any)?.academic_year_id || activeYear?.id || configActiveYearId || null;
+      const resolvedClassName = examObj?.classes?.class_name || classes.find(c => c.id === classId)?.class_name || '';
 
-      const [subsRes, stdsRes, marksRes] = await Promise.all([
+      const [subsRes, marksRes] = await Promise.all([
         supabase.from('befaq_subjects').select('*').eq('exam_id', examId).order('sort_order', { ascending: true }),
-        studentQuery,
         fetchAllPaginated(() => supabase.from('befaq_results').select('*').eq('exam_id', examId))
       ]);
 
+      const markStudentIds = Array.from(
+        new Set((marksRes.data || []).map((m: any) => m?.student_id).filter(Boolean).map(String))
+      );
+      const stds = await resolveExamStudents({
+        supabase,
+        institutionId: madrasah.id,
+        classId,
+        className: resolvedClassName,
+        academicYearId: targetYearId,
+        isActiveYear: isAcademicYearActive(targetYearId, activeYear, configActiveYearId),
+        markStudentIds
+      });
+
       if (subsRes.data) setSubjects(subsRes.data);
-      if (stdsRes.data) setStudents(stdsRes.data);
+      if (stds) setStudents(stds);
       if (marksRes.data) {
         const initialMarks: any = {};
         marksRes.data.forEach(m => {
@@ -1733,20 +1753,27 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
       let activeStudents = students;
       let activeMarksData = marksData;
 
-      const activeYearId = madrasah?.config_json?.active_academic_year_id;
-      let studentQuery = supabase.from('students').select('*').eq('class_id', examToUse.marhala_id).order('roll', { ascending: true });
-      if ((window as any)._hasIsActive !== false) {
-        studentQuery = studentQuery.eq('is_active', true);
-      }
-      if (activeYearId) {
-        studentQuery = studentQuery.or(`academic_year_id.eq.${activeYearId},academic_year_id.is.null`);
-      }
+      const configActiveYearId = madrasah?.config_json?.active_academic_year_id;
+      const targetYearId = (examToUse as any)?.academic_year_id || activeYear?.id || configActiveYearId || null;
+      const resolvedClassName = classes.find(c => c.id === examToUse.marhala_id)?.class_name || examToUse.classes?.class_name || '';
 
-      const [{ data: subs }, { data: stds }, { data: marks }] = await Promise.all([
+      const [{ data: subs }, { data: marks }] = await Promise.all([
         supabase.from('befaq_subjects').select('*').eq('exam_id', examToUse.id).order('sort_order', { ascending: true }),
-        studentQuery,
         fetchAllPaginated(() => supabase.from('befaq_results').select('*').eq('exam_id', examToUse.id))
       ]);
+
+      const markStudentIds = Array.from(
+        new Set((marks || []).map((m: any) => m?.student_id).filter(Boolean).map(String))
+      );
+      const stds = await resolveExamStudents({
+        supabase,
+        institutionId: madrasah.id,
+        classId: examToUse.marhala_id,
+        className: resolvedClassName,
+        academicYearId: targetYearId,
+        isActiveYear: isAcademicYearActive(targetYearId, activeYear, configActiveYearId),
+        markStudentIds
+      });
 
       if (subs) {
         activeSubjects = subs;
@@ -1882,20 +1909,27 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
       let activeStudents = students;
       let activeMarksData = marksData;
 
-      const activeYearId = madrasah?.config_json?.active_academic_year_id;
-      let studentQuery = supabase.from('students').select('*').eq('class_id', examToUse.marhala_id).order('roll', { ascending: true });
-      if ((window as any)._hasIsActive !== false) {
-        studentQuery = studentQuery.eq('is_active', true);
-      }
-      if (activeYearId) {
-        studentQuery = studentQuery.or(`academic_year_id.eq.${activeYearId},academic_year_id.is.null`);
-      }
+      const configActiveYearId = madrasah?.config_json?.active_academic_year_id;
+      const targetYearId = (examToUse as any)?.academic_year_id || activeYear?.id || configActiveYearId || null;
+      const resolvedClassName = classes.find(c => c.id === examToUse.marhala_id)?.class_name || examToUse.classes?.class_name || '';
 
-      const [{ data: subs }, { data: stds }, { data: marks }] = await Promise.all([
+      const [{ data: subs }, { data: marks }] = await Promise.all([
         supabase.from('befaq_subjects').select('*').eq('exam_id', examToUse.id).order('sort_order', { ascending: true }),
-        studentQuery,
         fetchAllPaginated(() => supabase.from('befaq_results').select('*').eq('exam_id', examToUse.id))
       ]);
+
+      const markStudentIds = Array.from(
+        new Set((marks || []).map((m: any) => m?.student_id).filter(Boolean).map(String))
+      );
+      const stds = await resolveExamStudents({
+        supabase,
+        institutionId: madrasah.id,
+        classId: examToUse.marhala_id,
+        className: resolvedClassName,
+        academicYearId: targetYearId,
+        isActiveYear: isAcademicYearActive(targetYearId, activeYear, configActiveYearId),
+        markStudentIds
+      });
 
       if (subs) {
         activeSubjects = subs;
@@ -2240,7 +2274,7 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
       )}
 
       {activeTab === 'final-results' && (
-          <FinalResults lang={lang} madrasah={madrasah} role={role} onBack={() => setActiveTab('exams')} />
+          <FinalResults lang={lang} madrasah={madrasah} role={role} activeYear={activeYear} profile={profile} onBack={() => setActiveTab('exams')} />
       )}
 
       {activeTab === 'analytics' && madrasah && (
