@@ -25,6 +25,7 @@ interface BefaqResultEngineProps {
   initialClassId?: string | null;
   onSwitchEngineAndClass?: (engine: 'school' | 'befaq', classId: string) => void;
   onClassBack?: () => void;
+  readOnly?: boolean;
 }
 
 const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({ 
@@ -36,8 +37,10 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
   profile,
   initialClassId,
   onSwitchEngineAndClass,
-  onClassBack
+  onClassBack,
+  readOnly = false
 }) => {
+  const isReadOnly = readOnly || (role === 'teacher' && !profile?.permissions?.can_manage_results && !profile?.permissions?.can_manage_exams);
   const [activeTab, setActiveTab] = useState<'exams' | 'analytics' | 'final-results' | 'seat-plan' | 'exam-routine'>('exams');
   
   // Original Befaq states moved to top to avoid TS2448 block-scope issues
@@ -1277,6 +1280,7 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
   };
 
   const handleDeleteExam = async (examId: string) => {
+    if (isReadOnly) return;
     setIsSaving(true);
     try {
       // Delete results first (if no cascade)
@@ -1462,6 +1466,7 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
   };
 
   const handleSaveMarks = async () => {
+    if (isReadOnly) return;
     if (!selectedExam) return;
     setIsSaving(true);
     const payload: any[] = [];
@@ -2207,7 +2212,7 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
                 <button onClick={() => setActiveTab('final-results')} className={`w-10 h-10 rounded-xl flex items-center justify-center border shadow-sm active:scale-95 transition-all ${madrasah?.theme === 'dark' ? 'bg-purple-500/20 text-purple-400 border-purple-500/30' : 'bg-purple-50 text-purple-600 border-purple-100'}`} title="চূড়ান্ত ফলাফল">
                   <Trophy size={20} />
                 </button>
-                {selectedClassId && (
+                {!isReadOnly && selectedClassId && (
                   <button onClick={() => { setClassId(selectedClassId); setShowAddExam(true); }} className="w-10 h-10 bg-emerald-600 text-white rounded-xl shadow-premium flex items-center justify-center active:scale-95 transition-all"><Plus size={20}/></button>
                 )}
             </div>
@@ -3946,7 +3951,7 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
             <button onClick={() => { setSelectedClassId(null); onClassBack?.(); }} className="text-sm font-black text-emerald-600 flex items-center gap-2">
               <ArrowLeft size={16} /> {lang === 'bn' ? 'শ্রেণিতে ফিরে যান' : 'Back to Classes'}
             </button>
-            {role === 'madrasah_admin' && (
+            {!isReadOnly && role === 'madrasah_admin' && (
               <button 
                 onClick={() => { setClassId(selectedClassId); setShowAddExam(true); }}
                 className="px-4 py-2 bg-emerald-600 text-white rounded-xl font-black text-xs flex items-center gap-2 shadow-premium active:scale-95 transition-all"
@@ -3984,9 +3989,11 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
                     </div>
                     )}
                 </div>
-                <div className="grid grid-cols-3 gap-2">
+                <div className={`grid ${isReadOnly ? 'grid-cols-2' : 'grid-cols-3'} gap-2`}>
                     <button onClick={() => { setSelectedExam(exam); setView('subjects'); fetchSubjects(exam.id); }} className="py-2.5 bg-slate-50 text-slate-500 rounded-xl text-[9px] font-black uppercase tracking-widest border border-slate-100 active:scale-95 transition-all">{t('subject', lang)}</button>
-                    <button onClick={() => { setSelectedExam(exam); setView('marks'); fetchSubjects(exam.id); fetchMarkEntryData(exam.id, exam.marhala_id || (exam as any).class_id); }} className="py-2.5 bg-emerald-50 text-emerald-600 rounded-xl text-[9px] font-black uppercase tracking-widest border border-emerald-100 active:scale-95 transition-all">{t('enter_marks', lang)}</button>
+                    {!isReadOnly && (
+                      <button onClick={() => { setSelectedExam(exam); setView('marks'); fetchSubjects(exam.id); fetchMarkEntryData(exam.id, exam.marhala_id || (exam as any).class_id); }} className="py-2.5 bg-emerald-50 text-emerald-600 rounded-xl text-[9px] font-black uppercase tracking-widest border border-emerald-100 active:scale-95 transition-all">{t('enter_marks', lang)}</button>
+                    )}
                     <button onClick={() => { setSelectedExam(exam); setView('rank'); fetchSubjects(exam.id); fetchRankData(exam.id, exam.marhala_id || (exam as any).class_id); }} className="py-2.5 bg-emerald-600 text-white rounded-xl text-[9px] font-black uppercase tracking-widest shadow-premium active:scale-95 transition-all">{t('rank', lang)}</button>
                 </div>
                 {modules.admit_card && (
@@ -4001,19 +4008,21 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
 
       {activeTab === 'exams' && view === 'subjects' && (
         <div className="space-y-4">
-           <div className="flex gap-3">
-              <button onClick={() => { setEditingSubject(null); setSubName(''); setTotalMarks('100'); setPassingMarks('33'); setSortOrder('0'); setShowAddSubject(true); }} className={`flex-1 py-5 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100'} rounded-[2.2rem] text-emerald-600 font-black flex items-center justify-center gap-3 shadow-bubble border active:scale-95 transition-all`}>
-                 <Plus size={24} strokeWidth={3} /> {lang === 'bn' ? 'কিতাব যোগ করুন' : 'Add Book'}
-              </button>
-              <button 
-                onClick={handleCopySubjects} 
-                disabled={isSaving}
-                className={`px-8 py-5 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100'} rounded-[2.2rem] text-emerald-600 font-black flex items-center justify-center gap-3 shadow-bubble border active:scale-95 transition-all disabled:opacity-50`}
-                title={lang === 'bn' ? 'আগের পরীক্ষা থেকে কপি করুন' : 'Copy from previous exam'}
-              >
-                 <RefreshCw size={24} strokeWidth={3} className={isSaving ? 'animate-spin' : ''} /> {lang === 'bn' ? 'কপি' : 'Copy'}
-              </button>
-           </div>
+           {!isReadOnly && (
+             <div className="flex gap-3">
+                <button onClick={() => { setEditingSubject(null); setSubName(''); setTotalMarks('100'); setPassingMarks('33'); setSortOrder('0'); setShowAddSubject(true); }} className={`flex-1 py-5 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100'} rounded-[2.2rem] text-emerald-600 font-black flex items-center justify-center gap-3 shadow-bubble border active:scale-95 transition-all`}>
+                   <Plus size={24} strokeWidth={3} /> {lang === 'bn' ? 'কিতাব যোগ করুন' : 'Add Book'}
+                </button>
+                <button 
+                  onClick={handleCopySubjects} 
+                  disabled={isSaving}
+                  className={`px-8 py-5 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100'} rounded-[2.2rem] text-emerald-600 font-black flex items-center justify-center gap-3 shadow-bubble border active:scale-95 transition-all disabled:opacity-50`}
+                  title={lang === 'bn' ? 'আগের পরীক্ষা থেকে কপি করুন' : 'Copy from previous exam'}
+                >
+                   <RefreshCw size={24} strokeWidth={3} className={isSaving ? 'animate-spin' : ''} /> {lang === 'bn' ? 'কপি' : 'Copy'}
+                </button>
+             </div>
+           )}
            <div className="space-y-3">
               {subjects.map(s => (
                 <div key={s.id} className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100'} p-5 rounded-[2rem] border shadow-bubble flex items-center justify-between`}>
@@ -4270,11 +4279,13 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
                 </table>
                 </div>
             </div>
-            <div ref={saveMarksBarRef} className="pt-1 pb-2 mb-6">
-              <button onClick={handleSaveMarks} disabled={isSaving} className="w-full h-16 bg-emerald-600 text-white font-black rounded-full shadow-premium flex items-center justify-center gap-3 text-lg active:scale-95 transition-all">
-                  {isSaving ? <Loader2 className="animate-spin" /> : <><Save size={24}/> নম্বর সংরক্ষণ করুন</>}
-              </button>
-            </div>
+            {!isReadOnly && (
+              <div ref={saveMarksBarRef} className="pt-1 pb-2 mb-6">
+                <button onClick={handleSaveMarks} disabled={isSaving} className="w-full h-16 bg-emerald-600 text-white font-black rounded-full shadow-premium flex items-center justify-center gap-3 text-lg active:scale-95 transition-all">
+                    {isSaving ? <Loader2 className="animate-spin" /> : <><Save size={24}/> নম্বর সংরক্ষণ করুন</>}
+                </button>
+              </div>
+            )}
         </div>
       )}
 

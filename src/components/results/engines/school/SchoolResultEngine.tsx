@@ -26,6 +26,7 @@ interface SchoolResultEngineProps {
   initialClassId?: string | null;
   onSwitchEngineAndClass?: (engine: 'school' | 'befaq', classId: string) => void;
   onClassBack?: () => void;
+  readOnly?: boolean;
 }
 
 const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({ 
@@ -38,8 +39,10 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
   profile,
   initialClassId,
   onSwitchEngineAndClass,
-  onClassBack
+  onClassBack,
+  readOnly = false
 }) => {
+  const isReadOnly = readOnly || (role === 'teacher' && !profile?.permissions?.can_manage_results && !profile?.permissions?.can_manage_exams);
   const [activeTab, setActiveTab] = useState<'exams' | 'final-results' | 'seat-plan' | 'analytics' | 'exam-routine'>('exams');
   const [view, setView] = useState<'list' | 'subjects' | 'marks' | 'report'>('list');
   const [selectedClassId, setSelectedClassId] = useState<string | null>(initialClassId || null);
@@ -2116,6 +2119,7 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
   };
 
   const handleDeleteExam = async (examId: string) => {
+    if (isReadOnly) return;
     setIsSaving(true);
     try {
       // Delete marks first
@@ -2348,6 +2352,7 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
   };
 
   const handleSaveMarks = async () => {
+    if (isReadOnly) return;
     if (!selectedExam) return;
     setIsSaving(true);
     const payload: any[] = [];
@@ -2849,7 +2854,7 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
                 >
                   <Settings size={20} />
                 </button>
-                {selectedClassId && (
+                {!isReadOnly && selectedClassId && (
                     <button onClick={() => { setClassId(selectedClassId); setShowAddExam(true); }} className="w-10 h-10 bg-[#2563EB] text-white rounded-xl shadow-premium flex items-center justify-center active:scale-95 transition-all"><Plus size={20}/></button>
                 )}
                 <button onClick={() => setActiveTab('final-results')} className={`w-10 h-10 rounded-xl flex items-center justify-center border shadow-sm active:scale-95 transition-all ${madrasah?.theme === 'dark' ? 'bg-purple-500/20 text-purple-400 border-purple-500/30' : 'bg-purple-50 text-purple-600 border-purple-100'}`} title="Final Results">
@@ -4540,7 +4545,7 @@ const previewLogoSize = isClassMode ? 'w-[68px] h-[68px]' : 'w-[88px] h-[88px]';
               <ArrowLeft size={16} /> {lang === 'bn' ? 'শ্রেণিতে ফিরে যান' : 'Back to Classes'}
             </button>
             <div className="flex items-center gap-2">
-              {role === 'madrasah_admin' && (
+              {!isReadOnly && role === 'madrasah_admin' && (
               <button 
                 onClick={() => { setClassId(selectedClassId); setShowAddExam(true); }}
                 className="px-4 py-2 bg-[#2563EB] text-white rounded-xl font-black text-xs flex items-center gap-2 shadow-premium active:scale-95 transition-all"
@@ -4582,12 +4587,14 @@ const previewLogoSize = isClassMode ? 'w-[68px] h-[68px]' : 'w-[88px] h-[88px]';
                         )}
                     </div>
                 </div>
-                <div className="grid grid-cols-3 gap-2">
+                <div className={`grid ${isReadOnly ? 'grid-cols-2' : 'grid-cols-3'} gap-2`}>
                     <button onClick={() => { setSelectedExam(exam); setView('subjects'); fetchSubjects(exam.id); }} className="py-2.5 bg-slate-50 text-slate-500 rounded-xl text-[9px] font-black uppercase tracking-widest border border-slate-100 active:scale-95 transition-all">{t('subject', lang)}</button>
-                    <button onClick={() => { setSelectedExam(exam); setView('marks'); fetchSubjects(exam.id); fetchMarkEntryData(exam.id, exam.class_id); }} className="py-2.5 bg-blue-50 text-[#2563EB] rounded-xl text-[9px] font-black uppercase tracking-widest border border-blue-100 active:scale-95 transition-all">{t('enter_marks', lang)}</button>
+                    {!isReadOnly && (
+                      <button onClick={() => { setSelectedExam(exam); setView('marks'); fetchSubjects(exam.id); fetchMarkEntryData(exam.id, exam.class_id); }} className="py-2.5 bg-blue-50 text-[#2563EB] rounded-xl text-[9px] font-black uppercase tracking-widest border border-blue-100 active:scale-95 transition-all">{t('enter_marks', lang)}</button>
+                    )}
                     <button onClick={() => { setSelectedExam(exam); setView('report'); fetchSubjects(exam.id); fetchRanking(exam.id, exam.class_id); fetchMarkEntryData(exam.id, exam.class_id); }} className="py-2.5 bg-[#2563EB] text-white rounded-xl text-[9px] font-black uppercase tracking-widest shadow-premium active:scale-95 transition-all">{t('rank', lang)}</button>
                 </div>
-                {resultSystem === 'high_school' && (
+                {!isReadOnly && resultSystem === 'high_school' && (
                   <button 
                     onClick={() => handleOpen4thSubModal(exam)}
                     className="w-full py-2.5 bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300 rounded-xl text-[9px] font-black uppercase tracking-widest border border-indigo-100 dark:border-indigo-800 active:scale-95 transition-all flex items-center justify-center gap-1.5 shadow-sm"
@@ -4609,16 +4616,17 @@ const previewLogoSize = isClassMode ? 'w-[68px] h-[68px]' : 'w-[88px] h-[88px]';
 
       {activeTab === 'exams' && view === 'subjects' && (
         <div className="space-y-4">
-           <div className="flex gap-3">
-              <button onClick={() => setShowAddSubject(true)} className={`flex-1 py-5 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100'} rounded-[2.2rem] text-[#2563EB] font-black flex items-center justify-center gap-3 shadow-bubble border active:scale-95 transition-all`}>
-                 <Plus size={24} strokeWidth={3} /> {lang === 'bn' ? 'বিষয় যোগ করুন' : 'Add Subject'}
-              </button>
-              {resultSystem === 'high_school' && selectedExam && (
-                <button 
-                  onClick={() => handleOpen4thSubModal(selectedExam)} 
-                  className={`px-6 py-5 ${madrasah?.theme === 'dark' ? 'bg-indigo-950/40 border-indigo-800 text-indigo-300' : 'bg-indigo-50 border-indigo-100 text-indigo-700'} rounded-[2.2rem] font-black flex items-center justify-center gap-2 shadow-bubble border active:scale-95 transition-all`}
-                  title={lang === 'bn' ? 'শিক্ষার্থীদের ৪র্থ বিষয় বণ্টন' : 'Assign 4th subjects'}
-                >
+           {!isReadOnly && (
+             <div className="flex gap-3">
+                <button onClick={() => setShowAddSubject(true)} className={`flex-1 py-5 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100'} rounded-[2.2rem] text-[#2563EB] font-black flex items-center justify-center gap-3 shadow-bubble border active:scale-95 transition-all`}>
+                   <Plus size={24} strokeWidth={3} /> {lang === 'bn' ? 'বিষয় যোগ করুন' : 'Add Subject'}
+                </button>
+                {resultSystem === 'high_school' && selectedExam && (
+                  <button 
+                    onClick={() => handleOpen4thSubModal(selectedExam)} 
+                    className={`px-6 py-5 ${madrasah?.theme === 'dark' ? 'bg-indigo-950/40 border-indigo-800 text-indigo-300' : 'bg-indigo-50 border-indigo-100 text-indigo-700'} rounded-[2.2rem] font-black flex items-center justify-center gap-2 shadow-bubble border active:scale-95 transition-all`}
+                    title={lang === 'bn' ? 'শিক্ষার্থীদের ৪র্থ বিষয় বণ্টন' : 'Assign 4th subjects'}
+                  >
                    <Sparkles size={20} className="text-indigo-600" />
                    <span className="hidden sm:inline">{lang === 'bn' ? '৪র্থ বিষয় বণ্টন' : 'Assign 4th'}</span>
                 </button>
@@ -4631,7 +4639,8 @@ const previewLogoSize = isClassMode ? 'w-[68px] h-[68px]' : 'w-[88px] h-[88px]';
               >
                  <RefreshCw size={24} strokeWidth={3} className={isSaving ? 'animate-spin' : ''} /> {lang === 'bn' ? 'কপি' : 'Copy'}
               </button>
-           </div>
+             </div>
+           )}
            <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-3">
               {subjects.map(s => (
                 <div key={s.id} className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100'} p-5 rounded-[2rem] border shadow-bubble flex items-center justify-between`}>
@@ -5103,11 +5112,13 @@ const previewLogoSize = isClassMode ? 'w-[68px] h-[68px]' : 'w-[88px] h-[88px]';
                 </table>
                 </div>
             </div>
-            <div ref={saveMarksBarRef} className="pt-1 pb-2 mb-6">
-              <button onClick={handleSaveMarks} disabled={isSaving} className="w-full h-16 bg-[#2563EB] text-white font-black rounded-full shadow-premium flex items-center justify-center gap-3 text-lg active:scale-95 transition-all">
-                  {isSaving ? <Loader2 className="animate-spin" /> : <><Save size={24}/> নম্বর সংরক্ষণ করুন</>}
-              </button>
-            </div>
+            {!isReadOnly && (
+              <div ref={saveMarksBarRef} className="pt-1 pb-2 mb-6">
+                <button onClick={handleSaveMarks} disabled={isSaving} className="w-full h-16 bg-[#2563EB] text-white font-black rounded-full shadow-premium flex items-center justify-center gap-3 text-lg active:scale-95 transition-all">
+                    {isSaving ? <Loader2 className="animate-spin" /> : <><Save size={24}/> নম্বর সংরক্ষণ করুন</>}
+                </button>
+              </div>
+            )}
         </div>
       )}
 

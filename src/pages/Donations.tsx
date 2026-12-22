@@ -36,6 +36,7 @@ interface DonationsProps {
   triggerRefresh?: () => void;
   activeYear?: any;
   embeddedInAccounting?: boolean;
+  readOnly?: boolean;
 }
 
 export const fundCategories = [
@@ -141,9 +142,11 @@ const Donations: React.FC<DonationsProps> = ({
   triggerRefresh,
   activeYear,
   embeddedInAccounting = false,
+  readOnly = false,
 }) => {
   const isDark = madrasah?.theme === 'dark';
-  const isAdmin = role === 'madrasah_admin' || role === 'super_admin' || role === 'accountant';
+  const isReadOnly = readOnly || (role === 'teacher' && !profile?.permissions?.can_manage_accounting);
+  const isAdmin = !isReadOnly && (role === 'madrasah_admin' || role === 'super_admin' || role === 'accountant');
   const isReceiptPrintMode = Boolean((madrasah?.config_json as any)?.features?.receipt_print_mode);
 
   // Sub-navigation: Donors first (Fee-style), then History, then Reports
@@ -624,6 +627,7 @@ const Donations: React.FC<DonationsProps> = ({
 
   // Open Collect Modal in EDIT Mode for an Existing Donation
   const openEditDonationModal = (donation: Donation) => {
+    if (isReadOnly) return;
     setEditingDonation(donation);
     setIsWalkInMode(false);
     setSelectedDonorId(donation.donor_id || null);
@@ -664,6 +668,7 @@ const Donations: React.FC<DonationsProps> = ({
 
   // Save (Create OR Edit) Donation with Two-Way Ledger Sync
   const handleSaveDonation = async (printAfterSave: boolean = false) => {
+    if (isReadOnly) return;
     setModalError('');
     const cleanDonorName = donorName.trim();
     if (!cleanDonorName) {
@@ -1000,6 +1005,7 @@ const Donations: React.FC<DonationsProps> = ({
   };
 
   const handleSaveDonor = async () => {
+    if (isReadOnly) return;
     if (!newDonorName.trim()) {
       showToast(lang === 'bn' ? 'দাতার নাম দিন' : 'Please provide donor name', 'error');
       return;
@@ -1100,6 +1106,7 @@ const Donations: React.FC<DonationsProps> = ({
 
   // Confirmed Delete Handler (Donation -> deletes BOTH donations & ledger; Donor -> deletes sponsor)
   const executeConfirmedDelete = async () => {
+    if (isReadOnly) return;
     if (!confirmDelete || !madrasah?.id) return;
     setDeleting(true);
     try {
@@ -1210,6 +1217,7 @@ const Donations: React.FC<DonationsProps> = ({
     totalAmount,
     fundCategory: multiFund,
   }: MultiDonationSavePayload): Promise<boolean> => {
+    if (isReadOnly) return false;
     if (!madrasah?.id || months.length === 0 || totalAmount <= 0) return false;
 
     const sortedMonths = [...months].sort();
@@ -1517,14 +1525,16 @@ const Donations: React.FC<DonationsProps> = ({
                 />
               </div>
 
-              <button
-                type="button"
-                onClick={handleOpenAddDonorModal}
-                className="h-10 sm:h-11 px-3.5 rounded-xl bg-[#2563EB] hover:bg-blue-700 text-white text-[11px] font-black flex items-center gap-1.5 shrink-0 active:scale-95 transition-all cursor-pointer whitespace-nowrap shadow-sm"
-              >
-                <UserPlus size={14} />
-                <span>{lang === 'bn' ? '+ নতুন দাতা' : '+ Add Donor'}</span>
-              </button>
+              {!isReadOnly && (
+                <button
+                  type="button"
+                  onClick={handleOpenAddDonorModal}
+                  className="h-10 sm:h-11 px-3.5 rounded-xl bg-[#2563EB] hover:bg-blue-700 text-white text-[11px] font-black flex items-center gap-1.5 shrink-0 active:scale-95 transition-all cursor-pointer whitespace-nowrap shadow-sm"
+                >
+                  <UserPlus size={14} />
+                  <span>{lang === 'bn' ? '+ নতুন দাতা' : '+ Add Donor'}</span>
+                </button>
+              )}
             </div>
 
             {/* Row 2: Month Selector + Donor Type + Status Filter */}
@@ -1761,23 +1771,34 @@ const Donations: React.FC<DonationsProps> = ({
                           </button>
                         )}
 
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (isPaidInMonth && latestMonthDonation) {
-                              openEditDonationModal(latestMonthDonation);
-                            } else {
-                              openCollectModalForDonor(donor, dueInMonth > 0 ? dueInMonth : pledge);
-                            }
-                          }}
-                          className={`px-3 py-2 rounded-xl text-[10px] font-black uppercase transition-all shadow-sm shrink-0 whitespace-nowrap cursor-pointer active:scale-95 ${
-                            isPaidInMonth
-                              ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-500/30'
-                              : isMonthlyUnpaid
-                              ? 'bg-orange-500 hover:bg-orange-600 text-white'
-                              : 'bg-[#2563EB] hover:bg-blue-700 text-white'
-                          }`}
-                        >
+                        {isReadOnly ? (
+                          <span
+                            className={`px-3 py-2 rounded-xl text-[10px] font-black uppercase shrink-0 whitespace-nowrap border ${
+                              isPaidInMonth
+                                ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-400 border-emerald-200 dark:border-emerald-500/30'
+                                : 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300 border-amber-200 dark:border-amber-500/30'
+                            }`}
+                          >
+                            {isPaidInMonth ? (lang === 'bn' ? 'পরিশোধিত' : 'Paid') : (lang === 'bn' ? 'বকেয়া' : 'Due')}
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isPaidInMonth && latestMonthDonation) {
+                                openEditDonationModal(latestMonthDonation);
+                              } else {
+                                openCollectModalForDonor(donor, dueInMonth > 0 ? dueInMonth : pledge);
+                              }
+                            }}
+                            className={`px-3 py-2 rounded-xl text-[10px] font-black uppercase transition-all shadow-sm shrink-0 whitespace-nowrap cursor-pointer active:scale-95 ${
+                              isPaidInMonth
+                                ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-500/30'
+                                : isMonthlyUnpaid
+                                ? 'bg-orange-500 hover:bg-orange-600 text-white'
+                                : 'bg-[#2563EB] hover:bg-blue-700 text-white'
+                            }`}
+                          >
                           {isPaidInMonth
                             ? lang === 'bn'
                               ? 'পরিশোধিত'
@@ -1785,7 +1806,8 @@ const Donations: React.FC<DonationsProps> = ({
                             : lang === 'bn'
                             ? 'দান জমা'
                             : 'Collect'}
-                        </button>
+                          </button>
+                        )}
                       </div>
                     </div>
                   );
@@ -1966,16 +1988,18 @@ const Donations: React.FC<DonationsProps> = ({
                         <span className="text-xs font-black font-mono tabular-nums text-emerald-600 dark:text-emerald-400 mr-1">
                           ৳{Number(dn.amount).toLocaleString()}
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => openEditDonationModal(dn)}
-                          className={`w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer ${
-                            isDark ? 'bg-slate-900 text-blue-400' : 'bg-blue-50 text-blue-600'
-                          }`}
-                          title={lang === 'bn' ? 'এডিট করুন' : 'Edit'}
-                        >
-                          <Edit2 size={12} />
-                        </button>
+                        {!isReadOnly && (
+                          <button
+                            type="button"
+                            onClick={() => openEditDonationModal(dn)}
+                            className={`w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer ${
+                              isDark ? 'bg-slate-900 text-blue-400' : 'bg-blue-50 text-blue-600'
+                            }`}
+                            title={lang === 'bn' ? 'এডিট করুন' : 'Edit'}
+                          >
+                            <Edit2 size={12} />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => setSelectedDonationForReceipt(dn)}
@@ -2081,19 +2105,21 @@ const Donations: React.FC<DonationsProps> = ({
 
                           <td className="px-4 py-3 whitespace-nowrap">
                             <div className="flex items-center justify-end gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => openEditDonationModal(dn)}
-                                className={`h-8 px-2.5 rounded-lg text-[11px] font-black flex items-center gap-1 transition-colors cursor-pointer ${
-                                  isDark
-                                    ? 'bg-slate-900 text-blue-400 hover:bg-slate-700'
-                                    : 'bg-blue-50 text-blue-700 hover:bg-blue-100'
-                                }`}
-                                title={lang === 'bn' ? 'এডিট করুন' : 'Edit'}
-                              >
-                                <Edit2 size={12} />
-                                <span>{lang === 'bn' ? 'এডিট' : 'Edit'}</span>
-                              </button>
+                              {!isReadOnly && (
+                                <button
+                                  type="button"
+                                  onClick={() => openEditDonationModal(dn)}
+                                  className={`h-8 px-2.5 rounded-lg text-[11px] font-black flex items-center gap-1 transition-colors cursor-pointer ${
+                                    isDark
+                                      ? 'bg-slate-900 text-blue-400 hover:bg-slate-700'
+                                      : 'bg-blue-50 text-blue-700 hover:bg-blue-100'
+                                  }`}
+                                  title={lang === 'bn' ? 'এডিট করুন' : 'Edit'}
+                                >
+                                  <Edit2 size={12} />
+                                  <span>{lang === 'bn' ? 'এডিট' : 'Edit'}</span>
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => setSelectedDonationForReceipt(dn)}

@@ -45,6 +45,7 @@ interface SchoolFeeEngineProps {
   activeYear?: any;
   refreshKey?: number;
   triggerRefresh?: () => void;
+  readOnly?: boolean;
 }
 
 // Global cache to prevent re-fetching on tab switch
@@ -56,10 +57,11 @@ export const clearGlobalSchoolFeeCache = () => {
   globalSchoolStructures = {};
 };
 
-export const SchoolFeeEngine: React.FC<SchoolFeeEngineProps> = ({ activeTab, madrasah, lang, classes: initialClasses, onStudentClick, role, profile, activeYear, refreshKey, triggerRefresh }) => {
+export const SchoolFeeEngine: React.FC<SchoolFeeEngineProps> = ({ activeTab, madrasah, lang, classes: initialClasses, onStudentClick, role, profile, activeYear, refreshKey, triggerRefresh, readOnly = false }) => {
   const isDark = madrasah.theme === 'dark';
   const isTeacher = role === 'teacher';
-  const canViewReports = !isTeacher || !!profile?.permissions?.can_view_reports;
+  const isReadOnly = readOnly || (isTeacher && !profile?.permissions?.can_manage_accounting);
+  const canViewReports = !isTeacher || !!profile?.permissions?.can_view_reports || !!profile?.permissions?.can_view_accounting_only;
   const isHostelEnabled = Boolean(madrasah?.config_json?.modules?.hostel_management === true);
   const [classes, setClasses] = useState<Class[]>(initialClasses || []);
 
@@ -620,6 +622,7 @@ export const SchoolFeeEngine: React.FC<SchoolFeeEngineProps> = ({ activeTab, mad
   };
 
   const handleCollectFee = async () => {
+    if (isReadOnly) return;
     if (!selectedStudent || collectAmount === '') return;
     
     // Capture student for SMS before clearing state
@@ -1271,19 +1274,32 @@ export const SchoolFeeEngine: React.FC<SchoolFeeEngineProps> = ({ activeTab, mad
                            <Download size={15} />
                         </button>
                       )}
-                       <button 
-                          onClick={() => { setSelectedStudent(item); initializeFeeCollection(item); setShowFeeCollection(true); }} 
-                          disabled={isFullyPaid || (isNoFeeSet && !canCollectHostelOnly)} 
-                          className={`px-3 py-2 rounded-lg text-[10px] font-black uppercase whitespace-nowrap shrink-0 transition-all shadow-sm ${
-                            isFullyPaid ? (isDark ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30' : 'bg-emerald-100 text-emerald-600 border border-emerald-200') : 
-                            isPartial ? (isDark ? 'bg-[#2563EB]/20 text-[#2563EB] border border-[#2563EB]/30' : 'bg-blue-50 text-blue-600 border border-blue-100') :
-                            (isNoFeeSet && !canCollectHostelOnly) ? (isDark ? 'bg-slate-700 text-slate-500 cursor-not-allowed' : 'bg-slate-100 text-slate-400 cursor-not-allowed') : 
-                            isUnpaid ? 'bg-orange-500 text-white active:scale-95 shadow-orange-200' : 
-                            'bg-[#2563EB] text-white active:scale-95 shadow-blue-200'
-                          }`}
-                       >
-                          {isFullyPaid ? (lang === 'bn' ? 'পরিশোধিত' : 'PAID') : isPartial ? (lang === 'bn' ? 'আংশিক' : 'PARTIAL') : (isNoFeeSet && !canCollectHostelOnly) ? (lang === 'bn' ? 'ফি নেই' : 'No Fee') : (lang === 'bn' ? 'ফি জমা' : 'Collect')}
-                       </button>
+                       {isReadOnly ? (
+                         <span
+                           className={`px-3 py-2 rounded-lg text-[10px] font-black uppercase whitespace-nowrap shrink-0 border ${
+                             isFullyPaid ? (isDark ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30' : 'bg-emerald-100 text-emerald-700 border-emerald-200') :
+                             isPartial ? (isDark ? 'bg-blue-500/20 text-blue-300 border-blue-500/30' : 'bg-blue-50 text-blue-600 border-blue-100') :
+                             (isNoFeeSet && !canCollectHostelOnly) ? (isDark ? 'bg-slate-700/60 text-slate-400 border-slate-600' : 'bg-slate-100 text-slate-500 border-slate-200') :
+                             (isDark ? 'bg-amber-500/15 text-amber-300 border-amber-500/30' : 'bg-amber-50 text-amber-700 border-amber-200')
+                           }`}
+                         >
+                           {isFullyPaid ? (lang === 'bn' ? 'পরিশোধিত' : 'PAID') : isPartial ? (lang === 'bn' ? 'আংশিক' : 'PARTIAL') : (isNoFeeSet && !canCollectHostelOnly) ? (lang === 'bn' ? 'ফি নেই' : 'No Fee') : (lang === 'bn' ? 'বকেয়া' : 'DUE')}
+                         </span>
+                       ) : (
+                         <button 
+                            onClick={() => { setSelectedStudent(item); initializeFeeCollection(item); setShowFeeCollection(true); }} 
+                            disabled={isFullyPaid || (isNoFeeSet && !canCollectHostelOnly)} 
+                            className={`px-3 py-2 rounded-lg text-[10px] font-black uppercase whitespace-nowrap shrink-0 transition-all shadow-sm ${
+                              isFullyPaid ? (isDark ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30' : 'bg-emerald-100 text-emerald-600 border border-emerald-200') : 
+                              isPartial ? (isDark ? 'bg-[#2563EB]/20 text-[#2563EB] border border-[#2563EB]/30' : 'bg-blue-50 text-blue-600 border border-blue-100') :
+                              (isNoFeeSet && !canCollectHostelOnly) ? (isDark ? 'bg-slate-700 text-slate-500 cursor-not-allowed' : 'bg-slate-100 text-slate-400 cursor-not-allowed') : 
+                              isUnpaid ? 'bg-orange-500 text-white active:scale-95 shadow-orange-200' : 
+                              'bg-[#2563EB] text-white active:scale-95 shadow-blue-200'
+                            }`}
+                         >
+                            {isFullyPaid ? (lang === 'bn' ? 'পরিশোধিত' : 'PAID') : isPartial ? (lang === 'bn' ? 'আংশিক' : 'PARTIAL') : (isNoFeeSet && !canCollectHostelOnly) ? (lang === 'bn' ? 'ফি নেই' : 'No Fee') : (lang === 'bn' ? 'ফি জমা' : 'Collect')}
+                         </button>
+                       )}
                      </div>
                   </div>
                   );

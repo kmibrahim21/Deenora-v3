@@ -1,7 +1,7 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowLeft, Save, User as UserIcon, Phone, List, Hash, Loader2, ChevronDown, Camera, X, Check, UserCheck, AlertCircle, BookOpen, Calendar, Home, Image as ImageIcon, Trash2, Sparkles } from 'lucide-react';
+import { ArrowLeft, Save, User as UserIcon, Phone, List, Hash, Loader2, ChevronDown, Camera, X, Check, UserCheck, AlertCircle, BookOpen, Calendar, Home, Image as ImageIcon, Trash2, Sparkles, Banknote, Clock } from 'lucide-react';
 import { supabase, offlineApi } from 'supabase';
 import { OfflineService } from 'services/OfflineService';
 import { CacheService } from 'services/cacheService';
@@ -16,6 +16,15 @@ import { sendAutoAdmissionSms } from 'utils/admissionSms';
 import { DobPicker } from '../components/common/DobPicker';
 import { LiveCameraCaptureModal } from '../components/common/LiveCameraCaptureModal';
 import { checkStudentLimit } from '../utils/studentLimitChecker';
+import {
+  COACHING_DURATION_PRESETS,
+  addMonthsToIsoDate,
+  formatMoney,
+  getTodayIsoDate,
+  isCoachingInstitution,
+  parseNumericInput,
+  toBengaliDigits,
+} from '../utils/coachingHelper';
 
 const compressStudentPhotoBlob = (file: File, maxWidth = 450, maxHeight = 450): Promise<{ blob: Blob; contentType: string; ext: string }> => {
   return new Promise((resolve, reject) => {
@@ -179,7 +188,71 @@ const StudentForm: React.FC<StudentFormProps> = ({
   const [errorModal, setErrorModal] = useState<{show: boolean, message: string}>({show: false, message: ''});
 
   const isDark = madrasah?.theme === 'dark';
+  const isCoaching = isCoachingInstitution(madrasah);
   const isHostelEnabled = Boolean((madrasah?.config_json as any)?.modules?.hostel_management);
+
+  // Coaching Center Phase 1 states (only used & saved when institution_type === 'choching')
+  const [admissionDate, setAdmissionDate] = useState<string>(
+    student?.admission_date || (!isEditing ? getTodayIsoDate() : '')
+  );
+  const [billingMode, setBillingMode] = useState<'monthly' | 'course_package'>(
+    student?.billing_mode === 'course_package' ? 'course_package' : 'monthly'
+  );
+  const [courseEndDate, setCourseEndDate] = useState<string>(student?.course_end_date || '');
+  const [selectedDurationMonths, setSelectedDurationMonths] = useState<number | null>(null);
+  const [courseFeeTotal, setCourseFeeTotal] = useState<string>(
+    student?.course_fee_total != null ? String(student.course_fee_total) : ''
+  );
+  const [courseFeePaid, setCourseFeePaid] = useState<string>(
+    student?.course_fee_paid != null ? String(student.course_fee_paid) : ''
+  );
+  const [nextDueDate, setNextDueDate] = useState<string>(
+    student?.next_due_date || (!isEditing ? addMonthsToIsoDate(getTodayIsoDate(), 1) : '')
+  );
+  const [syncInitialPaymentToLedger, setSyncInitialPaymentToLedger] = useState<boolean>(true);
+  const lastPrefilledClassIdRef = useRef<string>('');
+  const manualCourseEndRef = useRef<boolean>(Boolean(student?.course_end_date));
+  const manualCourseFeeRef = useRef<boolean>(Boolean(student?.course_fee_total != null));
+  const manualNextDueRef = useRef<boolean>(Boolean(student?.next_due_date));
+
+  // Auto-fill course duration/expiry & default course fee from selected batch for new coaching students
+  useEffect(() => {
+    if (!isCoaching || isEditing || !classId || classes.length === 0) return;
+    if (lastPrefilledClassIdRef.current === classId) return;
+    const cls = classes.find((c) => c.id === classId);
+    if (!cls) return;
+    lastPrefilledClassIdRef.current = classId;
+
+    if (cls.course_duration_months && cls.course_duration_months > 0 && !manualCourseEndRef.current) {
+      const base = admissionDate || getTodayIsoDate();
+      setSelectedDurationMonths(cls.course_duration_months);
+      setCourseEndDate(addMonthsToIsoDate(base, cls.course_duration_months));
+    }
+    if (cls.default_course_fee != null && Number(cls.default_course_fee) > 0 && !manualCourseFeeRef.current) {
+      setCourseFeeTotal(String(cls.default_course_fee));
+    }
+  }, [isCoaching, isEditing, classId, classes, admissionDate]);
+
+  // Keep monthly next due date auto-suggested when admissionDate changes for new coaching students
+  const handleAdmissionDateChange = (newDate: string) => {
+    setAdmissionDate(newDate);
+    if (!isEditing && newDate) {
+      if (selectedDurationMonths && !manualCourseEndRef.current) {
+        setCourseEndDate(addMonthsToIsoDate(newDate, selectedDurationMonths));
+      }
+      if (billingMode === 'monthly' && !manualNextDueRef.current) {
+        setNextDueDate(addMonthsToIsoDate(newDate, 1));
+      }
+    }
+  };
+
+  const handleApplyDurationPreset = (months: number) => {
+    setSelectedDurationMonths(months);
+    manualCourseEndRef.current = false;
+    const base = admissionDate || getTodayIsoDate();
+    if (!admissionDate) setAdmissionDate(base);
+    setCourseEndDate(addMonthsToIsoDate(base, months));
+  };
 
   const handleBiometricIdChange = (val: string) => {
     setHasManualBioId(true);
@@ -555,6 +628,19 @@ const StudentForm: React.FC<StudentFormProps> = ({
         residential_status: residentialLabel,
       });
 
+      const parsedCourseFeeTotal = parseNumericInput(courseFeeTotal);
+      const parsedCourseFeePaid = parseNumericInput(courseFeePaid);
+      const coachingPayload = isCoaching
+        ? {
+            admission_date: admissionDate || null,
+            course_end_date: courseEndDate || null,
+            billing_mode: billingMode,
+            course_fee_total: billingMode === 'course_package' ? (parsedCourseFeeTotal ?? 0) : null,
+            course_fee_paid: billingMode === 'course_package' ? (parsedCourseFeePaid ?? 0) : null,
+            next_due_date: nextDueDate || null,
+          }
+        : {};
+
       const payload: any = {
         student_name: name.trim(),
         name_en: nameEn.trim() || null,
@@ -574,7 +660,8 @@ const StudentForm: React.FC<StudentFormProps> = ({
         institution_id: madrasah.id,
         academic_year_id: (targetAcademicYearId && isValidUUID(targetAcademicYearId)) ? targetAcademicYearId : null,
         notes: packedNotes || null,
-        ...extraFields
+        ...extraFields,
+        ...coachingPayload
       };
 
       let finalStudent: any = null;
@@ -763,6 +850,34 @@ const StudentForm: React.FC<StudentFormProps> = ({
         }
       }
       
+      // Sync initial down payment into ledger for new coaching course_package students
+      if (
+        isCoaching &&
+        !isEditing &&
+        billingMode === 'course_package' &&
+        syncInitialPaymentToLedger &&
+        (parsedCourseFeePaid ?? 0) > 0 &&
+        enrichedStudent.id &&
+        madrasah?.id
+      ) {
+        try {
+          const batchName = classes.find((c) => c.id === classId)?.class_name || '';
+          const paidAmt = parsedCourseFeePaid ?? 0;
+          await OfflineService.safeInsert('ledger', {
+            institution_id: madrasah.id,
+            type: 'income',
+            category: 'Student Fee',
+            amount: paidAmt,
+            description: `ভর্তির সময় কোর্স ফি জমা - ${name.trim()}${batchName ? ` (${batchName})` : ''}${englishRoll ? ` | Roll: ${englishRoll}` : ''}`,
+            transaction_date: admissionDate || getTodayIsoDate(),
+            academic_year_id: (targetAcademicYearId && isValidUUID(targetAcademicYearId)) ? targetAcademicYearId : null,
+          });
+          requestManager.invalidatePattern(`ledger:${madrasah.id}`);
+        } catch (ledgerErr) {
+          console.warn('Initial coaching fee ledger sync skipped:', ledgerErr);
+        }
+      }
+
       // Cache Invalidation
       if (madrasah) {
         requestManager.invalidatePattern('fetch:students:');
@@ -774,6 +889,7 @@ const StudentForm: React.FC<StudentFormProps> = ({
         if (student?.sub_class_id) requestManager.invalidatePattern(student.sub_class_id);
         requestManager.invalidatePattern(`stats:${madrasah.id}`);
         requestManager.invalidatePattern(`fees:${madrasah.id}`);
+        requestManager.invalidatePattern(`ledger:${madrasah.id}`);
         requestManager.invalidatePattern(`dashboard_`);
         
         // Update IndexedDB Cache if online
@@ -1432,6 +1548,285 @@ const StudentForm: React.FC<StudentFormProps> = ({
             })()}
           </div>
         </div>
+
+        {/* Coaching Center Phase 1: Admission Date, Expiry & Course/Installment Setup */}
+        {isCoaching && (() => {
+          const totalNum = parseNumericInput(courseFeeTotal) ?? 0;
+          const paidNum = parseNumericInput(courseFeePaid) ?? 0;
+          const remainingDue = Math.max(0, Math.round((totalNum - paidNum) * 100) / 100);
+          const selectedBatchObj = classes.find((c) => c.id === classId);
+
+          return (
+            <div className={`p-5 sm:p-7 rounded-[2.2rem] border-2 transition-all duration-300 space-y-5 ${
+              isDark
+                ? 'bg-slate-800/80 border-emerald-500/30 shadow-none'
+                : 'bg-white border-emerald-100 shadow-[0_15px_40px_-20px_rgba(16,185,129,0.12)]'
+            }`}>
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b-2 border-slate-100 dark:border-slate-700/70">
+                <div className="flex items-center gap-3">
+                  <div className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${isDark ? 'bg-emerald-500/15 text-emerald-400' : 'bg-emerald-50 text-emerald-600'}`}>
+                    <Banknote size={20} />
+                  </div>
+                  <div>
+                    <h3 className={`text-base sm:text-lg font-black font-noto tracking-tight ${isDark ? 'text-white' : 'text-[#0F172A]'}`}>
+                      {lang === 'bn' ? 'কোচিং ভর্তি ও কোর্স ফি' : 'Coaching Admission & Course Fee'}
+                    </h3>
+                    <p className={`text-[10px] font-bold font-noto ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                      {lang === 'bn' ? 'ভর্তির তারিখ, মেয়াদ ও পেমেন্ট ধরন নির্ধারণ করুন' : 'Configure admission date, expiry & billing mode'}
+                    </p>
+                  </div>
+                </div>
+                {selectedBatchObj && (selectedBatchObj.batch_days || selectedBatchObj.batch_time) && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {selectedBatchObj.batch_days && (
+                      <span className={`px-2 py-0.5 rounded-lg text-[10px] font-bold font-noto border ${isDark ? 'bg-blue-500/15 text-blue-300 border-blue-500/30' : 'bg-blue-50 text-blue-700 border-blue-100'}`}>
+                        {selectedBatchObj.batch_days}
+                      </span>
+                    )}
+                    {selectedBatchObj.batch_time && (
+                      <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold font-noto border ${isDark ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' : 'bg-emerald-50 text-emerald-700 border-emerald-100'}`}>
+                        <Clock size={10} /> {selectedBatchObj.batch_time}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* 1. Billing Mode Toggle */}
+              <div className="space-y-2">
+                <label className={`text-[10px] font-black uppercase tracking-wider px-1 ${isDark ? 'text-emerald-400' : 'text-emerald-700'} font-noto`}>
+                  {lang === 'bn' ? 'পেমেন্ট ধরন' : 'Billing Mode'}
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBillingMode('monthly');
+                      if (!isEditing && !manualNextDueRef.current) {
+                        setNextDueDate(addMonthsToIsoDate(admissionDate || getTodayIsoDate(), 1));
+                      }
+                    }}
+                    className={`p-3.5 rounded-2xl border-2 text-left transition-all active:scale-[0.98] ${
+                      billingMode === 'monthly'
+                        ? 'bg-[#2563EB] border-[#2563EB] text-white shadow-md'
+                        : isDark
+                        ? 'bg-slate-900 border-slate-700 text-slate-300 hover:border-blue-500/40'
+                        : 'bg-slate-50 border-slate-100 text-slate-700 hover:border-blue-200'
+                    }`}
+                  >
+                    <p className="text-sm font-black font-noto">
+                      {lang === 'bn' ? 'মাসিক বেতন (Monthly)' : 'Monthly Tuition'}
+                    </p>
+                    <p className={`text-[10px] font-bold mt-0.5 font-noto ${billingMode === 'monthly' ? 'text-blue-100' : 'text-slate-400'}`}>
+                      {lang === 'bn' ? 'ভর্তির তারিখ থেকে প্রতি মাসে বেতন' : 'Bills monthly from admission date'}
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setBillingMode('course_package')}
+                    className={`p-3.5 rounded-2xl border-2 text-left transition-all active:scale-[0.98] ${
+                      billingMode === 'course_package'
+                        ? 'bg-emerald-600 border-emerald-600 text-white shadow-md'
+                        : isDark
+                        ? 'bg-slate-900 border-slate-700 text-slate-300 hover:border-emerald-500/40'
+                        : 'bg-slate-50 border-slate-100 text-slate-700 hover:border-emerald-200'
+                    }`}
+                  >
+                    <p className="text-sm font-black font-noto">
+                      {lang === 'bn' ? 'কোর্স প্যাকেজ / কিস্তি' : 'Course Package / Installment'}
+                    </p>
+                    <p className={`text-[10px] font-bold mt-0.5 font-noto ${billingMode === 'course_package' ? 'text-emerald-100' : 'text-slate-400'}`}>
+                      {lang === 'bn' ? 'নির্দিষ্ট কোর্স ফি কিস্তিতে পরিশোধ' : 'Fixed total fee paid in installments'}
+                    </p>
+                  </button>
+                </div>
+              </div>
+
+              {/* 2. Admission Date & Expiry Date */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label className={`flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider px-1 font-noto ${isDark ? 'text-blue-400' : 'text-[#1E40AF]'}`}>
+                    <Calendar size={12} /> {lang === 'bn' ? 'ভর্তির তারিখ' : 'Admission Date'}
+                  </label>
+                  <input
+                    type="date"
+                    value={admissionDate}
+                    onChange={(e) => handleAdmissionDateChange(e.target.value)}
+                    className={`w-full h-[52px] px-4 rounded-[1.2rem] border-2 font-black text-sm outline-none transition-all ${
+                      isDark
+                        ? 'bg-slate-900 border-slate-700 text-white focus:border-blue-500'
+                        : 'bg-slate-50 border-slate-100 text-[#1E293B] focus:border-[#2563EB]'
+                    }`}
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className={`flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider px-1 font-noto ${isDark ? 'text-amber-400' : 'text-amber-700'}`}>
+                    <Calendar size={12} /> {lang === 'bn' ? 'মেয়াদ শেষের তারিখ (ঐচ্ছিক)' : 'Course End Date (Optional)'}
+                  </label>
+                  <input
+                    type="date"
+                    value={courseEndDate}
+                    onChange={(e) => {
+                      manualCourseEndRef.current = true;
+                      setSelectedDurationMonths(null);
+                      setCourseEndDate(e.target.value);
+                    }}
+                    className={`w-full h-[52px] px-4 rounded-[1.2rem] border-2 font-black text-sm outline-none transition-all ${
+                      isDark
+                        ? 'bg-slate-900 border-slate-700 text-white focus:border-amber-500'
+                        : 'bg-slate-50 border-slate-100 text-[#1E293B] focus:border-amber-500'
+                    }`}
+                  />
+                </div>
+              </div>
+
+              {/* 3. Quick Duration Selector */}
+              <div className="space-y-2">
+                <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider px-1 font-noto">
+                  {lang === 'bn' ? 'মেয়াদ (মাস) দ্রুত সিলেক্টর' : 'Quick Duration Selector'}
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  {COACHING_DURATION_PRESETS.map((m) => {
+                    const active = selectedDurationMonths === m;
+                    return (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => handleApplyDurationPreset(m)}
+                        className={`px-3.5 py-2 rounded-xl text-xs font-black font-noto border-2 transition-all active:scale-95 ${
+                          active
+                            ? 'bg-indigo-600 border-indigo-600 text-white shadow-sm'
+                            : isDark
+                            ? 'bg-slate-900 border-slate-700 text-slate-300 hover:border-indigo-500/50'
+                            : 'bg-slate-50 border-slate-200 text-slate-700 hover:border-indigo-300'
+                        }`}
+                      >
+                        {lang === 'bn' ? `${toBengaliDigits(m)} মাস` : `${m} Month${m > 1 ? 's' : ''}`}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 4. Billing-Mode Specific Fields */}
+              {billingMode === 'course_package' ? (
+                <div className={`p-4 rounded-2xl border-2 space-y-4 ${isDark ? 'bg-slate-900/70 border-emerald-500/25' : 'bg-emerald-50/50 border-emerald-100'}`}>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                    <div className="space-y-1.5">
+                      <label className={`text-[10px] font-black uppercase tracking-wider px-1 font-noto ${isDark ? 'text-emerald-400' : 'text-emerald-700'}`}>
+                        {lang === 'bn' ? 'মোট কোর্স ফি (৳)' : 'Total Course Fee (৳)'}
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={courseFeeTotal}
+                        onChange={(e) => {
+                          manualCourseFeeRef.current = true;
+                          setCourseFeeTotal(e.target.value);
+                        }}
+                        placeholder="5000"
+                        className={`w-full h-[50px] px-4 rounded-xl border-2 font-black text-sm outline-none transition-all ${
+                          isDark ? 'bg-slate-800 border-slate-700 text-white focus:border-emerald-500' : 'bg-white border-emerald-200 text-slate-900 focus:border-emerald-500'
+                        }`}
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className={`text-[10px] font-black uppercase tracking-wider px-1 font-noto ${isDark ? 'text-blue-400' : 'text-blue-700'}`}>
+                        {isEditing
+                          ? (lang === 'bn' ? 'মোট জমা হয়েছে (৳)' : 'Total Paid (৳)')
+                          : (lang === 'bn' ? 'ভর্তির সময় জমা (৳)' : 'Paid at Admission (৳)')}
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={courseFeePaid}
+                        onChange={(e) => setCourseFeePaid(e.target.value)}
+                        placeholder="0"
+                        className={`w-full h-[50px] px-4 rounded-xl border-2 font-black text-sm outline-none transition-all ${
+                          isDark ? 'bg-slate-800 border-slate-700 text-white focus:border-blue-500' : 'bg-white border-blue-200 text-slate-900 focus:border-blue-500'
+                        }`}
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider px-1 font-noto">
+                        {lang === 'bn' ? 'বকেয়া (স্বয়ংক্রিয়)' : 'Remaining Due'}
+                      </label>
+                      <div className={`w-full h-[50px] px-4 rounded-xl border-2 flex items-center font-black text-base font-noto ${
+                        remainingDue > 0
+                          ? isDark
+                            ? 'bg-red-950/30 border-red-500/30 text-red-300'
+                            : 'bg-red-50 border-red-200 text-red-600'
+                          : isDark
+                          ? 'bg-emerald-950/30 border-emerald-500/30 text-emerald-300'
+                          : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                      }`}>
+                        {formatMoney(remainingDue, lang)}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 items-end">
+                    <div className="space-y-1.5">
+                      <label className={`text-[10px] font-black uppercase tracking-wider px-1 font-noto ${isDark ? 'text-amber-400' : 'text-amber-700'}`}>
+                        {lang === 'bn' ? 'পরবর্তী কিস্তির তারিখ (ঐচ্ছিক)' : 'Next Installment Date (Optional)'}
+                      </label>
+                      <input
+                        type="date"
+                        value={nextDueDate}
+                        onChange={(e) => {
+                          manualNextDueRef.current = true;
+                          setNextDueDate(e.target.value);
+                        }}
+                        className={`w-full h-[50px] px-4 rounded-xl border-2 font-black text-sm outline-none transition-all ${
+                          isDark ? 'bg-slate-800 border-slate-700 text-white focus:border-amber-500' : 'bg-white border-slate-200 text-slate-900 focus:border-amber-500'
+                        }`}
+                      />
+                    </div>
+
+                    {!isEditing && (
+                      <label className={`flex items-center gap-2.5 p-3 rounded-xl border cursor-pointer select-none ${
+                        isDark ? 'bg-slate-800/80 border-slate-700 text-slate-200' : 'bg-white border-emerald-200 text-slate-700'
+                      }`}>
+                        <input
+                          type="checkbox"
+                          checked={syncInitialPaymentToLedger}
+                          onChange={(e) => setSyncInitialPaymentToLedger(e.target.checked)}
+                          className="w-4 h-4 rounded accent-emerald-600 cursor-pointer shrink-0"
+                        />
+                        <span className="text-xs font-bold font-noto leading-tight">
+                          {lang === 'bn'
+                            ? 'ভর্তির সময় জমা টাকা আয়-ব্যয় লেজারে যোগ করুন'
+                            : 'Record initial payment in accounting ledger'}
+                        </span>
+                      </label>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-1.5 sm:max-w-xs">
+                  <label className={`flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider px-1 font-noto ${isDark ? 'text-blue-400' : 'text-[#1E40AF]'}`}>
+                    <Calendar size={12} /> {lang === 'bn' ? 'পরবর্তী পেমেন্ট তারিখ (ঐচ্ছিক)' : 'Next Payment Date (Optional)'}
+                  </label>
+                  <input
+                    type="date"
+                    value={nextDueDate}
+                    onChange={(e) => {
+                      manualNextDueRef.current = true;
+                      setNextDueDate(e.target.value);
+                    }}
+                    className={`w-full h-[52px] px-4 rounded-[1.2rem] border-2 font-black text-sm outline-none transition-all ${
+                      isDark ? 'bg-slate-900 border-slate-700 text-white focus:border-blue-500' : 'bg-slate-50 border-slate-100 text-[#1E293B] focus:border-[#2563EB]'
+                    }`}
+                  />
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* Optional Admission Fields Section */}
         <div className={`p-4 sm:p-7 rounded-[2rem] border-2 transition-all duration-300 ${isDark ? 'bg-slate-800/50 border-slate-700/50 hover:border-slate-600' : 'bg-white border-blue-50/80 hover:border-blue-100 shadow-[0_15px_40px_-20px_rgba(37,99,235,0.05)]'}`}>

@@ -16,6 +16,12 @@ import {
   ExamProgressPoint,
   AttendanceProgressPoint,
 } from '../components/common/StudentProgressCharts';
+import {
+  formatMoney,
+  formatShortCoachingDate,
+  getCoachingAlertState,
+  isCoachingInstitution,
+} from '../utils/coachingHelper';
 
 interface StudentDetailsProps {
   student: Student;
@@ -156,6 +162,7 @@ const StudentDetails: React.FC<StudentDetailsProps> = ({ student, madrasah, onEd
   };
   
   const isDark = madrasah?.theme === 'dark';
+  const isCoaching = isCoachingInstitution(madrasah);
   const isPhotoModuleEnabled = madrasah?.config_json?.modules?.student_photo === true;
   const canUploadPhoto = isPhotoModuleEnabled && (role === 'super_admin' || role === 'madrasah_admin' || !!profile?.permissions?.can_upload_student_photos);
 
@@ -853,6 +860,65 @@ const StudentDetails: React.FC<StudentDetailsProps> = ({ student, madrasah, onEd
               {lang === 'bn' ? 'বেতন ও হিসাব মূল শ্রেণি থেকে পরিচালিত হয়' : 'Fees & accounting are managed under Main Class'}
             </p>
           )}
+          {isCoaching && (() => {
+            const alert = getCoachingAlertState(student);
+            const hasAny = Boolean(student.admission_date || student.course_end_date || student.next_due_date || alert.isCoursePackage);
+            if (!hasAny) return null;
+            return (
+              <div className="flex flex-wrap justify-center gap-1.5 mt-2.5">
+                {student.admission_date && (
+                  <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[10px] font-black font-noto border ${isDark ? 'bg-blue-500/15 text-blue-300 border-blue-500/30' : 'bg-blue-50 text-blue-700 border-blue-100'}`}>
+                    <Calendar size={11} />
+                    {lang === 'bn' ? `ভর্তি: ${formatShortCoachingDate(student.admission_date, lang)}` : `Admitted: ${formatShortCoachingDate(student.admission_date, lang)}`}
+                  </span>
+                )}
+                {student.course_end_date && (
+                  <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[10px] font-black font-noto border ${
+                    alert.isExpired
+                      ? 'bg-red-500 text-white border-red-600 shadow-sm'
+                      : isDark
+                      ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                      : 'bg-amber-50 text-amber-700 border-amber-200'
+                  }`}>
+                    <Calendar size={11} />
+                    {lang === 'bn'
+                      ? `মেয়াদ: ${formatShortCoachingDate(student.course_end_date, lang)}${alert.isExpired ? ' (শেষ)' : ''}`
+                      : `Ends: ${formatShortCoachingDate(student.course_end_date, lang)}${alert.isExpired ? ' (Expired)' : ''}`}
+                  </span>
+                )}
+                {alert.isCoursePackage && (
+                  <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[10px] font-black font-noto border ${
+                    alert.due > 0
+                      ? isDark
+                        ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                        : 'bg-rose-50 text-rose-700 border-rose-200'
+                      : isDark
+                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                      : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  }`}>
+                    <Banknote size={11} />
+                    {lang === 'bn'
+                      ? `জমা: ${formatMoney(alert.paid, lang)} / ${formatMoney(alert.total, lang)} | বকেয়া: ${formatMoney(alert.due, lang)}`
+                      : `Paid: ${formatMoney(alert.paid, lang)} / ${formatMoney(alert.total, lang)} | Due: ${formatMoney(alert.due, lang)}`}
+                  </span>
+                )}
+                {student.next_due_date && (alert.isCoursePackage ? alert.due > 0 : true) && (
+                  <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[10px] font-black font-noto border ${
+                    alert.isDueDatePassed
+                      ? 'bg-red-500 text-white border-red-600 shadow-sm'
+                      : isDark
+                      ? 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30'
+                      : 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                  }`}>
+                    <AlertTriangle size={11} className={alert.isDueDatePassed ? '' : 'hidden'} />
+                    {lang === 'bn'
+                      ? `পরবর্তী তারিখ: ${formatShortCoachingDate(student.next_due_date, lang)}${alert.isDueDatePassed ? ' (বকেয়া)' : ''}`
+                      : `Next Due: ${formatShortCoachingDate(student.next_due_date, lang)}${alert.isDueDatePassed ? ' (Overdue)' : ''}`}
+                  </span>
+                )}
+              </div>
+            );
+          })()}
         </div>
 
         {/* Detailed Info Section */}

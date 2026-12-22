@@ -33,9 +33,10 @@ interface StudentAccountingDetailProps {
   lang: Language;
   onBack: () => void;
   classes: Class[];
+  readOnly?: boolean;
 }
 
-const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ student, madrasah, lang, onBack, classes }) => {
+const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ student, madrasah, lang, onBack, classes, readOnly = false }) => {
   const [loading, setLoading] = useState(true);
   const [fees, setFees] = useState<Fee[]>([]);
   const [ledgerEntries, setLedgerEntries] = useState<LedgerEntry[]>([]);
@@ -80,6 +81,7 @@ const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ stude
   }, [student]);
 
   const handleSaveAccStartDate = async (date: string) => {
+    if (readOnly) return;
     setAccStartDate(date);
     setIsUpdatingAccStart(true);
     try {
@@ -184,6 +186,7 @@ const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ stude
   }, [selectedMonthsToPay, multiDiscount]);
 
   const handleMultiCollectFee = async () => {
+    if (readOnly) return;
     if (selectedMonthsToPay.length === 0 || multiPaidAmount === '') return;
     
     let remainingPaid = parseFloat(multiPaidAmount) || 0;
@@ -817,13 +820,15 @@ const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ stude
 
           <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
             {/* Pay Multi Month Button */}
-            <button 
-                onClick={() => { setVoucherNo(''); setShowMultiCollect(true); }}
-                className="h-12 px-5 rounded-2xl flex items-center justify-center gap-2.5 text-[10px] font-black uppercase tracking-widest transition-all shadow-lg active:scale-95 bg-blue-600 hover:bg-blue-700 text-white shadow-blue-500/20 shrink-0 group"
-            >
-                <DollarSign size={16} className="transition-transform group-hover:scale-110 group-hover:rotate-12" />
-                <span>{lang === 'bn' ? 'একাধিক ফি' : 'Collect Fee'}</span>
-            </button>
+            {!readOnly && (
+              <button 
+                  onClick={() => { setVoucherNo(''); setShowMultiCollect(true); }}
+                  className="h-12 px-5 rounded-2xl flex items-center justify-center gap-2.5 text-[10px] font-black uppercase tracking-widest transition-all shadow-lg active:scale-95 bg-blue-600 hover:bg-blue-700 text-white shadow-blue-500/20 shrink-0 group"
+              >
+                  <DollarSign size={16} className="transition-transform group-hover:scale-110 group-hover:rotate-12" />
+                  <span>{lang === 'bn' ? 'একাধিক ফি' : 'Collect Fee'}</span>
+              </button>
+            )}
 
             {/* Year Selector */}
             <select 
@@ -1068,13 +1073,19 @@ const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ stude
                 </h3>
               </div>
               <div className="p-1">
-                <CompactMonthPicker
-                  label={lang === 'bn' ? 'যেই মাস থেকে হিসাব শুরু হবে' : 'The month from which accounting starts'}
-                  value={accStartDate || (madrasah.config_json?.academic_year_start?.slice(0, 7) || new Date().toISOString().slice(0, 7))}
-                  onChange={(val) => handleSaveAccStartDate(val)}
-                  lang={lang}
-                  isDark={isDark}
-                />
+                {readOnly ? (
+                  <div className={`px-4 py-3 rounded-2xl border text-xs font-black font-noto ${isDark ? 'bg-slate-800 border-slate-700 text-slate-300' : 'bg-slate-50 border-slate-200 text-slate-600'}`}>
+                    {accStartDate || (madrasah.config_json?.academic_year_start?.slice(0, 7) || new Date().toISOString().slice(0, 7))}
+                  </div>
+                ) : (
+                  <CompactMonthPicker
+                    label={lang === 'bn' ? 'যেই মাস থেকে হিসাব শুরু হবে' : 'The month from which accounting starts'}
+                    value={accStartDate || (madrasah.config_json?.academic_year_start?.slice(0, 7) || new Date().toISOString().slice(0, 7))}
+                    onChange={(val) => handleSaveAccStartDate(val)}
+                    lang={lang}
+                    isDark={isDark}
+                  />
+                )}
               </div>
               <p className="mt-3 text-[9px] font-medium text-slate-400 leading-relaxed font-noto italic">
                 *{lang === 'bn' ? ' এই তারিখের পূর্বের কোনো ফি বকেয়া হিসেবে গণ্য হবে না।' : ' Any fees before this date will not be counted as due.'}

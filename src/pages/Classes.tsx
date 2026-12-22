@@ -1,7 +1,7 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { Plus, ChevronRight, BookOpen, Users, Edit3, Trash2, X, Check, Loader2, AlertCircle, AlertTriangle, Hash, Search, Phone } from 'lucide-react';
+import { Plus, ChevronRight, BookOpen, Users, Edit3, Trash2, X, Check, Loader2, AlertCircle, AlertTriangle, Hash, Search, Phone, Calendar, Clock, Banknote } from 'lucide-react';
 import { supabase, offlineApi } from 'supabase';
 import { Class, Student, Language, Institution, Profile } from 'types';
 import { t } from 'translations';
@@ -10,6 +10,16 @@ import { CacheService } from 'services/cacheService';
 import { isValidUUID } from 'utils/validation';
 import { filterAndRankStudents } from 'utils/studentSearch';
 import { extractStudentExtraFields } from 'utils/studentExtraFields';
+import {
+  COACHING_DURATION_PRESETS,
+  COACHING_WEEK_DAYS_BN,
+  formatMoney,
+  isCoachingInstitution,
+  parseIntInput,
+  parseNumericInput,
+  toBengaliDigits,
+  toggleBatchDayToken,
+} from 'utils/coachingHelper';
 
 export const sortMadrasahClasses = (classes: any[]) => {
   if (!classes || !Array.isArray(classes)) return [];
@@ -52,6 +62,10 @@ const Classes: React.FC<ClassesProps> = ({ onClassClick, onStudentClick, lang, m
   const [showModal, setShowModal] = useState(false);
   const [newClassName, setNewClassName] = useState('');
   const [newSortOrder, setNewSortOrder] = useState('');
+  const [batchDays, setBatchDays] = useState('');
+  const [batchTime, setBatchTime] = useState('');
+  const [courseDurationMonths, setCourseDurationMonths] = useState('');
+  const [defaultCourseFee, setDefaultCourseFee] = useState('');
   const [editingClass, setEditingClass] = useState<Class | null>(null);
   const [modalLoading, setModalLoading] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState<(Class & { student_count?: number; main_student_count?: number; sub_student_count?: number }) | null>(null);
@@ -64,6 +78,7 @@ const Classes: React.FC<ClassesProps> = ({ onClassClick, onStudentClick, lang, m
   const searchRequestIdRef = useRef(0);
   const searchIndexRef = useRef<{ key: string; students: Student[]; cachedAt: number } | null>(null);
   const isDark = madrasah?.theme === 'dark';
+  const isCoaching = isCoachingInstitution(madrasah);
   const isDeleteClassEnabled = React.useMemo(() => {
     if (!madrasah?.config_json) return false;
     let cfg = madrasah.config_json as any;
@@ -278,7 +293,8 @@ const Classes: React.FC<ClassesProps> = ({ onClassClick, onStudentClick, lang, m
     setOpeningStudentId(student.id);
     try {
       const extraFieldsStr = 'gender, nationality, religion, father_name, father_occupation, mother_occupation, guardian_relation, permanent_address, previous_institution, previous_class, ';
-      const baseFields = `id, institution_id, student_name, name_en, guardian_phone, guardian_phone_2, roll, guardian_name, mother_name, registration_number, class_id, sub_class_id, admission_number, date_of_birth, blood_group, address, academic_year_id, section, is_active, photo_url, notes, ${(window as any)._hasExtraCols !== false ? extraFieldsStr : ''}classes(class_name)`;
+      const coachingFieldsStr = isCoaching ? 'admission_date, course_end_date, billing_mode, course_fee_total, course_fee_paid, next_due_date, ' : '';
+      const baseFields = `id, institution_id, student_name, name_en, guardian_phone, guardian_phone_2, roll, guardian_name, mother_name, registration_number, class_id, sub_class_id, admission_number, date_of_birth, blood_group, address, academic_year_id, section, is_active, photo_url, notes, ${coachingFieldsStr}${(window as any)._hasExtraCols !== false ? extraFieldsStr : ''}classes(class_name)`;
       let selectFields = (window as any)._hasMotherName === false ? baseFields.replace('mother_name, ', '') : baseFields;
       if ((window as any)._hasSubClassId === false) selectFields = selectFields.replace('sub_class_id, ', '');
       if ((window as any)._hasSection === false) selectFields = selectFields.replace('section, ', '');
@@ -427,10 +443,23 @@ const Classes: React.FC<ClassesProps> = ({ onClassClick, onStudentClick, lang, m
       await requestManager.invalidatePattern(`classes`);
     }
 
+    const coachingBatchPayload = isCoaching
+      ? {
+          batch_days: batchDays.trim() || null,
+          batch_time: batchTime.trim() || null,
+          course_duration_months: parseIntInput(courseDurationMonths),
+          default_course_fee: parseNumericInput(defaultCourseFee),
+        }
+      : {};
+
     try {
       if (editingClass) {
         // Optimistic Update
-        const updatedClasses = classes.map(c => c.id === editingClass.id ? { ...c, class_name: newClassName.trim(), sort_order: order } : c);
+        const updatedClasses = classes.map(c =>
+          c.id === editingClass.id
+            ? { ...c, class_name: newClassName.trim(), sort_order: order, ...coachingBatchPayload }
+            : c
+        );
         const sorted = sortMadrasahClasses(updatedClasses);
         setClasses(sorted);
         if (madrasah?.id) {
@@ -438,10 +467,12 @@ const Classes: React.FC<ClassesProps> = ({ onClassClick, onStudentClick, lang, m
         }
         
         if (navigator.onLine) {
-          const { error } = await supabase.from('classes').update({ 
+          const updateFields = {
             class_name: newClassName.trim(),
-            sort_order: order 
-          }).eq('id', editingClass.id);
+            sort_order: order,
+            ...coachingBatchPayload,
+          };
+          const { error } = await supabase.from('classes').update(updateFields).eq('id', editingClass.id);
           
           if (error) {
             // Fallback to API serverless endpoint if RLS restricts direct update
@@ -451,8 +482,7 @@ const Classes: React.FC<ClassesProps> = ({ onClassClick, onStudentClick, lang, m
               body: JSON.stringify({
                 action: 'update',
                 id: editingClass.id,
-                class_name: newClassName.trim(),
-                sort_order: order
+                ...updateFields
               })
             });
             if (!apiRes.ok) {
@@ -464,7 +494,8 @@ const Classes: React.FC<ClassesProps> = ({ onClassClick, onStudentClick, lang, m
           offlineApi.queueAction('classes', 'UPDATE', { 
             id: editingClass.id, 
             class_name: newClassName.trim(),
-            sort_order: order
+            sort_order: order,
+            ...coachingBatchPayload
           });
         }
       } else {
@@ -473,7 +504,8 @@ const Classes: React.FC<ClassesProps> = ({ onClassClick, onStudentClick, lang, m
           id: tempId,
           class_name: newClassName.trim(), 
           institution_id: effectiveInstitutionId,
-          sort_order: order
+          sort_order: order,
+          ...coachingBatchPayload
         };
         
         // Optimistic Update
@@ -484,11 +516,16 @@ const Classes: React.FC<ClassesProps> = ({ onClassClick, onStudentClick, lang, m
         }
 
         if (navigator.onLine) {
-          const { data, error } = await supabase.from('classes').insert({
+          const insertFields = {
             class_name: payload.class_name,
             institution_id: payload.institution_id,
-            sort_order: payload.sort_order
-          }).select('id, class_name, institution_id, sort_order, created_at').single();
+            sort_order: payload.sort_order,
+            ...coachingBatchPayload,
+          };
+          const selectCols = isCoaching
+            ? 'id, class_name, institution_id, sort_order, created_at, batch_days, batch_time, course_duration_months, default_course_fee'
+            : 'id, class_name, institution_id, sort_order, created_at';
+          const { data, error } = await supabase.from('classes').insert(insertFields).select(selectCols).single();
           
           if (error) {
             // Fallback to API serverless endpoint if RLS restricts direct insert
@@ -497,9 +534,7 @@ const Classes: React.FC<ClassesProps> = ({ onClassClick, onStudentClick, lang, m
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
                 action: 'create',
-                class_name: payload.class_name,
-                institution_id: payload.institution_id,
-                sort_order: payload.sort_order
+                ...insertFields
               })
             });
             if (!apiRes.ok) {
@@ -511,7 +546,7 @@ const Classes: React.FC<ClassesProps> = ({ onClassClick, onStudentClick, lang, m
               setClasses(prev => prev.map(c => c.id === tempId ? { ...resData.class, student_count: 0 } : c));
             }
           } else if (data) {
-             setClasses(prev => prev.map(c => c.id === tempId ? { ...data, student_count: 0 } : c));
+             setClasses(prev => prev.map(c => c.id === tempId ? { ...(data as unknown as Class), student_count: 0 } : c));
           }
         } else {
           offlineApi.queueAction('classes', 'INSERT', payload);
@@ -526,6 +561,10 @@ const Classes: React.FC<ClassesProps> = ({ onClassClick, onStudentClick, lang, m
       setShowModal(false);
       setNewClassName('');
       setNewSortOrder('');
+      setBatchDays('');
+      setBatchTime('');
+      setCourseDurationMonths('');
+      setDefaultCourseFee('');
       setEditingClass(null);
       triggerRefresh();
     } catch (err: any) {
@@ -721,11 +760,13 @@ const Classes: React.FC<ClassesProps> = ({ onClassClick, onStudentClick, lang, m
 
         <div className="flex items-center justify-between px-2">
           <div className="flex flex-col">
-            <h1 className={`text-xl font-noto font-black ${isDark ? 'text-white' : 'text-[#1E293B]'}`}>{t('classes_title', lang, madrasah?.institution_type)}</h1>
+            <h1 className={`text-xl font-noto font-black ${isDark ? 'text-white' : 'text-[#1E293B]'}`}>
+              {isCoaching ? (lang === 'bn' ? 'ব্যাচ ও শ্রেণিসমূহ' : 'Batches') : t('classes_title', lang, madrasah?.institution_type)}
+            </h1>
           </div>
           {!readOnly && (
-            <button onClick={() => { setNewClassName(''); setNewSortOrder(''); setEditingClass(null); setShowModal(true); }} className="bg-[#2563EB] text-white px-5 py-3 rounded-2xl text-[12px] font-black flex items-center gap-2 active:scale-95 transition-all border border-blue-100 shadow-premium">
-              <Plus size={16} strokeWidth={4} /> {t('new_class', lang, madrasah?.institution_type)}
+            <button onClick={() => { setNewClassName(''); setNewSortOrder(''); setBatchDays(''); setBatchTime(''); setCourseDurationMonths(''); setDefaultCourseFee(''); setEditingClass(null); setShowModal(true); }} className="bg-[#2563EB] text-white px-5 py-3 rounded-2xl text-[12px] font-black flex items-center gap-2 active:scale-95 transition-all border border-blue-100 shadow-premium">
+              <Plus size={16} strokeWidth={4} /> {isCoaching ? (lang === 'bn' ? 'নতুন ব্যাচ' : 'New Batch') : t('new_class', lang, madrasah?.institution_type)}
             </button>
           )}
         </div>
@@ -899,12 +940,49 @@ const Classes: React.FC<ClassesProps> = ({ onClassClick, onStudentClick, lang, m
                         : `${cls.student_count || 0} ${t('students_count', lang, madrasah?.institution_type)}`}
                     </p>
                   </div>
+                  {isCoaching && (cls.batch_days || cls.batch_time || cls.course_duration_months || cls.default_course_fee) && (
+                    <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                      {cls.batch_days && (
+                        <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold font-noto border ${isDark ? 'bg-blue-500/15 text-blue-300 border-blue-500/30' : 'bg-blue-50 text-blue-700 border-blue-100'}`}>
+                          <Calendar size={10} className="shrink-0" />
+                          {cls.batch_days}
+                        </span>
+                      )}
+                      {cls.batch_time && (
+                        <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold font-noto border ${isDark ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' : 'bg-emerald-50 text-emerald-700 border-emerald-100'}`}>
+                          <Clock size={10} className="shrink-0" />
+                          {cls.batch_time}
+                        </span>
+                      )}
+                      {cls.course_duration_months ? (
+                        <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold font-noto border ${isDark ? 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30' : 'bg-indigo-50 text-indigo-700 border-indigo-100'}`}>
+                          {lang === 'bn' ? `${toBengaliDigits(cls.course_duration_months)} মাস` : `${cls.course_duration_months} mo`}
+                        </span>
+                      ) : null}
+                      {cls.default_course_fee ? (
+                        <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold font-noto border ${isDark ? 'bg-amber-500/15 text-amber-300 border-amber-500/30' : 'bg-amber-50 text-amber-700 border-amber-100'}`}>
+                          <Banknote size={10} className="shrink-0" />
+                          {formatMoney(Number(cls.default_course_fee), lang)}
+                        </span>
+                      ) : null}
+                    </div>
+                  )}
                 </div>
               </div>
               <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
                 {!readOnly && (
                   <>
-                    <button onClick={(e) => { e.stopPropagation(); setNewClassName(cls.class_name || ''); setNewSortOrder(cls.sort_order?.toString() || ''); setEditingClass(cls); setShowModal(true); }} 
+                    <button onClick={(e) => {
+                      e.stopPropagation();
+                      setNewClassName(cls.class_name || '');
+                      setNewSortOrder(cls.sort_order?.toString() || '');
+                      setBatchDays(cls.batch_days || '');
+                      setBatchTime(cls.batch_time || '');
+                      setCourseDurationMonths(cls.course_duration_months != null ? String(cls.course_duration_months) : '');
+                      setDefaultCourseFee(cls.default_course_fee != null ? String(cls.default_course_fee) : '');
+                      setEditingClass(cls);
+                      setShowModal(true);
+                    }} 
                       className={`w-9 h-9 sm:w-10 sm:h-10 ${isDark ? 'bg-slate-700 text-blue-400 border-slate-600' : 'bg-blue-50 text-[#2563EB]'} rounded-xl flex items-center justify-center border active:scale-90 transition-all shadow-sm`}>
                       <Edit3 size={14} className="sm:size-4" />
                     </button>
@@ -925,36 +1003,44 @@ const Classes: React.FC<ClassesProps> = ({ onClassClick, onStudentClick, lang, m
 
       {showModal && createPortal(
         <div className="modal-overlay bg-[#080A12]/40 backdrop-blur-2xl animate-in fade-in duration-300">
-          <div className={`${isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100'} w-full max-w-sm rounded-[3.5rem] p-10 shadow-bubble border relative animate-in zoom-in-95 duration-300`}>
-            <button onClick={() => setShowModal(false)} className="absolute top-10 right-10 text-slate-300 hover:text-[#2563EB] transition-all"><X size={26} strokeWidth={3} /></button>
+          <div className={`${isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100'} w-full ${isCoaching ? 'max-w-md max-h-[90vh] overflow-y-auto' : 'max-w-sm'} rounded-[3rem] p-7 sm:p-9 shadow-bubble border relative animate-in zoom-in-95 duration-300`}>
+            <button onClick={() => setShowModal(false)} className="absolute top-7 right-7 text-slate-300 hover:text-[#2563EB] transition-all"><X size={26} strokeWidth={3} /></button>
             
 
-            <div className="flex items-center gap-5 mb-8">
-               <div className={`w-16 h-16 ${isDark ? 'bg-slate-800 text-blue-400 border-slate-700' : 'bg-blue-50 text-[#2563EB]'} rounded-[1.8rem] flex items-center justify-center shrink-0 border shadow-inner`}>
-                  <BookOpen size={32} />
+            <div className="flex items-center gap-4 mb-7">
+               <div className={`w-14 h-14 ${isDark ? 'bg-slate-800 text-blue-400 border-slate-700' : 'bg-blue-50 text-[#2563EB]'} rounded-[1.5rem] flex items-center justify-center shrink-0 border shadow-inner`}>
+                  <BookOpen size={28} />
                </div>
                <div>
                   <h2 className={`text-xl font-black ${isDark ? 'text-white' : 'text-[#1E3A8A]'} font-noto tracking-tight`}>
-                    {editingClass ? t('edit_class', lang, madrasah?.institution_type) : t('new_class', lang, madrasah?.institution_type)}
+                    {isCoaching
+                      ? editingClass
+                        ? (lang === 'bn' ? 'ব্যাচ সম্পাদনা' : 'Edit Batch')
+                        : (lang === 'bn' ? 'নতুন ব্যাচ' : 'New Batch')
+                      : editingClass ? t('edit_class', lang, madrasah?.institution_type) : t('new_class', lang, madrasah?.institution_type)}
                   </h2>
-                  <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mt-1">Class Information</p>
+                  <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mt-1">
+                    {isCoaching ? 'Batch Information' : 'Class Information'}
+                  </p>
                </div>
             </div>
 
-            <div className="space-y-6">
-              <div className="space-y-2.5">
-                <label className="text-[10px] font-black text-slate-400 uppercase tracking-[0.2em] px-2">{t('class_name_label', lang, madrasah?.institution_type)}</label>
+            <div className="space-y-5">
+              <div className="space-y-2">
+                <label className="text-[10px] font-black text-slate-400 uppercase tracking-[0.2em] px-2">
+                  {isCoaching ? (lang === 'bn' ? 'ব্যাচের নাম' : 'Batch Name') : t('class_name_label', lang, madrasah?.institution_type)}
+                </label>
                 <input 
                   type="text" 
                   autoFocus
-                  className={`w-full px-6 py-5 ${isDark ? 'bg-slate-800 border-slate-700 text-white focus:bg-slate-800' : 'bg-slate-50 border-slate-100 text-[#1E3A8A] focus:bg-white'} border-2 rounded-[1.8rem] font-black text-lg outline-none focus:border-[#2563EB]/30 transition-all shadow-inner`} 
+                  className={`w-full px-5 py-4 ${isDark ? 'bg-slate-800 border-slate-700 text-white focus:bg-slate-800' : 'bg-slate-50 border-slate-100 text-[#1E3A8A] focus:bg-white'} border-2 rounded-[1.5rem] font-black text-base outline-none focus:border-[#2563EB]/30 transition-all shadow-inner font-noto`} 
                   value={newClassName} 
                   onChange={(e) => setNewClassName(e.target.value)}
-                  placeholder="যেমন: হিফয বিভাগ"
+                  placeholder={isCoaching ? (lang === 'bn' ? 'যেমন: HSC ফিজিক্স সকাল ব্যাচ' : 'e.g. HSC Physics Morning Batch') : 'যেমন: হিফয বিভাগ'}
                 />
               </div>
 
-              <div className="space-y-2.5">
+              <div className="space-y-2">
                 <label className="flex items-center gap-2 text-[10px] font-black text-slate-400 uppercase tracking-[0.2em] px-2">
                   <Hash size={12} /> সিরিয়াল নম্বর (Sorting)
                 </label>
@@ -962,15 +1048,126 @@ const Classes: React.FC<ClassesProps> = ({ onClassClick, onStudentClick, lang, m
                   type="text" 
                   inputMode="numeric"
                   pattern="[0-9০-৯]*"
-                  className={`w-full px-6 py-5 ${isDark ? 'bg-slate-800 border-slate-700 text-white focus:bg-slate-800' : 'bg-slate-50 border-slate-100 text-[#1E3A8A] focus:bg-white'} border-2 rounded-[1.8rem] font-black text-lg outline-none focus:border-[#2563EB]/30 transition-all shadow-inner`} 
+                  className={`w-full px-5 py-4 ${isDark ? 'bg-slate-800 border-slate-700 text-white focus:bg-slate-800' : 'bg-slate-50 border-slate-100 text-[#1E3A8A] focus:bg-white'} border-2 rounded-[1.5rem] font-black text-base outline-none focus:border-[#2563EB]/30 transition-all shadow-inner`} 
                   value={newSortOrder} 
                   onChange={(e) => setNewSortOrder(e.target.value)}
                   placeholder="যেমন: ১"
                 />
               </div>
 
-              <button onClick={handleSaveClass} disabled={modalLoading || !newClassName.trim()} className="w-full py-5 bg-[#2563EB] text-white font-black rounded-full shadow-premium active:scale-[0.98] transition-all flex items-center justify-center gap-3 text-lg">
-                {modalLoading ? <Loader2 className="animate-spin" size={24} /> : <><Check size={24} strokeWidth={4} /> {t('save', lang)}</>}
+              {isCoaching && (
+                <div className={`p-4 rounded-[1.6rem] border-2 space-y-4 ${isDark ? 'bg-slate-800/70 border-slate-700' : 'bg-blue-50/50 border-blue-100'}`}>
+                  <div className="flex items-center gap-2 px-1">
+                    <Calendar size={14} className="text-[#2563EB]" />
+                    <span className={`text-xs font-black font-noto ${isDark ? 'text-blue-300' : 'text-[#1E3A8A]'}`}>
+                      {lang === 'bn' ? 'ব্যাচ সময়সূচি ও কোর্স তথ্য (ঐচ্ছিক)' : 'Batch Schedule & Course Info (Optional)'}
+                    </span>
+                  </div>
+
+                  {/* Weekly Days */}
+                  <div className="space-y-2">
+                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-[0.15em] px-1 font-noto">
+                      {lang === 'bn' ? 'সাপ্তাহিক বার' : 'Batch Days'}
+                    </label>
+                    <div className="flex flex-wrap gap-1.5">
+                      {COACHING_WEEK_DAYS_BN.map((day) => {
+                        const selected = batchDays.split(',').map((p) => p.trim()).includes(day);
+                        return (
+                          <button
+                            key={day}
+                            type="button"
+                            onClick={() => setBatchDays((prev) => toggleBatchDayToken(prev, day))}
+                            className={`px-2.5 py-1.5 rounded-xl text-[11px] font-black font-noto border transition-all active:scale-95 ${
+                              selected
+                                ? 'bg-[#2563EB] border-[#2563EB] text-white shadow-sm'
+                                : isDark
+                                ? 'bg-slate-900 border-slate-700 text-slate-300 hover:border-blue-500/50'
+                                : 'bg-white border-slate-200 text-slate-600 hover:border-blue-300'
+                            }`}
+                          >
+                            {day}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <input
+                      type="text"
+                      value={batchDays}
+                      onChange={(e) => setBatchDays(e.target.value)}
+                      placeholder={lang === 'bn' ? 'যেমন: শনি, সোম, বুধ' : 'e.g. Sat, Mon, Wed'}
+                      className={`w-full px-4 py-3 ${isDark ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500' : 'bg-white border-slate-200 text-[#1E3A8A] placeholder:text-slate-400'} border-2 rounded-2xl font-bold text-sm outline-none focus:border-[#2563EB]/40 transition-all font-noto`}
+                    />
+                  </div>
+
+                  {/* Batch Time */}
+                  <div className="space-y-1.5">
+                    <label className="flex items-center gap-1.5 text-[10px] font-black text-slate-400 uppercase tracking-[0.15em] px-1 font-noto">
+                      <Clock size={11} /> {lang === 'bn' ? 'ব্যাচের সময়' : 'Batch Time'}
+                    </label>
+                    <input
+                      type="text"
+                      value={batchTime}
+                      onChange={(e) => setBatchTime(e.target.value)}
+                      placeholder={lang === 'bn' ? 'যেমন: সকাল ৭:০০ - ৮:৩০' : 'e.g. 7:00 AM - 8:30 AM'}
+                      className={`w-full px-4 py-3 ${isDark ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500' : 'bg-white border-slate-200 text-[#1E3A8A] placeholder:text-slate-400'} border-2 rounded-2xl font-bold text-sm outline-none focus:border-[#2563EB]/40 transition-all font-noto`}
+                    />
+                  </div>
+
+                  {/* Course Duration Months */}
+                  <div className="space-y-2">
+                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-[0.15em] px-1 font-noto">
+                      {lang === 'bn' ? 'কোর্সের মেয়াদ (মাস)' : 'Course Duration (Months)'}
+                    </label>
+                    <div className="flex flex-wrap gap-1.5">
+                      {COACHING_DURATION_PRESETS.filter((m) => m !== 2).map((m) => {
+                        const active = parseIntInput(courseDurationMonths) === m;
+                        return (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() => setCourseDurationMonths(String(m))}
+                            className={`px-3 py-1.5 rounded-xl text-[11px] font-black font-noto border transition-all active:scale-95 ${
+                              active
+                                ? 'bg-indigo-600 border-indigo-600 text-white shadow-sm'
+                                : isDark
+                                ? 'bg-slate-900 border-slate-700 text-slate-300 hover:border-indigo-500/50'
+                                : 'bg-white border-slate-200 text-slate-600 hover:border-indigo-300'
+                            }`}
+                          >
+                            {lang === 'bn' ? `${toBengaliDigits(m)} মাস` : `${m}m`}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={courseDurationMonths}
+                      onChange={(e) => setCourseDurationMonths(e.target.value)}
+                      placeholder={lang === 'bn' ? 'কাস্টম মাস (যেমন: 4)' : 'Custom months (e.g. 4)'}
+                      className={`w-full px-4 py-3 ${isDark ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500' : 'bg-white border-slate-200 text-[#1E3A8A] placeholder:text-slate-400'} border-2 rounded-2xl font-bold text-sm outline-none focus:border-[#2563EB]/40 transition-all font-noto`}
+                    />
+                  </div>
+
+                  {/* Default Course Fee */}
+                  <div className="space-y-1.5">
+                    <label className="flex items-center gap-1.5 text-[10px] font-black text-slate-400 uppercase tracking-[0.15em] px-1 font-noto">
+                      <Banknote size={11} /> {lang === 'bn' ? 'ডিফল্ট কোর্স ফি (৳)' : 'Default Course Fee (৳)'}
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={defaultCourseFee}
+                      onChange={(e) => setDefaultCourseFee(e.target.value)}
+                      placeholder={lang === 'bn' ? 'যেমন: 5000' : 'e.g. 5000'}
+                      className={`w-full px-4 py-3 ${isDark ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500' : 'bg-white border-slate-200 text-[#1E3A8A] placeholder:text-slate-400'} border-2 rounded-2xl font-bold text-sm outline-none focus:border-[#2563EB]/40 transition-all font-noto`}
+                    />
+                  </div>
+                </div>
+              )}
+
+              <button onClick={handleSaveClass} disabled={modalLoading || !newClassName.trim()} className="w-full py-4 sm:py-5 bg-[#2563EB] text-white font-black rounded-full shadow-premium active:scale-[0.98] transition-all flex items-center justify-center gap-3 text-base sm:text-lg">
+                {modalLoading ? <Loader2 className="animate-spin" size={22} /> : <><Check size={22} strokeWidth={4} /> {t('save', lang)}</>}
               </button>
             </div>
           </div>

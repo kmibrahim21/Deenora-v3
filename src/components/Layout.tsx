@@ -90,6 +90,7 @@ const Layout: React.FC<LayoutProps> = ({
         question_bank: configObj.modules?.question_bank === true || isSuperAdmin,
         hifz_tracker: configObj.modules?.hifz_tracker === true || isSuperAdmin,
         hostel_management: configObj.modules?.hostel_management === true || isSuperAdmin,
+        qr_attendance: configObj.modules?.qr_attendance === true || isSuperAdmin,
       },
       result_engine: configObj.result_engine || 'school',
       result_system: configObj.result_system || 'grading',
@@ -270,7 +271,7 @@ const Layout: React.FC<LayoutProps> = ({
                 <Home size={22} strokeWidth={isTabActive('home') ? 2.5 : 2} />
                 <span className="text-sm font-bold font-noto">{t('home', lang, madrasah?.institution_type)}</span>
               </button>
-              {(isSuperAdmin || role === 'madrasah_admin' || hasPermission('can_manage_students')) && (
+              {(isSuperAdmin || role === 'madrasah_admin' || hasPermission('can_manage_students') || hasPermission('can_view_students_only')) && (
                 <button onClick={() => setView('classes')} className={`flex items-center gap-4 p-4 rounded-2xl transition-all w-full ${isTabActive('classes') ? (madrasah?.theme === 'dark' ? 'bg-slate-800 text-blue-400' : 'bg-slate-50 text-blue-700') : (madrasah?.theme === 'dark' ? 'text-white hover:bg-slate-800 hover:text-slate-300' : 'text-slate-500 hover:bg-slate-50 hover:text-slate-700')}`}>
                   <BookOpen size={22} strokeWidth={isTabActive('classes') ? 2.5 : 2} />
                   <span className="text-sm font-bold font-noto">{t('menu_students', lang, madrasah?.institution_type)}</span>
@@ -295,19 +296,19 @@ const Layout: React.FC<LayoutProps> = ({
                   </span>
                 </button>
               )}
-              {(isSuperAdmin || role === 'madrasah_admin' || hasPermission('can_manage_attendance')) && modules.modules.attendance && (
+              {(isSuperAdmin || role === 'madrasah_admin' || hasPermission('can_manage_attendance') || (hasPermission('can_use_qr_attendance') && modules.modules.qr_attendance)) && modules.modules.attendance && (
                 <button onClick={() => setView('attendance')} className={`flex items-center gap-4 p-4 rounded-2xl transition-all w-full ${isTabActive('attendance') ? (madrasah?.theme === 'dark' ? 'bg-slate-800 text-blue-400' : 'bg-slate-50 text-blue-700') : (madrasah?.theme === 'dark' ? 'text-white hover:bg-slate-800 hover:text-slate-300' : 'text-slate-500 hover:bg-slate-50 hover:text-slate-700')}`}>
                   <ClipboardList size={22} strokeWidth={isTabActive('attendance') ? 2.5 : 2} />
                   <span className="text-sm font-bold font-noto">{t('menu_attendance', lang, madrasah?.institution_type)}</span>
                 </button>
               )}
-              {(isSuperAdmin || role === 'madrasah_admin' || hasPermission('can_manage_accounting')) && modules.modules.accounting && (role === 'madrasah_admin' || role === 'accountant' || hasPermission('can_manage_accounting')) && (
+              {(isSuperAdmin || role === 'madrasah_admin' || role === 'accountant' || hasPermission('can_manage_accounting') || hasPermission('can_view_accounting_only') || hasPermission('can_view_reports')) && modules.modules.accounting && (
                 <button onClick={() => setView('accounting')} className={`flex items-center gap-4 p-4 rounded-2xl transition-all w-full ${isTabActive('accounting') ? (madrasah?.theme === 'dark' ? 'bg-slate-800 text-blue-400' : 'bg-slate-50 text-blue-700') : (madrasah?.theme === 'dark' ? 'text-white hover:bg-slate-800 hover:text-slate-300' : 'text-slate-500 hover:bg-slate-50 hover:text-slate-700')}`}>
                   <Banknote size={22} strokeWidth={isTabActive('accounting') ? 2.5 : 2} />
                   <span className="text-sm font-bold font-noto">{t('menu_accounting', lang, madrasah?.institution_type)}</span>
                 </button>
               )}
-              {(isSuperAdmin || role === 'madrasah_admin') && modules.modules.library && (
+              {(isSuperAdmin || role === 'madrasah_admin' || hasPermission('can_manage_library')) && modules.modules.library && (
                 <button onClick={() => setView('library')} className={`flex items-center gap-4 p-4 rounded-2xl transition-all w-full ${isTabActive('library') ? (madrasah?.theme === 'dark' ? 'bg-slate-800 text-blue-400' : 'bg-slate-50 text-blue-700') : (madrasah?.theme === 'dark' ? 'text-white hover:bg-slate-800 hover:text-slate-300' : 'text-slate-500 hover:bg-slate-50 hover:text-slate-700')}`}>
                   <Library size={22} strokeWidth={isTabActive('library') ? 2.5 : 2} />
                   <span className="text-sm font-bold font-noto">{lang === 'bn' ? 'লাইব্রেরী' : 'Library'}</span>
@@ -319,7 +320,7 @@ const Layout: React.FC<LayoutProps> = ({
                   <span className="text-sm font-bold font-noto">{lang === 'bn' ? 'হোস্টেল ও আবাসিক' : 'Hostel'}</span>
                 </button>
               )}
-              {modules.modules.messages && (isSuperAdmin || role === 'madrasah_admin' || hasPermission('can_send_messages')) && (
+              {modules.modules.messages && (isSuperAdmin || role === 'madrasah_admin' || hasPermission('can_send_messages') || hasPermission('can_manage_homework')) && (
                 <button onClick={() => setView('messages')} className={`flex items-center gap-4 p-4 rounded-2xl transition-all w-full ${isTabActive('messages') ? (madrasah?.theme === 'dark' ? 'bg-slate-800 text-blue-400' : 'bg-slate-50 text-blue-700') : (madrasah?.theme === 'dark' ? 'text-white hover:bg-slate-800 hover:text-slate-300' : 'text-slate-500 hover:bg-slate-50 hover:text-slate-700')}`}>
                   <MessageCircle size={22} strokeWidth={isTabActive('messages') ? 2.5 : 2} />
                   <span className="text-sm font-bold font-noto">বার্তা</span>
@@ -331,7 +332,7 @@ const Layout: React.FC<LayoutProps> = ({
                   <span className="text-sm font-bold font-noto">{lang === 'bn' ? 'লাইভ চ্যাট' : 'Live Chat'}</span>
                 </button>
               )}
-              {(isSuperAdmin || role === 'madrasah_admin' || hasPermission('can_manage_results') || hasPermission('can_manage_exams')) && modules.modules.results && (
+              {(isSuperAdmin || role === 'madrasah_admin' || hasPermission('can_manage_results') || hasPermission('can_manage_exams') || hasPermission('can_view_results_only')) && modules.modules.results && (
                 <button onClick={() => setView('exams')} className={`flex items-center gap-4 p-4 rounded-2xl transition-all w-full ${isTabActive('exams') ? (madrasah?.theme === 'dark' ? 'bg-slate-800 text-blue-400' : 'bg-slate-50 text-blue-700') : (madrasah?.theme === 'dark' ? 'text-white hover:bg-slate-800 hover:text-slate-300' : 'text-slate-500 hover:bg-slate-50 hover:text-slate-700')}`}>
                   <GraduationCap size={22} strokeWidth={isTabActive('exams') ? 2.5 : 2} />
                   <span className="text-sm font-bold font-noto">{t('menu_exams', lang, madrasah?.institution_type)}</span>
@@ -666,7 +667,7 @@ const Layout: React.FC<LayoutProps> = ({
               </button>
 
               {/* Students / Classes */}
-              {(isSuperAdmin || role === 'madrasah_admin' || hasPermission('can_manage_students')) && (
+              {(isSuperAdmin || role === 'madrasah_admin' || hasPermission('can_manage_students') || hasPermission('can_view_students_only')) && (
                 <button 
                   onClick={() => setView('classes')} 
                   className="relative flex flex-col items-center justify-end flex-1 min-w-0 cursor-pointer group py-0.5 px-0.5"
@@ -734,7 +735,7 @@ const Layout: React.FC<LayoutProps> = ({
               )}
 
               {/* Attendance */}
-              {(isSuperAdmin || role === 'madrasah_admin' || hasPermission('can_manage_attendance')) && modules.modules.attendance && (
+              {(isSuperAdmin || role === 'madrasah_admin' || hasPermission('can_manage_attendance') || (hasPermission('can_use_qr_attendance') && modules.modules.qr_attendance)) && modules.modules.attendance && (
                 <button 
                   onClick={() => setView('attendance')} 
                   className="relative flex flex-col items-center justify-end flex-1 min-w-0 cursor-pointer group py-0.5 px-0.5"
@@ -764,7 +765,7 @@ const Layout: React.FC<LayoutProps> = ({
               )}
 
               {/* Accounting */}
-              {(isSuperAdmin || role === 'madrasah_admin' || hasPermission('can_manage_accounting')) && modules.modules.accounting && (role === 'madrasah_admin' || role === 'accountant' || hasPermission('can_manage_accounting')) && (
+              {(isSuperAdmin || role === 'madrasah_admin' || role === 'accountant' || hasPermission('can_manage_accounting') || hasPermission('can_view_accounting_only') || hasPermission('can_view_reports')) && modules.modules.accounting && (
                 <button 
                   onClick={() => setView('accounting')} 
                   className="relative flex flex-col items-center justify-end flex-1 min-w-0 cursor-pointer group py-0.5 px-0.5"
@@ -794,7 +795,7 @@ const Layout: React.FC<LayoutProps> = ({
               )}
 
               {/* Library */}
-              {(isSuperAdmin || role === 'madrasah_admin') && modules.modules.library && (
+              {(isSuperAdmin || role === 'madrasah_admin' || hasPermission('can_manage_library')) && modules.modules.library && (
                 <button 
                   onClick={() => setView('library')} 
                   className="relative flex flex-col items-center justify-end flex-1 min-w-0 cursor-pointer group py-0.5 px-0.5"
@@ -824,7 +825,7 @@ const Layout: React.FC<LayoutProps> = ({
               )}
 
               {/* Exams */}
-              {(isSuperAdmin || role === 'madrasah_admin' || hasPermission('can_manage_results') || hasPermission('can_manage_exams')) && modules.modules.results && (
+              {(isSuperAdmin || role === 'madrasah_admin' || hasPermission('can_manage_results') || hasPermission('can_manage_exams') || hasPermission('can_view_results_only')) && modules.modules.results && (
                 <button 
                   onClick={() => setView('exams')} 
                   className="relative flex flex-col items-center justify-end flex-1 min-w-0 cursor-pointer group py-0.5 px-0.5"

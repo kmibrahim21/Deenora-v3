@@ -43,7 +43,10 @@ import {
   ListOrdered,
   CreditCard,
   BedDouble,
-  Utensils
+  Utensils,
+  QrCode,
+  Globe,
+  Library
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { SmartDatePicker } from '../components/common/SmartDatePicker';
@@ -92,6 +95,16 @@ const initialPermissions: TeacherPermissions = {
   can_send_messages: false,
   can_manage_hostel: false,
   is_hostel_kitchen: false,
+  can_manage_hifz: false,
+  can_manage_library: false,
+  can_manage_id_cards: false,
+  can_manage_routine: false,
+  can_use_qr_attendance: false,
+  can_manage_homework: false,
+  can_manage_website: false,
+  can_view_accounting_only: false,
+  can_view_students_only: false,
+  can_view_results_only: false,
   allowed_classes: [],
 };
 
@@ -2305,13 +2318,61 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
                         icon: <Utensils size={14} />,
                         module: "hostel_management",
                       },
+                      {
+                        key: "can_manage_hifz",
+                        label: lang === "bn" ? "হিফজ ও সবক ট্র্যাকার" : "Hifz & Sabaq Tracker",
+                        icon: <BookOpen size={14} />,
+                        module: "hifz_tracker",
+                        strictOptIn: true,
+                      },
+                      {
+                        key: "can_manage_library",
+                        label: lang === "bn" ? "লাইব্রেরি ব্যবস্থাপনা" : "Library Management",
+                        icon: <Library size={14} />,
+                        module: "library",
+                        strictOptIn: true,
+                      },
+                      {
+                        key: "can_manage_id_cards",
+                        label: lang === "bn" ? "আইডি কার্ড তৈরি ও ডাউনলোড" : "ID Card Generation",
+                        icon: <CreditCard size={14} />,
+                        module: "id_cards",
+                        strictOptIn: true,
+                      },
+                      {
+                        key: "can_manage_routine",
+                        label: lang === "bn" ? "ক্লাস রুটিন ও ক্যালেন্ডার" : "Class Routine & Calendar",
+                        icon: <Calendar size={14} />,
+                        module: "class_routine",
+                        strictOptIn: true,
+                      },
+                      {
+                        key: "can_use_qr_attendance",
+                        label: lang === "bn" ? "QR স্ক্যান হাজিরা" : "QR Scan Attendance",
+                        icon: <QrCode size={14} />,
+                        module: "qr_attendance",
+                        strictOptIn: true,
+                      },
+                      {
+                        key: "can_manage_homework",
+                        label: lang === "bn" ? "হোমওয়ার্ক চেক ও রিপোর্ট" : "Homework Check & Reports",
+                        icon: <ClipboardCheck size={14} />,
+                        module: "messages",
+                      },
+                      {
+                        key: "can_manage_website",
+                        label: lang === "bn" ? "পাবলিক ওয়েবসাইট ও নোটিশ" : "Public Website & Notices",
+                        icon: <Globe size={14} />,
+                        module: "public_website",
+                        strictOptIn: true,
+                      },
                     ].filter((perm: any) => {
                       if (role === 'super_admin') return true;
 
                       // 1. Check Institution Modules
                       const modules: Record<string, any> = (madrasah?.config_json?.modules as any) || {};
-                      if (perm.module === 'hostel_management') {
-                        if (modules.hostel_management !== true) return false;
+                      if (perm.module === 'hostel_management' || perm.strictOptIn) {
+                        if (modules[perm.module] !== true) return false;
                       } else if (perm.module && modules[perm.module] === false) {
                         return false;
                       }
@@ -2364,15 +2425,156 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
                           checked={
                             !!permissions[perm.key as keyof TeacherPermissions]
                           }
-                          onChange={(e) =>
-                            setPermissions({
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            const nextPerms: Partial<TeacherPermissions> = {
                               ...permissions,
-                              [perm.key]: e.target.checked,
-                            })
-                          }
+                              [perm.key]: checked,
+                            };
+                            // Mutual exclusion with corresponding View-Only flags
+                            if (checked && perm.key === "can_manage_accounting") {
+                              nextPerms.can_view_accounting_only = false;
+                            } else if (checked && perm.key === "can_manage_students") {
+                              nextPerms.can_view_students_only = false;
+                            } else if (checked && perm.key === "can_manage_exams") {
+                              nextPerms.can_view_results_only = false;
+                            }
+                            setPermissions(nextPerms);
+                          }}
                         />
                       </motion.label>
                     ))}
+                  </div>
+
+                  {/* View-Only Mode Permissions Sub-Section */}
+                  <div
+                    className={`pt-4 mt-2 border-t space-y-3 ${
+                      isDark ? "border-slate-800" : "border-slate-200"
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 px-1">
+                      <Eye size={13} className="text-amber-500" />
+                      <h4 className="text-[10px] font-black text-amber-600 dark:text-amber-400 uppercase tracking-[0.18em]">
+                        {lang === "bn"
+                          ? "শুধু দেখার অনুমতি (View-Only Mode)"
+                          : "View-Only Mode Permissions"}
+                      </h4>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {[
+                        {
+                          key: "can_view_accounting_only",
+                          conflictsWith: "can_manage_accounting",
+                          label:
+                            lang === "bn"
+                              ? "হিসাব ও ফি শুধু দেখা (আদায়/এডিট বন্ধ)"
+                              : "View Accounting & Fees Only",
+                          module: "accounting",
+                        },
+                        {
+                          key: "can_view_students_only",
+                          conflictsWith: "can_manage_students",
+                          label:
+                            lang === "bn"
+                              ? "শিক্ষার্থী শুধু দেখা (ভর্তি/এডিট বন্ধ)"
+                              : "View Students Only",
+                        },
+                        {
+                          key: "can_view_results_only",
+                          conflictsWith: "can_manage_exams",
+                          label:
+                            lang === "bn"
+                              ? "রেজাল্ট শুধু দেখা (নম্বর এডিট বন্ধ)"
+                              : "View Results Only",
+                          module: "results",
+                        },
+                      ]
+                        .filter((perm) => {
+                          if (role === "super_admin") return true;
+                          const modules: Record<string, any> =
+                            (madrasah?.config_json?.modules as any) || {};
+                          if (perm.module && modules[perm.module] === false) return false;
+                          if (role === "teacher") {
+                            return (
+                              !!profile?.permissions?.[perm.key as keyof TeacherPermissions] ||
+                              !!profile?.permissions?.[perm.conflictsWith as keyof TeacherPermissions]
+                            );
+                          }
+                          return true;
+                        })
+                        .map((perm) => {
+                          const isChecked = !!permissions[perm.key as keyof TeacherPermissions];
+                          return (
+                            <motion.label
+                              key={perm.key}
+                              whileHover={{ scale: 1.02 }}
+                              whileTap={{ scale: 0.98 }}
+                              className={`flex items-center justify-between gap-2 p-3.5 rounded-2xl border cursor-pointer transition-all ${
+                                isChecked
+                                  ? isDark
+                                    ? "bg-amber-900/20 border-amber-500/40"
+                                    : "bg-amber-50 border-amber-200 shadow-sm"
+                                  : isDark
+                                  ? "bg-slate-800 border-slate-700"
+                                  : "bg-slate-50 border-slate-100"
+                              }`}
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <div
+                                  className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
+                                    isChecked
+                                      ? isDark
+                                        ? "bg-amber-500/20 text-amber-400"
+                                        : "bg-amber-100 text-amber-600"
+                                      : isDark
+                                      ? "bg-slate-700 text-slate-400"
+                                      : "bg-slate-200 text-slate-500"
+                                  }`}
+                                >
+                                  <Eye size={14} />
+                                </div>
+                                <span
+                                  className={`text-xs font-bold leading-snug ${
+                                    isDark ? "text-slate-200" : "text-slate-700"
+                                  }`}
+                                >
+                                  {perm.label}
+                                </span>
+                              </div>
+                              <div
+                                className={`w-10 h-6 rounded-full p-1 shrink-0 transition-colors duration-300 ${
+                                  isChecked ? "bg-amber-500" : "bg-slate-300 dark:bg-slate-700"
+                                }`}
+                              >
+                                <div
+                                  className={`w-4 h-4 bg-white rounded-full transition-transform duration-300 ${
+                                    isChecked ? "translate-x-4" : "translate-x-0"
+                                  }`}
+                                />
+                              </div>
+                              <input
+                                type="checkbox"
+                                className="hidden"
+                                checked={isChecked}
+                                onChange={(e) => {
+                                  const checked = e.target.checked;
+                                  const nextPerms: Partial<TeacherPermissions> = {
+                                    ...permissions,
+                                    [perm.key]: checked,
+                                  };
+                                  if (checked && perm.conflictsWith) {
+                                    (nextPerms as any)[perm.conflictsWith] = false;
+                                    if (perm.conflictsWith === "can_manage_exams") {
+                                      nextPerms.can_manage_results = false;
+                                    }
+                                  }
+                                  setPermissions(nextPerms);
+                                }}
+                              />
+                            </motion.label>
+                          );
+                        })}
+                    </div>
                   </div>
                 </div>
 

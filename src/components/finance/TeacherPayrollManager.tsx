@@ -63,6 +63,7 @@ interface TeacherPayrollManagerProps {
   role?: UserRole | string;
   triggerRefresh?: () => void;
   refreshKey?: number;
+  readOnly?: boolean;
 }
 
 const normalizeNumericInput = (val: string): string => {
@@ -89,12 +90,13 @@ export const TeacherPayrollManager: React.FC<TeacherPayrollManagerProps> = ({
   role,
   triggerRefresh,
   refreshKey = 0,
+  readOnly = false,
 }) => {
   const isBn = lang === 'bn';
   const isDark = madrasah?.theme === 'dark';
 
   const canConfigureRules =
-    role === 'madrasah_admin' || role === 'super_admin' || role === 'manager';
+    !readOnly && (role === 'madrasah_admin' || role === 'super_admin' || role === 'manager');
 
   const [selectedMonth, setSelectedMonth] = useState<string>(() => getTodayMonthString());
   const [searchQuery, setSearchQuery] = useState('');
@@ -397,7 +399,7 @@ export const TeacherPayrollManager: React.FC<TeacherPayrollManagerProps> = ({
   };
 
   const handleSaveRules = async () => {
-    if (!madrasah?.id || !canConfigureRules) return;
+    if (readOnly || !madrasah?.id || !canConfigureRules) return;
     setSavingRules(true);
     try {
       // Fetch latest config_json first so concurrent biometric punches are never overwritten
@@ -467,7 +469,7 @@ export const TeacherPayrollManager: React.FC<TeacherPayrollManagerProps> = ({
   };
 
   const handleSaveAdjustment = async () => {
-    if (!madrasah?.id || !adjustModalRow) return;
+    if (readOnly || !madrasah?.id || !adjustModalRow) return;
     setSavingAdjust(true);
     try {
       const latestCfg = await readLatestConfigSafely();
@@ -566,7 +568,7 @@ export const TeacherPayrollManager: React.FC<TeacherPayrollManagerProps> = ({
   };
 
   const handleConfirmSinglePay = async () => {
-    if (!madrasah?.id || !payModalRow) return;
+    if (readOnly || !madrasah?.id || !payModalRow) return;
     const numericAmount = Math.round(Number(payAmount));
     if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
       showNotice(
@@ -653,7 +655,7 @@ export const TeacherPayrollManager: React.FC<TeacherPayrollManagerProps> = ({
   };
 
   const handleBulkPayAllDue = async () => {
-    if (!madrasah?.id || dueRows.length === 0) return;
+    if (readOnly || !madrasah?.id || dueRows.length === 0) return;
     setIsBulkPaying(true);
     try {
       const txDate = bulkPayDate || getTodayDateString();
@@ -914,7 +916,7 @@ export const TeacherPayrollManager: React.FC<TeacherPayrollManagerProps> = ({
               <span>{isBn ? 'বেতন শীট PDF' : 'Salary Sheet PDF'}</span>
             </button>
 
-            {dueRows.length > 0 && (
+            {!readOnly && dueRows.length > 0 && (
               <button
                 onClick={() => {
                   setBulkPayDate(getTodayDateString());
@@ -1418,44 +1420,48 @@ export const TeacherPayrollManager: React.FC<TeacherPayrollManagerProps> = ({
 
                 {/* Action Row */}
                 <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-700/60">
-                  <button
-                    onClick={() => openPayModal(row)}
-                    disabled={payingTeacherId === row.teacherId}
-                    className={`flex-1 min-w-[110px] py-2 px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all active:scale-95 ${
-                      row.remainingDue > 0
-                        ? 'bg-[#2563EB] hover:bg-blue-700 text-white shadow-sm'
-                        : isDark
-                          ? 'bg-slate-900 border border-slate-700 text-slate-300 hover:text-white'
-                          : 'bg-slate-100 border border-slate-200 text-slate-600 hover:bg-slate-200/70'
-                    }`}
-                  >
-                    {payingTeacherId === row.teacherId ? (
-                      <Loader2 size={14} className="animate-spin" />
-                    ) : (
-                      <CreditCard size={14} />
-                    )}
-                    <span>
-                      {row.remainingDue > 0
-                        ? isBn
-                          ? 'বেতন পরিশোধ'
-                          : 'Pay Salary'
-                        : isBn
-                          ? 'অতিরিক্ত পরিশোধ'
-                          : 'Add Payment'}
-                    </span>
-                  </button>
+                  {!readOnly && (
+                    <>
+                      <button
+                        onClick={() => openPayModal(row)}
+                        disabled={payingTeacherId === row.teacherId}
+                        className={`flex-1 min-w-[110px] py-2 px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all active:scale-95 ${
+                          row.remainingDue > 0
+                            ? 'bg-[#2563EB] hover:bg-blue-700 text-white shadow-sm'
+                            : isDark
+                              ? 'bg-slate-900 border border-slate-700 text-slate-300 hover:text-white'
+                              : 'bg-slate-100 border border-slate-200 text-slate-600 hover:bg-slate-200/70'
+                        }`}
+                      >
+                        {payingTeacherId === row.teacherId ? (
+                          <Loader2 size={14} className="animate-spin" />
+                        ) : (
+                          <CreditCard size={14} />
+                        )}
+                        <span>
+                          {row.remainingDue > 0
+                            ? isBn
+                              ? 'বেতন পরিশোধ'
+                              : 'Pay Salary'
+                            : isBn
+                              ? 'অতিরিক্ত পরিশোধ'
+                              : 'Add Payment'}
+                        </span>
+                      </button>
 
-                  <button
-                    onClick={() => openAdjustModal(row)}
-                    className={`py-2 px-3 rounded-xl border text-xs font-black flex items-center gap-1.5 transition-all active:scale-95 ${
-                      isDark
-                        ? 'bg-slate-900 border-slate-700 text-amber-300 hover:border-amber-500/40'
-                        : 'bg-amber-50 border-amber-200 text-amber-700 hover:bg-amber-100/70'
-                    }`}
-                  >
-                    <SlidersHorizontal size={13} />
-                    <span>{isBn ? 'সমন্বয়' : 'Adjust'}</span>
-                  </button>
+                      <button
+                        onClick={() => openAdjustModal(row)}
+                        className={`py-2 px-3 rounded-xl border text-xs font-black flex items-center gap-1.5 transition-all active:scale-95 ${
+                          isDark
+                            ? 'bg-slate-900 border-slate-700 text-amber-300 hover:border-amber-500/40'
+                            : 'bg-amber-50 border-amber-200 text-amber-700 hover:bg-amber-100/70'
+                        }`}
+                      >
+                        <SlidersHorizontal size={13} />
+                        <span>{isBn ? 'সমন্বয়' : 'Adjust'}</span>
+                      </button>
+                    </>
+                  )}
 
                   <button
                     onClick={() => handleDownloadPayslip(row)}

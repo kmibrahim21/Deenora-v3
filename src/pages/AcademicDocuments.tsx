@@ -27,20 +27,22 @@ export const AcademicDocuments: React.FC<AcademicDocumentsProps> = ({
   onBack,
   madrasah,
   role,
+  profile,
   onNavigate,
   onUpgradeClick,
 }) => {
   const isDark = madrasah?.theme === 'dark';
   const isSuperAdmin = role === 'super_admin';
   const isAdmin = role === 'madrasah_admin' || isSuperAdmin;
+  const isTeacher = role === 'teacher';
   const canAccessAdmissionForm = hasAdmissionFormAccess(madrasah, isAdmin);
   
   const configObj = madrasah?.config_json || {} as any;
   const modulesConfig = configObj.modules || {} as any;
   
   const hasCertificates = modulesConfig.certificates ?? true;
-  const hasClassRoutine = modulesConfig.class_routine ?? false;
-  const hasIdCards = modulesConfig.id_cards ?? false;
+  const hasClassRoutine = (modulesConfig.class_routine ?? false) && (!isTeacher || Boolean(profile?.permissions?.can_manage_routine));
+  const hasIdCards = (modulesConfig.id_cards ?? false) && (!isTeacher || Boolean(profile?.permissions?.can_manage_id_cards));
 
   const allModules = [
     {

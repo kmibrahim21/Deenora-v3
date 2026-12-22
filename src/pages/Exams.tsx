@@ -1,12 +1,14 @@
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Institution, Language, UserRole, Profile } from 'types';
 import { ResultEngineProvider, useResultEngine } from 'components/results/ResultEngineProvider';
 import SchoolResultEngine from 'components/results/engines/school/SchoolResultEngine';
 import BefaqResultEngine from 'components/results/engines/befaq/BefaqResultEngine';
 import QawmiResultEngine from 'components/results/engines/qawmi/QawmiResultEngine';
+import { QuickModelTestManager } from 'components/coaching/QuickModelTestManager';
+import { isCoachingInstitution } from 'utils/coachingHelper';
 
-import { AlertCircle } from 'lucide-react';
+import { AlertCircle, ClipboardList, Sparkles } from 'lucide-react';
 
 interface ExamsProps {
   lang: Language;
@@ -16,17 +18,30 @@ interface ExamsProps {
   activeYear?: any;
   onNavigateToFinalResults?: () => void;
   profile?: Profile | null;
+  initialTab?: 'exams' | 'quick_tests';
 }
 
 const ExamsContent: React.FC<ExamsProps> = (props) => {
   const { engine: defaultEngine } = useResultEngine();
+  const isCoaching = isCoachingInstitution(props.madrasah);
   const [activeEngineOverride, setActiveEngineOverride] = useState<'school' | 'befaq' | null>(null);
   const [activeClassId, setActiveClassId] = useState<string | null>(null);
+  const [coachingTab, setCoachingTab] = useState<'exams' | 'quick_tests'>(
+    isCoaching && props.initialTab === 'quick_tests' ? 'quick_tests' : 'exams'
+  );
+
+  useEffect(() => {
+    if (isCoaching && props.initialTab) {
+      setCoachingTab(props.initialTab);
+    }
+  }, [isCoaching, props.initialTab]);
 
   const isTeacher = props.role === 'teacher';
-  const canManageExams = !isTeacher || props.profile?.permissions?.can_manage_results || props.profile?.permissions?.can_manage_exams;
+  const canManageExams = !isTeacher || Boolean(props.profile?.permissions?.can_manage_results) || Boolean(props.profile?.permissions?.can_manage_exams);
+  const canViewResultsOnly = isTeacher && !canManageExams && Boolean(props.profile?.permissions?.can_view_results_only);
+  const isResultsReadOnly = canViewResultsOnly;
 
-  if (!canManageExams) {
+  if (!canManageExams && !canViewResultsOnly) {
     return (
       <div className="flex flex-col items-center justify-center h-[60vh] text-center p-6">
         <AlertCircle size={60} className="text-red-500 mb-4" />
@@ -57,29 +72,104 @@ const ExamsContent: React.FC<ExamsProps> = (props) => {
 
   const currentEngine = activeEngineOverride || defaultEngine;
 
-  switch (currentEngine) {
-    case 'befaq':
-      return (
-        <BefaqResultEngine 
-          {...props} 
-          initialClassId={activeClassId}
-          onSwitchEngineAndClass={handleSwitchEngineAndClass}
-          onClassBack={handleClassBack}
+  const renderEngine = () => {
+    switch (currentEngine) {
+      case 'befaq':
+        return (
+          <BefaqResultEngine 
+            {...props}
+            readOnly={isResultsReadOnly}
+            initialClassId={activeClassId}
+            onSwitchEngineAndClass={handleSwitchEngineAndClass}
+            onClassBack={handleClassBack}
+          />
+        );
+      case 'qawmi_custom':
+        return <QawmiResultEngine {...props} />;
+      case 'school':
+      default:
+        return (
+          <SchoolResultEngine 
+            {...props}
+            readOnly={isResultsReadOnly}
+            initialClassId={activeClassId}
+            onSwitchEngineAndClass={handleSwitchEngineAndClass}
+            onClassBack={handleClassBack}
+          />
+        );
+    }
+  };
+
+  return (
+    <>
+      {isCoaching && (
+        <div
+          className={`mx-1 mb-4 p-1.5 rounded-2xl border flex items-center gap-1.5 font-noto ${
+            props.madrasah?.theme === 'dark'
+              ? 'bg-slate-800 border-slate-700'
+              : 'bg-white border-slate-200 shadow-sm'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => setCoachingTab('exams')}
+            className={`flex-1 py-2.5 px-3 rounded-xl text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition active:scale-95 ${
+              coachingTab === 'exams'
+                ? 'bg-blue-600 text-white shadow-md'
+                : props.madrasah?.theme === 'dark'
+                  ? 'text-slate-300 hover:bg-slate-700/70'
+                  : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            <ClipboardList size={16} />
+            <span>{props.lang === 'bn' ? 'পরীক্ষা ও ফলাফল' : 'Exams & Results'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setCoachingTab('quick_tests')}
+            className={`flex-1 py-2.5 px-3 rounded-xl text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition active:scale-95 ${
+              coachingTab === 'quick_tests'
+                ? 'bg-indigo-600 text-white shadow-md'
+                : props.madrasah?.theme === 'dark'
+                  ? 'text-slate-300 hover:bg-slate-700/70'
+                  : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            <Sparkles size={16} />
+            <span>{props.lang === 'bn' ? 'কুইক মডেল টেস্ট' : 'Quick Model Test'}</span>
+          </button>
+        </div>
+      )}
+
+      {isResultsReadOnly && (
+        <div className={`mx-2 mb-3 px-4 py-2.5 rounded-2xl border flex items-center gap-2 text-xs sm:text-sm font-black font-noto ${
+          props.madrasah?.theme === 'dark'
+            ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+            : 'bg-amber-50 border-amber-200 text-amber-800'
+        }`}>
+          <span>👁️</span>
+          <span>
+            {props.lang === 'bn'
+              ? 'শুধু দেখার মোড (View Only) — ফলাফল ও মার্কশিট দেখা যাবে, পরিবর্তন বন্ধ আছে'
+              : 'View Only Mode — results and PDFs can be viewed, editing is disabled'}
+          </span>
+        </div>
+      )}
+
+      {isCoaching && coachingTab === 'quick_tests' ? (
+        <QuickModelTestManager
+          lang={props.lang}
+          madrasah={props.madrasah}
+          activeYear={props.activeYear}
+          readOnly={isResultsReadOnly}
+          profile={props.profile}
+          role={props.role}
         />
-      );
-    case 'qawmi_custom':
-      return <QawmiResultEngine {...props} />;
-    case 'school':
-    default:
-      return (
-        <SchoolResultEngine 
-          {...props} 
-          initialClassId={activeClassId}
-          onSwitchEngineAndClass={handleSwitchEngineAndClass}
-          onClassBack={handleClassBack}
-        />
-      );
-  }
+      ) : (
+        renderEngine()
+      )}
+    </>
+  );
 };
 
 const Exams: React.FC<ExamsProps> = (props) => {

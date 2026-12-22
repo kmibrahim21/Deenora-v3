@@ -126,10 +126,15 @@ export default function Messages({
   messagesCountRef.current = messages.length;
   
   const userRole = String(profile?.role || '').toLowerCase();
+  const isTeacherUser = userRole === 'teacher';
+  const canSendMessages = !isTeacherUser || Boolean(profile?.permissions?.can_send_messages);
+  const canManageHomework = !isTeacherUser || Boolean(profile?.permissions?.can_manage_homework);
   const canManageFeedback = userRole === 'madrasah_admin' || userRole === 'super_admin' || userRole === 'manager';
 
   // Tabs
-  const [activeTab, setActiveTab] = useState<'messages' | 'homework_check' | 'notices' | 'syllabus' | 'suggestion' | 'feedback'>('messages');
+  const [activeTab, setActiveTab] = useState<'messages' | 'homework_check' | 'notices' | 'syllabus' | 'suggestion' | 'feedback'>(
+    !canSendMessages && canManageHomework ? 'homework_check' : 'messages'
+  );
   const [feedbackFilter, setFeedbackFilter] = useState<'all' | 'pending' | 'in_review' | 'resolved'>('all');
   const [feedbackReplies, setFeedbackReplies] = useState<Record<string, string>>({});
   const [feedbackSavingId, setFeedbackSavingId] = useState<string | null>(null);
@@ -2168,21 +2173,29 @@ export default function Messages({
 
           {/* Tabs */}
           <div className="flex flex-wrap bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700/80 p-1.5 rounded-2xl gap-2 shadow-xs">
-            <button onClick={() => setActiveTab('messages')} className={`flex-1 min-w-[120px] px-4 py-3 rounded-xl font-bold flex items-center justify-center gap-2 transition-all cursor-pointer ${activeTab === 'messages' ? 'bg-blue-50 text-blue-600 border border-blue-100 dark:bg-blue-950/60 dark:text-blue-400 dark:border-blue-900 shadow-xs' : 'text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-700/50'}`}>
-              <BookOpen size={18} /><span>{lang === 'bn' ? 'ডায়েরি' : 'Diary'}</span>
-            </button>
-            <button onClick={() => setActiveTab('homework_check')} className={`flex-1 min-w-[140px] px-4 py-3 rounded-xl font-bold flex items-center justify-center gap-2 transition-all cursor-pointer ${activeTab === 'homework_check' ? 'bg-teal-50 text-teal-700 border border-teal-200 dark:bg-teal-950/60 dark:text-teal-300 dark:border-teal-900 shadow-xs' : 'text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-700/50'}`}>
-              <ClipboardCheck size={18} /><span>{lang === 'bn' ? 'হোমওয়ার্ক চেক' : 'Homework Check'}</span>
-            </button>
-            <button onClick={() => setActiveTab('notices')} className={`flex-1 min-w-[120px] px-4 py-3 rounded-xl font-bold flex items-center justify-center gap-2 transition-all cursor-pointer ${activeTab === 'notices' ? 'bg-amber-50 text-amber-600 border border-amber-100 dark:bg-amber-950/60 dark:text-amber-400 dark:border-amber-900 shadow-xs' : 'text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-700/50'}`}>
-              <Bell size={18} /><span>{lang === 'bn' ? 'নোটিশ' : 'Notice'}</span>
-            </button>
-            <button onClick={() => setActiveTab('syllabus')} className={`flex-1 min-w-[120px] px-4 py-3 rounded-xl font-bold flex items-center justify-center gap-2 transition-all cursor-pointer ${activeTab === 'syllabus' ? 'bg-purple-50 text-purple-600 border border-purple-100 dark:bg-purple-950/60 dark:text-purple-400 dark:border-purple-900 shadow-xs' : 'text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-700/50'}`}>
-               <BookOpen size={18} /><span>{lang === 'bn' ? 'সিলেবাস' : 'Syllabus'}</span>
-            </button>
-            <button onClick={() => setActiveTab('suggestion')} className={`flex-1 min-w-[120px] px-4 py-3 rounded-xl font-bold flex items-center justify-center gap-2 transition-all cursor-pointer ${activeTab === 'suggestion' ? 'bg-emerald-50 text-emerald-600 border border-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-900 shadow-xs' : 'text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-700/50'}`}>
-               <BookOpen size={18} /><span>{lang === 'bn' ? 'সাজেশন' : 'Suggestion'}</span>
-            </button>
+            {canSendMessages && (
+              <button onClick={() => setActiveTab('messages')} className={`flex-1 min-w-[120px] px-4 py-3 rounded-xl font-bold flex items-center justify-center gap-2 transition-all cursor-pointer ${activeTab === 'messages' ? 'bg-blue-50 text-blue-600 border border-blue-100 dark:bg-blue-950/60 dark:text-blue-400 dark:border-blue-900 shadow-xs' : 'text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-700/50'}`}>
+                <BookOpen size={18} /><span>{lang === 'bn' ? 'ডায়েরি' : 'Diary'}</span>
+              </button>
+            )}
+            {canManageHomework && (
+              <button onClick={() => setActiveTab('homework_check')} className={`flex-1 min-w-[140px] px-4 py-3 rounded-xl font-bold flex items-center justify-center gap-2 transition-all cursor-pointer ${activeTab === 'homework_check' ? 'bg-teal-50 text-teal-700 border border-teal-200 dark:bg-teal-950/60 dark:text-teal-300 dark:border-teal-900 shadow-xs' : 'text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-700/50'}`}>
+                <ClipboardCheck size={18} /><span>{lang === 'bn' ? 'হোমওয়ার্ক চেক' : 'Homework Check'}</span>
+              </button>
+            )}
+            {canSendMessages && (
+              <>
+                <button onClick={() => setActiveTab('notices')} className={`flex-1 min-w-[120px] px-4 py-3 rounded-xl font-bold flex items-center justify-center gap-2 transition-all cursor-pointer ${activeTab === 'notices' ? 'bg-amber-50 text-amber-600 border border-amber-100 dark:bg-amber-950/60 dark:text-amber-400 dark:border-amber-900 shadow-xs' : 'text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-700/50'}`}>
+                  <Bell size={18} /><span>{lang === 'bn' ? 'নোটিশ' : 'Notice'}</span>
+                </button>
+                <button onClick={() => setActiveTab('syllabus')} className={`flex-1 min-w-[120px] px-4 py-3 rounded-xl font-bold flex items-center justify-center gap-2 transition-all cursor-pointer ${activeTab === 'syllabus' ? 'bg-purple-50 text-purple-600 border border-purple-100 dark:bg-purple-950/60 dark:text-purple-400 dark:border-purple-900 shadow-xs' : 'text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-700/50'}`}>
+                   <BookOpen size={18} /><span>{lang === 'bn' ? 'সিলেবাস' : 'Syllabus'}</span>
+                </button>
+                <button onClick={() => setActiveTab('suggestion')} className={`flex-1 min-w-[120px] px-4 py-3 rounded-xl font-bold flex items-center justify-center gap-2 transition-all cursor-pointer ${activeTab === 'suggestion' ? 'bg-emerald-50 text-emerald-600 border border-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-900 shadow-xs' : 'text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-700/50'}`}>
+                   <BookOpen size={18} /><span>{lang === 'bn' ? 'সাজেশন' : 'Suggestion'}</span>
+                </button>
+              </>
+            )}
             {canManageFeedback && (
               <button
                 onClick={() => setActiveTab('feedback')}

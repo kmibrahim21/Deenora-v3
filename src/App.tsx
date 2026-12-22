@@ -8,7 +8,7 @@ import { useAuth } from "hooks/useAuth";
 import { hardReload } from "utils/reloadUtils";
 import { hasAdmissionFormAccess } from "utils/packageUtils";
 import Layout from "components/Layout";
-import { View, Class, Student, Language } from "types";
+import { View, Class, Student, Language, AdmissionInquiry } from "types";
 import { t } from "translations";
 import {
   BookOpen,
@@ -98,6 +98,9 @@ const HostelManagement = React.lazy(() => import("pages/HostelManagement"));
 const PublicInstitutionSite = React.lazy(() => import("pages/PublicInstitutionSite"));
 const PublicSiteManager = React.lazy(() =>
   import("components/PublicSiteManager").then((m) => ({ default: m.PublicSiteManager }))
+);
+const AdmissionInquiryManager = React.lazy(() =>
+  import("components/coaching/AdmissionInquiryManager").then((m) => ({ default: m.AdmissionInquiryManager }))
 );
 
 function getPublicSiteCode(): string | null {
@@ -196,6 +199,8 @@ const AuthenticatedApp: React.FC = () => {
   const [preSelectedInstitutionIds, setPreSelectedInstitutionIds] = useState<string[]>([]);
   const [preSelectedMessage, setPreSelectedMessage] = useState<string>('');
   const [isEditing, setIsEditing] = useState(false);
+  const [examsInitialTab, setExamsInitialTab] = useState<"exams" | "quick_tests">("exams");
+  const [pendingInquiryToConvert, setPendingInquiryToConvert] = useState<AdmissionInquiry | null>(null);
   const [dataVersion, setDataVersion] = useState(0);
   const [lang, setLang] = useState<Language>(
     () => (localStorage.getItem("app_lang") as Language) || "bn",
@@ -1173,7 +1178,15 @@ const AuthenticatedApp: React.FC = () => {
             }}
             onNavigateToAccounting={() => setView("accounting")}
             onNavigateToAttendance={() => setView("attendance")}
-            onNavigateToExams={() => setView("exams")}
+            onNavigateToExams={() => {
+              setExamsInitialTab("exams");
+              setView("exams");
+            }}
+            onNavigateToQuickTest={() => {
+              setExamsInitialTab("quick_tests");
+              setView("exams");
+            }}
+            onNavigateToInquiries={() => setView("coaching-inquiries")}
             onNavigateToClasses={() => setView("classes")}
             onNavigateToTeachers={() => setView("teachers")}
             onSwitchBranch={switchBranch}
@@ -1265,6 +1278,17 @@ const AuthenticatedApp: React.FC = () => {
               setPreSelectedStudentIds(ids);
               setView("voice-broadcast");
             }}
+            onConvertInquiry={(inquiry) => {
+              setPendingInquiryToConvert(inquiry);
+              setIsEditing(false);
+              setSelectedStudent({
+                student_name: inquiry.student_name,
+                guardian_phone: inquiry.phone,
+                guardian_name: inquiry.guardian_name || "",
+                class_id: inquiry.interested_class_id || selectedClass?.id || "",
+              } as Student);
+              setView("student-form");
+            }}
           />
         );
       case "teachers":
@@ -1319,15 +1343,48 @@ const AuthenticatedApp: React.FC = () => {
               returnToActiveYear();
               triggerRefresh();
             }}
-            onSuccess={(updatedStudent) => {
+            onSuccess={async (updatedStudent) => {
+              const wasConverting = Boolean(pendingInquiryToConvert);
+              if (pendingInquiryToConvert && updatedStudent?.id && madrasah?.id) {
+                try {
+                  await supabase
+                    .from("admission_inquiries")
+                    .update({
+                      status: "admitted",
+                      admitted_student_id: updatedStudent.id,
+                      updated_at: new Date().toISOString(),
+                    })
+                    .eq("id", pendingInquiryToConvert.id)
+                    .eq("institution_id", madrasah.id);
+                } catch (e) {
+                  console.error("Failed to mark inquiry as admitted:", e);
+                }
+                setPendingInquiryToConvert(null);
+              } else if (wasConverting) {
+                setPendingInquiryToConvert(null);
+              }
               if (updatedStudent) {
                 setSelectedStudent(updatedStudent);
               }
               triggerRefresh();
               isSteppingBackRef.current = true;
-              setView(isEditing && selectedStudent ? "student-details" : "students");
+              if (isEditing && selectedStudent) {
+                setView("student-details");
+              } else if (wasConverting && !selectedClass) {
+                setView(updatedStudent ? "student-details" : "coaching-inquiries");
+              } else {
+                setView(selectedClass ? "students" : (updatedStudent ? "student-details" : "classes"));
+              }
             }}
-            onCancel={() => handleBack(isEditing && selectedStudent ? "student-details" : "students")}
+            onCancel={() => {
+              const wasConverting = Boolean(pendingInquiryToConvert);
+              setPendingInquiryToConvert(null);
+              if (wasConverting && !selectedClass) {
+                handleBack("coaching-inquiries");
+              } else {
+                handleBack(isEditing && selectedStudent ? "student-details" : "students");
+              }
+            }}
             lang={lang}
           />
         );
@@ -1384,6 +1441,29 @@ const AuthenticatedApp: React.FC = () => {
           />
         );
       case "public-website":
+        if (role === "teacher" && !profile?.permissions?.can_manage_website) {
+          return (
+            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center min-h-[420px]">
+              <div className="w-16 h-16 bg-amber-500/10 text-amber-600 rounded-2xl flex items-center justify-center mb-4">
+                <ShieldAlert size={32} />
+              </div>
+              <h2 className="text-xl font-black text-slate-800 dark:text-white mb-2">
+                {lang === 'bn' ? 'পাবলিক ওয়েবসাইট অনুমতি প্রয়োজন' : 'Public Website Access Required'}
+              </h2>
+              <p className="text-sm text-slate-500 max-w-md mb-6 leading-relaxed">
+                {lang === 'bn'
+                  ? 'পাবলিক ওয়েবসাইট ও অনলাইন ভর্তি পরিচালনা করার অনুমতি আপনার অ্যাকাউন্টে দেওয়া হয়নি।'
+                  : 'You do not have permission to manage the public website.'}
+              </p>
+              <button
+                onClick={() => handleBack('teacheraccount')}
+                className="px-6 py-2.5 bg-blue-600 text-white rounded-xl font-bold text-sm shadow-md hover:bg-blue-700 transition-all"
+              >
+                {lang === 'bn' ? 'ফিরে যান' : 'Go Back'}
+              </button>
+            </div>
+          );
+        }
         return (
           <PublicSiteManager
             madrasah={madrasah}
@@ -1391,7 +1471,7 @@ const AuthenticatedApp: React.FC = () => {
             activeYear={selectedYear || activeYear}
             onApproved={() => triggerRefresh()}
             onUpdated={() => refreshMadrasah()}
-            onBack={() => setView('account')}
+            onBack={() => setView(role === 'teacher' ? 'teacheraccount' : 'account')}
             isPageMode={true}
           />
         );
@@ -1579,7 +1659,9 @@ const AuthenticatedApp: React.FC = () => {
         if (typeof configObj === 'string') {
           try { configObj = JSON.parse(configObj); } catch (e) { configObj = {}; }
         }
-        const hasHifzTrackerAccess = isSuperAdminOrManager || configObj?.modules?.hifz_tracker === true;
+        const isModuleEnabledHifz = isSuperAdminOrManager || configObj?.modules?.hifz_tracker === true;
+        const isPermittedTeacherHifz = role !== 'teacher' || profile?.permissions?.can_manage_hifz === true;
+        const hasHifzTrackerAccess = isModuleEnabledHifz && isPermittedTeacherHifz;
         if (!hasHifzTrackerAccess) {
           return (
             <div className="flex-1 flex flex-col items-center justify-center p-8 text-center min-h-[420px]">
@@ -1590,12 +1672,16 @@ const AuthenticatedApp: React.FC = () => {
                 {lang === 'bn' ? 'হিফজ ও সবক ট্র্যাকার পারমিশন প্রয়োজন' : 'Hifz & Sabaq Tracker Access Required'}
               </h2>
               <p className="text-sm text-slate-500 max-w-md mb-6 leading-relaxed">
-                {lang === 'bn'
-                  ? 'আপনার প্রতিষ্ঠানে হিফজ ও সবক ট্র্যাকার মডিউলটি এখনো সক্রিয় করা হয়নি। এটি সক্রিয় করতে সুপার অ্যাডমিনের সাথে যোগাযোগ করুন।'
-                  : 'Hifz & Sabaq Tracker is not enabled for your institution. Please contact the super admin.'}
+                {!isModuleEnabledHifz
+                  ? (lang === 'bn'
+                      ? 'আপনার প্রতিষ্ঠানে হিফজ ও সবক ট্র্যাকার মডিউলটি এখনো সক্রিয় করা হয়নি। এটি সক্রিয় করতে সুপার অ্যাডমিনের সাথে যোগাযোগ করুন।'
+                      : 'Hifz & Sabaq Tracker is not enabled for your institution. Please contact the super admin.')
+                  : (lang === 'bn'
+                      ? 'হিফজ ও সবক ট্র্যাকার ব্যবহারের জন্য আপনার শিক্ষক অ্যাকাউন্টে অনুমতি দেওয়া হয়নি। অ্যাডমিনের সাথে যোগাযোগ করুন।'
+                      : 'You do not have Hifz Tracker permission on your teacher account. Please contact your admin.')}
               </p>
               <button
-                onClick={() => handleBack("account")}
+                onClick={() => handleBack(role === 'teacher' ? 'teacheraccount' : 'account')}
                 className="px-6 py-2.5 bg-blue-600 text-white rounded-xl font-bold text-sm shadow-md hover:bg-blue-700 transition-all"
               >
                 {lang === 'bn' ? 'ফিরে যান' : 'Go Back'}
@@ -1774,11 +1860,44 @@ const AuthenticatedApp: React.FC = () => {
           <Exams
             lang={lang}
             madrasah={madrasah}
-            onBack={() => handleBack("home")}
+            onBack={() => {
+              setExamsInitialTab("exams");
+              handleBack("home");
+            }}
             role={role}
             onNavigateToFinalResults={() => setView("final-results")}
             profile={profile}
             activeYear={selectedYear || activeYear}
+            initialTab={examsInitialTab}
+          />
+        );
+      case "coaching-inquiries":
+        return (
+          <AdmissionInquiryManager
+            lang={lang}
+            madrasah={madrasah}
+            readOnly={
+              isHistoricalMode || (
+                role !== "madrasah_admin" &&
+                role !== "super_admin" &&
+                !profile?.permissions?.can_manage_students
+              )
+            }
+            profile={profile}
+            role={role}
+            dataVersion={dataVersion}
+            onBack={() => handleBack("home")}
+            onConvertToStudent={(inquiry) => {
+              setPendingInquiryToConvert(inquiry);
+              setIsEditing(false);
+              setSelectedStudent({
+                student_name: inquiry.student_name,
+                guardian_phone: inquiry.phone,
+                guardian_name: inquiry.guardian_name || "",
+                class_id: inquiry.interested_class_id || "",
+              } as Student);
+              setView("student-form");
+            }}
           />
         );
       case "final-results":
@@ -1792,22 +1911,95 @@ const AuthenticatedApp: React.FC = () => {
           />
         );
       case "library":
+        if (role === "teacher" && !profile?.permissions?.can_manage_library) {
+          return (
+            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center min-h-[420px]">
+              <div className="w-16 h-16 bg-amber-500/10 text-amber-600 rounded-2xl flex items-center justify-center mb-4">
+                <ShieldAlert size={32} />
+              </div>
+              <h2 className="text-xl font-black text-slate-800 dark:text-white mb-2">
+                {lang === 'bn' ? 'লাইব্রেরি অনুমতি প্রয়োজন' : 'Library Access Required'}
+              </h2>
+              <p className="text-sm text-slate-500 max-w-md mb-6 leading-relaxed">
+                {lang === 'bn'
+                  ? 'লাইব্রেরি ব্যবস্থাপনা ব্যবহারের অনুমতি আপনার অ্যাকাউন্টে দেওয়া হয়নি।'
+                  : 'You do not have permission to access Library Management.'}
+              </p>
+              <button
+                onClick={() => handleBack('teacheraccount')}
+                className="px-6 py-2.5 bg-blue-600 text-white rounded-xl font-bold text-sm shadow-md hover:bg-blue-700 transition-all"
+              >
+                {lang === 'bn' ? 'ফিরে যান' : 'Go Back'}
+              </button>
+            </div>
+          );
+        }
         return <LibraryPattern lang={lang} madrasah={madrasah} profile={profile} />;
       case "messages":
+        if (
+          role === "teacher" &&
+          !profile?.permissions?.can_send_messages &&
+          !profile?.permissions?.can_manage_homework
+        ) {
+          return (
+            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center min-h-[420px]">
+              <div className="w-16 h-16 bg-amber-500/10 text-amber-600 rounded-2xl flex items-center justify-center mb-4">
+                <ShieldAlert size={32} />
+              </div>
+              <h2 className="text-xl font-black text-slate-800 dark:text-white mb-2">
+                {lang === 'bn' ? 'বার্তা ও হোমওয়ার্ক অনুমতি প্রয়োজন' : 'Messages & Homework Access Required'}
+              </h2>
+              <p className="text-sm text-slate-500 max-w-md mb-6 leading-relaxed">
+                {lang === 'bn'
+                  ? 'বার্তা বা হোমওয়ার্ক চেক করার অনুমতি আপনার অ্যাকাউন্টে দেওয়া হয়নি।'
+                  : 'You do not have permission to access messages or homework check.'}
+              </p>
+              <button
+                onClick={() => handleBack('teacheraccount')}
+                className="px-6 py-2.5 bg-blue-600 text-white rounded-xl font-bold text-sm shadow-md hover:bg-blue-700 transition-all"
+              >
+                {lang === 'bn' ? 'ফিরে যান' : 'Go Back'}
+              </button>
+            </div>
+          );
+        }
         return (
           <MessagesPattern
             lang={lang}
             madrasah={madrasah}
             profile={profile}
-            onBack={() => handleBack('account')}
+            onBack={() => handleBack(role === 'teacher' ? 'teacheraccount' : 'account')}
           />
         );
       case "class-routine":
+        if (role === "teacher" && !profile?.permissions?.can_manage_routine) {
+          return (
+            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center min-h-[420px]">
+              <div className="w-16 h-16 bg-amber-500/10 text-amber-600 rounded-2xl flex items-center justify-center mb-4">
+                <ShieldAlert size={32} />
+              </div>
+              <h2 className="text-xl font-black text-slate-800 dark:text-white mb-2">
+                {lang === 'bn' ? 'ক্লাস রুটিন অনুমতি প্রয়োজন' : 'Class Routine Access Required'}
+              </h2>
+              <p className="text-sm text-slate-500 max-w-md mb-6 leading-relaxed">
+                {lang === 'bn'
+                  ? 'ক্লাস রুটিন পরিচালনা করার অনুমতি আপনার অ্যাকাউন্টে দেওয়া হয়নি।'
+                  : 'You do not have permission to manage class routines.'}
+              </p>
+              <button
+                onClick={() => handleBack('teacheraccount')}
+                className="px-6 py-2.5 bg-blue-600 text-white rounded-xl font-bold text-sm shadow-md hover:bg-blue-700 transition-all"
+              >
+                {lang === 'bn' ? 'ফিরে যান' : 'Go Back'}
+              </button>
+            </div>
+          );
+        }
         return (
           <ClassRoutine
             lang={lang}
             madrasah={madrasah}
-            onBack={() => handleBack('academic-documents')}
+            onBack={() => handleBack(role === 'teacher' ? 'teacheraccount' : 'academic-documents')}
             profile={profile}
           />
         );
@@ -1844,11 +2036,34 @@ const AuthenticatedApp: React.FC = () => {
           />
         );
       case "id-cards":
+        if (role === "teacher" && !profile?.permissions?.can_manage_id_cards) {
+          return (
+            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center min-h-[420px]">
+              <div className="w-16 h-16 bg-amber-500/10 text-amber-600 rounded-2xl flex items-center justify-center mb-4">
+                <ShieldAlert size={32} />
+              </div>
+              <h2 className="text-xl font-black text-slate-800 dark:text-white mb-2">
+                {lang === 'bn' ? 'আইডি কার্ড অনুমতি প্রয়োজন' : 'ID Card Access Required'}
+              </h2>
+              <p className="text-sm text-slate-500 max-w-md mb-6 leading-relaxed">
+                {lang === 'bn'
+                  ? 'আইডি কার্ড তৈরি ও ডাউনলোড করার অনুমতি আপনার অ্যাকাউন্টে দেওয়া হয়নি।'
+                  : 'You do not have permission to generate or download ID cards.'}
+              </p>
+              <button
+                onClick={() => handleBack('teacheraccount')}
+                className="px-6 py-2.5 bg-blue-600 text-white rounded-xl font-bold text-sm shadow-md hover:bg-blue-700 transition-all"
+              >
+                {lang === 'bn' ? 'ফিরে যান' : 'Go Back'}
+              </button>
+            </div>
+          );
+        }
         return (
           <IdCards
             lang={lang}
             madrasah={madrasah}
-            onBack={() => handleBack('academic-documents')}
+            onBack={() => handleBack(role === 'teacher' ? 'teacheraccount' : 'academic-documents')}
             profile={profile}
             activeYear={selectedYear || activeYear}
           />
@@ -1945,7 +2160,15 @@ const AuthenticatedApp: React.FC = () => {
             }}
             onNavigateToAccounting={() => setView("accounting")}
             onNavigateToAttendance={() => setView("attendance")}
-            onNavigateToExams={() => setView("exams")}
+            onNavigateToExams={() => {
+              setExamsInitialTab("exams");
+              setView("exams");
+            }}
+            onNavigateToQuickTest={() => {
+              setExamsInitialTab("quick_tests");
+              setView("exams");
+            }}
+            onNavigateToInquiries={() => setView("coaching-inquiries")}
             onNavigateToClasses={() => setView("classes")}
             onNavigateToTeachers={() => setView("teachers")}
             onSwitchBranch={switchBranch}

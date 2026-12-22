@@ -19,8 +19,10 @@ import { TeacherPayrollManager } from 'components/finance/TeacherPayrollManager'
 import { extractVoucherNo, stripVoucherTag, appendVoucherTag } from '../utils/voucherHelper';
 import { generateVoucherPDF_Universal, generateDailyClosingPDF_Universal } from '../utils/pdfGenerator';
 import { DailyClosingSummaryData } from '../components/pdf/DailyClosingTemplate';
+import { CoachingCourseFeePanel } from 'components/finance/CoachingCourseFeePanel';
+import { isCoachingInstitution } from '../utils/coachingHelper';
 
-type AccountingTab = 'overview' | 'ledger' | 'automation' | 'fees' | 'donations' | 'payroll' | 'sms' | 'summary' | 'structures' | 'add-ledger';
+type AccountingTab = 'overview' | 'ledger' | 'automation' | 'fees' | 'coaching_courses' | 'donations' | 'payroll' | 'sms' | 'summary' | 'structures' | 'add-ledger';
 
 interface LedgerCategoryItem {
   name: string;
@@ -162,14 +164,22 @@ interface AccountingProps {
 
 const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, profile, activeYear, triggerRefresh, initialTab }) => {
   const isTeacher = role === 'teacher';
-  const canViewReports = !isTeacher || !!profile?.permissions?.can_view_reports;
+  const isAccountingReadOnly =
+    isTeacher &&
+    !profile?.permissions?.can_manage_accounting &&
+    (Boolean(profile?.permissions?.can_view_accounting_only) || Boolean(profile?.permissions?.can_view_reports));
+  const canViewReports =
+    !isTeacher ||
+    Boolean(profile?.permissions?.can_view_reports) ||
+    Boolean(profile?.permissions?.can_view_accounting_only);
   const isMadrasah = !madrasah?.institution_type || madrasah.institution_type === 'madrasah';
+  const isCoaching = isCoachingInstitution(madrasah);
   const accountingModuleEnabled = parseInstitutionConfig(madrasah?.config_json)?.modules?.accounting !== false;
   const showDonationsTab =
     isMadrasah &&
     (role === 'super_admin' ||
       (accountingModuleEnabled &&
-        (role === 'madrasah_admin' || role === 'accountant' || role === 'manager' || !isTeacher || !!profile?.permissions?.accounting || !!profile?.permissions?.can_manage_accounting)));
+        (role === 'madrasah_admin' || role === 'accountant' || role === 'manager' || !isTeacher || !!profile?.permissions?.accounting || !!profile?.permissions?.can_manage_accounting || !!profile?.permissions?.can_view_accounting_only)));
 
   const [activeTab, setActiveTab] = useState<AccountingTab>(() => {
     const openDonationsFlag = localStorage.getItem('open_donations_tab') === 'true';
@@ -212,7 +222,7 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
   const isDark = madrasah?.theme === 'dark';
   const isOnline = useOfflineStatus();
   const feeEngine = madrasah?.config_json?.fee_engine || 'school';
-  const canDeleteAccounting = (madrasah?.config_json as any)?.features?.delete_accounting === true;
+  const canDeleteAccounting = !isAccountingReadOnly && (madrasah?.config_json as any)?.features?.delete_accounting === true;
 
   const [type, setType] = useState<'income' | 'expense'>('income');
   const [customCategories, setCustomCategories] = useState<CustomLedgerCategories>({
@@ -587,11 +597,13 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
         setActiveTab('fees');
       } else if (initialTab === 'donations' && !showDonationsTab) {
         setActiveTab('fees');
+      } else if (isAccountingReadOnly && (initialTab === 'add-ledger' || initialTab === 'structures')) {
+        setActiveTab('fees');
       } else {
         setActiveTab(initialTab);
       }
     }
-  }, [initialTab, canViewReports, showDonationsTab]);
+  }, [initialTab, canViewReports, showDonationsTab, isAccountingReadOnly]);
 
   useEffect(() => {
     if (!canViewReports && activeTab === 'summary') {
@@ -600,7 +612,13 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
     if (!showDonationsTab && activeTab === 'donations') {
       setActiveTab('fees');
     }
-  }, [canViewReports, showDonationsTab, activeTab]);
+    if (!isCoaching && activeTab === 'coaching_courses') {
+      setActiveTab('fees');
+    }
+    if (isAccountingReadOnly && (activeTab === 'add-ledger' || activeTab === 'structures')) {
+      setActiveTab('fees');
+    }
+  }, [canViewReports, showDonationsTab, activeTab, isAccountingReadOnly, isCoaching]);
 
   useEffect(() => {
     localStorage.setItem('accounting_historyTab', historyTab);
@@ -746,6 +764,7 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
   };
 
   const handleDeleteLedger = async () => {
+    if (isAccountingReadOnly) return;
     if (!madrasah?.id || deleteConfirm.ids.length === 0) return;
     if (!isOnline) {
       alert("Internet required to delete ledger entry.");
@@ -885,6 +904,7 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
   };
 
   const handleSyncAndRepairFees = async () => {
+    if (isAccountingReadOnly) return;
     if (!madrasah?.id) return;
     if (!isOnline) {
       alert(lang === 'bn' ? "ডাটা সংশোধন করতে ইন্টারনেট সংযোগ প্রয়োজন।" : "Internet connection required to sync and repair data.");
@@ -1199,6 +1219,7 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
   };
 
   const handleAddCustomCategory = async () => {
+    if (isAccountingReadOnly) return;
     const trimmed = newCatName.trim();
     if (!trimmed || !madrasah?.id) return;
 
@@ -1308,6 +1329,7 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
   };
 
   const handleRemoveCustomCategory = async (catType: 'income' | 'expense', catName: string) => {
+    if (isAccountingReadOnly) return;
     if (!madrasah?.id) return;
     const defaults = catType === 'income' ? defaultIncomeCategories : defaultExpenseCategories;
     const isDefault = defaults.includes(catName);
@@ -1351,6 +1373,7 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
   };
 
   const handleBatchSaveLedger = async () => {
+    if (isAccountingReadOnly) return;
     if (!madrasah?.id) return;
     if (!isOnline) {
       showToast(lang === 'bn' ? 'লেনদেন সংরক্ষণের জন্য ইন্টারনেট প্রয়োজন।' : 'Internet connection required to save entries.', 'error');
@@ -1538,6 +1561,21 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
         </div>
       </div>
 
+      {isAccountingReadOnly && (
+        <div className={`mx-1 px-4 py-2.5 rounded-2xl border flex items-center gap-2 text-xs sm:text-sm font-black font-noto ${
+          isDark
+            ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+            : 'bg-amber-50 border-amber-200 text-amber-800'
+        }`}>
+          <span>👁️</span>
+          <span>
+            {lang === 'bn'
+              ? 'শুধু দেখার মোড (View Only) — বেতন আদায় বা পরিবর্তন বন্ধ আছে'
+              : 'View Only Mode — fee collection and modifications are disabled'}
+          </span>
+        </div>
+      )}
+
       {/* Main Tabs */}
       <div className="px-1">
         <div className={`flex p-1.5 rounded-[2rem] border overflow-x-auto no-scrollbar gap-1 ${isDark ? 'bg-slate-800/80 border-slate-700/50' : 'bg-slate-100/80 border-slate-200/50'}`}>
@@ -1547,18 +1585,30 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
           >
             {lang === 'bn' ? 'শিক্ষার্থী ফি' : 'Student Fees'}
           </button>
-          <button 
-            onClick={() => { setActiveTab('structures'); setSelectedStudentForDetail(null); }} 
-            className={`flex-1 min-w-[90px] py-3 text-[10px] font-black uppercase tracking-widest rounded-[1.5rem] transition-all duration-300 whitespace-nowrap ${activeTab === 'structures' ? (isDark ? 'bg-slate-900 text-blue-400 shadow-sm border border-slate-700/50' : 'bg-white text-[#2563EB] shadow-sm border border-slate-200/50') : 'text-slate-400 hover:text-slate-600'}`}
-          >
-            {lang === 'bn' ? 'ফি সেটিংস' : 'Fee Settings'}
-          </button>
-          <button 
-            onClick={() => { setActiveTab('add-ledger'); setSelectedStudentForDetail(null); }} 
-            className={`flex-1 min-w-[90px] py-3 text-[10px] font-black uppercase tracking-widest rounded-[1.5rem] transition-all duration-300 whitespace-nowrap ${activeTab === 'add-ledger' ? (isDark ? 'bg-slate-900 text-blue-400 shadow-sm border border-slate-700/50' : 'bg-white text-[#2563EB] shadow-sm border border-slate-200/50') : 'text-slate-400 hover:text-slate-600'}`}
-          >
-            {lang === 'bn' ? 'লেনদেন' : 'Transactions'}
-          </button>
+          {isCoaching && (
+            <button
+              onClick={() => { setActiveTab('coaching_courses'); setSelectedStudentForDetail(null); }}
+              className={`flex-1 min-w-[116px] py-3 px-2 text-[10px] font-black uppercase tracking-widest rounded-[1.5rem] transition-all duration-300 whitespace-nowrap ${activeTab === 'coaching_courses' ? (isDark ? 'bg-slate-900 text-emerald-400 shadow-sm border border-emerald-500/40' : 'bg-white text-emerald-600 shadow-sm border border-emerald-200') : 'text-slate-400 hover:text-slate-600'}`}
+            >
+              {lang === 'bn' ? 'কোর্স ফি ও মেয়াদ' : 'Course Fees'}
+            </button>
+          )}
+          {!isAccountingReadOnly && (
+            <>
+              <button 
+                onClick={() => { setActiveTab('structures'); setSelectedStudentForDetail(null); }} 
+                className={`flex-1 min-w-[90px] py-3 text-[10px] font-black uppercase tracking-widest rounded-[1.5rem] transition-all duration-300 whitespace-nowrap ${activeTab === 'structures' ? (isDark ? 'bg-slate-900 text-blue-400 shadow-sm border border-slate-700/50' : 'bg-white text-[#2563EB] shadow-sm border border-slate-200/50') : 'text-slate-400 hover:text-slate-600'}`}
+              >
+                {lang === 'bn' ? 'ফি সেটিংস' : 'Fee Settings'}
+              </button>
+              <button 
+                onClick={() => { setActiveTab('add-ledger'); setSelectedStudentForDetail(null); }} 
+                className={`flex-1 min-w-[90px] py-3 text-[10px] font-black uppercase tracking-widest rounded-[1.5rem] transition-all duration-300 whitespace-nowrap ${activeTab === 'add-ledger' ? (isDark ? 'bg-slate-900 text-blue-400 shadow-sm border border-slate-700/50' : 'bg-white text-[#2563EB] shadow-sm border border-slate-200/50') : 'text-slate-400 hover:text-slate-600'}`}
+              >
+                {lang === 'bn' ? 'লেনদেন' : 'Transactions'}
+              </button>
+            </>
+          )}
           {showDonationsTab && (
             <button
               onClick={() => { setActiveTab('donations'); setSelectedStudentForDetail(null); }}
@@ -1589,6 +1639,7 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
             madrasah={madrasah!}
             lang={lang}
             classes={classes}
+            readOnly={isAccountingReadOnly}
             onBack={() => {
               setSelectedStudentForDetail(null);
               handleTriggerRefresh();
@@ -1601,17 +1652,30 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
           <div className={(activeTab === 'fees' || activeTab === 'structures') && madrasah ? 'block' : 'hidden'}>
             <>
               {feeEngine === 'school' && (
-                <SchoolFeeEngine activeTab={activeTab === 'structures' ? 'structures' : 'fees'} madrasah={madrasah} lang={lang} classes={classes} onStudentClick={(student) => setSelectedStudentForDetail(student)} role={role} profile={profile} activeYear={activeYear} triggerRefresh={handleTriggerRefresh} refreshKey={refreshKey} />
+                <SchoolFeeEngine activeTab={activeTab === 'structures' && !isAccountingReadOnly ? 'structures' : 'fees'} madrasah={madrasah} lang={lang} classes={classes} onStudentClick={(student) => setSelectedStudentForDetail(student)} role={role} profile={profile} activeYear={activeYear} triggerRefresh={handleTriggerRefresh} refreshKey={refreshKey} readOnly={isAccountingReadOnly} />
               )}
               {feeEngine === 'qawmi' && (
-                <QawmiFeeEngine activeTab={activeTab === 'structures' ? 'structures' : 'fees'} madrasah={madrasah} lang={lang} classes={classes} onStudentClick={(student) => setSelectedStudentForDetail(student)} role={role} profile={profile} activeYear={activeYear} triggerRefresh={handleTriggerRefresh} refreshKey={refreshKey} />
+                <QawmiFeeEngine activeTab={activeTab === 'structures' && !isAccountingReadOnly ? 'structures' : 'fees'} madrasah={madrasah} lang={lang} classes={classes} onStudentClick={(student) => setSelectedStudentForDetail(student)} role={role} profile={profile} activeYear={activeYear} triggerRefresh={handleTriggerRefresh} refreshKey={refreshKey} readOnly={isAccountingReadOnly} />
               )}
               {/* Default to School Engine for others for now */}
               {feeEngine !== 'school' && feeEngine !== 'qawmi' && (
-                <SchoolFeeEngine activeTab={activeTab === 'structures' ? 'structures' : 'fees'} madrasah={madrasah} lang={lang} classes={classes} onStudentClick={(student) => setSelectedStudentForDetail(student)} role={role} profile={profile} activeYear={activeYear} triggerRefresh={handleTriggerRefresh} refreshKey={refreshKey} />
+                <SchoolFeeEngine activeTab={activeTab === 'structures' && !isAccountingReadOnly ? 'structures' : 'fees'} madrasah={madrasah} lang={lang} classes={classes} onStudentClick={(student) => setSelectedStudentForDetail(student)} role={role} profile={profile} activeYear={activeYear} triggerRefresh={handleTriggerRefresh} refreshKey={refreshKey} readOnly={isAccountingReadOnly} />
               )}
             </>
           </div>
+
+          {activeTab === 'coaching_courses' && isCoaching && madrasah && (
+            <CoachingCourseFeePanel
+              madrasah={madrasah}
+              lang={lang}
+              classes={classes}
+              profile={profile}
+              activeYear={activeYear}
+              refreshKey={refreshKey}
+              readOnly={isAccountingReadOnly}
+              triggerRefresh={handleTriggerRefresh}
+            />
+          )}
 
           {activeTab === 'donations' && showDonationsTab && (
             <Donations
@@ -1623,6 +1687,7 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
               activeYear={activeYear}
               triggerRefresh={handleTriggerRefresh}
               embeddedInAccounting={true}
+              readOnly={isAccountingReadOnly}
             />
           )}
 
@@ -1633,6 +1698,7 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
               role={role}
               triggerRefresh={handleTriggerRefresh}
               refreshKey={refreshKey}
+              readOnly={isAccountingReadOnly}
             />
           )}
 

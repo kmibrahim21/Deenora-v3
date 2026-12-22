@@ -102,7 +102,7 @@ const Attendance: React.FC<AttendanceProps> = ({
     setConfirmArchivedAttendance(false);
   }, [isViewingArchivedYear, viewedAcademicYear?.id]);
   const isTeacher = profile?.role === 'teacher';
-  const canManageAttendance = !isTeacher || profile?.permissions?.can_manage_attendance;
+  const canManageAttendance = !isTeacher || Boolean(profile?.permissions?.can_manage_attendance);
   const qrAttendanceEnabled = useMemo(() => {
     let cfg: any = madrasah?.config_json;
     if (typeof cfg === 'string') {
@@ -114,9 +114,11 @@ const Attendance: React.FC<AttendanceProps> = ({
     }
     return cfg?.modules?.qr_attendance === true;
   }, [madrasah?.config_json]);
+  const canUseQrOnly = isTeacher && !canManageAttendance && Boolean(profile?.permissions?.can_use_qr_attendance) && qrAttendanceEnabled;
+  const canUseQrScanner = (canManageAttendance || canUseQrOnly) && qrAttendanceEnabled;
   const isDark = madrasah?.theme === 'dark';
 
-  if (!canManageAttendance) {
+  if (!canManageAttendance && !canUseQrOnly) {
     return (
       <div className="flex flex-col items-center justify-center h-[60vh] text-center p-6">
         <AlertCircle size={60} className="text-red-500 mb-4" />
@@ -2575,6 +2577,78 @@ const Attendance: React.FC<AttendanceProps> = ({
     }
   };
 
+  if (canUseQrOnly) {
+    return (
+      <div className={`space-y-6 animate-in fade-in duration-500 pb-20 ${isDark ? 'text-slate-100' : 'text-slate-900'}`}>
+        <div className="flex items-center justify-between px-2">
+          <div className="flex items-center gap-3">
+            <button onClick={onBack} className={`w-10 h-10 rounded-xl flex items-center justify-center border shadow-sm active:scale-95 transition-all ${isDark ? 'bg-slate-800 text-blue-400 border-slate-700' : 'bg-blue-50 text-[#2563EB] border-blue-100'}`}>
+              <ArrowLeft size={20} />
+            </button>
+            <h1 className={`text-xl font-black font-noto ${isDark ? 'text-slate-100' : 'text-[#1E293B]'}`}>
+              {lang === 'bn' ? 'QR স্ক্যান হাজিরা' : 'QR Scan Attendance'}
+            </h1>
+          </div>
+        </div>
+
+        <div className={`rounded-[2rem] border p-8 text-center max-w-lg mx-auto shadow-bubble space-y-5 ${isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100'}`}>
+          <div className={`w-20 h-20 rounded-3xl mx-auto flex items-center justify-center ${isDark ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30' : 'bg-emerald-50 text-emerald-600 border border-emerald-100'}`}>
+            <QrCode size={40} />
+          </div>
+          <div className="space-y-2">
+            <h2 className={`text-xl font-black font-noto ${isDark ? 'text-white' : 'text-slate-900'}`}>
+              {lang === 'bn' ? 'QR কোড স্ক্যান করে হাজিরা নিন' : 'Take Attendance via QR Scan'}
+            </h2>
+            <p className={`text-sm font-noto ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+              {lang === 'bn'
+                ? 'আপনাকে শুধুমাত্র QR স্ক্যান হাজিরার অনুমতি দেওয়া হয়েছে। শিক্ষার্থীর আইডি কার্ডের QR কোড স্ক্যান করতে নিচের বাটনে ক্লিক করুন।'
+                : 'You have QR attendance access only. Click the button below to scan student ID card QR codes.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowQrScannerModal(true)}
+            className="w-full py-4 px-6 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-black font-noto text-base flex items-center justify-center gap-2.5 shadow-lg active:scale-95 transition-all"
+          >
+            <QrCode size={22} />
+            {lang === 'bn' ? 'QR স্ক্যানার চালু করুন' : 'Open QR Scanner'}
+          </button>
+        </div>
+
+        {canUseQrScanner && (
+          <QrAttendanceScannerModal
+            isOpen={showQrScannerModal}
+            onClose={() => setShowQrScannerModal(false)}
+            madrasah={madrasah}
+            selectedDate={date}
+            activeSession={selectedSession}
+            sessions={sessions}
+            activeYearId={activeYear?.id || madrasah?.config_json?.active_academic_year_id || null}
+            userId={userId}
+            classes={classes}
+            lang={lang}
+            isDark={isDark}
+            allowedClassIds={
+              profile?.role === 'teacher' &&
+              Array.isArray(profile?.permissions?.allowed_classes) &&
+              profile.permissions.allowed_classes.length > 0
+                ? profile.permissions.allowed_classes
+                : undefined
+            }
+            onAttendanceUpdated={async () => {
+              await requestManager.invalidatePattern('attendance');
+              await requestManager.invalidatePattern('fetch:attendance');
+              if (madrasah?.id) {
+                await requestManager.invalidatePattern(`stats:${madrasah.id}`);
+              }
+              triggerRefresh?.();
+            }}
+          />
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className={`space-y-6 animate-in fade-in duration-500 pb-20 ${isDark ? 'text-slate-100' : 'text-slate-900'}`}>
       {downloadingReport && (
@@ -2623,7 +2697,7 @@ const Attendance: React.FC<AttendanceProps> = ({
           <h1 className={`text-xl font-black font-noto ${isDark ? 'text-slate-100' : 'text-[#1E293B]'}`}>{t('attendance_daily', lang)}</h1>
         </div>
         <div className="flex items-center gap-2">
-          {canManageAttendance && qrAttendanceEnabled && (
+          {canUseQrScanner && (
             <button
               type="button"
               onClick={() => setShowQrScannerModal(true)}
@@ -5199,7 +5273,7 @@ const Attendance: React.FC<AttendanceProps> = ({
         onlyApproved
       />
 
-      {canManageAttendance && qrAttendanceEnabled && (
+      {canUseQrScanner && (
         <QrAttendanceScannerModal
           isOpen={showQrScannerModal}
           onClose={() => setShowQrScannerModal(false)}

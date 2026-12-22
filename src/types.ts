@@ -400,6 +400,16 @@ export interface Profile {
     can_send_messages?: boolean;
     can_manage_hostel?: boolean;
     is_hostel_kitchen?: boolean;
+    can_manage_hifz?: boolean;
+    can_manage_library?: boolean;
+    can_manage_id_cards?: boolean;
+    can_manage_routine?: boolean;
+    can_use_qr_attendance?: boolean;
+    can_manage_homework?: boolean;
+    can_manage_website?: boolean;
+    can_view_accounting_only?: boolean;
+    can_view_students_only?: boolean;
+    can_view_results_only?: boolean;
     voice_dashboard?: boolean;
     donations?: boolean;
     allowed_classes?: string[];
@@ -415,6 +425,10 @@ export interface Class {
   class_name: string;
   sort_order?: number | null;
   created_at?: string;
+  batch_days?: string | null;
+  batch_time?: string | null;
+  course_duration_months?: number | null;
+  default_course_fee?: number | null;
 }
 
 export interface Student {
@@ -455,6 +469,12 @@ export interface Student {
   permanent_address?: string;
   previous_institution?: string;
   previous_class?: string;
+  admission_date?: string | null;
+  course_end_date?: string | null;
+  billing_mode?: 'monthly' | 'course_package' | null;
+  course_fee_total?: number | null;
+  course_fee_paid?: number | null;
+  next_due_date?: string | null;
 }
 
 export interface Sponsor {
@@ -665,6 +685,16 @@ export interface TeacherPermissions {
   can_send_messages?: boolean;
   can_manage_hostel?: boolean;
   is_hostel_kitchen?: boolean;
+  can_manage_hifz?: boolean;
+  can_manage_library?: boolean;
+  can_manage_id_cards?: boolean;
+  can_manage_routine?: boolean;
+  can_use_qr_attendance?: boolean;
+  can_manage_homework?: boolean;
+  can_manage_website?: boolean;
+  can_view_accounting_only?: boolean;
+  can_view_students_only?: boolean;
+  can_view_results_only?: boolean;
   allowed_classes?: string[];
   teacher_id_number?: string;
   qualification?: string;
@@ -754,7 +784,8 @@ export type View =
   | 'marketer-portal'
   | 'hifz-tracker'
   | 'hostel-management'
-  | 'public-website';
+  | 'public-website'
+  | 'coaching-inquiries';
 
 export type HostelRoomGender = 'male' | 'female' | 'any';
 export type HostelResidentialType = 'residential' | 'non_residential' | 'day_care';
@@ -1179,4 +1210,44 @@ export interface SystemSettings {
   global_update_active?: boolean;
   global_update_message?: string;
   global_update_version?: number;
+}
+
+export interface CoachingQuickTestMark {
+  obtained: number;
+  absent?: boolean;
+}
+
+export interface CoachingQuickTest {
+  id: string;
+  institution_id: string;
+  academic_year_id?: string | null;
+  class_id: string;
+  test_title: string;
+  subject_name: string;
+  test_date: string;
+  full_marks: number;
+  pass_marks?: number | null;
+  marks_json?: Record<string, CoachingQuickTestMark> | null;
+  sms_sent_at?: string | null;
+  created_at?: string;
+}
+
+export type AdmissionInquiryStatus = 'new' | 'follow_up' | 'admitted' | 'lost';
+export type AdmissionInquirySource = 'সরাসরি' | 'ফোন কল' | 'ফেসবুক' | 'রেফারেন্স' | string;
+
+export interface AdmissionInquiry {
+  id: string;
+  institution_id: string;
+  student_name: string;
+  phone: string;
+  guardian_name?: string | null;
+  interested_class_id?: string | null;
+  interested_batch_name?: string | null;
+  source?: AdmissionInquirySource | null;
+  status: AdmissionInquiryStatus;
+  follow_up_date?: string | null;
+  notes?: string | null;
+  admitted_student_id?: string | null;
+  created_at?: string;
+  updated_at?: string;
 }

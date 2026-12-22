@@ -33,18 +33,28 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     if (action === 'create' && req.method === 'POST') {
-      const { class_name, institution_id, sort_order } = body;
+      const { class_name, institution_id, sort_order, batch_days, batch_time, course_duration_months, default_course_fee } = body;
       if (!class_name || !institution_id) {
         return res.status(400).json({ error: 'class_name and institution_id are required' });
       }
 
+      const insertPayload: any = {
+        class_name: String(class_name).trim(),
+        institution_id: String(institution_id).trim(),
+        sort_order: sort_order != null ? Number(sort_order) : null
+      };
+      if (batch_days !== undefined) insertPayload.batch_days = batch_days ? String(batch_days).trim() : null;
+      if (batch_time !== undefined) insertPayload.batch_time = batch_time ? String(batch_time).trim() : null;
+      if (course_duration_months !== undefined) {
+        insertPayload.course_duration_months = course_duration_months != null && course_duration_months !== '' ? Number(course_duration_months) : null;
+      }
+      if (default_course_fee !== undefined) {
+        insertPayload.default_course_fee = default_course_fee != null && default_course_fee !== '' ? Number(default_course_fee) : null;
+      }
+
       const { data, error } = await supabase
         .from('classes')
-        .insert({
-          class_name: String(class_name).trim(),
-          institution_id: String(institution_id).trim(),
-          sort_order: sort_order != null ? Number(sort_order) : null
-        })
+        .insert(insertPayload)
         .select()
         .single();
 
@@ -53,7 +63,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     if (action === 'update' && req.method === 'POST') {
-      const { id, class_name, sort_order } = body;
+      const { id, class_name, sort_order, batch_days, batch_time, course_duration_months, default_course_fee } = body;
       if (!id) {
         return res.status(400).json({ error: 'id is required' });
       }
@@ -61,6 +71,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const updateData: any = {};
       if (class_name !== undefined) updateData.class_name = String(class_name).trim();
       if (sort_order !== undefined) updateData.sort_order = sort_order != null ? Number(sort_order) : null;
+      if (batch_days !== undefined) updateData.batch_days = batch_days ? String(batch_days).trim() : null;
+      if (batch_time !== undefined) updateData.batch_time = batch_time ? String(batch_time).trim() : null;
+      if (course_duration_months !== undefined) {
+        updateData.course_duration_months = course_duration_months != null && course_duration_months !== '' ? Number(course_duration_months) : null;
+      }
+      if (default_course_fee !== undefined) {
+        updateData.default_course_fee = default_course_fee != null && default_course_fee !== '' ? Number(default_course_fee) : null;
+      }
 
       const { data, error } = await supabase
         .from('classes')

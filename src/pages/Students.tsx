@@ -3,7 +3,7 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { createPortal } from 'react-dom';
 import { ArrowLeft, Plus, Search, CheckCircle2, MessageSquare, X, BookOpen, ChevronDown, Check, PhoneCall, Smartphone, Loader2, ListChecks, MessageCircle, Phone, AlertCircle, AlertTriangle, Zap, UserX, Mic, Hash, Sparkles, Trash2, Eye, RefreshCw, Settings2, Users, Fingerprint, UserCheck, ArrowRightLeft } from 'lucide-react';
 import { supabase, offlineApi, smsApi, getAuthHeaders } from 'supabase';
-import { Class, Student, Language, Institution } from 'types';
+import { Class, Student, Language, Institution, AdmissionInquiry } from 'types';
 import { t } from 'translations';
 import { useOfflineStatus } from 'hooks/useOffline';
 import { CacheService } from 'services/cacheService';
@@ -15,6 +15,8 @@ import { isValidUUID } from 'utils/validation';
 import { useVoiceCall } from '../context/CallContext';
 import { BranchStudentTransferModal, TransferBranchOption } from '../components/branch/BranchStudentTransferModal';
 import { parseRegPattern, formatAutoRegPattern, saveInstitutionAutoRegConfig } from '../utils/autoRegHelper';
+import { formatMoney, formatShortCoachingDate, getCoachingAlertState, isCoachingInstitution } from '../utils/coachingHelper';
+import { AdmissionInquiryManager } from '../components/coaching/AdmissionInquiryManager';
 
 interface StudentsProps {
   selectedClass: Class;
@@ -32,6 +34,7 @@ interface StudentsProps {
   profile?: any;
   onNavigateToWallet?: () => void;
   onNavigateToVoiceBroadcast?: (ids: string[]) => void;
+  onConvertInquiry?: (inquiry: AdmissionInquiry) => void;
   selectedYear?: any;
   activeYear?: any;
   readOnly?: boolean;
@@ -39,8 +42,10 @@ interface StudentsProps {
 
 const PAGE_SIZE = 50;
 
-const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAddClick, onBack, lang, dataVersion, triggerRefresh, canAdd, canSendSMS, canUseVoice, institutionId, madrasah, profile, onNavigateToWallet, onNavigateToVoiceBroadcast, selectedYear, activeYear, readOnly = false }) => {
+const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAddClick, onBack, lang, dataVersion, triggerRefresh, canAdd, canSendSMS, canUseVoice, institutionId, madrasah, profile, onNavigateToWallet, onNavigateToVoiceBroadcast, onConvertInquiry, selectedYear, activeYear, readOnly = false }) => {
   const effectiveInstitutionId = institutionId || madrasah?.id;
+  const isStudentsReadOnly = !canAdd && !readOnly && profile?.role === 'teacher' && Boolean(profile?.permissions?.can_view_students_only);
+  const [showInquiriesView, setShowInquiriesView] = useState(false);
   const [students, setStudents] = useState<Student[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -656,7 +661,8 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
     try {
       // 1. Prepare fields
       const extraFieldsStr = 'gender, nationality, religion, father_name, father_occupation, mother_occupation, guardian_relation, permanent_address, previous_institution, previous_class, ';
-      const baseFields = `id, institution_id, student_name, name_en, guardian_phone, guardian_phone_2, roll, guardian_name, mother_name, registration_number, class_id, sub_class_id, admission_number, date_of_birth, blood_group, address, academic_year_id, section, is_active, photo_url, notes, ${(window as any)._hasExtraCols !== false ? extraFieldsStr : ''}classes(class_name)`;
+      const coachingFieldsStr = isCoachingInstitution(madrasah) ? 'admission_date, course_end_date, billing_mode, course_fee_total, course_fee_paid, next_due_date, ' : '';
+      const baseFields = `id, institution_id, student_name, name_en, guardian_phone, guardian_phone_2, roll, guardian_name, mother_name, registration_number, class_id, sub_class_id, admission_number, date_of_birth, blood_group, address, academic_year_id, section, is_active, photo_url, notes, ${coachingFieldsStr}${(window as any)._hasExtraCols !== false ? extraFieldsStr : ''}classes(class_name)`;
       let selectFields = (window as any)._hasMotherName === false ? baseFields.replace('mother_name, ', '') : baseFields;
       if ((window as any)._hasSubClassId === false) selectFields = selectFields.replace('sub_class_id, ', '');
       if ((window as any)._hasSection === false) selectFields = selectFields.replace('section, ', '');
@@ -942,6 +948,27 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
   const canSendFreeSMS = true;
   const isDark = madrasah?.theme === 'dark';
 
+  if (isCoachingInstitution(madrasah) && showInquiriesView) {
+    return (
+      <AdmissionInquiryManager
+        lang={lang}
+        madrasah={madrasah || null}
+        readOnly={readOnly || isStudentsReadOnly}
+        onBack={() => setShowInquiriesView(false)}
+        profile={profile}
+        role={profile?.role}
+        dataVersion={dataVersion}
+        onConvertToStudent={(inquiry) => {
+          if (onConvertInquiry) {
+            onConvertInquiry(inquiry);
+          } else {
+            onAddClick();
+          }
+        }}
+      />
+    );
+  }
+
   return (
     <div className="animate-in slide-in-from-right-4 duration-700 pb-24 space-y-8">
       {/* Enhanced Header */}
@@ -976,6 +1003,20 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
                     );
                   })()}
                 </div>
+                {isCoachingInstitution(madrasah) && (selectedClass.batch_days || selectedClass.batch_time) && (
+                  <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                    {selectedClass.batch_days && (
+                      <span className="px-2 py-0.5 rounded-lg bg-white/20 border border-white/25 text-white text-[10px] font-black font-noto">
+                        {selectedClass.batch_days}
+                      </span>
+                    )}
+                    {selectedClass.batch_time && (
+                      <span className="px-2 py-0.5 rounded-lg bg-emerald-400/25 border border-emerald-200/30 text-white text-[10px] font-black font-noto">
+                        {selectedClass.batch_time}
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -1003,13 +1044,23 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
               <ArrowRightLeft size={19} strokeWidth={2.5} />
             </button>
           )}
-          {!isSelectionMode && (
+          {!isSelectionMode && canAdd && !readOnly && (
             <button 
               onClick={() => setShowRegNoModal(true)}
               title={lang === 'bn' ? 'অটো রেজিষ্ট্রেশন নম্বর জেনারেটর' : 'Auto Registration Generator'}
               className="w-11 h-11 rounded-[1.2rem] bg-white/20 backdrop-blur-2xl text-white border border-white/30 flex items-center justify-center active:scale-90 transition-all shadow-xl hover:bg-white/30"
             >
               <Hash size={20} strokeWidth={2.5} />
+            </button>
+          )}
+          {!isSelectionMode && isCoachingInstitution(madrasah) && (
+            <button
+              onClick={() => setShowInquiriesView(true)}
+              title={lang === 'bn' ? 'ভর্তি আগ্রহী / ইনকোয়ারি' : 'Admission Inquiries'}
+              className="h-11 px-3 rounded-[1.2rem] bg-emerald-500/90 hover:bg-emerald-500 backdrop-blur-2xl text-white border border-white/30 flex items-center gap-1.5 active:scale-90 transition-all shadow-xl text-[10px] font-black font-noto whitespace-nowrap"
+            >
+              <UserCheck size={16} strokeWidth={2.5} />
+              <span className="hidden sm:inline">{lang === 'bn' ? 'ভর্তি আগ্রহী' : 'Inquiries'}</span>
             </button>
           )}
           {!isSelectionMode && canAdd && (
@@ -1029,6 +1080,17 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
           )}
             </div>
           </div>
+
+          {isStudentsReadOnly && (
+            <div className="px-4 py-2 rounded-2xl bg-amber-500/20 border border-amber-300/40 text-amber-50 text-xs font-black font-noto flex items-center gap-2">
+              <span>👁️</span>
+              <span>
+                {lang === 'bn'
+                  ? 'শুধু দেখার মোড (View Only) — শিক্ষার্থী যোগ, এডিট বা মুছে ফেলা বন্ধ আছে'
+                  : 'View Only Mode — adding, editing, and deleting students are disabled'}
+              </span>
+            </div>
+          )}
 
           {/* Search Bar & Filter */}
           <div className="flex gap-2">
@@ -1207,6 +1269,57 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
                         )}
                       </div>
                     )}
+                    {isCoachingInstitution(madrasah) && (() => {
+                      const alert = getCoachingAlertState(student);
+                      const hasAny = Boolean(student.admission_date || student.course_end_date || student.next_due_date || alert.isCoursePackage);
+                      if (!hasAny) return null;
+                      return (
+                        <div className="flex flex-wrap items-center gap-1 mt-1.5">
+                          {student.admission_date && (
+                            <span className={`px-1.5 py-0.5 rounded-md text-[9px] font-black font-noto border whitespace-nowrap ${
+                              isDark ? 'bg-blue-500/15 text-blue-300 border-blue-500/30' : 'bg-blue-50 text-blue-700 border-blue-100'
+                            }`}>
+                              {lang === 'bn' ? `ভর্তি: ${formatShortCoachingDate(student.admission_date, lang)}` : `Adm: ${formatShortCoachingDate(student.admission_date, lang)}`}
+                            </span>
+                          )}
+                          {student.course_end_date && (
+                            <span className={`px-1.5 py-0.5 rounded-md text-[9px] font-black font-noto border whitespace-nowrap ${
+                              alert.isExpired
+                                ? 'bg-red-500 text-white border-red-600'
+                                : isDark
+                                ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                                : 'bg-amber-50 text-amber-700 border-amber-200'
+                            }`}>
+                              {lang === 'bn'
+                                ? `মেয়াদ: ${formatShortCoachingDate(student.course_end_date, lang)}${alert.isExpired ? ' !' : ''}`
+                                : `End: ${formatShortCoachingDate(student.course_end_date, lang)}${alert.isExpired ? ' !' : ''}`}
+                            </span>
+                          )}
+                          {alert.isCoursePackage && (
+                            <span className={`px-1.5 py-0.5 rounded-md text-[9px] font-black font-noto border whitespace-nowrap ${
+                              alert.due > 0
+                                ? isDark
+                                  ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                                  : 'bg-rose-50 text-rose-700 border-rose-200'
+                                : isDark
+                                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            }`}>
+                              {lang === 'bn'
+                                ? `জমা: ${formatMoney(alert.paid, lang)}/${formatMoney(alert.total, lang)} | বকেয়া: ${formatMoney(alert.due, lang)}`
+                                : `${formatMoney(alert.paid, lang)}/${formatMoney(alert.total, lang)} | Due: ${formatMoney(alert.due, lang)}`}
+                            </span>
+                          )}
+                          {!alert.isExpired && alert.isDueDatePassed && student.next_due_date && (
+                            <span className="px-1.5 py-0.5 rounded-md text-[9px] font-black font-noto border whitespace-nowrap bg-red-500 text-white border-red-600">
+                              {lang === 'bn'
+                                ? `বকেয়া তারিখ: ${formatShortCoachingDate(student.next_due_date, lang)}`
+                                : `Overdue: ${formatShortCoachingDate(student.next_due_date, lang)}`}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
                 {!isSelectionMode && (

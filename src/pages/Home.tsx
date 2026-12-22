@@ -1,7 +1,7 @@
 
 import React, { useState, useEffect, useCallback, Suspense } from 'react';
 import { createPortal } from 'react-dom';
-import { Search, Clock, User as UserIcon, PhoneCall, X, MessageCircle, Phone, Trash2, AlertTriangle, Loader2, Users, BookOpen, GraduationCap, Wallet, TrendingUp, DollarSign, CheckCircle2, Banknote, ClipboardList, ChevronRight, Trophy, Zap, Mic, Building2, BarChart3 } from 'lucide-react';
+import { Search, Clock, User as UserIcon, PhoneCall, X, MessageCircle, Phone, Trash2, AlertTriangle, Loader2, Users, BookOpen, GraduationCap, Wallet, TrendingUp, DollarSign, CheckCircle2, Banknote, ClipboardList, ChevronRight, Trophy, Zap, Mic, Building2, BarChart3, Sparkles, UserCheck } from 'lucide-react';
 import { supabase, offlineApi, getAuthHeaders } from 'supabase';
 import { Student, Language, Institution } from 'types';
 import { t } from 'translations';
@@ -12,6 +12,7 @@ import { requestManager, CACHE_TTLS } from 'services/RequestManager';
 import { ConsolidatedBranchDashboardModal } from 'components/branch/ConsolidatedBranchDashboardModal';
 import { toLocaleDigits } from 'components/pdf/ConsolidatedBranchPdfTemplate';
 import SubscriptionExpiryBanner from 'components/SubscriptionExpiryBanner';
+import { getTodayIsoDate, isCoachingInstitution, toBengaliDigits } from 'utils/coachingHelper';
 
 const AttendanceAnalyticsDashboard = React.lazy(() => import('components/AttendanceAnalyticsDashboard'));
 const SmartFeeAnalytics = React.lazy(() => import('components/SmartFeeAnalytics'));
@@ -42,20 +43,25 @@ interface HomeProps {
   onNavigateToMessages?: () => void;
   onNavigateToCertificates?: () => void;
   onNavigateToDonations?: () => void;
+  onNavigateToQuickTest?: () => void;
+  onNavigateToInquiries?: () => void;
   onSwitchBranch?: (branchId: string) => void;
   onProfileUpdate?: () => void;
 }
 
-const Home: React.FC<HomeProps> = ({ onStudentClick, lang, dataVersion, triggerRefresh, institutionId, madrasah, profile, activeYear, onNavigateToWallet, onNavigateToAccounting, onNavigateToAttendance, onNavigateToExams, onNavigateToClasses, onNavigateToTeachers, onNavigateToVoiceBroadcast, onNavigateToMessages, onNavigateToCertificates, onNavigateToDonations, onSwitchBranch, onProfileUpdate }) => {
+const Home: React.FC<HomeProps> = ({ onStudentClick, lang, dataVersion, triggerRefresh, institutionId, madrasah, profile, activeYear, onNavigateToWallet, onNavigateToAccounting, onNavigateToAttendance, onNavigateToExams, onNavigateToClasses, onNavigateToTeachers, onNavigateToVoiceBroadcast, onNavigateToMessages, onNavigateToCertificates, onNavigateToDonations, onNavigateToQuickTest, onNavigateToInquiries, onSwitchBranch, onProfileUpdate }) => {
   const role = profile?.role || 'teacher';
   const isAdmin = role === 'madrasah_admin' || role === 'super_admin' || role === 'manager';
   const canSendSMS = isAdmin || !!profile?.permissions?.can_send_sms;
   const canUseVoice = isAdmin || !!profile?.permissions?.can_use_voice_call || !!profile?.permissions?.voice_dashboard;
   const canManageStudents = isAdmin || !!profile?.permissions?.can_manage_students;
+  const canViewStudents = canManageStudents || !!profile?.permissions?.can_view_students_only;
   const canManageAttendance = isAdmin || !!profile?.permissions?.can_manage_attendance;
   const canManageAccounting = isAdmin || !!profile?.permissions?.can_manage_accounting;
+  const canViewAccounting = isAdmin || role === 'accountant' || canManageAccounting || !!profile?.permissions?.can_view_accounting_only || !!profile?.permissions?.can_view_reports;
   const canManageExams = isAdmin || !!profile?.permissions?.can_manage_exams || !!profile?.permissions?.can_manage_results;
-  const canViewReports = isAdmin || role === 'accountant' || !!profile?.permissions?.can_view_reports;
+  const canViewExams = canManageExams || !!profile?.permissions?.can_view_results_only;
+  const canViewReports = isAdmin || role === 'accountant' || !!profile?.permissions?.can_view_reports || !!profile?.permissions?.can_view_accounting_only;
   
   const [stats, setStats] = useState({
     totalStudents: 0,
@@ -82,6 +88,33 @@ const Home: React.FC<HomeProps> = ({ onStudentClick, lang, dataVersion, triggerR
     totalBranches: number;
     totalStudentsAllBranches: number;
   } | null>(null);
+  const isCoaching = isCoachingInstitution(madrasah);
+  const [dueInquiryCount, setDueInquiryCount] = useState<number>(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!isCoaching || !institutionId) {
+      setDueInquiryCount(0);
+      return;
+    }
+    (async () => {
+      try {
+        const today = getTodayIsoDate();
+        const { count, error } = await supabase
+          .from('admission_inquiries')
+          .select('id', { count: 'exact', head: true })
+          .eq('institution_id', institutionId)
+          .in('status', ['new', 'follow_up'])
+          .lte('follow_up_date', today);
+        if (!cancelled && !error && typeof count === 'number') {
+          setDueInquiryCount(count);
+        }
+      } catch {
+        // Non-blocking badge fetch
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [isCoaching, institutionId, dataVersion]);
 
   const isMainCampusAccount = React.useMemo(() => {
     let cfg = madrasah?.config_json as any;
@@ -150,6 +183,7 @@ const Home: React.FC<HomeProps> = ({ onStudentClick, lang, dataVersion, triggerR
         sms: configObj.modules?.sms ?? true,
         messages: configObj.modules?.messages ?? true,
         class_routine: configObj.modules?.class_routine ?? false,
+        qr_attendance: configObj.modules?.qr_attendance === true || role === 'super_admin',
       },
       result_engine: configObj.result_engine || 'school',
       result_system: configObj.result_system || 'grading',
@@ -539,8 +573,10 @@ const Home: React.FC<HomeProps> = ({ onStudentClick, lang, dataVersion, triggerR
     }
   }, [dataVersion, institutionId, madrasah?.id, activeYearId]);
 
+  const canAccessAttendance = canManageAttendance || (!!profile?.permissions?.can_use_qr_attendance && modules.modules.qr_attendance);
+
   const topKpiCount =
-    (canManageStudents ? 2 : 0) +
+    (canViewStudents ? 2 : 0) +
     1 +
     (canSendSMS ? 1 : 0) +
     (canUseVoice && modules.modules.voice_broadcast ? 1 : 0);
@@ -600,14 +636,14 @@ const Home: React.FC<HomeProps> = ({ onStudentClick, lang, dataVersion, triggerR
 
       <div className={`grid grid-cols-2 sm:grid-cols-3 ${topKpiCount === 5 ? 'lg:grid-cols-5' : 'lg:grid-cols-4'} gap-3 lg:gap-5 px-1 md:px-0`}>
 
-        {canManageStudents && (
+        {canViewStudents && (
           <button onClick={onNavigateToClasses} className={`${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 hover:bg-slate-700' : 'bg-white border-slate-100 hover:bg-slate-50'} p-5 lg:p-6 rounded-[2rem] shadow-bubble flex flex-col items-center text-center animate-in zoom-in duration-300 active:scale-95 transition-all border`}>
              <div className="w-10 h-10 lg:w-12 lg:h-12 bg-purple-50 text-purple-500 rounded-2xl flex items-center justify-center mb-2 lg:mb-4 shadow-inner"><Users size={20} className="lg:w-6 lg:h-6" /></div>
              <h4 className={`text-xl lg:text-3xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E3A8A]'}`}>{loadingStats ? '...' : stats.totalStudents}</h4>
              <p className="text-[10px] lg:text-[12px] font-black text-slate-400 uppercase tracking-widest mt-1 lg:mt-2">{lang === 'bn' ? 'শিক্ষার্থী' : 'Students'}</p>
           </button>
         )}
-        {canManageStudents && (
+        {canViewStudents && (
           <button onClick={onNavigateToClasses} className={`${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 hover:bg-slate-700' : 'bg-white border-slate-100 hover:bg-slate-50'} p-5 lg:p-6 rounded-[2rem] shadow-bubble flex flex-col items-center text-center animate-in zoom-in duration-300 delay-75 active:scale-95 transition-all border`}>
              <div className="w-10 h-10 lg:w-12 lg:h-12 bg-blue-50 text-blue-500 rounded-2xl flex items-center justify-center mb-2 lg:mb-4 shadow-inner"><BookOpen size={20} className="lg:w-6 lg:h-6" /></div>
              <h4 className={`text-xl lg:text-3xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E3A8A]'}`}>{loadingStats ? '...' : stats.totalClasses}</h4>
@@ -633,7 +669,7 @@ const Home: React.FC<HomeProps> = ({ onStudentClick, lang, dataVersion, triggerR
              <p className={`text-[10px] lg:text-[12px] font-black ${madrasah?.theme === 'dark' ? 'text-slate-300' : 'text-slate-400'} uppercase tracking-widest mt-1 lg:mt-2`}>{lang === 'bn' ? 'ভয়েস' : 'Voice'}</p>
           </button>
         )}
-        {canManageAttendance && modules.modules.attendance && (
+        {canAccessAttendance && modules.modules.attendance && (
           <button 
             type="button"
             onClick={onNavigateToAttendance} 
@@ -694,14 +730,14 @@ const Home: React.FC<HomeProps> = ({ onStudentClick, lang, dataVersion, triggerR
              </div>
           </button>
         )}
-        {canManageAccounting && canViewReports && modules.modules.accounting && (
+        {canViewAccounting && canViewReports && modules.modules.accounting && (
           <button onClick={onNavigateToAccounting} className={`${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 hover:bg-slate-700' : 'bg-white border-slate-100 hover:bg-slate-50'} p-5 lg:p-6 rounded-[2rem] shadow-bubble flex flex-col items-center text-center animate-in zoom-in duration-300 delay-225 active:scale-95 transition-all border`}>
              <div className="w-10 h-10 lg:w-12 lg:h-12 bg-emerald-50 text-emerald-500 rounded-2xl flex items-center justify-center mb-2 lg:mb-4 shadow-inner"><TrendingUp size={20} className="lg:w-6 lg:h-6" /></div>
              <h4 className={`text-xl lg:text-3xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-emerald-600'}`}>{loadingStats ? '...' : (Number(stats?.totalIncome) || 0).toLocaleString()}</h4>
              <p className={`text-[10px] lg:text-[12px] font-black ${madrasah?.theme === 'dark' ? 'text-slate-300' : 'text-slate-400'} uppercase tracking-widest mt-1 lg:mt-2`}>{lang === 'bn' ? 'চলতি মাসের আয়' : 'Current Month Income'}</p>
           </button>
         )}
-        {canManageAccounting && canViewReports && modules.modules.accounting && (
+        {canViewAccounting && canViewReports && modules.modules.accounting && (
           <button onClick={onNavigateToAccounting} className={`${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 hover:bg-slate-700' : 'bg-white border-slate-100 hover:bg-slate-50'} p-5 lg:p-6 rounded-[2rem] shadow-bubble flex flex-col items-center text-center animate-in zoom-in duration-300 delay-250 active:scale-95 transition-all border`}>
              <div className="w-10 h-10 lg:w-12 lg:h-12 bg-red-50 text-red-500 rounded-2xl flex items-center justify-center mb-2 lg:mb-4 shadow-inner"><TrendingUp size={20} className="lg:w-6 lg:h-6" style={{ transform: 'rotate(180deg)' }} /></div>
              <h4 className={`text-xl lg:text-3xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-red-600'}`}>{loadingStats ? '...' : (Number(stats?.totalExpense) || 0).toLocaleString()}</h4>
@@ -710,10 +746,83 @@ const Home: React.FC<HomeProps> = ({ onStudentClick, lang, dataVersion, triggerR
         )}
       </div>
 
+      {isCoaching && (canViewExams || canViewStudents) && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 lg:gap-4 px-1 md:px-0 font-noto">
+          {canViewExams && (
+            <button
+              type="button"
+              onClick={() => (onNavigateToQuickTest ? onNavigateToQuickTest() : onNavigateToExams?.())}
+              className={`p-4 sm:p-5 rounded-[1.75rem] border flex items-center justify-between gap-3 text-left transition-all active:scale-[0.99] shadow-sm ${
+                madrasah?.theme === 'dark'
+                  ? 'bg-gradient-to-r from-indigo-950/70 to-slate-800 border-indigo-500/30 hover:border-indigo-400/60 text-white'
+                  : 'bg-gradient-to-r from-indigo-50 via-blue-50/70 to-white border-indigo-200/80 hover:border-indigo-300 text-slate-900'
+              }`}
+            >
+              <div className="flex items-center gap-3.5 min-w-0">
+                <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-indigo-600 to-blue-600 text-white flex items-center justify-center shadow-md shrink-0">
+                  <Sparkles size={20} />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm sm:text-base font-black truncate">
+                    {lang === 'bn' ? 'কুইক মডেল টেস্ট' : 'Quick Model Test'}
+                  </h3>
+                  <p className={`text-[11px] font-bold truncate ${madrasah?.theme === 'dark' ? 'text-slate-300' : 'text-slate-500'}`}>
+                    {lang === 'bn' ? 'দ্রুত নম্বর এন্ট্রি, মেধা তালিকা ও SMS' : 'Fast marks, merit rank & SMS'}
+                  </p>
+                </div>
+              </div>
+              <ChevronRight size={18} className="text-indigo-500 shrink-0" />
+            </button>
+          )}
+
+          {canViewStudents && (
+            <button
+              type="button"
+              onClick={() => (onNavigateToInquiries ? onNavigateToInquiries() : onNavigateToClasses?.())}
+              className={`p-4 sm:p-5 rounded-[1.75rem] border flex items-center justify-between gap-3 text-left transition-all active:scale-[0.99] shadow-sm ${
+                madrasah?.theme === 'dark'
+                  ? 'bg-gradient-to-r from-emerald-950/70 to-slate-800 border-emerald-500/30 hover:border-emerald-400/60 text-white'
+                  : 'bg-gradient-to-r from-emerald-50 via-teal-50/70 to-white border-emerald-200/80 hover:border-emerald-300 text-slate-900'
+              }`}
+            >
+              <div className="flex items-center gap-3.5 min-w-0">
+                <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-emerald-600 to-teal-600 text-white flex items-center justify-center shadow-md shrink-0">
+                  <UserCheck size={20} />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-sm sm:text-base font-black truncate">
+                      {lang === 'bn' ? 'ভর্তি আগ্রহী / ইনকোয়ারি' : 'Admission Inquiries'}
+                    </h3>
+                    {dueInquiryCount > 0 && (
+                      <span className="px-2 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-black shrink-0">
+                        {lang === 'bn'
+                          ? `${toBengaliDigits(dueInquiryCount)} টি ফলো-আপ`
+                          : `${dueInquiryCount} Due`}
+                      </span>
+                    )}
+                  </div>
+                  <p className={`text-[11px] font-bold truncate ${madrasah?.theme === 'dark' ? 'text-slate-300' : 'text-slate-500'}`}>
+                    {lang === 'bn'
+                      ? dueInquiryCount > 0
+                        ? `আজকের ফলো-আপ বাকি আছে ${toBengaliDigits(dueInquiryCount)} জন`
+                        : 'কল, WhatsApp, SMS ও ১-ক্লিকে ভর্তি'
+                      : dueInquiryCount > 0
+                        ? `${dueInquiryCount} follow-ups due today`
+                        : 'Call, WhatsApp, SMS & 1-click admission'}
+                  </p>
+                </div>
+              </div>
+              <ChevronRight size={18} className="text-emerald-500 shrink-0" />
+            </button>
+          )}
+        </div>
+      )}
+
       {institutionId && (
         <div className="space-y-10 lg:space-y-12">
           {/* Accounting Section */}
-          {canManageAccounting && canViewReports && modules.modules.accounting && (
+          {canViewAccounting && canViewReports && modules.modules.accounting && (
             <div className="px-1 space-y-4">
                <div className="flex items-center gap-3 px-3">
                   <div className="w-1.5 h-6 bg-blue-600 rounded-full"></div>
@@ -736,7 +845,7 @@ const Home: React.FC<HomeProps> = ({ onStudentClick, lang, dataVersion, triggerR
 
           <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-12 gap-6 lg:gap-8">
             {/* Attendance Section */}
-            {canManageAttendance && modules.modules.attendance && (
+            {canAccessAttendance && modules.modules.attendance && (
               <div className="space-y-6 lg:space-y-8 xl:col-span-7">
                 <div className="px-1 space-y-8">
                   <div className="space-y-4">
@@ -760,7 +869,7 @@ const Home: React.FC<HomeProps> = ({ onStudentClick, lang, dataVersion, triggerR
             
             {/* Result Section */}
             <div className="space-y-6 lg:space-y-8 xl:col-span-5">
-              {canManageExams && modules.modules.results && (
+              {canViewExams && modules.modules.results && (
                 <div className="px-1 space-y-4">
                    <div className="flex items-center gap-3 px-3">
                       <div className="w-1.5 h-6 bg-purple-600 rounded-full"></div>

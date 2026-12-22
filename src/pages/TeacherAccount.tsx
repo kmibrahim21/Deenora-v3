@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { LogOut, User as UserIcon, ShieldCheck, Key, Copy, Activity, Calendar as CalendarIcon, MapPin, Play, MessageCircle, MessageSquareText, Headset, Check, X, CheckCircle2, Loader2, CreditCard, GraduationCap, LayoutDashboard, Smartphone, Mail, Box, ArrowLeft, ArrowRight, ChevronRight, Languages, Clock, AlertCircle, Percent, ChevronDown, ChevronUp, Info, TrendingUp, Eye, EyeOff, UserCheck, Banknote, Settings, Edit3, BookOpen, BedDouble, Utensils, FileText, Download } from 'lucide-react';
+import { LogOut, User as UserIcon, ShieldCheck, Key, Copy, Activity, Calendar as CalendarIcon, MapPin, Play, MessageCircle, MessageSquareText, Headset, Check, X, CheckCircle2, Loader2, CreditCard, GraduationCap, LayoutDashboard, Smartphone, Mail, Box, ArrowLeft, ArrowRight, ChevronRight, Languages, Clock, AlertCircle, Percent, ChevronDown, ChevronUp, Info, TrendingUp, Eye, EyeOff, UserCheck, Banknote, Settings, Edit3, BookOpen, BedDouble, Utensils, FileText, Download, Library, Globe } from 'lucide-react';
 import { supabase } from 'supabase';
 import { Institution, Language, View, Profile } from 'types';
 import { t } from 'translations';
@@ -155,6 +155,9 @@ const TeacherAccount: React.FC<TeacherAccountProps> = ({
       live_chat: configObj.modules?.live_chat === true,
       hifz_tracker: configObj.modules?.hifz_tracker === true,
       hostel_management: configObj.modules?.hostel_management === true,
+      library: configObj.modules?.library === true,
+      id_cards: configObj.modules?.id_cards === true,
+      public_website: configObj.modules?.public_website === true,
       teacher_attendance: configObj.teacher_attendance || {},
       payroll_settings: getEffectivePayrollSettings(configObj),
       payroll_adjustments: configObj.payroll_adjustments || {}
@@ -912,7 +915,7 @@ const TeacherAccount: React.FC<TeacherAccountProps> = ({
                   />
 
                   {/* Hifz & Sabaq Tracker Card (Conditional) */}
-                  {modules.hifz_tracker && (
+                  {modules.hifz_tracker && (teacherInfo?.permissions?.can_manage_hifz || profile?.permissions?.can_manage_hifz) && (
                     <ActionCard
                       icon={BookOpen}
                       title={lang === 'bn' ? 'হিফজ ও সবক ট্র্যাকার' : 'Hifz & Sabaq Tracker'}
@@ -962,13 +965,53 @@ const TeacherAccount: React.FC<TeacherAccountProps> = ({
                   )}
 
                   {/* Accounting Card for permitted staff */}
-                  {teacherInfo?.permissions?.can_manage_accounting && (
+                  {(teacherInfo?.permissions?.can_manage_accounting || profile?.permissions?.can_manage_accounting || teacherInfo?.permissions?.can_view_accounting_only || profile?.permissions?.can_view_accounting_only || teacherInfo?.permissions?.can_view_reports || profile?.permissions?.can_view_reports) && (
                     <ActionCard
                       icon={Banknote}
                       title={lang === 'bn' ? 'ফি ও হিসাব' : 'Fees & Accounts'}
-                      subtitle={lang === 'bn' ? 'আয়, ব্যয় ও শিক্ষার্থী ফি' : 'Income, Expense & Fees'}
+                      subtitle={
+                        !(teacherInfo?.permissions?.can_manage_accounting || profile?.permissions?.can_manage_accounting)
+                          ? (lang === 'bn' ? 'শুধু দেখার অনুমতি' : 'View Only')
+                          : (lang === 'bn' ? 'আয়, ব্যয় ও শিক্ষার্থী ফি' : 'Income, Expense & Fees')
+                      }
                       colorClass="bg-emerald-50 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400"
                       onClick={() => setView('accounting')}
+                      dark={isDark}
+                    />
+                  )}
+
+                  {/* Library Card for permitted staff */}
+                  {modules.library && (teacherInfo?.permissions?.can_manage_library || profile?.permissions?.can_manage_library) && (
+                    <ActionCard
+                      icon={Library}
+                      title={lang === 'bn' ? 'লাইব্রেরি ব্যবস্থাপনা' : 'Library Management'}
+                      subtitle={lang === 'bn' ? 'বই ও ইস্যু রেকর্ড' : 'Books & Issues'}
+                      colorClass="bg-cyan-50 text-cyan-600 dark:bg-cyan-500/10 dark:text-cyan-400"
+                      onClick={() => setView('library')}
+                      dark={isDark}
+                    />
+                  )}
+
+                  {/* ID Cards Card for permitted staff */}
+                  {modules.id_cards && (teacherInfo?.permissions?.can_manage_id_cards || profile?.permissions?.can_manage_id_cards) && (
+                    <ActionCard
+                      icon={ShieldCheck}
+                      title={lang === 'bn' ? 'আইডি কার্ড' : 'ID Cards'}
+                      subtitle={lang === 'bn' ? 'তৈরি ও ডাউনলোড' : 'Generate & Download'}
+                      colorClass="bg-teal-50 text-teal-600 dark:bg-teal-500/10 dark:text-teal-400"
+                      onClick={() => setView('id-cards')}
+                      dark={isDark}
+                    />
+                  )}
+
+                  {/* Public Website Card for permitted staff */}
+                  {modules.public_website && (teacherInfo?.permissions?.can_manage_website || profile?.permissions?.can_manage_website) && (
+                    <ActionCard
+                      icon={Globe}
+                      title={lang === 'bn' ? 'পাবলিক ওয়েবসাইট' : 'Public Website'}
+                      subtitle={lang === 'bn' ? 'ওয়েবসাইট ও আবেদন' : 'Site & Applications'}
+                      colorClass="bg-violet-50 text-violet-600 dark:bg-violet-500/10 dark:text-violet-400"
+                      onClick={() => setView('public-website')}
                       dark={isDark}
                     />
                   )}
@@ -986,7 +1029,7 @@ const TeacherAccount: React.FC<TeacherAccountProps> = ({
                   )}
 
                   {/* Class Routine Card (Conditional) */}
-                  {modules.class_routine && (
+                  {modules.class_routine && (teacherInfo?.permissions?.can_manage_routine || profile?.permissions?.can_manage_routine) && (
                     <ActionCard
                       icon={LayoutDashboard}
                       title={lang === 'bn' ? 'ক্লাস রুটিন' : 'Class Routine'}
@@ -997,12 +1040,16 @@ const TeacherAccount: React.FC<TeacherAccountProps> = ({
                     />
                   )}
 
-                  {/* Message Card (Conditional) */}
-                  {modules.messages && teacherInfo?.permissions?.can_send_messages && (
+                  {/* Message / Homework Card (Conditional) */}
+                  {modules.messages && (teacherInfo?.permissions?.can_send_messages || profile?.permissions?.can_send_messages || teacherInfo?.permissions?.can_manage_homework || profile?.permissions?.can_manage_homework) && (
                     <ActionCard
                       icon={MessageCircle}
-                      title={lang === 'bn' ? 'বার্তা পাঠান' : 'Send Message'}
-                      subtitle={lang === 'bn' ? 'বার্তা' : 'Messages'}
+                      title={
+                        (teacherInfo?.permissions?.can_send_messages || profile?.permissions?.can_send_messages)
+                          ? (lang === 'bn' ? 'বার্তা পাঠান' : 'Send Message')
+                          : (lang === 'bn' ? 'হোমওয়ার্ক চেক' : 'Homework Check')
+                      }
+                      subtitle={lang === 'bn' ? 'বার্তা ও হোমওয়ার্ক' : 'Messages & Homework'}
                       colorClass="bg-purple-50 text-purple-600 dark:bg-purple-500/10 dark:text-purple-400"
                       onClick={() => setView('messages')}
                       dark={isDark}
