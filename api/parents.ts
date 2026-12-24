@@ -201,31 +201,11 @@ export default async function handler(req, res) {
         created_at: createdAt,
       };
 
-      let insertedRow: any = null;
-      let insertErr: any = null;
-
-      const tryWithTarget = await supabase
+      const { data: insertedRow, error: insertErr } = await supabase
         .from('messages')
-        .insert({ ...baseRow, target_class: '__PARENT_FEEDBACK__' } as any)
+        .insert(baseRow)
         .select('*')
         .single();
-
-      if (tryWithTarget.error) {
-        const errText = `${tryWithTarget.error.code || ''} ${tryWithTarget.error.message || ''}`.toLowerCase();
-        if (errText.includes('target_class') || errText.includes('42703') || errText.includes('pgrst204')) {
-          const fallbackInsert = await supabase
-            .from('messages')
-            .insert(baseRow)
-            .select('*')
-            .single();
-          insertedRow = fallbackInsert.data;
-          insertErr = fallbackInsert.error;
-        } else {
-          insertErr = tryWithTarget.error;
-        }
-      } else {
-        insertedRow = tryWithTarget.data;
-      }
 
       if (insertErr || !insertedRow) {
         console.error('Error saving parent feedback:', insertErr);
@@ -653,28 +633,16 @@ export default async function handler(req, res) {
       let parentFeedbacks: any[] = [];
       try {
         let fbRows: any[] = [];
-        const fbWithTarget = await supabase
+        const fbRes = await supabase
           .from('messages')
           .select('*')
           .eq('institution_id', student.institution_id)
-          .or('target_class.eq.__PARENT_FEEDBACK__,class_name.eq.__PARENT_FEEDBACK__')
+          .eq('class_name', '__PARENT_FEEDBACK__')
           .order('created_at', { ascending: false })
           .limit(200);
 
-        if (fbWithTarget.error) {
-          const errText = `${fbWithTarget.error.code || ''} ${fbWithTarget.error.message || ''}`.toLowerCase();
-          if (errText.includes('target_class') || errText.includes('42703') || errText.includes('pgrst204')) {
-            const fbFallback = await supabase
-              .from('messages')
-              .select('*')
-              .eq('institution_id', student.institution_id)
-              .eq('class_name', '__PARENT_FEEDBACK__')
-              .order('created_at', { ascending: false })
-              .limit(200);
-            if (Array.isArray(fbFallback.data)) fbRows = fbFallback.data;
-          }
-        } else if (Array.isArray(fbWithTarget.data)) {
-          fbRows = fbWithTarget.data;
+        if (Array.isArray(fbRes.data)) {
+          fbRows = fbRes.data;
         }
 
         parentFeedbacks = fbRows

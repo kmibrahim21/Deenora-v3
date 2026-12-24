@@ -464,10 +464,6 @@ const StudentDetails: React.FC<StudentDetailsProps> = ({ student, madrasah, onEd
       const compressedBlob = await compressAndResizeImage(file, 450, 450);
       const fileName = `student_photo_${student.id}_${Date.now()}.webp`;
 
-      try {
-        await supabase.storage.createBucket('madrasah-assets', { public: true });
-      } catch (bucketError) {}
-
       // Delete the old photo from storage if it exists to optimize storage space
       const oldPhotoUrl = student.photo_url || currentPhotoUrl;
       if (oldPhotoUrl) {

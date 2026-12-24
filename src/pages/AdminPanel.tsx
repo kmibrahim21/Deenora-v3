@@ -2354,13 +2354,19 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
           // Fetch all students for targeted institutions
           const instIds = targets.map(t => t.id);
           const { data, error: studentsError } = await supabase
-            .from('profiles')
-            .select('phone, full_name, father_name, class_id')
-            .in('institution_id', instIds)
-            .eq('role', 'student');
+            .from('students')
+            .select('guardian_phone, student_name, guardian_name, class_id')
+            .in('institution_id', instIds);
           
           if (studentsError) throw studentsError;
-          allStudents = data || [];
+          allStudents = (data || [])
+            .filter((s: any) => Boolean(s?.guardian_phone))
+            .map((s: any) => ({
+              phone: s.guardian_phone,
+              full_name: s.student_name || '',
+              father_name: s.guardian_name || '',
+              class_id: s.class_id,
+            }));
           
           if (allStudents.length === 0) {
             throw new Error('নির্বাচিত প্রতিষ্ঠানে কোনো শিক্ষার্থী পাওয়া যায়নি');

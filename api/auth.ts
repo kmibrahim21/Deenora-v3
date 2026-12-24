@@ -287,34 +287,6 @@ async function findAdminAccountByPhone(inputPhone: string): Promise<AdminAccount
     }
   }
 
-  // 2. Direct Fallback: Check Profiles table directly by phone
-  try {
-    const { data: candidateProfiles } = await supabase
-      .from('profiles')
-      .select('id, role, institution_id, phone')
-      .limit(100);
-
-    if (candidateProfiles) {
-      const matchedProfile = candidateProfiles.find((p: any) => {
-        if (!p.phone) return false;
-        const clean = normalizePhone(String(p.phone));
-        return clean === searchPhone || clean.endsWith(last10Digits);
-      });
-
-      if (matchedProfile) {
-        const { data: authUser } = await supabase.auth.admin.getUserById(matchedProfile.id);
-        return {
-          userId: matchedProfile.id,
-          institutionId: matchedProfile.institution_id || matchedProfile.id,
-          userEmail: authUser?.user?.email || null,
-          institutionName: 'Admin Account'
-        };
-      }
-    }
-  } catch (e) {
-    // phone column might not exist in profiles
-  }
-
   return null;
 }
 

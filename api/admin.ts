@@ -3637,35 +3637,39 @@ export default async function handler(req, res) {
         }
       }
 
-      // Load existing students for duplicate checks in target academic year
-      const existingStudents = await fetchAllRows<{
+      // Load existing students across all years of institution so (class_id, roll) unique constraint is always respected
+      const allInstitutionStudents = await fetchAllRows<{
         id: string;
         class_id: string | null;
         roll: number | null;
         student_name: string | null;
         guardian_phone: string | null;
         academic_year_id: string | null;
-      }>((from, to) => {
-        let q = supabase
+      }>((from, to) =>
+        supabase
           .from('students')
           .select('id, class_id, roll, student_name, guardian_phone, academic_year_id')
-          .eq('institution_id', targetInstId);
-        if (targetYearId) {
-          q = q.eq('academic_year_id', targetYearId);
-        }
-        return q.range(from, to);
-      });
+          .eq('institution_id', targetInstId)
+          .range(from, to)
+      );
 
+      const allExistingClassRollKeys = new Set<string>();
       const existingRollKeys = new Set<string>();
       const existingNamePhoneKeys = new Set<string>();
-      for (const s of existingStudents) {
+      for (const s of allInstitutionStudents) {
         if (s.class_id && s.roll !== null && s.roll !== undefined) {
-          existingRollKeys.add(`${s.class_id}|${s.roll}`);
+          allExistingClassRollKeys.add(`${s.class_id}|${s.roll}`);
         }
-        const nName = String(s.student_name || '').trim().toLowerCase();
-        const nPhone = normalizePhoneKey(s.guardian_phone);
-        if (nName && nPhone) {
-          existingNamePhoneKeys.add(`${nName}|${nPhone}`);
+        const matchesTargetYear = !targetYearId || s.academic_year_id === targetYearId;
+        if (matchesTargetYear) {
+          if (s.class_id && s.roll !== null && s.roll !== undefined) {
+            existingRollKeys.add(`${s.class_id}|${s.roll}`);
+          }
+          const nName = String(s.student_name || '').trim().toLowerCase();
+          const nPhone = normalizePhoneKey(s.guardian_phone);
+          if (nName && nPhone) {
+            existingNamePhoneKeys.add(`${nName}|${nPhone}`);
+          }
         }
       }
 
@@ -3729,6 +3733,17 @@ export default async function handler(req, res) {
           }
         }
 
+        // Always guard DB unique constraint students_class_id_roll_key before inserting
+        if (rollKey && allExistingClassRollKeys.has(rollKey)) {
+          skippedRows.push({
+            row: rowNum,
+            name: studentName,
+            class: className,
+            reason: `এই শ্রেণিতে রোল নম্বর ${roll} ইতিমধ্যেই ডেটাবেজে ব্যবহৃত আছে`,
+          });
+          continue;
+        }
+
         if (toInsert.length >= remainingQuota) {
           skippedRows.push({
             row: rowNum,
@@ -3739,7 +3754,10 @@ export default async function handler(req, res) {
           continue;
         }
 
-        if (rollKey) existingRollKeys.add(rollKey);
+        if (rollKey) {
+          existingRollKeys.add(rollKey);
+          allExistingClassRollKeys.add(rollKey);
+        }
         if (normalizePhoneKey(phone)) existingNamePhoneKeys.add(namePhoneKey);
 
         const cleanBioId = normalizeDigits(raw.bioId || raw.biometric_id || '').replace(/\D/g, '');

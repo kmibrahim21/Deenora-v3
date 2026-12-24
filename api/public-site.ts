@@ -1618,7 +1618,7 @@ export default async function handler(req: any, res: any) {
         const r1 = await supabase
           .from('students')
           .select(
-            'id, student_name, name_en, father_name, mother_name, roll, registration_number, date_of_birth, department, photo_url, notes, academic_year_id, class_id'
+            'id, student_name, name_en, father_name, mother_name, roll, registration_number, date_of_birth, photo_url, notes, academic_year_id, class_id'
           )
           .eq('institution_id', inst.id)
           .eq('class_id', classId)

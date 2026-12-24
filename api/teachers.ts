@@ -860,8 +860,6 @@ export default async function handler(req, res) {
           return res.status(400).json({ error: 'Invalid image payload' });
         }
 
-        await supabase.storage.createBucket('madrasah-assets', { public: true }).catch(() => {});
-
         // Clean up old photo from storage
         if (targetTeacher.photo_url) {
           try {
@@ -881,13 +879,25 @@ export default async function handler(req, res) {
         const fileName = `teacher_photo_${teacherId}_${Date.now()}.${ext}`;
         const filePath = `teacher_photos/${fileName}`;
 
-        const { error: uploadError } = await supabase.storage
+        let { error: uploadError } = await supabase.storage
           .from('madrasah-assets')
           .upload(filePath, fileBuffer, {
             cacheControl: '2592000',
             contentType: resolvedContentType,
             upsert: true
           });
+
+        if (uploadError && String(uploadError.message || '').toLowerCase().includes('not found')) {
+          await supabase.storage.createBucket('madrasah-assets', { public: true }).catch(() => {});
+          const retryUpload = await supabase.storage
+            .from('madrasah-assets')
+            .upload(filePath, fileBuffer, {
+              cacheControl: '2592000',
+              contentType: resolvedContentType,
+              upsert: true
+            });
+          uploadError = retryUpload.error;
+        }
 
         if (uploadError) throw uploadError;
 

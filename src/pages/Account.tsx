@@ -1104,11 +1104,6 @@ const Account: React.FC<AccountProps> = ({
       const compressedBlob = await compressAndResizeImage(file, 400, 400);
       const fileName = `logo_${madrasah.id}_${Date.now()}.webp`;
       
-      // Try to create bucket if it doesn't exist
-      try {
-        await supabase.storage.createBucket('madrasah-assets', { public: true });
-      } catch (bucketError) {}
-
       // Try to delete old logo first if it exists, to optimize storage space
       const oldLogoUrl = logoUrl || madrasah.logo_url;
       if (oldLogoUrl) {

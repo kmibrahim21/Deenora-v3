@@ -639,17 +639,22 @@ const AdmissionFormPage: React.FC<Props> = ({ madrasah, onBack, lang: appLang, a
       let effectiveIsEditing = isEditing;
       let effectiveStudentId = selectedStudent?.id;
 
-      // Pre-check roll collision in targetClassId for new admissions
-      if (!effectiveIsEditing && currentPayload.roll !== null) {
-        const { data: existingWithRoll } = await supabase
+      // Pre-check roll collision in targetClassId for both new admissions and edits
+      if (currentPayload.roll !== null) {
+        let rollCheckQuery = supabase
           .from('students')
           .select('id, student_name, roll')
           .eq('class_id', targetClassId)
           .eq('roll', currentPayload.roll)
-          .maybeSingle();
+          .limit(1);
+        if (effectiveIsEditing && effectiveStudentId) {
+          rollCheckQuery = rollCheckQuery.neq('id', effectiveStudentId);
+        }
+        const { data: existingWithRoll } = await rollCheckQuery.maybeSingle();
 
         if (existingWithRoll) {
           if (
+            !effectiveIsEditing &&
             existingWithRoll.student_name &&
             existingWithRoll.student_name.trim().toLowerCase() === studentName.toLowerCase()
           ) {

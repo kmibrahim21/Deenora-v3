@@ -1212,9 +1212,6 @@ const ProfileSettings: React.FC<Props> = ({ madrasah, lang, onBack, onProfileUpd
       const fileExt = 'webp';
       const fileName = `${type}_${madrasah.id}_${Date.now()}.${fileExt}`;
       
-      // Ensure bucket exists (ignoring errors if it does)
-      await supabase.storage.createBucket('madrasah-assets', { public: true }).catch(() => {});
-      
       const { data, error: uploadError } = await supabase.storage.from('madrasah-assets').upload(fileName, compressedBlob, { 
         contentType: `image/${fileExt}`,
         upsert: true 

@@ -688,6 +688,24 @@ const StudentForm: React.FC<StudentFormProps> = ({
         'previous_institution', 'previous_class', 'biometric_id'
       ];
 
+      // Pre-check (class_id, roll) uniqueness before writing to avoid 23505 Postgres constraint errors
+      if (navigator.onLine && classId && currentPayload.roll !== null && !Number.isNaN(currentPayload.roll)) {
+        let rollCheckQuery = supabase
+          .from('students')
+          .select('id, student_name')
+          .eq('class_id', classId)
+          .eq('roll', currentPayload.roll)
+          .limit(1);
+        if (isEditing && student?.id) {
+          rollCheckQuery = rollCheckQuery.neq('id', student.id);
+        }
+        const { data: conflictingStudent } = await rollCheckQuery.maybeSingle();
+        if (conflictingStudent) {
+          setErrorModal({ show: true, message: t('duplicate_roll', lang, madrasah?.institution_type) });
+          return;
+        }
+      }
+
       // Robust retry loop (handles missing columns or foreign key violations gracefully)
       for (let attempt = 0; attempt < 4; attempt++) {
         try {
@@ -744,10 +762,6 @@ const StudentForm: React.FC<StudentFormProps> = ({
           try {
             const { blob, contentType, ext } = await compressStudentPhotoBlob(pendingPhotoFile, 450, 450);
             const fileName = `student_photo_${enrichedStudent.id}_${Date.now()}.${ext}`;
-
-            try {
-              await supabase.storage.createBucket('madrasah-assets', { public: true });
-            } catch {}
 
             const oldPhotoUrl = student?.photo_url;
             if (oldPhotoUrl) {

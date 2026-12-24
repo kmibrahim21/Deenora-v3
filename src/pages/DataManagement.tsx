@@ -1252,6 +1252,32 @@ const DataManagement: React.FC<DataManagementProps> = ({ lang, madrasah, onBack,
               continue;
             }
 
+            // Also enforce DB unique constraint (class_id, roll) before insert to prevent 23505 errors
+            if (roll !== null) {
+              const { data: existingRollHolder } = await supabase
+                .from('students')
+                .select('id, student_name')
+                .eq('class_id', classId)
+                .eq('roll', roll)
+                .limit(1)
+                .maybeSingle();
+
+              if (existingRollHolder) {
+                skippedCount++;
+                localSkipped.push({
+                  row: i + 2,
+                  name: studentName,
+                  class: className,
+                  reason:
+                    lang === 'bn'
+                      ? `এই শ্রেণিতে রোল নম্বর ${roll} ইতিমধ্যেই (${existingRollHolder.student_name || 'অন্য শিক্ষার্থী'}) ব্যবহৃত আছে`
+                      : `Roll ${roll} is already used in this class by ${existingRollHolder.student_name || 'another student'}`
+                });
+                setProgress(Math.round(((i + 1) / total) * 100));
+                continue;
+              }
+            }
+
             const studentData: any = {
                 institution_id: madrasah.id,
                 class_id: classId,

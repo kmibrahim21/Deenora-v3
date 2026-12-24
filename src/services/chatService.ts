@@ -622,7 +622,6 @@ export class ChatService {
 
       for (const bucketName of bucketsToTry) {
         try {
-          await supabase.storage.createBucket(bucketName, { public: true }).catch(() => {});
           const { error: uploadError } = await supabase.storage
             .from(bucketName)
             .upload(cleanFileName, audioBlob, {
