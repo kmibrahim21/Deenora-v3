@@ -851,38 +851,58 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
                 return (
                   <div
                     key={yr.id}
-                    className={`p-4 rounded-2xl border flex flex-col justify-between gap-3 transition-all ${innerCardSurface} ${
-                      isActiveYr ? 'ring-2 ring-emerald-500/30 border-emerald-500/40' : ''
+                    className={`p-4 rounded-2xl border flex flex-col justify-between gap-3 transition-all ${
+                      isActiveYr
+                        ? isDark
+                          ? 'bg-gradient-to-br from-emerald-700 to-green-800 border-emerald-500/70 text-white shadow-md shadow-emerald-950/40 ring-2 ring-emerald-400/20'
+                          : 'bg-gradient-to-br from-emerald-600 to-green-600 border-emerald-500 text-white shadow-md shadow-emerald-600/20 ring-2 ring-emerald-500/20'
+                        : innerCardSurface
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <h5 className={`text-sm font-black truncate ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                          <h5 className={`text-sm font-black truncate ${
+                            isActiveYr
+                              ? 'text-white'
+                              : (isDark ? 'text-white' : 'text-slate-900')
+                          }`}>
                             {yr.year_name}
                           </h5>
                           <span
                             className={`px-2 py-0.5 rounded-md text-[10px] font-black inline-flex items-center gap-1 ${
                               yr.status === 'active'
-                                ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                                : 'bg-slate-500/15 text-slate-500 dark:text-slate-400'
+                                ? 'bg-white text-emerald-700 shadow-xs'
+                                : isActiveYr
+                                  ? 'bg-white/20 text-white border border-white/25'
+                                  : 'bg-slate-500/15 text-slate-500 dark:text-slate-400'
                             }`}
                           >
                             {yr.status === 'active' ? <CheckCircle2 size={11} /> : <Archive size={11} />}
                             {yr.status === 'active' ? 'সক্রিয় (Active)' : 'আর্কাইভ (Archived)'}
                           </span>
                         </div>
-                        <p className="text-[11px] font-bold text-slate-400 mt-1">
+                        <p className={`text-[11px] font-bold mt-1 ${
+                          isActiveYr
+                            ? 'text-emerald-100'
+                            : 'text-slate-400'
+                        }`}>
                           {(yr.start_date || '').slice(0, 10)} → {(yr.end_date || '').slice(0, 10)}
                         </p>
                       </div>
-                      <span className="px-2.5 py-1 rounded-xl bg-blue-500/10 text-blue-600 dark:text-blue-400 text-[11px] font-black shrink-0">
+                      <span className={`px-2.5 py-1 rounded-xl text-[11px] font-black shrink-0 ${
+                        isActiveYr
+                          ? 'bg-white/15 text-white border border-white/25 backdrop-blur-sm'
+                          : 'bg-blue-500/10 text-blue-600 dark:text-blue-400'
+                      }`}>
                         {yrStudents.toLocaleString('bn-BD')} শিক্ষার্থী
                       </span>
                     </div>
 
                     {canEditSupport && (
-                      <div className="space-y-2.5 pt-2 border-t border-slate-200/50 dark:border-slate-800">
+                      <div className={`space-y-2.5 pt-2 border-t ${
+                        isActiveYr ? 'border-white/20' : 'border-slate-200/50 dark:border-slate-800'
+                      }`}>
                         <div className="flex items-center gap-2">
                           {yr.status !== 'active' && (
                             <button
@@ -905,7 +925,11 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
                             onClick={() => openEditYearForm(yr)}
                             className={`py-1.5 px-3 rounded-xl border text-[11px] font-black flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 ${
                               yr.status === 'active' ? 'flex-1' : ''
-                            } ${inputSurface}`}
+                            } ${
+                              isActiveYr
+                                ? 'bg-white/15 hover:bg-white/25 text-white border-white/30 backdrop-blur-sm'
+                                : inputSurface
+                            }`}
                           >
                             <Edit2 size={12} />
                             <span>সম্পাদনা</span>
@@ -917,9 +941,11 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
                               setConfirmDeleteYearId((prev) => (prev === yr.id ? null : yr.id))
                             }
                             className={`py-1.5 px-3 rounded-xl border text-[11px] font-black flex items-center justify-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50 ${
-                              isDark
-                                ? 'bg-rose-950/30 border-rose-800/60 text-rose-300 hover:bg-rose-900/40'
-                                : 'bg-rose-50 border-rose-200 text-rose-600 hover:bg-rose-100'
+                              isActiveYr
+                                ? 'bg-rose-500/90 hover:bg-rose-600 border-rose-400/50 text-white shadow-sm'
+                                : isDark
+                                  ? 'bg-rose-950/30 border-rose-800/60 text-rose-300 hover:bg-rose-900/40'
+                                  : 'bg-rose-50 border-rose-200 text-rose-600 hover:bg-rose-100'
                             }`}
                             title="নিরাপদে শিক্ষাবর্ষ ডিলিট করুন"
                           >
@@ -936,9 +962,13 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
                           return (
                             <div
                               className={`p-3 rounded-2xl border space-y-2.5 animate-in fade-in duration-150 ${
-                                isDark
-                                  ? 'bg-rose-950/40 border-rose-800/70 text-rose-200'
-                                  : 'bg-rose-50 border-rose-200 text-rose-800'
+                                isActiveYr
+                                  ? isDark
+                                    ? 'bg-slate-900/95 border-rose-500/50 text-rose-200'
+                                    : 'bg-white border-rose-200 text-rose-800 shadow-sm'
+                                  : isDark
+                                    ? 'bg-rose-950/40 border-rose-800/70 text-rose-200'
+                                    : 'bg-rose-50 border-rose-200 text-rose-800'
                               }`}
                             >
                               <div className="flex items-start gap-2">

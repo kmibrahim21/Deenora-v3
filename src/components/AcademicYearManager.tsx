@@ -3160,26 +3160,31 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {academicYears.map((year) => {
-                const isCurrentlyViewing = selectedViewingYear ? selectedViewingYear.id === year.id : year.status === "active";
-                const isPastViewing = isCurrentlyViewing && year.status !== "active";
+                const isActiveYear = year.status === "active";
+                const isCurrentlyViewing = selectedViewingYear ? selectedViewingYear.id === year.id : isActiveYear;
+                const isPastViewing = isCurrentlyViewing && !isActiveYear;
 
                 return (
                   <div
                     key={year.id}
                     className={`p-6 rounded-[2rem] border relative group transition-all ${
-                      isPastViewing
-                        ? (isDark ? "bg-amber-950/20 border-amber-500/50" : "bg-amber-50/50 border-amber-200")
-                        : (isDark ? "bg-slate-800/50 border-slate-800 hover:border-blue-500/30" : "bg-white border-slate-100 hover:border-blue-200")
+                      isActiveYear
+                        ? (isDark
+                            ? "bg-gradient-to-br from-emerald-700 to-green-800 border-emerald-500/70 text-white ring-2 ring-emerald-400/25 shadow-lg shadow-emerald-950/40 hover:border-emerald-400"
+                            : "bg-gradient-to-br from-emerald-600 to-green-600 border-emerald-500 text-white ring-2 ring-emerald-500/25 shadow-lg shadow-emerald-600/20 hover:from-emerald-600 hover:to-green-700")
+                        : isPastViewing
+                          ? (isDark ? "bg-amber-950/20 border-amber-500/50" : "bg-amber-50/50 border-amber-200")
+                          : (isDark ? "bg-slate-800/50 border-slate-800 hover:border-blue-500/30" : "bg-white border-slate-100 hover:border-blue-200")
                     }`}
                   >
                     <div className="flex items-center justify-between mb-4">
                       <div
                         className={`w-12 h-12 rounded-2xl flex items-center justify-center ${
-                          year.status === "active" 
-                            ? "bg-emerald-50 text-emerald-600" 
+                          isActiveYear
+                            ? "bg-white/20 text-white border border-white/25 backdrop-blur-sm shadow-sm"
                             : isPastViewing
                               ? "bg-amber-100 text-amber-600"
-                              : "bg-slate-50 text-slate-400"
+                              : (isDark ? "bg-slate-800 text-slate-400" : "bg-slate-50 text-slate-400")
                         }`}
                       >
                         <Calendar size={24} />
@@ -3192,10 +3197,12 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
                         )}
                         <div
                           className={`px-3 py-1 rounded-lg text-[8px] font-black uppercase tracking-widest ${
-                            year.status === "active" ? "bg-emerald-100 text-emerald-600" : "bg-slate-100 text-slate-400"
+                            isActiveYear
+                              ? "bg-white text-emerald-700 shadow-xs"
+                              : (isDark ? "bg-slate-800 text-slate-400" : "bg-slate-100 text-slate-400")
                           }`}
                         >
-                          {year.status === "active"
+                          {isActiveYear
                             ? lang === "bn"
                               ? "সক্রিয়"
                               : "Active"
@@ -3208,18 +3215,30 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
                     <div className="flex items-start justify-between gap-3">
                       <div>
                         <h4
-                          className={`text-xl font-black ${isDark ? "text-white" : "text-[#1E3A8A]"}`}
+                          className={`text-xl font-black ${
+                            isActiveYear
+                              ? "text-white"
+                              : (isDark ? "text-white" : "text-[#1E3A8A]")
+                          }`}
                         >
                           {year.year_name}
                         </h4>
                         <div className="flex flex-col gap-1 mt-2">
-                          <div className="flex items-center gap-2 text-[10px] font-bold text-slate-400">
+                          <div className={`flex items-center gap-2 text-[10px] font-bold ${
+                            isActiveYear
+                              ? "text-emerald-100"
+                              : "text-slate-400"
+                          }`}>
                             <span>{year.start_date}</span>
                             <ArrowRight size={10} />
                             <span>{year.end_date}</span>
                           </div>
                           {(year.hijri_start_date || year.hijri_end_date) && (
-                            <div className="flex items-center gap-2 text-[10px] font-bold text-emerald-500/70">
+                            <div className={`flex items-center gap-2 text-[10px] font-bold ${
+                              isActiveYear
+                                ? "text-emerald-50/90"
+                                : "text-emerald-500/70"
+                            }`}>
                               <span>{year.hijri_start_date || "—"}</span>
                               <ArrowRight size={10} />
                               <span>{year.hijri_end_date || "—"}</span>
@@ -3230,18 +3249,32 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
 
                       {/* Student Count Display */}
                       <div className={`px-3.5 py-2 rounded-2xl border flex items-center gap-2.5 shrink-0 shadow-sm ${
-                        isDark 
-                          ? "bg-slate-900/90 border-slate-700/80 text-blue-300" 
-                          : "bg-blue-50/90 border-blue-100 text-[#1E3A8A]"
+                        isActiveYear
+                          ? "bg-white/15 border-white/25 text-white backdrop-blur-sm"
+                          : (isDark
+                              ? "bg-slate-900/90 border-slate-700/80 text-blue-300"
+                              : "bg-blue-50/90 border-blue-100 text-[#1E3A8A]")
                       }`}>
-                        <div className="w-8 h-8 rounded-xl bg-blue-500/10 flex items-center justify-center text-[#2563EB]">
+                        <div className={`w-8 h-8 rounded-xl flex items-center justify-center ${
+                          isActiveYear
+                            ? "bg-white/20 text-white"
+                            : "bg-blue-500/10 text-[#2563EB]"
+                        }`}>
                           <GraduationCap size={16} />
                         </div>
                         <div className="text-right">
-                          <div className="text-[9px] font-black uppercase tracking-wider text-slate-400">
+                          <div className={`text-[9px] font-black uppercase tracking-wider ${
+                            isActiveYear
+                              ? "text-emerald-100"
+                              : "text-slate-400"
+                          }`}>
                             {lang === "bn" ? "শিক্ষার্থী" : "Students"}
                           </div>
-                          <div className="text-sm font-black leading-tight text-slate-800 dark:text-white">
+                          <div className={`text-sm font-black leading-tight ${
+                            isActiveYear
+                              ? "text-white"
+                              : "text-slate-800 dark:text-white"
+                          }`}>
                             {lang === "bn" 
                               ? `${String(yearStudentCounts[year.id] || 0).replace(/[0-9]/g, (d) => ['০','১','২','৩','৪','৫','৬','৭','৮','৯'][parseInt(d)])} জন`
                               : `${yearStudentCounts[year.id] || 0}`}
@@ -3333,9 +3366,11 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
                           className={`py-2.5 px-3 font-black rounded-xl text-[10px] uppercase tracking-wider flex items-center justify-center gap-1.5 transition-all border shrink-0 active:scale-95 ${
                             !isPromotionActive
                               ? "opacity-40 bg-slate-400 text-slate-200 border-slate-300 cursor-not-allowed"
-                              : isDark
-                                ? "bg-blue-950/30 text-blue-300 border-blue-800/60 hover:bg-blue-900/40"
-                                : "bg-blue-50 text-[#2563EB] border-blue-200 hover:bg-blue-100"
+                              : isActiveYear
+                                ? "bg-white/15 hover:bg-white/25 text-white border-white/30 backdrop-blur-sm"
+                                : isDark
+                                  ? "bg-blue-950/30 text-blue-300 border-blue-800/60 hover:bg-blue-900/40"
+                                  : "bg-blue-50 text-[#2563EB] border-blue-200 hover:bg-blue-100"
                           }`}
                           title={lang === "bn" ? "আগের বছর থেকে সেটআপ কপি করুন" : "Copy setup from another year"}
                         >
@@ -3349,9 +3384,11 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
                             handleDeleteYear(year.id);
                           }}
                           className={`w-10 h-10 rounded-xl flex items-center justify-center transition-all border shrink-0 cursor-pointer ${
-                            isDark
-                              ? "bg-red-900/20 text-red-400 border-red-900/30 hover:bg-red-900/40"
-                              : "bg-red-50 text-red-500 border-red-100 hover:bg-red-100"
+                            isActiveYear
+                              ? "bg-red-500/90 hover:bg-red-600 text-white border-red-400/50 shadow-sm"
+                              : isDark
+                                ? "bg-red-900/20 text-red-400 border-red-900/30 hover:bg-red-900/40"
+                                : "bg-red-50 text-red-500 border-red-100 hover:bg-red-100"
                           }`}
                           title={lang === "bn" ? "ডিলিট করুন" : "Delete"}
                         >
@@ -3369,27 +3406,23 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
         {activeTab === "promotion" && (
           <div className="space-y-8">
             <div
-              className={`p-6 rounded-[2rem] border flex items-center justify-between ${
+              className={`p-6 rounded-[2rem] border flex items-center justify-between text-white ${
                 isDark
-                  ? "bg-blue-900/20 border-blue-900/30"
-                  : "bg-blue-50 border-blue-100"
+                  ? "bg-gradient-to-br from-emerald-700 to-green-800 border-emerald-500/70 shadow-lg shadow-emerald-950/40"
+                  : "bg-gradient-to-br from-emerald-600 to-green-600 border-emerald-500 shadow-lg shadow-emerald-600/20"
               }`}
             >
               <div className="flex items-center gap-4">
-                <div className="w-12 h-12 bg-[#2563EB] text-white rounded-2xl flex items-center justify-center shadow-lg shadow-blue-200">
+                <div className="w-12 h-12 bg-white/20 text-white border border-white/25 backdrop-blur-sm rounded-2xl flex items-center justify-center shadow-sm">
                   <Calendar size={24} />
                 </div>
                 <div>
-                  <h3
-                    className={`text-lg font-black ${isDark ? "text-blue-400" : "text-[#1E3A8A]"}`}
-                  >
+                  <h3 className="text-lg font-black text-white">
                     {lang === "bn"
                       ? "বর্তমান শিক্ষাবর্ষ"
                       : "Current Academic Year"}
                   </h3>
-                  <p
-                    className={`text-sm font-bold mt-1 ${isDark ? "text-blue-500" : "text-blue-500"}`}
-                  >
+                  <p className="text-sm font-bold mt-1 text-emerald-100">
                     {currentYear
                       ? `${currentYear.year_name} (${currentYear.start_date} - ${currentYear.end_date})`
                       : lang === "bn"
@@ -3398,7 +3431,7 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
                   </p>
                 </div>
               </div>
-              <div className="px-4 py-2 bg-emerald-100 text-emerald-600 rounded-xl text-xs font-black uppercase tracking-widest">
+              <div className="px-4 py-2 bg-white text-emerald-700 rounded-xl text-xs font-black uppercase tracking-widest shadow-xs">
                 {lang === "bn" ? "সক্রিয়" : "Active"}
               </div>
             </div>
@@ -3543,30 +3576,49 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
               </p>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 max-w-2xl mx-auto mt-8">
-                {academicYears.map((year) => (
-                  <button
-                    key={year.id}
-                    onClick={() => {
-                      setViewConfirmYear(year);
-                    }}
-                    className={`p-6 rounded-3xl border text-left group transition-all active:scale-95 ${isDark ? "bg-slate-900 border-slate-800 hover:border-purple-500/30" : "bg-white border-slate-200 hover:border-purple-200"}`}
-                  >
-                    <div className="flex items-center justify-between mb-2">
-                      <span
-                        className={`text-lg font-black ${isDark ? "text-white" : "text-[#1E3A8A]"}`}
-                      >
-                        {year.year_name}
-                      </span>
-                      <ChevronRight
-                        size={18}
-                        className="text-slate-300 group-hover:translate-x-1 transition-transform"
-                      />
-                    </div>
-                    <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">
-                      {year.start_date} - {year.end_date}
-                    </p>
-                  </button>
-                ))}
+                {academicYears.map((year) => {
+                  const isActiveYear = year.status === "active";
+                  return (
+                    <button
+                      key={year.id}
+                      onClick={() => {
+                        setViewConfirmYear(year);
+                      }}
+                      className={`p-6 rounded-3xl border text-left group transition-all active:scale-95 ${
+                        isActiveYear
+                          ? (isDark
+                              ? "bg-gradient-to-br from-emerald-700 to-green-800 border-emerald-500/70 text-white shadow-md shadow-emerald-950/40 hover:border-emerald-400"
+                              : "bg-gradient-to-br from-emerald-600 to-green-600 border-emerald-500 text-white shadow-md shadow-emerald-600/20 hover:from-emerald-600 hover:to-green-700")
+                          : (isDark
+                              ? "bg-slate-900 border-slate-800 hover:border-purple-500/30"
+                              : "bg-white border-slate-200 hover:border-purple-200")
+                      }`}
+                    >
+                      <div className="flex items-center justify-between mb-2">
+                        <span
+                          className={`text-lg font-black ${
+                            isActiveYear
+                              ? "text-white"
+                              : (isDark ? "text-white" : "text-[#1E3A8A]")
+                          }`}
+                        >
+                          {year.year_name}
+                        </span>
+                        <ChevronRight
+                          size={18}
+                          className={`${isActiveYear ? "text-white" : "text-slate-300"} group-hover:translate-x-1 transition-transform`}
+                        />
+                      </div>
+                      <p className={`text-[10px] font-bold uppercase tracking-widest ${
+                        isActiveYear
+                          ? "text-emerald-100"
+                          : "text-slate-400"
+                      }`}>
+                        {year.start_date} - {year.end_date}
+                      </p>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           </div>
