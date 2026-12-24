@@ -109,6 +109,8 @@ interface PublicExam {
   exam_name: string;
   exam_year: string;
   class_id?: string | null;
+  academic_year_id?: string | null;
+  academic_year_name?: string | null;
 }
 
 interface PublicTeacher {
@@ -141,6 +143,7 @@ interface PublicSitePayload {
   };
   classes: PublicClass[];
   academic_years?: PublicAcademicYear[];
+  result_academic_years?: PublicAcademicYear[];
   branches?: PublicBranch[];
   notices: PublicNotice[];
   exams: PublicExam[];
@@ -781,6 +784,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
   const [lightboxImage, setLightboxImage] = useState<string | null>(null);
 
   // Quick Result Checker state
+  const [selectedResultYearId, setSelectedResultYearId] = useState<string>('');
   const [selectedExamId, setSelectedExamId] = useState<string>('');
   const [selectedResultClassId, setSelectedResultClassId] = useState<string>('');
   const [rollInput, setRollInput] = useState<string>('');
@@ -940,17 +944,118 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
     [selectedAdmissionBranchId]
   );
 
-  const filteredExams = useMemo(() => {
-    if (!siteData?.exams) return [];
-    if (!selectedResultClassId) return siteData.exams;
-    const matching = siteData.exams.filter(
-      (ex) => !ex.class_id || ex.class_id === selectedResultClassId
-    );
-    return matching.length > 0 ? matching : siteData.exams;
-  }, [siteData?.exams, selectedResultClassId]);
+  const resultYearOptions = useMemo(() => {
+    const exams = Array.isArray(siteData?.exams) ? siteData.exams : [];
+    const rawYears = Array.isArray(siteData?.result_academic_years)
+      ? siteData.result_academic_years
+      : [];
+
+    const options: Array<{
+      key: string;
+      label: string;
+      status?: string;
+      hasExams: boolean;
+      yearName?: string;
+      examYear?: string;
+    }> = [];
+
+    const matchedExamIds = new Set<string>();
+
+    for (const y of rawYears) {
+      if (!y?.id) continue;
+      const yName = String(y.year_name || '').trim();
+      const matching = exams.filter((ex) => {
+        if (ex.academic_year_id) {
+          return String(ex.academic_year_id) === String(y.id);
+        }
+        return Boolean(ex.exam_year && yName && yName.includes(String(ex.exam_year).trim()));
+      });
+      matching.forEach((ex) => matchedExamIds.add(String(ex.id)));
+      options.push({
+        key: String(y.id),
+        label: toBnDigit(yName || 'শিক্ষাবর্ষ'),
+        status: y.status,
+        hasExams: matching.length > 0,
+        yearName: yName,
+      });
+    }
+
+    // Add fallback year buckets for any legacy exams not mapped to an academic_years row
+    const unmatchedYears = new Set<string>();
+    for (const ex of exams) {
+      if (matchedExamIds.has(String(ex.id))) continue;
+      const yr = String(ex.exam_year || '').trim();
+      if (yr) unmatchedYears.add(yr);
+    }
+
+    Array.from(unmatchedYears)
+      .sort((a, b) => b.localeCompare(a))
+      .forEach((yr) => {
+        options.push({
+          key: `year:${yr}`,
+          label: toBnDigit(yr),
+          hasExams: true,
+          examYear: yr,
+        });
+      });
+
+    return options;
+  }, [siteData?.exams, siteData?.result_academic_years]);
 
   useEffect(() => {
-    if (filteredExams.length > 0 && !filteredExams.some((e) => e.id === selectedExamId)) {
+    if (resultYearOptions.length === 0) {
+      if (selectedResultYearId !== '') setSelectedResultYearId('');
+      return;
+    }
+    const isStillValid =
+      selectedResultYearId === 'all' ||
+      resultYearOptions.some((opt) => opt.key === selectedResultYearId);
+    if (!isStillValid) {
+      // Smart default: newest academic year that actually has published exams
+      const latestWithExams = resultYearOptions.find((opt) => opt.hasExams);
+      const activeOpt = resultYearOptions.find((opt) => opt.status === 'active');
+      setSelectedResultYearId(
+        latestWithExams?.key || activeOpt?.key || resultYearOptions[0].key
+      );
+    }
+  }, [resultYearOptions, selectedResultYearId]);
+
+  const filteredExams = useMemo(() => {
+    const exams = Array.isArray(siteData?.exams) ? siteData.exams : [];
+    if (exams.length === 0) return [];
+
+    let yearFiltered = exams;
+    if (selectedResultYearId && selectedResultYearId !== 'all') {
+      if (selectedResultYearId.startsWith('year:')) {
+        const targetYr = selectedResultYearId.slice(5);
+        yearFiltered = exams.filter(
+          (ex) => !ex.academic_year_id && String(ex.exam_year || '').trim() === targetYr
+        );
+      } else {
+        const selectedYearOpt = resultYearOptions.find((o) => o.key === selectedResultYearId);
+        const yName = selectedYearOpt?.yearName || '';
+        yearFiltered = exams.filter((ex) => {
+          if (ex.academic_year_id) {
+            return String(ex.academic_year_id) === String(selectedResultYearId);
+          }
+          return Boolean(ex.exam_year && yName && yName.includes(String(ex.exam_year).trim()));
+        });
+      }
+    }
+
+    if (!selectedResultClassId) return yearFiltered;
+    const matching = yearFiltered.filter(
+      (ex) => !ex.class_id || ex.class_id === selectedResultClassId
+    );
+    return matching;
+  }, [siteData?.exams, selectedResultYearId, resultYearOptions, selectedResultClassId]);
+
+  useEffect(() => {
+    if (filteredExams.length === 0) {
+      if (selectedExamId !== '') setSelectedExamId('');
+      return;
+    }
+    if (!filteredExams.some((e) => e.id === selectedExamId)) {
       setSelectedExamId(filteredExams[0].id);
     }
   }, [filteredExams, selectedExamId]);
@@ -1352,11 +1457,39 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
           onSubmit={handleCheckResult}
           className={
             layout === 'wide'
-              ? 'grid grid-cols-1 md:grid-cols-12 gap-3 items-end'
+              ? resultYearOptions.length > 0
+                ? 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end'
+                : 'grid grid-cols-1 md:grid-cols-12 gap-3 items-end'
               : 'space-y-3'
           }
         >
-          <div className={layout === 'wide' ? 'md:col-span-4' : ''}>
+          {resultYearOptions.length > 0 && (
+            <div className={layout === 'wide' ? 'lg:col-span-2' : ''}>
+              <label className="text-[11px] font-bold text-slate-600 block mb-1">
+                শিক্ষাবর্ষ
+              </label>
+              <select
+                value={selectedResultYearId}
+                onChange={(e) => {
+                  setSelectedResultYearId(e.target.value);
+                  setResultData(null);
+                  setResultError(null);
+                }}
+                className={`w-full h-10 px-3 rounded-xl border border-slate-200 bg-slate-50 text-xs sm:text-sm font-bold text-slate-800 outline-none focus:ring-2 ${tokens.focusRing} focus:bg-white transition-all`}
+              >
+                {resultYearOptions.map((yr) => (
+                  <option key={yr.key} value={yr.key}>
+                    {yr.label}
+                  </option>
+                ))}
+                {resultYearOptions.length > 1 && (
+                  <option value="all">সকল শিক্ষাবর্ষ</option>
+                )}
+              </select>
+            </div>
+          )}
+
+          <div className={layout === 'wide' ? (resultYearOptions.length > 0 ? 'lg:col-span-3' : 'md:col-span-4') : ''}>
             <label className="text-[11px] font-bold text-slate-600 block mb-1">
               {copy.resultClassLabel}
             </label>
@@ -1381,7 +1514,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
             </select>
           </div>
 
-          <div className={layout === 'wide' ? 'md:col-span-4' : ''}>
+          <div className={layout === 'wide' ? (resultYearOptions.length > 0 ? 'lg:col-span-3' : 'md:col-span-4') : ''}>
             <label className="text-[11px] font-bold text-slate-600 block mb-1">
               পরীক্ষা নির্বাচন করুন
             </label>
@@ -1396,19 +1529,26 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
               className={`w-full h-10 px-3 rounded-xl border border-slate-200 bg-slate-50 text-xs sm:text-sm font-bold text-slate-800 outline-none focus:ring-2 ${tokens.focusRing} focus:bg-white transition-all disabled:opacity-60`}
             >
               {filteredExams.length === 0 ? (
-                <option value="">পরীক্ষা প্রকাশিত নয়</option>
+                <option value="">
+                  {selectedResultYearId && selectedResultYearId !== 'all'
+                    ? 'এই শিক্ষাবর্ষে পরীক্ষা প্রকাশিত নয়'
+                    : 'পরীক্ষা প্রকাশিত নয়'}
+                </option>
               ) : (
-                filteredExams.map((ex) => (
-                  <option key={ex.id} value={ex.id}>
-                    {ex.exam_name}
-                    {ex.exam_year ? ` (${toBnDigit(ex.exam_year)})` : ''}
-                  </option>
-                ))
+                filteredExams.map((ex) => {
+                  const yearBadge = ex.academic_year_name || ex.exam_year;
+                  return (
+                    <option key={ex.id} value={ex.id}>
+                      {ex.exam_name}
+                      {yearBadge ? ` (${toBnDigit(yearBadge)})` : ''}
+                    </option>
+                  );
+                })
               )}
             </select>
           </div>
 
-          <div className={layout === 'wide' ? 'md:col-span-4' : ''}>
+          <div className={layout === 'wide' ? (resultYearOptions.length > 0 ? 'sm:col-span-2 lg:col-span-4' : 'md:col-span-4') : ''}>
             <label className="text-[11px] font-bold text-slate-600 block mb-1">
               {activeResultSearchMode === 'reg_no'
                 ? 'রেজিস্ট্রেশন নম্বর'

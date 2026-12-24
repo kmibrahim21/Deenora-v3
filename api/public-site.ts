@@ -1534,7 +1534,7 @@ export default async function handler(req: any, res: any) {
       const fetchBefaqExam = async () => {
         const res1 = await supabase
           .from('befaq_exams')
-          .select('id, exam_name, exam_year, is_published, created_at, academic_year_id')
+          .select('id, exam_name, exam_year, is_published, created_at, academic_year_id, class_id')
           .eq('id', examId)
           .eq('institution_id', inst.id)
           .maybeSingle();
@@ -1542,7 +1542,7 @@ export default async function handler(req: any, res: any) {
         if (!isMissingColumnError(res1.error)) return null;
         const res2 = await supabase
           .from('befaq_exams')
-          .select('id, exam_name, exam_year, is_published, created_at')
+          .select('id, exam_name, exam_year, is_published, created_at, class_id')
           .eq('id', examId)
           .eq('institution_id', inst.id)
           .maybeSingle();
@@ -1560,7 +1560,7 @@ export default async function handler(req: any, res: any) {
       const fetchSchoolExam = async () => {
         const res1 = await supabase
           .from('exams')
-          .select('id, exam_name, exam_date, is_published, created_at, academic_year_id')
+          .select('id, exam_name, exam_date, is_published, created_at, academic_year_id, class_id')
           .eq('id', examId)
           .eq('institution_id', inst.id)
           .maybeSingle();
@@ -1568,7 +1568,7 @@ export default async function handler(req: any, res: any) {
         if (!isMissingColumnError(res1.error)) return null;
         const res2 = await supabase
           .from('exams')
-          .select('id, exam_name, exam_date, is_published, created_at')
+          .select('id, exam_name, exam_date, is_published, created_at, class_id')
           .eq('id', examId)
           .eq('institution_id', inst.id)
           .maybeSingle();
@@ -1609,20 +1609,46 @@ export default async function handler(req: any, res: any) {
         return res.status(403).json({ error: 'এই পরীক্ষার ফলাফল এখনো প্রকাশিত হয়নি।' });
       }
 
-      // 2. Find student scoped strictly to institution_id + class_id according to resultSearchMode
+      // 2. Resolve exam participants first so promoted / graduated / switched-year students are ALWAYS found
       // NEVER expose guardian_phone, guardian_phone_2, guardian_name, address, or sensitive NIDs in response
-      const fetchSafeStudentByFilter = async (
-        filterCol: 'roll' | 'id',
-        filterVal: number | string
-      ) => {
+      const [classRes, examMarksRosterRes] = await Promise.all([
+        supabase
+          .from('classes')
+          .select('class_name')
+          .eq('id', classId)
+          .eq('institution_id', inst.id)
+          .maybeSingle(),
+        matchedEngine === 'befaq'
+          ? supabase
+              .from('befaq_results')
+              .select('student_id')
+              .eq('exam_id', examId)
+              .limit(10000)
+          : supabase
+              .from('exam_marks')
+              .select('student_id')
+              .eq('exam_id', examId)
+              .limit(10000),
+      ]);
+
+      const resolvedClassName = sanitizeText(classRes.data?.class_name, 120);
+      const examParticipantIds: string[] = Array.from(
+        new Set(
+          (examMarksRosterRes.data || [])
+            .map((r: any) => (r?.student_id ? String(r.student_id) : ''))
+            .filter(Boolean)
+        )
+      );
+
+      // Fetch safe public student row by ID scoped strictly to inst.id (without filtering by current class_id)
+      const fetchSafeStudentById = async (targetStudentId: string) => {
         const r1 = await supabase
           .from('students')
           .select(
             'id, student_name, name_en, father_name, mother_name, roll, registration_number, date_of_birth, photo_url, notes, academic_year_id, class_id'
           )
           .eq('institution_id', inst.id)
-          .eq('class_id', classId)
-          .eq(filterCol, filterVal)
+          .eq('id', targetStudentId)
           .limit(1)
           .maybeSingle();
         if (!r1.error) return r1.data;
@@ -1634,8 +1660,7 @@ export default async function handler(req: any, res: any) {
             'id, student_name, name_en, mother_name, roll, photo_url, notes, academic_year_id, class_id'
           )
           .eq('institution_id', inst.id)
-          .eq('class_id', classId)
-          .eq(filterCol, filterVal)
+          .eq('id', targetStudentId)
           .limit(1)
           .maybeSingle();
         if (!r2.error) return r2.data;
@@ -1645,63 +1670,136 @@ export default async function handler(req: any, res: any) {
           .from('students')
           .select('id, student_name, roll, notes, class_id')
           .eq('institution_id', inst.id)
-          .eq('class_id', classId)
-          .eq(filterCol, filterVal)
+          .eq('id', targetStudentId)
           .limit(1)
           .maybeSingle();
         return r3.data || null;
       };
 
-      let studentRow: any = null;
-
-      if (resultSearchMode === 'roll') {
-        studentRow = await fetchSafeStudentByFilter('roll', rollNum);
-        if (!studentRow) {
-          return res.status(404).json({ error: 'এই শ্রেণি ও রোল নম্বরে কোনো শিক্ষার্থী পাওয়া যায়নি।' });
-        }
-      } else {
-        // Server-side normalized matching scoped strictly to institution_id + class_id (no raw filter injection)
-        const selectCols =
-          resultSearchMode === 'reg_or_phone'
-            ? 'id, registration_number, guardian_phone'
-            : 'id, registration_number';
-
-        let lookupRes: any = await supabase
-          .from('students')
-          .select(selectCols)
-          .eq('institution_id', inst.id)
-          .eq('class_id', classId)
-          .limit(2000);
-
-        if (lookupRes.error && isMissingColumnError(lookupRes.error) && resultSearchMode === 'reg_or_phone') {
-          lookupRes = await supabase
-            .from('students')
-            .select('id, guardian_phone')
-            .eq('institution_id', inst.id)
-            .eq('class_id', classId)
-            .limit(2000);
-        }
-
-        const candidates: Array<{
+      // Helper to chunked-fetch minimal matching metadata for exam participants (strictly scoped to inst.id)
+      const fetchParticipantMatchCandidates = async (ids: string[]) => {
+        const out: Array<{
           id: string;
+          roll?: number | string | null;
+          class_id?: string | null;
           registration_number?: string | null;
           guardian_phone?: string | null;
-        }> = Array.isArray(lookupRes.data) ? lookupRes.data : [];
+        }> = [];
+        const CHUNK = 200;
+        const primaryCols =
+          resultSearchMode === 'reg_or_phone'
+            ? 'id, roll, class_id, registration_number, guardian_phone'
+            : resultSearchMode === 'reg_no'
+              ? 'id, roll, class_id, registration_number'
+              : 'id, roll, class_id';
 
-        let matchedStudentId: string | null = null;
+        for (let i = 0; i < ids.length; i += CHUNK) {
+          const chunk = ids.slice(i, i + CHUNK);
+          let resChunk: any = await supabase
+            .from('students')
+            .select(primaryCols)
+            .eq('institution_id', inst.id)
+            .in('id', chunk);
 
-        // First try exact normalized registration_number match
+          if (resChunk.error && isMissingColumnError(resChunk.error)) {
+            const fallbackCols =
+              resultSearchMode === 'reg_or_phone'
+                ? 'id, roll, class_id, guardian_phone'
+                : 'id, roll, class_id';
+            resChunk = await supabase
+              .from('students')
+              .select(fallbackCols)
+              .eq('institution_id', inst.id)
+              .in('id', chunk);
+          }
+
+          if (Array.isArray(resChunk.data)) {
+            out.push(...resChunk.data);
+          }
+        }
+        return out;
+      };
+
+      // If this is a multi-class exam (examRecord.class_id is null), also gather promotion_logs for classId
+      // so students from different classes sharing the same exam_id don't collide on roll number.
+      const isSingleClassExam = Boolean(examRecord.class_id && String(examRecord.class_id) === String(classId));
+      let promotedFromClassSet = new Set<string>();
+
+      if (!isSingleClassExam && examParticipantIds.length > 0) {
+        try {
+          const normalizedCls = resolvedClassName.trim().toLowerCase().replace(/\s+/g, ' ');
+          let promoQ = supabase
+            .from('promotion_logs')
+            .select('student_id, from_class, academic_year_from')
+            .eq('institution_id', inst.id);
+          if (examRecord.academic_year_id && UUID_REGEX.test(String(examRecord.academic_year_id))) {
+            promoQ = promoQ.eq('academic_year_from', examRecord.academic_year_id);
+          }
+          const promoRes = await promoQ;
+          if (!promoRes.error && Array.isArray(promoRes.data)) {
+            for (const row of promoRes.data) {
+              if (!row?.student_id) continue;
+              const rowCls = String(row.from_class || '').trim().toLowerCase().replace(/\s+/g, ' ');
+              if (!normalizedCls || rowCls === normalizedCls) {
+                promotedFromClassSet.add(String(row.student_id));
+              }
+            }
+          } else if (promoRes.error && isMissingColumnError(promoRes.error)) {
+            let legacyPromoQ = supabase
+              .from('promotion_logs')
+              .select('student_id, from_class_id, academic_year_from_id')
+              .eq('institution_id', inst.id)
+              .eq('from_class_id', classId);
+            if (examRecord.academic_year_id && UUID_REGEX.test(String(examRecord.academic_year_id))) {
+              legacyPromoQ = legacyPromoQ.eq('academic_year_from_id', examRecord.academic_year_id);
+            }
+            const legacyPromoRes = await legacyPromoQ;
+            if (!legacyPromoRes.error && Array.isArray(legacyPromoRes.data)) {
+              for (const row of legacyPromoRes.data) {
+                if (row?.student_id) promotedFromClassSet.add(String(row.student_id));
+              }
+            }
+          }
+        } catch {
+          // Non-fatal fallback
+        }
+      }
+
+      const allParticipantCandidates = await fetchParticipantMatchCandidates(examParticipantIds);
+      const scopedCandidates = isSingleClassExam
+        ? allParticipantCandidates
+        : (() => {
+            const classScoped = allParticipantCandidates.filter(
+              (c) => String(c.class_id || '') === String(classId) || promotedFromClassSet.has(String(c.id))
+            );
+            return classScoped.length > 0 ? classScoped : allParticipantCandidates;
+          })();
+
+      const scopedParticipantIds = scopedCandidates.map((c) => String(c.id)).filter(Boolean);
+
+      let matchedStudentId: string | null = null;
+
+      if (resultSearchMode === 'roll') {
+        const rollMatches = scopedCandidates.filter((c) => {
+          const parsed = parseInt(toEnDigits(String(c.roll ?? '')).replace(/\D/g, ''), 10);
+          return Number.isFinite(parsed) && parsed === rollNum;
+        });
+        if (rollMatches.length > 0) {
+          const preferred =
+            rollMatches.find((c) => String(c.class_id || '') === String(classId)) || rollMatches[0];
+          matchedStudentId = String(preferred.id);
+        }
+      } else {
         if (normalizedRegInput) {
-          const byReg = candidates.find((row) => {
+          const byReg = scopedCandidates.find((row) => {
             const storedReg = toEnDigits(String(row.registration_number || '')).trim().toLowerCase();
             return storedReg !== '' && storedReg === normalizedRegInput;
           });
-          if (byReg?.id) matchedStudentId = byReg.id;
+          if (byReg?.id) matchedStudentId = String(byReg.id);
         }
 
-        // In reg_or_phone mode, fallback to normalized last 10/11 digits of guardian_phone
         if (!matchedStudentId && resultSearchMode === 'reg_or_phone' && phoneLast10) {
-          const byPhone = candidates.find((row) => {
+          const byPhone = scopedCandidates.find((row) => {
             const storedDigits = toEnDigits(String(row.guardian_phone || '')).replace(/\D/g, '');
             if (storedDigits.length < 10) return false;
             if (phoneLast11 && storedDigits.length >= 11 && storedDigits.slice(-11) === phoneLast11) {
@@ -1709,28 +1807,32 @@ export default async function handler(req: any, res: any) {
             }
             return storedDigits.slice(-10) === phoneLast10;
           });
-          if (byPhone?.id) matchedStudentId = byPhone.id;
+          if (byPhone?.id) matchedStudentId = String(byPhone.id);
         }
+      }
 
-        if (!matchedStudentId) {
+      if (!matchedStudentId) {
+        if (examParticipantIds.length === 0) {
           return res.status(404).json({
-            error:
-              resultSearchMode === 'reg_no'
-                ? 'এই শ্রেণি ও রেজিস্ট্রেশন নম্বরে কোনো শিক্ষার্থী পাওয়া যায়নি।'
-                : 'এই শ্রেণিতে প্রদত্ত রেজিস্ট্রেশন বা মোবাইল নম্বরে কোনো শিক্ষার্থী পাওয়া যায়নি।',
+            error: 'নির্বাচিত পরীক্ষায় এখনো কোনো ফলাফল প্রকাশিত হয়নি।',
           });
         }
+        return res.status(404).json({
+          error:
+            resultSearchMode === 'roll'
+              ? 'নির্বাচিত পরীক্ষায় এই শ্রেণি ও রোল নম্বরে কোনো ফলাফল পাওয়া যায়নি।'
+              : resultSearchMode === 'reg_no'
+                ? 'নির্বাচিত পরীক্ষায় এই রেজিস্ট্রেশন নম্বরে কোনো ফলাফল পাওয়া যায়নি।'
+                : 'নির্বাচিত পরীক্ষায় প্রদত্ত রেজিস্ট্রেশন বা মোবাইল নম্বরে কোনো ফলাফল পাওয়া যায়নি।',
+        });
+      }
 
-        // Re-fetch strictly safe public student fields by matched ID (guardian_phone never enters studentRow)
-        studentRow = await fetchSafeStudentByFilter('id', matchedStudentId);
-        if (!studentRow) {
-          return res.status(404).json({
-            error:
-              resultSearchMode === 'reg_no'
-                ? 'এই শ্রেণি ও রেজিস্ট্রেশন নম্বরে কোনো শিক্ষার্থী পাওয়া যায়নি।'
-                : 'এই শ্রেণিতে প্রদত্ত রেজিস্ট্রেশন বা মোবাইল নম্বরে কোনো শিক্ষার্থী পাওয়া যায়নি।',
-          });
-        }
+      // Re-fetch strictly safe public student fields by matched ID (guardian_phone never enters studentRow)
+      const studentRow: any = await fetchSafeStudentById(matchedStudentId);
+      if (!studentRow) {
+        return res.status(404).json({
+          error: 'নির্বাচিত পরীক্ষায় এই শিক্ষার্থীর তথ্য পাওয়া যায়নি।',
+        });
       }
 
       // Parse safe public extra fields from [ADM_EXTRA:...] server-side (NEVER return raw notes)
@@ -1752,22 +1854,14 @@ export default async function handler(req: any, res: any) {
           ? studentRow.academic_year_id
           : null);
 
-      const [classRes, academicYearRes] = await Promise.all([
-        supabase
-          .from('classes')
-          .select('class_name')
-          .eq('id', classId)
-          .eq('institution_id', inst.id)
-          .maybeSingle(),
-        targetAcademicYearId
-          ? supabase
-              .from('academic_years')
-              .select('year_name')
-              .eq('id', targetAcademicYearId)
-              .eq('institution_id', inst.id)
-              .maybeSingle()
-          : Promise.resolve({ data: null, error: null }),
-      ]);
+      const academicYearRes = targetAcademicYearId
+        ? await supabase
+            .from('academic_years')
+            .select('year_name')
+            .eq('id', targetAcademicYearId)
+            .eq('institution_id', inst.id)
+            .maybeSingle()
+        : { data: null, error: null };
 
       const classSystem =
         typeof cfg?.class_result_systems?.[classId] === 'string'
@@ -2039,53 +2133,53 @@ export default async function handler(req: any, res: any) {
         division,
       } = studentEval;
 
-      // 4. Lightweight class merit position among passing students in the same exam & class
+      // 4. Lightweight class merit position among actual exam participants (works even after promotion)
       let merit_position: number | null = null;
       let total_class_students = 0;
 
       try {
-        const { data: classStudents } = await supabase
-          .from('students')
-          .select('id')
-          .eq('institution_id', inst.id)
-          .eq('class_id', classId)
-          .limit(1000);
-
-        const classStudentIds = (classStudents || []).map((s: any) => s.id).filter(Boolean);
+        const classStudentIds = scopedParticipantIds;
         if (classStudentIds.length > 0) {
           let allClassMarks: any[] = [];
+          const MARK_CHUNK = 250;
           if (matchedEngine === 'befaq') {
-            const { data: bAll } = await supabase
-              .from('befaq_results')
-              .select('student_id, subject_id, marks_obtained, befaq_subjects(total_marks, passing_marks)')
-              .eq('exam_id', examId)
-              .in('student_id', classStudentIds);
-            allClassMarks = bAll || [];
+            for (let i = 0; i < classStudentIds.length; i += MARK_CHUNK) {
+              const chunk = classStudentIds.slice(i, i + MARK_CHUNK);
+              const { data: bAll } = await supabase
+                .from('befaq_results')
+                .select('student_id, subject_id, marks_obtained, befaq_subjects(total_marks, passing_marks)')
+                .eq('exam_id', examId)
+                .in('student_id', chunk);
+              if (Array.isArray(bAll)) allClassMarks.push(...bAll);
+            }
           } else {
-            let sAllRes: any = await supabase
-              .from('exam_marks')
-              .select(
-                'student_id, subject_id, marks_obtained, cq_marks, mcq_marks, practical_marks, exam_subjects(full_marks, pass_marks, cq_full_marks, mcq_full_marks, practical_full_marks, cq_pass_marks, mcq_pass_marks, practical_pass_marks, is_optional, pair_with_id)'
-              )
-              .eq('exam_id', examId)
-              .in('student_id', classStudentIds);
-            if (sAllRes.error && isMissingColumnError(sAllRes.error)) {
-              sAllRes = await supabase
+            for (let i = 0; i < classStudentIds.length; i += MARK_CHUNK) {
+              const chunk = classStudentIds.slice(i, i + MARK_CHUNK);
+              let sAllRes: any = await supabase
                 .from('exam_marks')
                 .select(
-                  'student_id, subject_id, marks_obtained, cq_marks, mcq_marks, practical_marks, exam_subjects(full_marks, pass_marks, cq_full_marks, mcq_full_marks, practical_full_marks, is_optional, pair_with_id)'
+                  'student_id, subject_id, marks_obtained, cq_marks, mcq_marks, practical_marks, exam_subjects(full_marks, pass_marks, cq_full_marks, mcq_full_marks, practical_full_marks, cq_pass_marks, mcq_pass_marks, practical_pass_marks, is_optional, pair_with_id)'
                 )
                 .eq('exam_id', examId)
-                .in('student_id', classStudentIds);
+                .in('student_id', chunk);
+              if (sAllRes.error && isMissingColumnError(sAllRes.error)) {
+                sAllRes = await supabase
+                  .from('exam_marks')
+                  .select(
+                    'student_id, subject_id, marks_obtained, cq_marks, mcq_marks, practical_marks, exam_subjects(full_marks, pass_marks, cq_full_marks, mcq_full_marks, practical_full_marks, is_optional, pair_with_id)'
+                  )
+                  .eq('exam_id', examId)
+                  .in('student_id', chunk);
+              }
+              if (sAllRes.error && isMissingColumnError(sAllRes.error)) {
+                sAllRes = await supabase
+                  .from('exam_marks')
+                  .select('student_id, subject_id, marks_obtained, exam_subjects(full_marks, pass_marks)')
+                  .eq('exam_id', examId)
+                  .in('student_id', chunk);
+              }
+              if (Array.isArray(sAllRes.data)) allClassMarks.push(...sAllRes.data);
             }
-            if (sAllRes.error && isMissingColumnError(sAllRes.error)) {
-              sAllRes = await supabase
-                .from('exam_marks')
-                .select('student_id, subject_id, marks_obtained, exam_subjects(full_marks, pass_marks)')
-                .eq('exam_id', examId)
-                .in('student_id', classStudentIds);
-            }
-            allClassMarks = sAllRes.data || [];
           }
 
           const entriesByStudent = new Map<string, PublicEvaluatableSubjectMark[]>();
@@ -2372,19 +2466,43 @@ export default async function handler(req: any, res: any) {
         .in('class_name', ['All', 'APP_NOTICE'])
         .order('created_at', { ascending: false })
         .limit(10),
-      supabase
-        .from('exams')
-        .select('id, exam_name, exam_date, created_at, is_published, class_id')
-        .eq('institution_id', inst.id)
-        .order('created_at', { ascending: false })
-        .limit(50),
-      isBefaq
-        ? supabase
-            .from('befaq_exams')
-            .select('id, exam_name, exam_year, created_at, is_published, class_id')
+      (async () => {
+        const r1 = await supabase
+          .from('exams')
+          .select('id, exam_name, exam_date, created_at, is_published, class_id, academic_year_id')
+          .eq('institution_id', inst.id)
+          .order('created_at', { ascending: false })
+          .limit(200);
+        if (!r1.error) return r1;
+        if (isMissingColumnError(r1.error)) {
+          return supabase
+            .from('exams')
+            .select('id, exam_name, exam_date, created_at, is_published, class_id')
             .eq('institution_id', inst.id)
             .order('created_at', { ascending: false })
-            .limit(50)
+            .limit(200);
+        }
+        return r1;
+      })(),
+      (isBefaq || Object.values(cfg?.class_result_engines || {}).includes('befaq'))
+        ? (async () => {
+            const r1 = await supabase
+              .from('befaq_exams')
+              .select('id, exam_name, exam_year, created_at, is_published, class_id, academic_year_id')
+              .eq('institution_id', inst.id)
+              .order('created_at', { ascending: false })
+              .limit(200);
+            if (!r1.error) return r1;
+            if (isMissingColumnError(r1.error)) {
+              return supabase
+                .from('befaq_exams')
+                .select('id, exam_name, exam_year, created_at, is_published, class_id')
+                .eq('institution_id', inst.id)
+                .order('created_at', { ascending: false })
+                .limit(200);
+            }
+            return r1;
+          })()
         : Promise.resolve({ data: [], error: null }),
       privacy.show_student_count
         ? supabase
@@ -2541,27 +2659,64 @@ export default async function handler(req: any, res: any) {
       .sort((a: any, b: any) => a.sort_order - b.sort_order)
       .map(({ sort_order: _sortOrder, ...safeTeacher }: any) => safeTeacher);
 
-    const rawExams =
-      isBefaq && befaqExamsRes.data && befaqExamsRes.data.length > 0
+    const instRawAcademicYears = rawYearsByInst.get(inst.id) || [];
+    const yearNameById = new Map<string, string>();
+    for (const y of instRawAcademicYears) {
+      if (y?.id && y?.year_name) {
+        yearNameById.set(String(y.id), String(y.year_name));
+      }
+    }
+
+    const resultAcademicYears = [...instRawAcademicYears]
+      .sort((a: any, b: any) => {
+        const ta = a?.start_date ? Date.parse(String(a.start_date)) || 0 : 0;
+        const tb = b?.start_date ? Date.parse(String(b.start_date)) || 0 : 0;
+        if (tb !== ta) return tb - ta;
+        return String(b?.year_name || '').localeCompare(String(a?.year_name || ''), 'bn');
+      })
+      .map((y: any) => ({
+        id: y.id,
+        year_name: y.year_name || '',
+        status: y.status || '',
+        start_date: y.start_date || null,
+        end_date: y.end_date || null,
+      }));
+
+    const hasMixedEngines = Object.values(cfg?.class_result_engines || {}).includes('befaq');
+    const rawExams = hasMixedEngines
+      ? [...(befaqExamsRes.data || []), ...(examsRes.data || [])]
+      : isBefaq && befaqExamsRes.data && befaqExamsRes.data.length > 0
         ? befaqExamsRes.data
         : examsRes.data || [];
 
+    const seenExamIds = new Set<string>();
     const publishedExams = rawExams
-      .filter((e: any) => e.is_published !== false)
-      .map((e: any) => ({
-        id: e.id,
-        exam_name: e.exam_name || '',
-        exam_year:
-          e.exam_year ||
-          (e.exam_date ? String(e.exam_date).slice(0, 4) : e.created_at ? String(e.created_at).slice(0, 4) : ''),
-        class_id: e.class_id || null,
-      }));
+      .filter((e: any) => {
+        if (!e?.id || e.is_published === false || seenExamIds.has(String(e.id))) return false;
+        seenExamIds.add(String(e.id));
+        return true;
+      })
+      .map((e: any) => {
+        const ayId = e.academic_year_id ? String(e.academic_year_id) : null;
+        const ayName = ayId ? yearNameById.get(ayId) || null : null;
+        return {
+          id: e.id,
+          exam_name: e.exam_name || '',
+          exam_year:
+            e.exam_year ||
+            (e.exam_date ? String(e.exam_date).slice(0, 4) : e.created_at ? String(e.created_at).slice(0, 4) : ''),
+          class_id: e.class_id || null,
+          academic_year_id: ayId,
+          academic_year_name: ayName,
+        };
+      });
 
     return res.status(200).json({
       institution: buildPublicInstitution(inst),
       privacy,
       classes,
       academic_years: academicYears,
+      result_academic_years: resultAcademicYears,
       branches,
       notices,
       exams: publishedExams,

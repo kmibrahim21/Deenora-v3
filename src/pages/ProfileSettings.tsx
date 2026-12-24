@@ -85,6 +85,7 @@ const ProfileSettings: React.FC<Props> = ({ madrasah, lang, onBack, onProfileUpd
   const [signatureUrl, setSignatureUrl] = useState(madrasah?.config_json?.signature_url || '');
   const [signatureHeight, setSignatureHeight] = useState(madrasah?.config_json?.signature_height || 30);
   const [nameEnglish, setNameEnglish] = useState((madrasah?.config_json as any)?.name_english || '');
+  const [addressArabic, setAddressArabic] = useState((madrasah?.config_json as any)?.address_arabic || '');
 
   const [featureStudentAttSms, setFeatureStudentAttSms] = useState((madrasah?.config_json as any)?.features?.student_attendance_sms ?? false);
   const [featureFeeSms, setFeatureFeeSms] = useState((madrasah?.config_json as any)?.features?.fee_collection_sms ?? false);
@@ -902,6 +903,7 @@ const ProfileSettings: React.FC<Props> = ({ madrasah, lang, onBack, onProfileUpd
     setSignatureUrl(parsedConfig.signature_url || '');
     setSignatureHeight(parsedConfig.signature_height || 30);
     setNameEnglish(parsedConfig.name_english || '');
+    setAddressArabic(parsedConfig.address_arabic || '');
 
     const feats = parsedConfig.features || {};
     setFeatureStudentAttSms(feats.student_attendance_sms ?? false);
@@ -1010,6 +1012,7 @@ const ProfileSettings: React.FC<Props> = ({ madrasah, lang, onBack, onProfileUpd
             arabic_calligraphy_url: arabicCalligraphyUrl,
             arabic_calligraphy_width: arabicCalligraphyWidth,
             name_english: nameEnglish.trim(),
+            address_arabic: addressArabic.trim(),
             features: {
               ...existingFeatures,
               receipt_print_mode: receiptPrintMode,
@@ -1535,7 +1538,7 @@ const ProfileSettings: React.FC<Props> = ({ madrasah, lang, onBack, onProfileUpd
                                 {lang === 'bn' ? 'ক্যালিগ্রাফি ছবি আপলোড করুন' : 'Upload Calligraphy Image'}
                               </span>
                               <span className="text-[8px] text-slate-400 font-bold uppercase tracking-wider block mt-1">
-                                {lang === 'bn' ? 'PDF রিপোর্টে নামের পরিবর্তে এটি ব্যবহার হবে' : 'This will be used instead of text in PDF reports'}
+                                {lang === 'bn' ? 'আরবি সার্টিফিকেট ও PDF রিপোর্টে নামের পরিবর্তে এটি ব্যবহার হবে' : 'Used as institution name in Arabic certificates & PDF reports'}
                               </span>
                               <input type="file" accept="image/*" className="hidden" onChange={(e) => handlePhotoUpload(e, 'calligraphy')} disabled={saving} />
                             </label>
@@ -1543,6 +1546,29 @@ const ProfileSettings: React.FC<Props> = ({ madrasah, lang, onBack, onProfileUpd
                         )}
                         {saving && <div className="absolute inset-0 bg-white/40 dark:bg-black/40 backdrop-blur-sm rounded-2xl flex items-center justify-center"><Loader2 className="animate-spin text-blue-500" size={24} /></div>}
                       </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-1 ml-1">
+                        {lang === 'bn' ? 'প্রতিষ্ঠানের ঠিকানা (আরবি) - ঐচ্ছিক' : 'Institution Address (Arabic) - Optional'}
+                      </label>
+                      <div className="relative group">
+                        <div className={`absolute right-4 top-1/2 -translate-y-1/2 transition-colors duration-300 ${isDark ? 'text-slate-600 group-focus-within:text-blue-400' : 'text-slate-300 group-focus-within:text-[#2563EB]'}`}>
+                          <MapPin size={16} />
+                        </div>
+                        <input 
+                          type="text"
+                          dir="rtl"
+                          style={{ fontFamily: "'Amiri', 'Noto Naskh Arabic', serif" }}
+                          className={`w-full h-12 border-2 rounded-2xl pr-12 pl-4 font-bold text-[16px] outline-none transition-all duration-300 ${isDark ? 'bg-slate-800 border-slate-700 focus:border-blue-500/30 text-white' : 'bg-slate-50 border-slate-100 focus:border-[#2563EB]/40 text-slate-900 group-hover:bg-white focus:bg-white shadow-inner'}`} 
+                          value={addressArabic} 
+                          onChange={(e) => setAddressArabic(e.target.value)} 
+                          placeholder={lang === 'bn' ? 'যেমন: داكا، بنغلاديش' : 'Enter address in Arabic'}
+                        />
+                      </div>
+                      <p className="text-[10px] font-semibold text-slate-400 px-1">
+                        {lang === 'bn' ? 'আরবি ভার্সনের সার্টিফিকেটে এই ঠিকানা স্বয়ংক্রিয়ভাবে বসবে।' : 'Automatically appears on Arabic version certificates.'}
+                      </p>
                     </div>
                   </>
                 )}

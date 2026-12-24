@@ -8,8 +8,9 @@ import { renderToString } from 'react-dom/server';
 import jsPDF from 'jspdf';
 import { saveJsPdf } from '../utils/fileDownloader';
 import { toJpeg, toPng } from 'html-to-image';
-import { CertificateTemplate, computeAutoInstitutionNameSize } from '../components/pdf/CertificateTemplate';
+import { CertificateTemplate, computeAutoInstitutionNameSize, ArabicCertificateOverrides } from '../components/pdf/CertificateTemplate';
 import { solaimanLipiBase64 } from '../utils/fonts';
+import { extractStudentExtraFields } from '../utils/studentExtraFields';
 
 import { requestManager } from 'services/RequestManager';
 import { resolveExamStudents } from '../utils/historicalExamStudents';
@@ -37,7 +38,16 @@ const Certificates: React.FC<CertificatesProps> = ({ lang, madrasah, onBack, pro
   const [students, setStudents] = useState<Student[]>([]);
   const [selectedClassMap, setSelectedClassMap] = useState<Record<string, string>>({});
   
-  const [certLang, setCertLang] = useState<'bn' | 'en'>('bn');
+  const isMadrasahAccount = madrasah?.institution_type === 'madrasah';
+  const [certLang, setCertLang] = useState<'bn' | 'en' | 'ar'>('bn');
+  const [arabicGender, setArabicGender] = useState<'male' | 'female'>('male');
+  const [arStudentName, setArStudentName] = useState<string>('');
+  const [arFatherName, setArFatherName] = useState<string>('');
+  const [arMotherName, setArMotherName] = useState<string>('');
+  const [arClassName, setArClassName] = useState<string>('');
+  const [arAddress, setArAddress] = useState<string>('');
+  const [arInstName, setArInstName] = useState<string>('');
+  const [arInstAddress, setArInstAddress] = useState<string>('');
   
   const [selectedClassId, setSelectedClassId] = useState<string>('');
   const [selectedStudentId, setSelectedStudentId] = useState<string>('');
@@ -62,10 +72,24 @@ const Certificates: React.FC<CertificatesProps> = ({ lang, madrasah, onBack, pro
     return cfg || {};
   })();
 
-  const currentInstDisplayName = certLang === 'bn'
-    ? (madrasah?.name || 'প্রতিষ্ঠানের নাম')
-    : (safeMadrasahConfig?.name_english || madrasah?.name || 'Institution Name');
-  const autoInstFontSize = computeAutoInstitutionNameSize(currentInstDisplayName, certLang === 'bn');
+  const hasArabicCalligraphy = Boolean(isMadrasahAccount && safeMadrasahConfig?.arabic_calligraphy_url);
+
+  useEffect(() => {
+    if (!isMadrasahAccount && certLang === 'ar') {
+      setCertLang('bn');
+    }
+  }, [isMadrasahAccount, certLang]);
+
+  useEffect(() => {
+    setArInstAddress(safeMadrasahConfig?.address_arabic || '');
+  }, [madrasah?.id, safeMadrasahConfig?.address_arabic]);
+
+  const currentInstDisplayName = certLang === 'ar'
+    ? (arInstName.trim() || madrasah?.name || 'اسم المؤسسة')
+    : certLang === 'bn'
+      ? (madrasah?.name || 'প্রতিষ্ঠানের নাম')
+      : (safeMadrasahConfig?.name_english || madrasah?.name || 'Institution Name');
+  const autoInstFontSize = computeAutoInstitutionNameSize(currentInstDisplayName, certLang);
   const effectiveInstFontSize = institutionNameFontSize ?? autoInstFontSize;
 
   useEffect(() => {
@@ -204,6 +228,52 @@ const Certificates: React.FC<CertificatesProps> = ({ lang, madrasah, onBack, pro
   }, [selectedStudentId, selectedClassId, madrasah]);
 
   useEffect(() => {
+    const st = students.find(s => s.id === selectedStudentId);
+    if (!st) {
+      setArStudentName('');
+      setArFatherName('');
+      setArMotherName('');
+      setArClassName('');
+      setArAddress('');
+      return;
+    }
+    const extra = extractStudentExtraFields(st);
+    const resolvedFather = (extra.father_name || (st as any).father_name || '').trim();
+    const resolvedClass = selectedClassMap[selectedClassId] || classes.find(c => c.id === selectedClassId)?.class_name || '';
+    const rawGender = String((st as any).gender || '').toLowerCase().trim();
+    const detectedFemale = rawGender === 'female' || rawGender === 'f' || rawGender.includes('ছাত্রী') || rawGender.includes('মেয়ে') || rawGender.includes('girl');
+    setArabicGender(detectedFemale ? 'female' : 'male');
+    setArStudentName(st.student_name || '');
+    setArFatherName(resolvedFather);
+    setArMotherName(st.mother_name || '');
+    setArClassName(resolvedClass);
+    setArAddress(st.address || '');
+  }, [selectedStudentId, selectedClassId, students, classes, selectedClassMap]);
+
+  useEffect(() => {
+    const st = students.find(s => s.id === selectedStudentId);
+    if (!st) {
+      setArStudentName('');
+      setArFatherName('');
+      setArMotherName('');
+      setArClassName('');
+      setArAddress('');
+      return;
+    }
+    const extra = extractStudentExtraFields(st);
+    const resolvedFather = (extra.father_name || (st as any).father_name || '').trim();
+    const resolvedClass = selectedClassMap[selectedClassId] || classes.find(c => c.id === selectedClassId)?.class_name || '';
+    const rawGender = String((st as any).gender || '').toLowerCase().trim();
+    const detectedFemale = rawGender === 'female' || rawGender === 'f' || rawGender.includes('ছাত্রী') || rawGender.includes('মেয়ে') || rawGender.includes('girl');
+    setArabicGender(detectedFemale ? 'female' : 'male');
+    setArStudentName(st.student_name || '');
+    setArFatherName(resolvedFather);
+    setArMotherName(st.mother_name || '');
+    setArClassName(resolvedClass);
+    setArAddress(st.address || '');
+  }, [selectedStudentId, selectedClassId, students, classes, selectedClassMap]);
+
+  useEffect(() => {
     const updateScale = () => {
       if (previewContainerRef.current) {
         // Find the actual container width instead of assuming offsetWidth
@@ -316,6 +386,16 @@ const Certificates: React.FC<CertificatesProps> = ({ lang, madrasah, onBack, pro
     };
   };
 
+  const arabicOverrides: ArabicCertificateOverrides = {
+    studentName: arStudentName,
+    fatherName: arFatherName,
+    motherName: arMotherName,
+    className: arClassName,
+    address: arAddress,
+    institutionName: arInstName,
+    institutionAddress: arInstAddress
+  };
+
   const generatePDF = async () => {
     if (!madrasah || !selectedStudentId) return;
     const studentWithClass = getStudentWithClass();
@@ -336,12 +416,14 @@ const Certificates: React.FC<CertificatesProps> = ({ lang, madrasah, onBack, pro
           issueDate={formatIssueDate()}
           certLang={certLang}
           institutionNameFontSize={institutionNameFontSize}
+          arabicGender={arabicGender}
+          arabicOverrides={certLang === 'ar' ? arabicOverrides : undefined}
         />
       );
 
       const fullHtml = `
         <!DOCTYPE html>
-        <html lang="en">
+        <html lang="${certLang}" dir="${certLang === 'ar' ? 'rtl' : 'ltr'}">
         <head>
           <meta charset="UTF-8">
           <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -364,7 +446,7 @@ const Certificates: React.FC<CertificatesProps> = ({ lang, madrasah, onBack, pro
               font-style: normal;
               font-display: swap;
             }
-            @import url('https://fonts.googleapis.com/css2?family=Charm:wght@400;700&family=Noto+Serif+Bengali:wght@400;700;900&family=Noto+Sans+Bengali:wght@400;500;600;700;800&family=Tiro+Bangla:ital@0;1&family=Playfair+Display:ital,wght@0,400..900;1,400..900&family=Inter:wght@400;500;600;700&display=swap');
+            @import url('https://fonts.googleapis.com/css2?family=Amiri:ital,wght@0,400;0,700;1,400&family=Aref+Ruqaa:wght@400;700&family=Charm:wght@400;700&family=Noto+Naskh+Arabic:wght@400;600;700&family=Noto+Serif+Bengali:wght@400;700;900&family=Noto+Sans+Bengali:wght@400;500;600;700;800&family=Scheherazade+New:wght@400;700&family=Tiro+Bangla:ital@0;1&family=Playfair+Display:ital,wght@0,400..900;1,400..900&family=Inter:wght@400;500;600;700&display=swap');
             @page {
               size: a4 landscape;
               margin: 0;
@@ -461,6 +543,8 @@ const Certificates: React.FC<CertificatesProps> = ({ lang, madrasah, onBack, pro
               issueDate={formatIssueDate()}
               certLang={certLang}
               institutionNameFontSize={institutionNameFontSize}
+              arabicGender={arabicGender}
+              arabicOverrides={certLang === 'ar' ? arabicOverrides : undefined}
             />
           );
           setTimeout(resolve, 800);
@@ -554,19 +638,30 @@ const Certificates: React.FC<CertificatesProps> = ({ lang, madrasah, onBack, pro
               <label className="block text-xs font-black text-slate-400 uppercase tracking-widest mb-3 pl-1">
                 {lang === 'bn' ? 'সার্টিফিকেটের ভাষা' : 'Certificate Language'}
               </label>
-              <div className="grid grid-cols-2 gap-3">
+              <div className={`grid ${isMadrasahAccount ? 'grid-cols-3' : 'grid-cols-2'} gap-3`}>
                 <button
+                  type="button"
                   onClick={() => setCertLang('bn')}
                   className={`py-3 rounded-2xl font-bold flex flex-col items-center justify-center transition-all border-2 ${certLang === 'bn' ? 'border-amber-500 bg-amber-50 text-amber-900' : 'border-slate-100 bg-white text-slate-500 hover:border-amber-200'}`}
                 >
                   <span className="text-sm">বাংলা</span>
                 </button>
                 <button
+                  type="button"
                   onClick={() => setCertLang('en')}
                   className={`py-3 rounded-2xl font-bold flex flex-col items-center justify-center transition-all border-2 ${certLang === 'en' ? 'border-amber-500 bg-amber-50 text-amber-900' : 'border-slate-100 bg-white text-slate-500 hover:border-amber-200'}`}
                 >
                   <span className="text-sm">English</span>
                 </button>
+                {isMadrasahAccount && (
+                  <button
+                    type="button"
+                    onClick={() => setCertLang('ar')}
+                    className={`py-3 rounded-2xl font-bold flex flex-col items-center justify-center transition-all border-2 ${certLang === 'ar' ? 'border-emerald-600 bg-emerald-50 text-emerald-900' : 'border-slate-100 bg-white text-slate-500 hover:border-emerald-200'}`}
+                  >
+                    <span className="text-base leading-none" style={{ fontFamily: "'Amiri', 'Noto Naskh Arabic', serif" }}>العربية</span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -619,24 +714,184 @@ const Certificates: React.FC<CertificatesProps> = ({ lang, madrasah, onBack, pro
               </div>
             )}
 
-            {/* GPA (Out of 5.00) for Testimonial & Exam Certificate */}
+            {/* GPA / Arabic Division for Testimonial & Exam Certificate */}
             {(selectedType === 'testimonial' || selectedType === 'exam_cert') && (
               <div>
                 <label className="block text-xs font-black text-slate-400 uppercase tracking-widest mb-2 pl-1">
-                  {lang === 'bn' ? 'জিপিএ (৫.০০ এর মধ্যে)' : 'GPA (Out of 5.00)'}
+                  {certLang === 'ar'
+                    ? (lang === 'bn' ? 'বিভাগ বা জিপিএ (تقدير / معدل)' : 'Division / GPA (Arabic)')
+                    : (lang === 'bn' ? 'জিপিএ (৫.০০ এর মধ্যে)' : 'GPA (Out of 5.00)')}
                 </label>
                 <input
                   type="text"
+                  dir={certLang === 'ar' ? 'rtl' : 'ltr'}
+                  style={certLang === 'ar' ? { fontFamily: "'Amiri', 'Noto Naskh Arabic', serif" } : undefined}
                   value={gpa}
                   onChange={(e) => setGpa(e.target.value)}
-                  placeholder={lang === 'bn' ? 'যেমন: ৫.০০ বা 4.85' : 'e.g. 5.00 or 4.85'}
+                  placeholder={certLang === 'ar' ? 'ممتاز / جيد جداً / ٥.٠٠' : (lang === 'bn' ? 'যেমন: ৫.০০ বা 4.85' : 'e.g. 5.00 or 4.85')}
                   className="w-full bg-slate-50 border border-slate-200 text-slate-700 text-sm font-bold rounded-2xl px-4 py-3.5 focus:outline-none focus:ring-2 focus:ring-amber-500 focus:border-amber-500"
                 />
+                {certLang === 'ar' && (
+                  <div className="flex flex-wrap gap-1.5 mt-2">
+                    {['ممتاز', 'جيد جداً', 'جيد', 'مقبول'].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setGpa(preset)}
+                        style={{ fontFamily: "'Amiri', 'Noto Naskh Arabic', serif" }}
+                        className={`px-3 py-1 rounded-xl text-sm font-bold border transition-all ${gpa === preset ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-white text-slate-700 border-slate-200 hover:border-emerald-400'}`}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 <p className="text-[11px] font-semibold text-slate-400 mt-1.5 pl-1">
-                  {lang === 'bn'
-                    ? 'সর্বশেষ পরীক্ষার ফলাফল থেকে স্বয়ংক্রিয়ভাবে আসে; প্রয়োজনে সরাসরি লিখতে বা পরিবর্তন করতে পারবেন।'
-                    : 'Auto-filled from latest exam result if available; you can edit or enter manually.'}
+                  {certLang === 'ar'
+                    ? (lang === 'bn' ? 'উপরের বিভাগ থেকে বেছে নিতে পারেন অথবা সরাসরি আরবি/জিপিএ লিখতে পারেন।' : 'Pick a classical Arabic division above or type a custom grade/GPA.')
+                    : (lang === 'bn'
+                        ? 'সর্বশেষ পরীক্ষার ফলাফল থেকে স্বয়ংক্রিয়ভাবে আসে; প্রয়োজনে সরাসরি লিখতে বা পরিবর্তন করতে পারবেন।'
+                        : 'Auto-filled from latest exam result if available; you can edit or enter manually.')}
                 </p>
+              </div>
+            )}
+
+            {/* Arabic Certificate Customizations (Madrasah Only) */}
+            {isMadrasahAccount && certLang === 'ar' && (
+              <div className="bg-emerald-50/50 border border-emerald-200/80 rounded-2xl p-4 space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-black text-emerald-900 uppercase tracking-wider">
+                    {lang === 'bn' ? 'আরবি সার্টিফিকেটের তথ্য (العربية)' : 'Arabic Certificate Details'}
+                  </span>
+                  <div className="flex items-center gap-1.5 bg-white p-1 rounded-xl border border-emerald-200">
+                    <button
+                      type="button"
+                      onClick={() => setArabicGender('male')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all ${arabicGender === 'male' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-600 hover:bg-emerald-50'}`}
+                    >
+                      {lang === 'bn' ? 'ছাত্র (طالب)' : 'Male (طالب)'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setArabicGender('female')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all ${arabicGender === 'female' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-600 hover:bg-emerald-50'}`}
+                    >
+                      {lang === 'bn' ? 'ছাত্রী (طالبة)' : 'Female (طالبة)'}
+                    </button>
+                  </div>
+                </div>
+
+                {hasArabicCalligraphy ? (
+                  <div className="bg-white border border-emerald-200 rounded-xl px-3.5 py-2.5 text-[11px] font-bold text-emerald-800 leading-relaxed">
+                    {lang === 'bn'
+                      ? 'প্রোফাইল সেটিংসের আরবি ক্যালিগ্রাফি প্রতিষ্ঠানের নাম হিসেবে স্বয়ংক্রিয়ভাবে যুক্ত হয়েছে। নিচের সাইজ স্লাইডার দিয়ে ক্যালিগ্রাফি ছোট-বড় করতে পারবেন।'
+                      : 'Arabic calligraphy from Profile Settings is automatically applied as the institution name. Use the size slider below to scale it.'}
+                  </div>
+                ) : (
+                  <div className="space-y-1">
+                    <label className="block text-[10px] font-black text-emerald-800 uppercase tracking-wider pl-1">
+                      {lang === 'bn' ? 'প্রতিষ্ঠানের আরবি নাম (প্রোফাইলে ক্যালিগ্রাফি না থাকায়)' : 'Institution Name (Arabic)'}
+                    </label>
+                    <input
+                      type="text"
+                      dir="rtl"
+                      style={{ fontFamily: "'Amiri', 'Noto Naskh Arabic', serif" }}
+                      value={arInstName}
+                      onChange={(e) => setArInstName(e.target.value)}
+                      placeholder="الجامعة الإسلامية..."
+                      className="w-full bg-white border border-emerald-200 text-slate-800 text-base font-bold rounded-xl px-3.5 py-2 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                  </div>
+                )}
+
+                <div className="space-y-1">
+                  <label className="block text-[10px] font-black text-emerald-800 uppercase tracking-wider pl-1">
+                    {lang === 'bn' ? 'প্রতিষ্ঠানের আরবি ঠিকানা' : 'Institution Address (Arabic)'}
+                  </label>
+                  <input
+                    type="text"
+                    dir="rtl"
+                    style={{ fontFamily: "'Amiri', 'Noto Naskh Arabic', serif" }}
+                    value={arInstAddress}
+                    onChange={(e) => setArInstAddress(e.target.value)}
+                    placeholder="داكا، بنغلاديش"
+                    className="w-full bg-white border border-emerald-200 text-slate-800 text-base font-bold rounded-xl px-3.5 py-2 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="block text-[10px] font-black text-slate-500 uppercase tracking-wider pl-1">
+                      {lang === 'bn' ? 'শিক্ষার্থীর আরবি নাম' : 'Student Name (Arabic)'}
+                    </label>
+                    <input
+                      type="text"
+                      dir="rtl"
+                      style={{ fontFamily: "'Amiri', 'Noto Naskh Arabic', serif" }}
+                      value={arStudentName}
+                      onChange={(e) => setArStudentName(e.target.value)}
+                      placeholder="محمد عبد الله"
+                      className="w-full bg-white border border-slate-200 text-slate-800 text-base font-bold rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[10px] font-black text-slate-500 uppercase tracking-wider pl-1">
+                      {lang === 'bn' ? 'শ্রেণির আরবি নাম' : 'Class Name (Arabic)'}
+                    </label>
+                    <input
+                      type="text"
+                      dir="rtl"
+                      style={{ fontFamily: "'Amiri', 'Noto Naskh Arabic', serif" }}
+                      value={arClassName}
+                      onChange={(e) => setArClassName(e.target.value)}
+                      placeholder="الصف الخامس / ميزان"
+                      className="w-full bg-white border border-slate-200 text-slate-800 text-base font-bold rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[10px] font-black text-slate-500 uppercase tracking-wider pl-1">
+                      {lang === 'bn' ? 'পিতার আরবি নাম' : 'Father Name (Arabic)'}
+                    </label>
+                    <input
+                      type="text"
+                      dir="rtl"
+                      style={{ fontFamily: "'Amiri', 'Noto Naskh Arabic', serif" }}
+                      value={arFatherName}
+                      onChange={(e) => setArFatherName(e.target.value)}
+                      placeholder="عبد الرحمن"
+                      className="w-full bg-white border border-slate-200 text-slate-800 text-base font-bold rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[10px] font-black text-slate-500 uppercase tracking-wider pl-1">
+                      {lang === 'bn' ? 'মাতার আরবি নাম' : 'Mother Name (Arabic)'}
+                    </label>
+                    <input
+                      type="text"
+                      dir="rtl"
+                      style={{ fontFamily: "'Amiri', 'Noto Naskh Arabic', serif" }}
+                      value={arMotherName}
+                      onChange={(e) => setArMotherName(e.target.value)}
+                      placeholder="آمنة خاتون"
+                      className="w-full bg-white border border-slate-200 text-slate-800 text-base font-bold rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block text-[10px] font-black text-slate-500 uppercase tracking-wider pl-1">
+                    {lang === 'bn' ? 'শিক্ষার্থীর আরবি ঠিকানা' : 'Student Address (Arabic)'}
+                  </label>
+                  <input
+                    type="text"
+                    dir="rtl"
+                    style={{ fontFamily: "'Amiri', 'Noto Naskh Arabic', serif" }}
+                    value={arAddress}
+                    onChange={(e) => setArAddress(e.target.value)}
+                    placeholder="قرية...، مديرية...، محافظة..."
+                    className="w-full bg-white border border-slate-200 text-slate-800 text-base font-bold rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                </div>
               </div>
             )}
 
@@ -658,7 +913,9 @@ const Certificates: React.FC<CertificatesProps> = ({ lang, madrasah, onBack, pro
               <div className="flex items-center justify-between gap-2">
                 <label className="text-xs font-black text-slate-500 uppercase tracking-wider flex items-center gap-1.5">
                   <Type size={14} className="text-amber-600" />
-                  {lang === 'bn' ? 'প্রতিষ্ঠানের নামের সাইজ' : 'Institution Name Size'}
+                  {certLang === 'ar' && hasArabicCalligraphy && !arInstName.trim()
+                    ? (lang === 'bn' ? 'ক্যালিগ্রাফি নামের সাইজ' : 'Calligraphy Size')
+                    : (lang === 'bn' ? 'প্রতিষ্ঠানের নামের সাইজ' : 'Institution Name Size')}
                 </label>
                 <div className="flex items-center gap-1.5">
                   <span className="text-xs font-black text-slate-700 bg-white border border-slate-200 px-2.5 py-1 rounded-lg">
@@ -812,6 +1069,8 @@ const Certificates: React.FC<CertificatesProps> = ({ lang, madrasah, onBack, pro
                     issueDate={formatIssueDate()}
                     certLang={certLang}
                     institutionNameFontSize={institutionNameFontSize}
+                    arabicGender={arabicGender}
+                    arabicOverrides={certLang === 'ar' ? arabicOverrides : undefined}
                  />
               </div>
            </div>

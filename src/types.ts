@@ -233,6 +233,8 @@ export interface Institution {
     signature_height?: number;
     arabic_calligraphy_url?: string;
     arabic_calligraphy_width?: number;
+    name_english?: string;
+    address_arabic?: string;
     exam_manual_attendance?: Record<string, Record<string, string>>;
     package_name?: string;
     features?: {
