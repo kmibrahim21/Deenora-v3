@@ -1,7 +1,340 @@
 
 import { getSupabaseAdmin } from '../lib/supabase-admin.js';
+import {
+  resolvePassMark,
+  hasHighSchoolComponentFailure,
+  getHighSchoolComponentFailureDetails,
+  getCombinedComponentFailureDetails,
+  getSubjectGradeAndPoint,
+  getOptionalBonusMarks,
+} from '../src/utils/resultCalculations.js';
 
 const supabase = getSupabaseAdmin();
+
+function roundTwo(val: number): number {
+  return Math.round(val * 100) / 100;
+}
+
+function parseNullableNum(val: unknown): number | null {
+  if (val === null || val === undefined || String(val).trim() === '') return null;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : null;
+}
+
+function isMissingColErr(err: any): boolean {
+  if (!err) return false;
+  const code = String(err.code || '');
+  const msg = String(err.message || '');
+  return (
+    code === '42703' ||
+    code === 'PGRST204' ||
+    /column .* does not exist/i.test(msg) ||
+    /could not find the .* column/i.test(msg)
+  );
+}
+
+function getOverallGradeFromGpa(gpa: number, isPassed: boolean): string {
+  if (!isPassed) return 'F';
+  if (gpa >= 5.0) return 'A+';
+  if (gpa >= 4.0) return 'A';
+  if (gpa >= 3.5) return 'A-';
+  if (gpa >= 3.0) return 'B';
+  if (gpa >= 2.0) return 'C';
+  if (gpa >= 1.0) return 'D';
+  return 'F';
+}
+
+function getBefaqDivision(percentage: number): string {
+  if (percentage >= 80) return 'মুমতায';
+  if (percentage >= 65) return 'জা. জিদ্দান';
+  if (percentage >= 50) return 'জায়্যিদ';
+  if (percentage >= 35) return 'মাকবুল';
+  return 'রাসিব';
+}
+
+function getQawmiDivision(percentage: number, isPassed: boolean): string {
+  if (!isPassed) return 'রাসিব';
+  if (percentage >= 80) return 'মুমতায';
+  if (percentage >= 65) return 'জা. জিদ্দান';
+  if (percentage >= 50) return 'জায়্যিদ';
+  if (percentage >= 35) return 'মাকবুল';
+  return 'রাসিব';
+}
+
+function formatCleanPct(pct: number): string {
+  const rounded = Math.round(pct * 10) / 10;
+  return rounded % 1 === 0 ? `${Math.round(rounded)}%` : `${rounded.toFixed(1)}%`;
+}
+
+type EvalMarkEntry = {
+  subject_id: string;
+  subject_name: string;
+  marks_obtained: number;
+  has_mark: boolean;
+  full_marks: number;
+  pass_marks: number;
+  cq_marks: number | null;
+  mcq_marks: number | null;
+  practical_marks: number | null;
+  cq_full_marks: number | null;
+  mcq_full_marks: number | null;
+  practical_full_marks: number | null;
+  cq_pass_marks: number | null;
+  mcq_pass_marks: number | null;
+  practical_pass_marks: number | null;
+  is_optional: boolean;
+  pair_with_id: string | null;
+  sort_order: number;
+};
+
+function evaluateStudentExam(params: {
+  entries: EvalMarkEntry[];
+  source: 'befaq' | 'school';
+  resultSystem: string;
+  optTotalMode: 'include' | 'exclude' | 'bonus_above_40';
+  isOptionalForStudent: (subjectId: string, fallbackIsOptional?: boolean) => boolean;
+}) {
+  const { entries, source, resultSystem, optTotalMode, isOptionalForStudent } = params;
+
+  if (source === 'befaq') {
+    const totalPossible = entries.reduce((sum, e) => sum + (e.full_marks > 0 ? e.full_marks : 100), 0);
+    const totalObtained = entries.reduce((sum, e) => sum + (Number(e.marks_obtained) || 0), 0);
+    const hasAnyMark = entries.some((e) => e.has_mark);
+    const percentage = totalPossible > 0 ? roundTwo((totalObtained / totalPossible) * 100) : 0;
+    const division = totalPossible > 0 ? getBefaqDivision(percentage) : 'N/A';
+    const is_passed = hasAnyMark && division !== 'রাসিব';
+
+    const subjectResults = new Map<
+      string,
+      { passed: boolean; gpa: number; grade: string; cq_failed: boolean; mcq_failed: boolean; practical_failed: boolean; is_optional: boolean }
+    >();
+    entries.forEach((e) => {
+      const subPct = e.full_marks > 0 ? (e.marks_obtained / e.full_marks) * 100 : 0;
+      const subPassed = e.marks_obtained >= e.pass_marks;
+      const subDiv = subPassed ? getBefaqDivision(subPct) : 'রাসিব';
+      const { gpa: gpStr } = getSubjectGradeAndPoint(subPct, subPassed);
+      subjectResults.set(e.subject_id, {
+        passed: subPassed,
+        gpa: Number(gpStr) || 0,
+        grade: subDiv,
+        cq_failed: false,
+        mcq_failed: false,
+        practical_failed: false,
+        is_optional: false,
+      });
+    });
+
+    return {
+      total_marks: roundTwo(totalObtained),
+      total_full: roundTwo(totalPossible),
+      percentage,
+      is_passed,
+      has_any_mark: hasAnyMark,
+      gpaNum: percentage,
+      gpa: hasAnyMark ? formatCleanPct(percentage) : '0%',
+      gpa_grade: hasAnyMark ? division : '--',
+      division: hasAnyMark ? division : '--',
+      result_mode: 'befaq' as const,
+      subjectResults,
+    };
+  }
+
+  const byId = new Map<string, EvalMarkEntry>();
+  entries.forEach((e) => {
+    if (e.subject_id && !byId.has(e.subject_id)) byId.set(e.subject_id, e);
+  });
+
+  const processedIds = new Set<string>();
+  let totalMarks = 0;
+  let totalPossible = 0;
+  let passStatus = true;
+  let pointsSum = 0;
+  let numMainSubjects = 0;
+  const hasAnyMark = entries.some((e) => e.has_mark);
+  const isHighSchool = resultSystem === 'high_school';
+  const subjectResults = new Map<
+    string,
+    { passed: boolean; gpa: number; grade: string; cq_failed: boolean; mcq_failed: boolean; practical_failed: boolean; is_optional: boolean }
+  >();
+
+  for (const sub of entries) {
+    if (processedIds.has(sub.subject_id)) continue;
+    if (sub.pair_with_id && byId.has(sub.pair_with_id)) continue;
+
+    const children = entries.filter((c) => c.pair_with_id && c.pair_with_id === sub.subject_id);
+
+    if (children.length > 0) {
+      const pairedSubjects = [sub, ...children];
+      const isPairOptional =
+        isOptionalForStudent(sub.subject_id, sub.is_optional) ||
+        children.some((c) => isOptionalForStudent(c.subject_id, c.is_optional));
+      const isOptionalEffectively =
+        isPairOptional && (resultSystem === 'grading_optional' || resultSystem === 'high_school');
+
+      let combinedObtained = sub.marks_obtained;
+      let combinedFull = sub.full_marks;
+      let combinedFailed = false;
+      for (const child of children) {
+        combinedObtained += child.marks_obtained;
+        combinedFull += child.full_marks;
+        processedIds.add(child.subject_id);
+      }
+
+      let combinedCompFail = { cqFailed: false, mcqFailed: false, practicalFailed: false, anyFailed: false };
+      if (isHighSchool) {
+        combinedCompFail = getCombinedComponentFailureDetails(
+          pairedSubjects,
+          pairedSubjects.map((pSub) => ({
+            cq: pSub.cq_marks,
+            mcq: pSub.mcq_marks,
+            practical: pSub.practical_marks,
+          }))
+        );
+        if (combinedCompFail.anyFailed) combinedFailed = true;
+      }
+
+      const combinedPassMark = pairedSubjects.reduce(
+        (sum, pSub) => sum + resolvePassMark(pSub.pass_marks, pSub.full_marks || 100),
+        0
+      );
+      if (combinedObtained < combinedPassMark) combinedFailed = true;
+
+      const pct = combinedFull > 0 ? (combinedObtained / combinedFull) * 100 : 0;
+      const combinedGradeInfo = getSubjectGradeAndPoint(pct, !combinedFailed);
+      const gp = parseFloat(combinedGradeInfo.gpa) || 0;
+
+      if (!isOptionalEffectively && combinedFailed) passStatus = false;
+
+      if (!isOptionalEffectively || optTotalMode === 'include') {
+        totalMarks += combinedObtained;
+        totalPossible += combinedFull;
+      } else if (optTotalMode === 'bonus_above_40') {
+        totalMarks += getOptionalBonusMarks(combinedObtained, combinedFull);
+      }
+
+      if (resultSystem === 'grading_optional' || resultSystem === 'high_school') {
+        if (!isPairOptional) {
+          pointsSum += gp;
+          numMainSubjects += 1;
+        } else if (gp > 2) {
+          pointsSum += gp - 2;
+        }
+      } else {
+        pointsSum += gp;
+        numMainSubjects += 1;
+      }
+
+      pairedSubjects.forEach((pSub) => {
+        subjectResults.set(pSub.subject_id, {
+          passed: !combinedFailed,
+          gpa: gp,
+          grade: combinedGradeInfo.grade,
+          cq_failed: combinedCompFail.cqFailed,
+          mcq_failed: combinedCompFail.mcqFailed,
+          practical_failed: combinedCompFail.practicalFailed,
+          is_optional: isOptionalEffectively,
+        });
+      });
+
+      processedIds.add(sub.subject_id);
+    } else {
+      const score = sub.marks_obtained;
+      const full = sub.full_marks;
+      const pass = sub.pass_marks;
+      let failed = score < pass;
+      let compFail = { cqFailed: false, mcqFailed: false, practicalFailed: false, anyFailed: false };
+
+      if (isHighSchool) {
+        compFail = getHighSchoolComponentFailureDetails(sub, {
+          cq: sub.cq_marks,
+          mcq: sub.mcq_marks,
+          practical: sub.practical_marks,
+        });
+        if (
+          compFail.anyFailed ||
+          hasHighSchoolComponentFailure(sub, {
+            cq: sub.cq_marks,
+            mcq: sub.mcq_marks,
+            practical: sub.practical_marks,
+          })
+        ) {
+          failed = true;
+        }
+      }
+
+      const isOptionalEffectively =
+        isOptionalForStudent(sub.subject_id, sub.is_optional) &&
+        (resultSystem === 'grading_optional' || resultSystem === 'high_school');
+
+      if (!isOptionalEffectively && failed) passStatus = false;
+
+      const pct = full > 0 ? (score / full) * 100 : 0;
+      const gradeInfo = getSubjectGradeAndPoint(pct, !failed);
+      const gp = parseFloat(gradeInfo.gpa) || 0;
+
+      if (!isOptionalEffectively || optTotalMode === 'include') {
+        totalMarks += score;
+        totalPossible += full;
+      } else if (optTotalMode === 'bonus_above_40') {
+        totalMarks += getOptionalBonusMarks(score, full);
+      }
+
+      if (resultSystem === 'grading_optional' || resultSystem === 'high_school') {
+        if (!isOptionalEffectively) {
+          pointsSum += gp;
+          numMainSubjects += 1;
+        } else if (gp > 2) {
+          pointsSum += gp - 2;
+        }
+      } else {
+        pointsSum += gp;
+        numMainSubjects += 1;
+      }
+
+      subjectResults.set(sub.subject_id, {
+        passed: !failed,
+        gpa: gp,
+        grade: resultSystem === 'division' ? getQawmiDivision(pct, !failed) : gradeInfo.grade,
+        cq_failed: compFail.cqFailed,
+        mcq_failed: compFail.mcqFailed,
+        practical_failed: compFail.practicalFailed,
+        is_optional: isOptionalEffectively,
+      });
+
+      processedIds.add(sub.subject_id);
+    }
+  }
+
+  if (entries.length === 0) passStatus = totalMarks > 0;
+
+  const total_marks = roundTwo(totalMarks);
+  const total_full = roundTwo(totalPossible);
+  const percentage = total_full > 0 ? roundTwo((total_marks / total_full) * 100) : 0;
+  const is_passed = hasAnyMark && passStatus;
+
+  let gpaNum = 0;
+  if (is_passed && numMainSubjects > 0) {
+    gpaNum = Math.min(5.0, roundTwo(pointsSum / numMainSubjects));
+  }
+
+  const isDivisionMode = resultSystem === 'division';
+  const division = getQawmiDivision(percentage, is_passed);
+  const overallGrade = isDivisionMode ? division : getOverallGradeFromGpa(gpaNum, is_passed);
+
+  return {
+    total_marks,
+    total_full,
+    percentage,
+    is_passed,
+    has_any_mark: hasAnyMark,
+    gpaNum,
+    gpa: isDivisionMode ? formatCleanPct(percentage) : (is_passed ? gpaNum.toFixed(2) : '0.00'),
+    gpa_grade: overallGrade,
+    division,
+    result_mode: (isDivisionMode ? 'division' : 'grading') as 'division' | 'grading',
+    subjectResults,
+  };
+}
 
 function toEnDigits(str: string): string {
   const bn = ['০','১','২','৩','৪','৫','৬','৭','৮','৯'];
@@ -380,12 +713,15 @@ export default async function handler(req, res) {
         .select('*')
         .eq('student_id', studentId);
 
-      // 3. Exam Results (Fetch and merge BOTH Befaq and standard exam_marks regardless of result_engine)
+      // 3. Exam Results (Fetch and merge BOTH Befaq and standard exam_marks with exact Institution calculation rules)
       type NormalizedResultRow = {
         source: 'befaq' | 'school';
         exam_id: string;
         subject_id: string;
         marks_obtained: number;
+        cq_marks: number | null;
+        mcq_marks: number | null;
+        practical_marks: number | null;
         examRecord: any;
         subjectRecord: any;
       };
@@ -393,18 +729,24 @@ export default async function handler(req, res) {
       const mergedResultRows: NormalizedResultRow[] = [];
       let befaqSubjectsAll: any[] = [];
       let schoolSubjectsAll: any[] = [];
-      const befaqClassStudentsMarks = new Map<string, Map<string, number>>();
-      const schoolClassStudentsMarks = new Map<string, Map<string, number>>();
+      const befaqClassPeerMarks = new Map<string, Map<string, Map<string, any>>>();
+      const schoolClassPeerMarks = new Map<string, Map<string, Map<string, any>>>();
 
-      // Fetch class peer IDs once (strictly scoped to student's class & institution)
+      // Fetch class peers once (id + roll + academic_year_id for accurate tie-breaking & rank matching)
+      let classStudentsList: Array<{ id: string; roll: any; academic_year_id?: string | null }> = [];
       let classStudentIds: string[] = [];
+      const classStudentRollMap = new Map<string, number>();
       if (student.class_id) {
         const { data: studentsInClass } = await supabase
           .from('students')
-          .select('id')
+          .select('id, roll, academic_year_id')
           .eq('class_id', student.class_id)
           .eq('institution_id', student.institution_id);
-        classStudentIds = studentsInClass?.map(s => s.id) || [];
+        classStudentsList = Array.isArray(studentsInClass) ? studentsInClass : [];
+        classStudentIds = classStudentsList.map((s) => s.id);
+        classStudentsList.forEach((s) => {
+          classStudentRollMap.set(s.id, parseInt(String(s.roll ?? '0'), 10) || 0);
+        });
       }
 
       // 3A. Fetch Befaq results (befaq_results, with safe fallback to befaq_exam_marks if table exists)
@@ -413,7 +755,7 @@ export default async function handler(req, res) {
       try {
         const { data: befaqData, error: befaqErr } = await supabase
           .from('befaq_results')
-          .select('*, befaq_exams(exam_name, exam_year, created_at, is_published, institution_id), befaq_subjects(subject_name, total_marks, passing_marks)')
+          .select('*, befaq_exams(exam_name, exam_year, created_at, is_published, institution_id, marhala_id, academic_year_id), befaq_subjects(subject_name, total_marks, passing_marks)')
           .eq('student_id', studentId);
         if (!befaqErr && Array.isArray(befaqData) && befaqData.length > 0) {
           befaqRows = befaqData;
@@ -421,7 +763,7 @@ export default async function handler(req, res) {
         } else {
           const { data: altBefaqData, error: altBefaqErr } = await supabase
             .from('befaq_exam_marks')
-            .select('*, befaq_exams(exam_name, exam_year, created_at, is_published, institution_id), befaq_subjects(subject_name, total_marks, passing_marks)')
+            .select('*, befaq_exams(exam_name, exam_year, created_at, is_published, institution_id, marhala_id, academic_year_id), befaq_subjects(subject_name, total_marks, passing_marks)')
             .eq('student_id', studentId);
           if (!altBefaqErr && Array.isArray(altBefaqData) && altBefaqData.length > 0) {
             befaqRows = altBefaqData;
@@ -441,6 +783,9 @@ export default async function handler(req, res) {
             exam_id: r.exam_id,
             subject_id: r.subject_id,
             marks_obtained: Number(r.marks_obtained) || 0,
+            cq_marks: null,
+            mcq_marks: null,
+            practical_marks: null,
             examRecord: examRec,
             subjectRecord: subRec,
           });
@@ -459,16 +804,19 @@ export default async function handler(req, res) {
           if (classStudentIds.length > 0) {
             const { data: classMarks } = await supabase
               .from(befaqMarksTable)
-              .select('student_id, exam_id, marks_obtained')
+              .select('student_id, exam_id, subject_id, marks_obtained')
               .in('exam_id', befaqExamIds)
               .in('student_id', classStudentIds);
 
-            classMarks?.forEach(m => {
-              if (!befaqClassStudentsMarks.has(m.exam_id)) {
-                befaqClassStudentsMarks.set(m.exam_id, new Map());
+            classMarks?.forEach((m: any) => {
+              if (!befaqClassPeerMarks.has(m.exam_id)) {
+                befaqClassPeerMarks.set(m.exam_id, new Map());
               }
-              const studentSumMap = befaqClassStudentsMarks.get(m.exam_id)!;
-              studentSumMap.set(m.student_id, (studentSumMap.get(m.student_id) || 0) + Number(m.marks_obtained || 0));
+              const byStudent = befaqClassPeerMarks.get(m.exam_id)!;
+              if (!byStudent.has(m.student_id)) {
+                byStudent.set(m.student_id, new Map());
+              }
+              byStudent.get(m.student_id)!.set(m.subject_id, m);
             });
           }
         } catch (befaqMetaErr) {
@@ -476,15 +824,27 @@ export default async function handler(req, res) {
         }
       }
 
-      // 3B. Always also fetch standard exam_marks (exams + exam_subjects)
+      // 3B. Always also fetch standard exam_marks (exams + exam_subjects with full optional/paired/component fields)
       let schoolRows: any[] = [];
       try {
-        const { data: schoolData, error: schoolErr } = await supabase
+        let schoolRes: any = await supabase
           .from('exam_marks')
-          .select('*, exams(exam_name, exam_date, is_published, institution_id), exam_subjects(subject_name, full_marks, pass_marks)')
+          .select('*, exams(exam_name, exam_date, created_at, is_published, institution_id, class_id, academic_year_id), exam_subjects(id, subject_name, full_marks, pass_marks, cq_full_marks, mcq_full_marks, practical_full_marks, cq_pass_marks, mcq_pass_marks, practical_pass_marks, is_optional, pair_with_id, sort_order)')
           .eq('student_id', studentId);
-        if (!schoolErr && Array.isArray(schoolData)) {
-          schoolRows = schoolData;
+        if (schoolRes.error && isMissingColErr(schoolRes.error)) {
+          schoolRes = await supabase
+            .from('exam_marks')
+            .select('*, exams(exam_name, exam_date, is_published, institution_id, class_id), exam_subjects(id, subject_name, full_marks, pass_marks, is_optional, pair_with_id)')
+            .eq('student_id', studentId);
+        }
+        if (schoolRes.error && isMissingColErr(schoolRes.error)) {
+          schoolRes = await supabase
+            .from('exam_marks')
+            .select('*, exams(exam_name, exam_date, is_published, institution_id), exam_subjects(subject_name, full_marks, pass_marks)')
+            .eq('student_id', studentId);
+        }
+        if (!schoolRes.error && Array.isArray(schoolRes.data)) {
+          schoolRows = schoolRes.data;
         }
       } catch (schoolFetchErr) {
         console.warn('Parents API: exam_marks lookup error:', schoolFetchErr);
@@ -499,6 +859,9 @@ export default async function handler(req, res) {
             exam_id: r.exam_id,
             subject_id: r.subject_id,
             marks_obtained: Number(r.marks_obtained) || 0,
+            cq_marks: parseNullableNum(r.cq_marks),
+            mcq_marks: parseNullableNum(r.mcq_marks),
+            practical_marks: parseNullableNum(r.practical_marks),
             examRecord: examRec,
             subjectRecord: subRec,
           });
@@ -515,18 +878,28 @@ export default async function handler(req, res) {
           schoolSubjectsAll = subjects || [];
 
           if (classStudentIds.length > 0) {
-            const { data: classMarks } = await supabase
+            let classMarksRes: any = await supabase
               .from('exam_marks')
-              .select('student_id, exam_id, marks_obtained')
+              .select('student_id, exam_id, subject_id, marks_obtained, cq_marks, mcq_marks, practical_marks')
               .in('exam_id', schoolExamIds)
               .in('student_id', classStudentIds);
+            if (classMarksRes.error && isMissingColErr(classMarksRes.error)) {
+              classMarksRes = await supabase
+                .from('exam_marks')
+                .select('student_id, exam_id, subject_id, marks_obtained')
+                .in('exam_id', schoolExamIds)
+                .in('student_id', classStudentIds);
+            }
 
-            classMarks?.forEach(m => {
-              if (!schoolClassStudentsMarks.has(m.exam_id)) {
-                schoolClassStudentsMarks.set(m.exam_id, new Map());
+            (classMarksRes.data || []).forEach((m: any) => {
+              if (!schoolClassPeerMarks.has(m.exam_id)) {
+                schoolClassPeerMarks.set(m.exam_id, new Map());
               }
-              const studentSumMap = schoolClassStudentsMarks.get(m.exam_id)!;
-              studentSumMap.set(m.student_id, (studentSumMap.get(m.student_id) || 0) + Number(m.marks_obtained || 0));
+              const byStudent = schoolClassPeerMarks.get(m.exam_id)!;
+              if (!byStudent.has(m.student_id)) {
+                byStudent.set(m.student_id, new Map());
+              }
+              byStudent.get(m.student_id)!.set(m.subject_id, m);
             });
           }
         } catch (schoolMetaErr) {
@@ -684,20 +1057,17 @@ export default async function handler(req, res) {
         .order('event_date', { ascending: true })
         .limit(10);
 
-      // Group merged results by exam (supporting both Befaq and standard exam_marks simultaneously)
+      // Group merged results by exam using the EXACT same Institution evaluation & ranking rules
       const examMap = new Map<string, any>();
-      
-      const getSubjectGpaAndGrade = (obtained: number, full: number, pass: number) => {
-        if (obtained < pass) return { gpa: 0, grade: 'F' };
-        const pct = full > 0 ? (obtained / full) * 100 : 0;
-        if (pct >= 80) return { gpa: 5.0, grade: 'A+' };
-        if (pct >= 70) return { gpa: 4.0, grade: 'A' };
-        if (pct >= 60) return { gpa: 3.5, grade: 'A-' };
-        if (pct >= 50) return { gpa: 3.0, grade: 'B' };
-        if (pct >= 40) return { gpa: 2.0, grade: 'C' };
-        if (pct >= 33) return { gpa: 1.0, grade: 'D' };
-        return { gpa: 0.0, grade: 'F' };
-      };
+      const optTotalMode: 'include' | 'exclude' | 'bonus_above_40' =
+        config?.optional_subject_total_mode === 'exclude' ||
+        config?.optional_subject_total_mode === 'bonus_above_40'
+          ? config.optional_subject_total_mode
+          : 'include';
+      const meritRankingMode: 'total_marks_first' | 'gpa_first' | 'off' =
+        config?.merit_ranking_mode === 'gpa_first' || config?.merit_ranking_mode === 'off'
+          ? config.merit_ranking_mode
+          : 'total_marks_first';
 
       mergedResultRows.forEach(r => {
         const isBefaqRow = r.source === 'befaq';
@@ -708,115 +1078,306 @@ export default async function handler(req, res) {
             examMap.set(examKey, {
               id: r.exam_id,
               _source: r.source,
+              class_id: examRecord.class_id || examRecord.marhala_id || student.class_id || null,
+              academic_year_id: examRecord.academic_year_id || null,
               name: examRecord.exam_name,
               date: isBefaqRow
                 ? (examRecord.created_at || new Date().toISOString())
                 : (examRecord.exam_date || examRecord.created_at || new Date().toISOString()),
+              _studentMarkMap: new Map<string, NormalizedResultRow>(),
               marks: [],
               gpa: '0.00',
               gpa_grade: 'F',
+              division: '--',
+              result_mode: isBefaqRow ? 'befaq' : 'grading',
+              is_passed: false,
+              percentage: 0,
               total_marks: 0,
-              total_full: 0
+              total_full: 0,
+              position: '--',
             });
           }
-          
-          const subInfo = r.subjectRecord;
-          const obtained = Number(r.marks_obtained) || 0;
-          const full = isBefaqRow ? (subInfo?.total_marks || 100) : (subInfo?.full_marks || 100);
-          const pass = isBefaqRow ? (subInfo?.passing_marks || 33) : (subInfo?.pass_marks || 33);
-          const { gpa, grade } = getSubjectGpaAndGrade(obtained, full, pass);
-
-          examMap.get(examKey).marks.push({
-            subject_id: r.subject_id,
-            subject: subInfo?.subject_name || 'অজানা বিষয়',
-            obtained,
-            full,
-            pass,
-            gpa,
-            grade
-          });
+          examMap.get(examKey)._studentMarkMap.set(r.subject_id, r);
         }
       });
 
-      // Fill in missing subjects and compute GPA / Position for each exam
+      const resolveResultSystemForExam = (source: 'befaq' | 'school', examClassId: string | null): string => {
+        if (source === 'befaq') return 'befaq';
+        const classEngine = examClassId ? config?.class_result_engines?.[examClassId] : undefined;
+        if (classEngine === 'befaq' || classEngine === 'qawmi') return 'division';
+        return config?.result_system || 'grading';
+      };
+
+      const buildEntriesForStudent = (
+        source: 'befaq' | 'school',
+        examSubjects: any[],
+        studentMarkBySubId: Map<string, any>
+      ): EvalMarkEntry[] => {
+        const isBefaqExam = source === 'befaq';
+        const orderedSubs = [...examSubjects].sort(
+          (a, b) => (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0)
+        );
+        const usedSubIds = new Set<string>();
+        const entries: EvalMarkEntry[] = [];
+
+        for (const s of orderedSubs) {
+          usedSubIds.add(s.id);
+          const mk = studentMarkBySubId.get(s.id);
+          const full = isBefaqExam
+            ? (Number(s.total_marks) > 0 ? Number(s.total_marks) : 100)
+            : (Number(s.full_marks) > 0 ? Number(s.full_marks) : 100);
+          const pass = resolvePassMark(isBefaqExam ? s.passing_marks : s.pass_marks, full);
+          const hasMark = mk !== undefined && mk !== null && mk.marks_obtained !== undefined && mk.marks_obtained !== null && mk.marks_obtained !== '';
+          entries.push({
+            subject_id: s.id,
+            subject_name: s.subject_name || 'অজানা বিষয়',
+            marks_obtained: hasMark ? (Number(mk.marks_obtained) || 0) : 0,
+            has_mark: hasMark,
+            full_marks: full,
+            pass_marks: pass,
+            cq_marks: !isBefaqExam && mk ? parseNullableNum(mk.cq_marks) : null,
+            mcq_marks: !isBefaqExam && mk ? parseNullableNum(mk.mcq_marks) : null,
+            practical_marks: !isBefaqExam && mk ? parseNullableNum(mk.practical_marks) : null,
+            cq_full_marks: !isBefaqExam ? parseNullableNum(s.cq_full_marks) : null,
+            mcq_full_marks: !isBefaqExam ? parseNullableNum(s.mcq_full_marks) : null,
+            practical_full_marks: !isBefaqExam ? parseNullableNum(s.practical_full_marks) : null,
+            cq_pass_marks: !isBefaqExam ? parseNullableNum(s.cq_pass_marks) : null,
+            mcq_pass_marks: !isBefaqExam ? parseNullableNum(s.mcq_pass_marks) : null,
+            practical_pass_marks: !isBefaqExam ? parseNullableNum(s.practical_pass_marks) : null,
+            is_optional: !isBefaqExam ? Boolean(s.is_optional) : false,
+            pair_with_id: !isBefaqExam ? (s.pair_with_id || null) : null,
+            sort_order: Number(s.sort_order) || 0,
+          });
+        }
+
+        // Preserve any marks whose subject record was joined on the mark row but missing from examSubjects
+        studentMarkBySubId.forEach((mk, subId) => {
+          if (usedSubIds.has(subId)) return;
+          const subInfo = mk.subjectRecord || {};
+          const full = isBefaqExam
+            ? (Number(subInfo.total_marks) > 0 ? Number(subInfo.total_marks) : 100)
+            : (Number(subInfo.full_marks) > 0 ? Number(subInfo.full_marks) : 100);
+          const pass = resolvePassMark(isBefaqExam ? subInfo.passing_marks : subInfo.pass_marks, full);
+          entries.push({
+            subject_id: subId,
+            subject_name: subInfo.subject_name || 'অজানা বিষয়',
+            marks_obtained: Number(mk.marks_obtained) || 0,
+            has_mark: true,
+            full_marks: full,
+            pass_marks: pass,
+            cq_marks: !isBefaqExam ? parseNullableNum(mk.cq_marks) : null,
+            mcq_marks: !isBefaqExam ? parseNullableNum(mk.mcq_marks) : null,
+            practical_marks: !isBefaqExam ? parseNullableNum(mk.practical_marks) : null,
+            cq_full_marks: !isBefaqExam ? parseNullableNum(subInfo.cq_full_marks) : null,
+            mcq_full_marks: !isBefaqExam ? parseNullableNum(subInfo.mcq_full_marks) : null,
+            practical_full_marks: !isBefaqExam ? parseNullableNum(subInfo.practical_full_marks) : null,
+            cq_pass_marks: !isBefaqExam ? parseNullableNum(subInfo.cq_pass_marks) : null,
+            mcq_pass_marks: !isBefaqExam ? parseNullableNum(subInfo.mcq_pass_marks) : null,
+            practical_pass_marks: !isBefaqExam ? parseNullableNum(subInfo.practical_pass_marks) : null,
+            is_optional: !isBefaqExam ? Boolean(subInfo.is_optional) : false,
+            pair_with_id: !isBefaqExam ? (subInfo.pair_with_id || null) : null,
+            sort_order: Number(subInfo.sort_order) || 999,
+          });
+        });
+
+        return entries;
+      };
+
+      // Evaluate student results & exact class merit ranking for each exam
       examMap.forEach((exam) => {
-        const isBefaqExam = exam._source === 'befaq';
+        const source: 'befaq' | 'school' = exam._source;
+        const isBefaqExam = source === 'befaq';
         const examId = exam.id;
+        const examClassId = exam.class_id || student.class_id || null;
+        const resultSystem = resolveResultSystemForExam(source, examClassId);
         const subjectsPool = isBefaqExam ? befaqSubjectsAll : schoolSubjectsAll;
-        const classMarksPool = isBefaqExam ? befaqClassStudentsMarks : schoolClassStudentsMarks;
+        const peerMarksPool = isBefaqExam ? befaqClassPeerMarks : schoolClassPeerMarks;
+        const examSubjects = subjectsPool.filter((s) => s.exam_id === examId);
 
-        const examSubjects = subjectsPool.filter(s => s.exam_id === examId);
-        examSubjects.forEach(s => {
-          const hasMark = exam.marks.some((m: any) => m.subject_id === s.id);
-          if (!hasMark) {
-            exam.marks.push({
-              subject_id: s.id,
-              subject: s.subject_name || 'অজানা বিষয়',
-              obtained: 0,
-              full: isBefaqExam ? (s.total_marks || 100) : (s.full_marks || 100),
-              pass: isBefaqExam ? (s.passing_marks || 33) : (s.pass_marks || 33),
-              gpa: 0,
-              grade: 'F'
+        const getIsOptionalForPeer = (
+          targetStudentId: string,
+          subjectId: string,
+          fallbackIsOptional?: boolean
+        ): boolean => {
+          if (isBefaqExam) return false;
+          if (resultSystem === 'high_school') {
+            const studentOptSubId =
+              config?.exam_student_optional_subjects?.[examId]?.[targetStudentId] ??
+              (examClassId ? config?.class_student_optional_subjects?.[examClassId]?.[targetStudentId] : undefined);
+            if (studentOptSubId !== undefined) {
+              return String(studentOptSubId) === String(subjectId);
+            }
+            return Boolean(fallbackIsOptional);
+          }
+          return resultSystem === 'grading_optional' ? Boolean(fallbackIsOptional) : false;
+        };
+
+        // Compute class highest per subject from peer marks
+        const peerMapForExam = peerMarksPool.get(examId);
+        const classHighestBySub = new Map<string, number>();
+        if (peerMapForExam) {
+          peerMapForExam.forEach((subMap) => {
+            subMap.forEach((mRow, subId) => {
+              const val = Number(mRow?.marks_obtained) || 0;
+              const prev = classHighestBySub.get(subId);
+              if (prev === undefined || val > prev) {
+                classHighestBySub.set(subId, val);
+              }
             });
-          }
+          });
+        }
+
+        // Build and evaluate this student's entries
+        const studentEntries = buildEntriesForStudent(source, examSubjects, exam._studentMarkMap);
+        const studentEval = evaluateStudentExam({
+          entries: studentEntries,
+          source,
+          resultSystem,
+          optTotalMode,
+          isOptionalForStudent: (subId, fallbackOpt) =>
+            getIsOptionalForPeer(studentId, subId, fallbackOpt),
         });
 
-        // Calculate summary stats
-        let totalPoints = 0;
-        let numSubjects = 0;
-        let hasFailedClass = false;
-        let totalObtained = 0;
-        let totalFullMarks = 0;
-
-        exam.marks.forEach((m: any) => {
-          totalPoints += m.gpa;
-          numSubjects++;
-          totalObtained += m.obtained;
-          totalFullMarks += m.full;
-          if (m.obtained < m.pass) {
-            hasFailedClass = true;
-          }
+        exam.marks = studentEntries.map((entry) => {
+          const subRes = studentEval.subjectResults.get(entry.subject_id);
+          const highestVal = classHighestBySub.get(entry.subject_id);
+          return {
+            subject_id: entry.subject_id,
+            subject: entry.subject_name,
+            obtained: entry.marks_obtained,
+            full: entry.full_marks,
+            pass: entry.pass_marks,
+            gpa: subRes ? subRes.gpa : 0,
+            grade: subRes ? subRes.grade : 'F',
+            passed: subRes ? subRes.passed : entry.marks_obtained >= entry.pass_marks,
+            is_optional: subRes ? subRes.is_optional : false,
+            pair_with_id: entry.pair_with_id,
+            cq_marks: entry.cq_marks,
+            mcq_marks: entry.mcq_marks,
+            practical_marks: entry.practical_marks,
+            cq_full_marks: entry.cq_full_marks,
+            mcq_full_marks: entry.mcq_full_marks,
+            practical_full_marks: entry.practical_full_marks,
+            cq_pass_marks: entry.cq_pass_marks,
+            mcq_pass_marks: entry.mcq_pass_marks,
+            practical_pass_marks: entry.practical_pass_marks,
+            cq_failed: subRes ? subRes.cq_failed : false,
+            mcq_failed: subRes ? subRes.mcq_failed : false,
+            practical_failed: subRes ? subRes.practical_failed : false,
+            class_highest: highestVal !== undefined ? highestVal : entry.marks_obtained,
+          };
         });
 
-        exam.total_marks = totalObtained;
-        exam.total_full = totalFullMarks;
+        exam.total_marks = studentEval.total_marks;
+        exam.total_full = studentEval.total_full;
+        exam.percentage = studentEval.percentage;
+        exam.is_passed = studentEval.is_passed;
+        exam.gpa = studentEval.gpa;
+        exam.gpa_grade = studentEval.gpa_grade;
+        exam.division = studentEval.division;
+        exam.result_mode = studentEval.result_mode;
 
-        // Calculate Position
-        if (classMarksPool.has(examId)) {
-          const studentMarksMap = classMarksPool.get(examId)!;
-          const sortedStudents = Array.from(studentMarksMap.entries())
-            .sort((a: any, b: any) => b[1] - a[1]);
-          
-          const rank = sortedStudents.findIndex(s => s[0] === studentId) + 1;
-          exam.position = rank > 0 ? rank.toString() : '--';
+        // Calculate Merit Position using the EXACT same ranking & tie rules as Institution Result Engine
+        if (peerMapForExam && peerMapForExam.size > 0) {
+          const manualAttMap = config?.exam_manual_attendance?.[examId] || {};
+          const rankedPeers = Array.from(peerMapForExam.entries())
+            .map(([peerId, peerSubMap]) => {
+              const peerEntries = buildEntriesForStudent(source, examSubjects, peerSubMap);
+              const peerEval = evaluateStudentExam({
+                entries: peerEntries,
+                source,
+                resultSystem,
+                optTotalMode,
+                isOptionalForStudent: (subId, fallbackOpt) =>
+                  getIsOptionalForPeer(peerId, subId, fallbackOpt),
+              });
+              const rawAtt = manualAttMap[peerId] ?? '0';
+              const attVal = parseFloat(String(rawAtt).replace(/[^0-9.]/g, '')) || 0;
+              return {
+                student_id: peerId,
+                has_any_mark: peerEval.has_any_mark,
+                pass_status: peerEval.is_passed,
+                total_marks: peerEval.total_marks,
+                gpaNum: peerEval.gpaNum,
+                attendance: attVal,
+                roll: classStudentRollMap.get(peerId) ?? 0,
+              };
+            })
+            .filter((p) => p.has_any_mark)
+            .sort((a, b) => {
+              if (a.pass_status && !b.pass_status) return -1;
+              if (!a.pass_status && b.pass_status) return 1;
+
+              if (isBefaqExam) {
+                const marksDiff = b.total_marks - a.total_marks;
+                if (Math.abs(marksDiff) > 0.001) return marksDiff;
+                return a.roll - b.roll;
+              }
+
+              if (meritRankingMode === 'gpa_first') {
+                const gpaDiff = b.gpaNum - a.gpaNum;
+                if (Math.abs(gpaDiff) > 0.001) return gpaDiff;
+                const marksDiff = b.total_marks - a.total_marks;
+                if (Math.abs(marksDiff) > 0.001) return marksDiff;
+                const attDiff = b.attendance - a.attendance;
+                if (Math.abs(attDiff) > 0.001) return attDiff;
+                return a.roll - b.roll;
+              } else if (meritRankingMode === 'total_marks_first') {
+                const marksDiff = b.total_marks - a.total_marks;
+                if (Math.abs(marksDiff) > 0.001) return marksDiff;
+                const gpaDiff = b.gpaNum - a.gpaNum;
+                if (Math.abs(gpaDiff) > 0.001) return gpaDiff;
+                const attDiff = b.attendance - a.attendance;
+                if (Math.abs(attDiff) > 0.001) return attDiff;
+                return a.roll - b.roll;
+              } else {
+                const marksDiff = b.total_marks - a.total_marks;
+                if (Math.abs(marksDiff) > 0.001) return marksDiff;
+                return a.roll - b.roll;
+              }
+            });
+
+          let currentRank = 1;
+          let foundPosition = '--';
+          for (let i = 0; i < rankedPeers.length; i++) {
+            const curr = rankedPeers[i];
+            if (i > 0) {
+              const prev = rankedPeers[i - 1];
+              let isTie = false;
+              if (isBefaqExam) {
+                isTie =
+                  prev.pass_status === curr.pass_status &&
+                  Math.abs(prev.total_marks - curr.total_marks) < 0.001;
+              } else if (meritRankingMode === 'gpa_first' || meritRankingMode === 'total_marks_first') {
+                isTie =
+                  prev.pass_status === curr.pass_status &&
+                  Math.abs(prev.gpaNum - curr.gpaNum) < 0.001 &&
+                  Math.abs(prev.total_marks - curr.total_marks) < 0.001 &&
+                  Math.abs(prev.attendance - curr.attendance) < 0.001;
+              } else {
+                isTie =
+                  prev.pass_status === curr.pass_status &&
+                  Math.abs(prev.total_marks - curr.total_marks) < 0.001;
+              }
+              if (!isTie) {
+                currentRank++;
+              }
+            }
+            if (curr.student_id === studentId) {
+              foundPosition = String(currentRank);
+              break;
+            }
+          }
+          exam.position = foundPosition;
         } else {
           exam.position = '--';
         }
 
-        // Add dynamic remarks based on result
-        const isPassed = !hasFailedClass;
-        exam.remarks = student.remarks || (isPassed ? 'অভিনন্দন! চমৎকার ফলাফল।' : 'অধ্যবসায়ে মনোযোগী হও।');
-
-        if (numSubjects > 0) {
-          if (hasFailedClass) {
-            exam.gpa = '0.00';
-            exam.gpa_grade = 'F';
-          } else {
-            let avgGp = totalPoints / numSubjects;
-            if (avgGp > 5.0) avgGp = 5.0;
-            exam.gpa = avgGp.toFixed(2);
-
-            if (avgGp >= 5.0) exam.gpa_grade = 'A+';
-            else if (avgGp >= 4.0) exam.gpa_grade = 'A';
-            else if (avgGp >= 3.5) exam.gpa_grade = 'A-';
-            else if (avgGp >= 3.0) exam.gpa_grade = 'B';
-            else if (avgGp >= 2.0) exam.gpa_grade = 'C';
-            else if (avgGp >= 1.0) exam.gpa_grade = 'D';
-            else exam.gpa_grade = 'F';
-          }
-        }
+        // Dynamic remarks based on accurate pass/fail
+        exam.remarks = student.remarks || (studentEval.is_passed ? 'অভিনন্দন! চমৎকার ফলাফল।' : 'অধ্যবসায়ে মনোযোগী হও।');
 
         delete exam._source;
+        delete exam._studentMarkMap;
       });
 
       const examResults = Array.from(examMap.values()).sort((a, b) => {

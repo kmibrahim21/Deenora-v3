@@ -1322,7 +1322,13 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
       total: monthAttendance.length,
       pendingFees: feeStats.pendingFees,
       totalPayable: feeStats.totalPayable,
-      lastGpa: results.length > 0 ? (results[0].gpa || 'A-') : '--'
+      lastGpa: results.length > 0
+        ? (
+            (results[0].result_mode === 'befaq' || results[0].result_mode === 'division')
+              ? (results[0].division || results[0].gpa_grade || '--')
+              : (results[0].gpa !== undefined && results[0].gpa !== null && results[0].gpa !== '' ? results[0].gpa : (results[0].gpa_grade || '--'))
+          )
+        : '--'
     };
   }, [monthAttendance, feeStats, results]);
 
@@ -1335,12 +1341,17 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
     let totalObtained = 0;
     let totalFull = 0;
     results.forEach(exam => {
-      exam.marks.forEach((m: any) => {
-        totalObtained += m.obtained || 0;
-        totalFull += m.full || 100;
-      });
+      if (typeof exam?.total_marks === 'number' && typeof exam?.total_full === 'number' && exam.total_full > 0) {
+        totalObtained += exam.total_marks;
+        totalFull += exam.total_full;
+      } else if (Array.isArray(exam?.marks)) {
+        exam.marks.forEach((m: any) => {
+          totalObtained += Number(m.obtained) || 0;
+          totalFull += Number(m.full) || 100;
+        });
+      }
     });
-    return totalFull > 0 ? Math.round((totalObtained / totalFull) * 100) : 85;
+    return totalFull > 0 ? Math.round((totalObtained / totalFull) * 100) : 0;
   }, [results]);
 
   const chartLang: 'bn' | 'en' = lang === 'en' ? 'en' : 'bn';
@@ -3079,13 +3090,39 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
                       <RefreshCw size={12} className={refreshing ? 'animate-spin' : ''} /> রিফ্রেশ করুন
                    </button>
                 </div>
-              ) : (
+              ) : (() => {
+                const isDivisionMode = currentExam?.result_mode === 'befaq' || currentExam?.result_mode === 'division';
+                const examMarksList: any[] = Array.isArray(currentExam?.marks) ? currentExam.marks : [];
+                const isSubPassed = (m: any) => (typeof m?.passed === 'boolean' ? m.passed : (Number(m?.obtained) || 0) >= (Number(m?.pass) || 0));
+                const passedCount = examMarksList.filter(isSubPassed).length;
+                const failedCount = examMarksList.length - passedCount;
+                const examTotalMarks = typeof currentExam?.total_marks === 'number'
+                  ? currentExam.total_marks
+                  : examMarksList.reduce((s, m) => s + (Number(m.obtained) || 0), 0);
+                const examTotalFull = typeof currentExam?.total_full === 'number' && currentExam.total_full > 0
+                  ? currentExam.total_full
+                  : examMarksList.reduce((s, m) => s + (Number(m.full) || 0), 0);
+                const examPercentage = currentExam?.percentage !== undefined && currentExam?.percentage !== null && currentExam?.percentage !== ''
+                  ? currentExam.percentage
+                  : (examTotalFull > 0 ? Number(((examTotalMarks / examTotalFull) * 100).toFixed(2)).toString() : '0');
+                const examIsPassed = typeof currentExam?.is_passed === 'boolean'
+                  ? currentExam.is_passed
+                  : (failedCount === 0 && currentExam?.gpa_grade !== 'F' && currentExam?.gpa_grade !== 'রাসিব');
+                const masterBadgeText = isDivisionMode
+                  ? (currentExam?.division || currentExam?.gpa_grade || '--')
+                  : (currentExam?.gpa_grade || '--');
+                const isLongBadge = String(masterBadgeText).length > 3;
+                const ringCirc = 2 * Math.PI * 32;
+                const passArc = examMarksList.length > 0 ? (passedCount / examMarksList.length) * ringCirc : 0;
+                const failArc = examMarksList.length > 0 ? (failedCount / examMarksList.length) * ringCirc : 0;
+
+                return (
                 <>
                   <div className="flex items-center justify-between">
                   <div className="text-left">
                     <h2 className="text-xl font-black text-slate-900 tracking-tight font-noto">ফলাফল</h2>
-                    <p className="text-[10px] font-bold text-emerald-600 flex items-center gap-1.5 mt-0.5 tracking-widest uppercase">
-                       <BarChart3 size={12} /> GPA: {currentExam?.gpa || '--'}
+                    <p className={`text-[10px] font-bold flex items-center gap-1.5 mt-0.5 tracking-widest ${isDivisionMode ? 'font-noto' : 'uppercase'} ${examIsPassed ? 'text-emerald-600' : 'text-red-500'}`}>
+                       <BarChart3 size={12} /> {isDivisionMode ? `বিভাগ: ${masterBadgeText}` : `GPA: ${currentExam?.gpa || '--'}`}
                     </p>
                   </div>
                   <div className="relative">
@@ -3144,31 +3181,40 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
                <div className="bg-white p-5 rounded-[2rem] border border-slate-100 grid grid-cols-3 gap-4 items-center shadow-premium relative overflow-hidden backdrop-blur-xl">
                   <div className="absolute top-0 right-0 w-32 h-32 bg-blue-600/5 rounded-full blur-3xl" />
                   <div className="text-center space-y-1 z-10">
-                     <p className="text-[9px] font-bold text-slate-400 uppercase tracking-widest mb-1">সর্বমোট গ্রেড</p>
+                     <p className="text-[9px] font-bold text-slate-400 uppercase tracking-widest mb-1 font-noto">
+                       {isDivisionMode ? 'বিভাগ' : 'সর্বমোট গ্রেড'}
+                     </p>
                      <div className="relative inline-block mt-1">
-                        <span className="text-5xl font-black text-emerald-600 leading-none tracking-tight">
-                          {currentExam?.gpa_grade || '--'}
+                        <span className={`${isLongBadge ? 'text-xl sm:text-2xl font-noto leading-tight' : 'text-5xl leading-none'} font-black tracking-tight ${examIsPassed ? 'text-emerald-600' : 'text-red-500'}`}>
+                          {masterBadgeText}
                         </span>
-                        <div className="absolute -top-1 -right-3 w-6 h-6 bg-orange-500 rounded-full flex items-center justify-center border-4 border-white shadow-lg">
-                           <span className="text-[8px] text-white">★</span>
-                        </div>
+                        {examIsPassed && !isLongBadge && (
+                          <div className="absolute -top-1 -right-3 w-6 h-6 bg-orange-500 rounded-full flex items-center justify-center border-4 border-white shadow-lg">
+                             <span className="text-[8px] text-white">★</span>
+                          </div>
+                        )}
                      </div>
+                     {!isDivisionMode && currentExam?.gpa && (
+                       <p className={`text-[10px] font-black mt-1 ${examIsPassed ? 'text-slate-500' : 'text-red-400'}`}>
+                         GPA {currentExam.gpa}
+                       </p>
+                     )}
                   </div>
                   
                   <div className="text-center space-y-4 border-l border-slate-100 px-3 z-10">
                      <div className="space-y-1">
                         <p className="text-[9px] font-bold text-slate-400 uppercase tracking-widest">মোট নম্বর</p>
                         <p className="text-base font-black text-slate-900">
-                          {currentExam?.marks.reduce((s, m) => s + (m.obtained || 0), 0) || 0} 
+                          {examTotalMarks} 
                           <span className="text-[10px] text-slate-300 font-bold ml-1">
-                            / {currentExam?.marks.reduce((s, m) => s + (m.full || 0), 0) || 0}
+                            / {examTotalFull}
                           </span>
                         </p>
                      </div>
                      <div className="space-y-1">
                         <p className="text-[9px] font-bold text-slate-400 uppercase tracking-widest">শতকরা</p>
-                        <p className="text-base font-black text-emerald-600">
-                          {currentExam ? Math.round((currentExam.marks.reduce((s, m) => s + (m.obtained || 0), 0) / currentExam.marks.reduce((s, m) => s + (m.full || 0), 0)) * 100) : 0}%
+                        <p className={`text-base font-black ${examIsPassed ? 'text-emerald-600' : 'text-red-500'}`}>
+                          {examPercentage}%
                         </p>
                      </div>
                   </div>
@@ -3202,45 +3248,79 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
                         <span>বিষয়</span>
                         <div className="flex gap-4 md:gap-7 pr-1">
                            <span>নম্বর</span>
-                           <span>জিপিএ</span>
-                           <span>গ্রেড</span>
+                           {!isDivisionMode && <span>জিপিএ</span>}
+                           <span>{isDivisionMode ? 'অবস্থা' : 'গ্রেড'}</span>
                         </div>
                      </div>
-                     {currentExam?.marks.map((sub, i) => (
-                        <div key={i} className="group">
-                           <div className="flex items-center justify-between relative">
-                              <div className="flex items-center gap-3">
-                                 <div className="space-y-1 text-left">
-                                    <h4 className="text-xs font-black text-slate-900 capitalize tracking-wide">{sub.subject || 'অজানা বিষয়'}</h4>
+                     {examMarksList.map((sub, i) => {
+                        const subPassed = isSubPassed(sub);
+                        const subFull = Number(sub.full) || 100;
+                        const subObtained = Number(sub.obtained) || 0;
+                        const subBarPct = Math.min(100, Math.max(0, (subObtained / subFull) * 100));
+                        const hasComponents =
+                          (sub.cq_marks !== null && sub.cq_marks !== undefined) ||
+                          (sub.mcq_marks !== null && sub.mcq_marks !== undefined) ||
+                          (sub.practical_marks !== null && sub.practical_marks !== undefined);
+                        const subGpaDisplay = subPassed
+                          ? (typeof sub.gpa === 'number' ? sub.gpa.toFixed(2) : (Number.isFinite(Number(sub.gpa)) ? Number(sub.gpa).toFixed(2) : (sub.gpa || '0.00')))
+                          : '0.00';
+
+                        return (
+                        <div key={sub.subject_id || i} className="group">
+                           <div className="flex items-center justify-between gap-2 relative">
+                              <div className="flex items-center gap-3 min-w-0">
+                                 <div className="space-y-1 text-left min-w-0">
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      <h4 className="text-xs font-black text-slate-900 tracking-wide font-noto">{sub.subject || 'অজানা বিষয়'}</h4>
+                                      {sub.is_optional && (
+                                        <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 font-noto">ঐচ্ছিক</span>
+                                      )}
+                                    </div>
+                                    {hasComponents && (
+                                      <div className="flex items-center gap-2 flex-wrap text-[10px] font-bold text-slate-400">
+                                        {sub.cq_marks !== null && sub.cq_marks !== undefined && (
+                                          <span className={sub.cq_failed ? 'text-red-500 font-black' : ''}>CQ: {sub.cq_marks}</span>
+                                        )}
+                                        {sub.mcq_marks !== null && sub.mcq_marks !== undefined && (
+                                          <span className={sub.mcq_failed ? 'text-red-500 font-black' : ''}>MCQ: {sub.mcq_marks}</span>
+                                        )}
+                                        {sub.practical_marks !== null && sub.practical_marks !== undefined && (
+                                          <span className={sub.practical_failed ? 'text-red-500 font-black' : ''}>Prac: {sub.practical_marks}</span>
+                                        )}
+                                      </div>
+                                    )}
                                     <div className="w-28 md:w-32 h-1.5 bg-slate-100 rounded-full overflow-hidden shadow-inner">
                                        <motion.div 
                                          initial={{ width: 0 }}
-                                         animate={{ width: `${(sub.obtained / (sub.full || 100)) * 100}%` }}
+                                         animate={{ width: `${subBarPct}%` }}
                                          transition={{ duration: 1, delay: i * 0.1 }}
-                                         className="h-full bg-blue-600 rounded-full" 
+                                         className={`h-full rounded-full ${subPassed ? 'bg-blue-600' : 'bg-red-500'}`} 
                                        />
                                     </div>
                                  </div>
                               </div>
-                              <div className="flex items-center gap-2 md:gap-5">
-                                 <p className="text-[11px] font-black text-slate-900 tracking-tight w-12 text-right">
-                                    <span className="text-blue-600">{sub.obtained}</span> 
-                                    <span className="text-[8px] text-slate-300 font-bold ml-0.5">/ {sub.full || 100}</span>
+                              <div className="flex items-center gap-2 md:gap-5 shrink-0">
+                                 <p className="text-[11px] font-black text-slate-900 tracking-tight w-14 text-right">
+                                    <span className={subPassed ? 'text-blue-600' : 'text-red-500'}>{subObtained}</span> 
+                                    <span className="text-[8px] text-slate-300 font-bold ml-0.5">/ {subFull}</span>
                                  </p>
-                                 <div className="w-8 h-6 rounded-lg bg-blue-50/50 border border-blue-100 flex items-center justify-center shadow-sm cursor-help" title="জিপিএ">
-                                    <span className="text-[10px] font-black text-blue-700">
-                                      {sub.obtained < sub.pass ? '0.00' : (sub.gpa || '0.00')}
-                                    </span>
-                                 </div>
-                                 <div className={`w-8 h-6 rounded-lg bg-slate-50 border border-slate-100 flex items-center justify-center shadow-sm cursor-help`}>
-                                    <span className={`text-[10px] font-black ${sub.obtained < sub.pass ? 'text-red-500' : 'text-emerald-500'}`}>
-                                      {sub.obtained < sub.pass ? 'F' : (sub.grade || 'A-')}
+                                 {!isDivisionMode && (
+                                   <div className={`w-10 h-6 rounded-lg border flex items-center justify-center shadow-sm cursor-help ${subPassed ? 'bg-blue-50/50 border-blue-100' : 'bg-red-50 border-red-100'}`} title="জিপিএ">
+                                      <span className={`text-[10px] font-black ${subPassed ? 'text-blue-700' : 'text-red-500'}`}>
+                                        {subGpaDisplay}
+                                      </span>
+                                   </div>
+                                 )}
+                                 <div className={`${isDivisionMode ? 'min-w-[3.75rem] px-2' : 'w-8'} h-6 rounded-lg border flex items-center justify-center shadow-sm cursor-help ${subPassed ? 'bg-slate-50 border-slate-100' : 'bg-red-50 border-red-100'}`}>
+                                    <span className={`text-[10px] font-black ${isDivisionMode ? 'font-noto' : ''} ${subPassed ? 'text-emerald-600' : 'text-red-500'}`}>
+                                      {isDivisionMode ? (sub.grade || (subPassed ? 'পাস' : 'ফেল')) : (subPassed ? (sub.grade || '--') : 'F')}
                                     </span>
                                  </div>
                               </div>
                            </div>
                         </div>
-                     ))}
+                        );
+                     })}
                   </div>
                </div>
 
@@ -3251,23 +3331,27 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
                      <div className="flex items-center gap-5">
                         <div className="relative w-20 h-20">
                            <svg className="w-full h-full transform -rotate-90">
-                              <circle cx="40" cy="40" r="32" stroke="currentColor" strokeWidth="10" fill="transparent" className="text-slate-50" />
-                              <circle cx="40" cy="40" r="32" stroke="currentColor" strokeWidth="10" fill="transparent" strokeDasharray={200} strokeDashoffset={50} className="text-emerald-500" strokeLinecap="round" />
-                              <circle cx="40" cy="40" r="32" stroke="currentColor" strokeWidth="10" fill="transparent" strokeDasharray={200} strokeDashoffset={150} className="text-orange-500" strokeLinecap="round" />
+                              <circle cx="40" cy="40" r="32" stroke="currentColor" strokeWidth="10" fill="transparent" className="text-slate-100" />
+                              {passArc > 0 && (
+                                <circle cx="40" cy="40" r="32" stroke="currentColor" strokeWidth="10" fill="transparent" strokeDasharray={`${passArc} ${ringCirc}`} strokeDashoffset={0} className="text-emerald-500" strokeLinecap="round" />
+                              )}
+                              {failArc > 0 && (
+                                <circle cx="40" cy="40" r="32" stroke="currentColor" strokeWidth="10" fill="transparent" strokeDasharray={`${failArc} ${ringCirc}`} strokeDashoffset={-passArc} className="text-red-500" strokeLinecap="round" />
+                              )}
                            </svg>
                            <div className="absolute inset-0 flex flex-col items-center justify-center">
-                              <span className="text-xl font-black text-slate-900">{currentExam?.marks.length || 0}</span>
+                              <span className="text-xl font-black text-slate-900">{examMarksList.length}</span>
                               <span className="text-[6px] font-bold text-slate-400 uppercase tracking-widest mt-0.5">বিষয়সমূহ</span>
                            </div>
                         </div>
                         <div className="space-y-1.5 text-left">
                            <div className="flex items-center gap-2">
                               <div className="w-2 h-2 bg-emerald-500 rounded-full shadow-sm" /> 
-                              <span className="text-[9px] font-black text-slate-400 tracking-widest uppercase">Passed: {currentExam?.marks.filter(m => m.obtained >= m.pass).length}</span>
+                              <span className="text-[9px] font-black text-slate-400 tracking-widest uppercase">Passed: {passedCount}</span>
                            </div>
                            <div className="flex items-center gap-2">
                               <div className="w-2 h-2 bg-red-500 rounded-full shadow-sm" /> 
-                              <span className="text-[9px] font-black text-slate-400 tracking-widest uppercase">Failed: {currentExam?.marks.filter(m => m.obtained < m.pass).length}</span>
+                              <span className="text-[9px] font-black text-slate-400 tracking-widest uppercase">Failed: {failedCount}</span>
                            </div>
                         </div>
                      </div>
@@ -3313,26 +3397,49 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
                     onClick={async () => {
                       if (!currentExam || !student || !madrasah) return;
                       try {
-                        const marks = currentExam.marks.map((m: any) => ({
+                        const marks = examMarksList.map((m: any) => ({
+                          id: m.subject_id || m.id,
+                          subject_id: m.subject_id || m.id,
                           subject_name: m.subject,
                           full_marks: m.full,
                           pass_marks: m.pass,
                           marks_obtained: m.obtained,
                           grade: m.grade,
-                          grade_point: m.gpa
+                          grade_point: m.gpa,
+                          is_optional: Boolean(m.is_optional),
+                          pair_with_id: m.pair_with_id || null,
+                          cq_marks: m.cq_marks ?? null,
+                          mcq_marks: m.mcq_marks ?? null,
+                          practical_marks: m.practical_marks ?? null,
+                          cq_full_marks: m.cq_full_marks ?? null,
+                          mcq_full_marks: m.mcq_full_marks ?? null,
+                          practical_full_marks: m.practical_full_marks ?? null,
+                          cq_pass_marks: m.cq_pass_marks ?? null,
+                          mcq_pass_marks: m.mcq_pass_marks ?? null,
+                          practical_pass_marks: m.practical_pass_marks ?? null,
+                          cq_failed: Boolean(m.cq_failed),
+                          mcq_failed: Boolean(m.mcq_failed),
+                          practical_failed: Boolean(m.practical_failed),
+                          class_highest: m.class_highest ?? null
                         }));
                         const finalRemarks = currentExam.remarks && currentExam.remarks.trim() !== '' 
                           ? currentExam.remarks 
                           : '';
 
                         const examInfo = {
+                          id: currentExam.id,
+                          class_id: currentExam.class_id || student.class_id,
+                          academic_year_id: currentExam.academic_year_id,
                           exam_name: currentExam.name,
                           exam_date: currentExam.date,
                           position: currentExam.position || '--',
                           gpa: currentExam.gpa,
                           gpa_grade: currentExam.gpa_grade,
-                          total_marks: currentExam.total_marks,
-                          total_full: currentExam.total_full,
+                          division: currentExam.division,
+                          result_mode: currentExam.result_mode,
+                          total_marks: examTotalMarks,
+                          total_full: examTotalFull,
+                          percentage: examPercentage,
                           remarks: finalRemarks
                         };
                         const totalAttendanceRate = (() => {
@@ -3350,7 +3457,18 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
                         setDownloadProgress(0);
                         try {
                           await generateResultPDF(
-                              { ...student, attendance: totalAttendanceRate, smart_remarks: finalRemarks, teacher_remarks: finalRemarks }, 
+                              {
+                                ...student,
+                                attendance: totalAttendanceRate,
+                                smart_remarks: finalRemarks,
+                                teacher_remarks: finalRemarks,
+                                merit_position: currentExam.position || '--',
+                                gpa: currentExam.gpa,
+                                grade: currentExam.gpa_grade,
+                                division: currentExam.division,
+                                explicit_total_obtained: examTotalMarks,
+                                explicit_total_full: examTotalFull
+                              }, 
                               examInfo, 
                               marks, 
                               madrasah, 
@@ -3377,7 +3495,8 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
                   </button>
                </div>
                </>
-             )}
+                );
+              })()}
             </motion.div>
           )}
 
