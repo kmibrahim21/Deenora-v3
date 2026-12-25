@@ -1586,21 +1586,26 @@ export default async function handler(req: any, res: any) {
         return res3.data || null;
       };
 
-      if (isBefaq) {
-        examRecord = await fetchBefaqExam();
-        if (examRecord) {
-          matchedEngine = 'befaq';
-        } else {
-          examRecord = await fetchSchoolExam();
-          if (examRecord) matchedEngine = 'school';
-        }
+      const primaryFetch = isBefaq ? fetchBefaqExam : fetchSchoolExam;
+      const secondaryFetch = isBefaq ? fetchSchoolExam : fetchBefaqExam;
+      const primaryEngine: 'befaq' | 'school' = isBefaq ? 'befaq' : 'school';
+      const secondaryEngine: 'befaq' | 'school' = isBefaq ? 'school' : 'befaq';
+
+      const primaryRecord = await primaryFetch();
+      if (primaryRecord && primaryRecord.is_published !== false) {
+        examRecord = primaryRecord;
+        matchedEngine = primaryEngine;
       } else {
-        examRecord = await fetchSchoolExam();
-        if (examRecord) {
-          matchedEngine = 'school';
-        } else {
-          examRecord = await fetchBefaqExam();
-          if (examRecord) matchedEngine = 'befaq';
+        const secondaryRecord = await secondaryFetch();
+        if (secondaryRecord && secondaryRecord.is_published !== false) {
+          examRecord = secondaryRecord;
+          matchedEngine = secondaryEngine;
+        } else if (primaryRecord) {
+          examRecord = primaryRecord;
+          matchedEngine = primaryEngine;
+        } else if (secondaryRecord) {
+          examRecord = secondaryRecord;
+          matchedEngine = secondaryEngine;
         }
       }
 
@@ -2662,18 +2667,22 @@ export default async function handler(req: any, res: any) {
         end_date: y.end_date || null,
       }));
 
-    const hasMixedEngines = Object.values(cfg?.class_result_engines || {}).includes('befaq');
-    const rawExams = hasMixedEngines
-      ? [...(befaqExamsRes.data || []), ...(examsRes.data || [])]
-      : isBefaq && befaqExamsRes.data && befaqExamsRes.data.length > 0
-        ? befaqExamsRes.data
-        : examsRes.data || [];
+    const publishedBefaqExams = (befaqExamsRes.data || []).filter(
+      (e: any) => e?.id && e.is_published !== false
+    );
+    const publishedSchoolExams = (examsRes.data || []).filter(
+      (e: any) => e?.id && e.is_published !== false
+    );
+    const mergedPublishedRawExams = isBefaq
+      ? [...publishedBefaqExams, ...publishedSchoolExams]
+      : [...publishedSchoolExams, ...publishedBefaqExams];
 
     const seenExamIds = new Set<string>();
-    const publishedExams = rawExams
+    const publishedExams = mergedPublishedRawExams
       .filter((e: any) => {
-        if (!e?.id || e.is_published === false || seenExamIds.has(String(e.id))) return false;
-        seenExamIds.add(String(e.id));
+        const idKey = String(e.id);
+        if (seenExamIds.has(idKey)) return false;
+        seenExamIds.add(idKey);
         return true;
       })
       .map((e: any) => {

@@ -944,6 +944,17 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
     [selectedAdmissionBranchId]
   );
 
+  const manualYearSelectionRef = useRef<boolean>(false);
+
+  const knownAcademicYearIds = useMemo(() => {
+    const rawYears = Array.isArray(siteData?.result_academic_years)
+      ? siteData.result_academic_years
+      : [];
+    return new Set<string>(
+      rawYears.filter((y) => Boolean(y?.id)).map((y) => String(y.id))
+    );
+  }, [siteData?.result_academic_years]);
+
   const resultYearOptions = useMemo(() => {
     const exams = Array.isArray(siteData?.exams) ? siteData.exams : [];
     const rawYears = Array.isArray(siteData?.result_academic_years)
@@ -980,7 +991,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
       });
     }
 
-    // Add fallback year buckets for any legacy exams not mapped to an academic_years row
+    // Add fallback year buckets for any legacy/orphaned exams not mapped to an existing academic_years row
     const unmatchedYears = new Set<string>();
     for (const ex of exams) {
       if (matchedExamIds.has(String(ex.id))) continue;
@@ -1002,53 +1013,94 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
     return options;
   }, [siteData?.exams, siteData?.result_academic_years]);
 
+  const getExamsForYearAndClass = useCallback(
+    (yearKey: string, classId: string) => {
+      const exams = Array.isArray(siteData?.exams) ? siteData.exams : [];
+      if (exams.length === 0) return [];
+
+      let yearFiltered = exams;
+      if (yearKey && yearKey !== 'all') {
+        if (yearKey.startsWith('year:')) {
+          const targetYr = yearKey.slice(5);
+          yearFiltered = exams.filter((ex) => {
+            const hasKnownAyId = Boolean(
+              ex.academic_year_id && knownAcademicYearIds.has(String(ex.academic_year_id))
+            );
+            return !hasKnownAyId && String(ex.exam_year || '').trim() === targetYr;
+          });
+        } else {
+          const selectedYearOpt = resultYearOptions.find((o) => o.key === yearKey);
+          const yName = selectedYearOpt?.yearName || '';
+          yearFiltered = exams.filter((ex) => {
+            if (ex.academic_year_id) {
+              return String(ex.academic_year_id) === String(yearKey);
+            }
+            return Boolean(ex.exam_year && yName && yName.includes(String(ex.exam_year).trim()));
+          });
+        }
+      }
+
+      if (!classId) return yearFiltered;
+      return yearFiltered.filter((ex) => !ex.class_id || ex.class_id === classId);
+    },
+    [siteData?.exams, knownAcademicYearIds, resultYearOptions]
+  );
+
   useEffect(() => {
     if (resultYearOptions.length === 0) {
       if (selectedResultYearId !== '') setSelectedResultYearId('');
       return;
     }
+
     const isStillValid =
       selectedResultYearId === 'all' ||
       resultYearOptions.some((opt) => opt.key === selectedResultYearId);
-    if (!isStillValid) {
-      // Smart default: newest academic year that actually has published exams
+
+    const pickBestYearForClass = (classId: string): string => {
+      if (classId) {
+        const bestForClass = resultYearOptions.find(
+          (opt) => getExamsForYearAndClass(opt.key, classId).length > 0
+        );
+        if (bestForClass) return bestForClass.key;
+        if (getExamsForYearAndClass('all', classId).length > 0) {
+          return 'all';
+        }
+      }
       const latestWithExams = resultYearOptions.find((opt) => opt.hasExams);
       const activeOpt = resultYearOptions.find((opt) => opt.status === 'active');
-      setSelectedResultYearId(
-        latestWithExams?.key || activeOpt?.key || resultYearOptions[0].key
-      );
+      return latestWithExams?.key || activeOpt?.key || resultYearOptions[0].key;
+    };
+
+    if (!isStillValid) {
+      setSelectedResultYearId(pickBestYearForClass(selectedResultClassId));
+      return;
     }
-  }, [resultYearOptions, selectedResultYearId]);
 
-  const filteredExams = useMemo(() => {
-    const exams = Array.isArray(siteData?.exams) ? siteData.exams : [];
-    if (exams.length === 0) return [];
-
-    let yearFiltered = exams;
-    if (selectedResultYearId && selectedResultYearId !== 'all') {
-      if (selectedResultYearId.startsWith('year:')) {
-        const targetYr = selectedResultYearId.slice(5);
-        yearFiltered = exams.filter(
-          (ex) => !ex.academic_year_id && String(ex.exam_year || '').trim() === targetYr
+    // Auto-switch year when class changes or on initial load if current year has 0 exams for that class,
+    // without overriding explicit manual শিক্ষাবর্ষ selection.
+    if (!manualYearSelectionRef.current && selectedResultClassId) {
+      const currentMatches = getExamsForYearAndClass(selectedResultYearId, selectedResultClassId);
+      if (currentMatches.length === 0) {
+        const fallbackForClass = resultYearOptions.find(
+          (opt) => getExamsForYearAndClass(opt.key, selectedResultClassId).length > 0
         );
-      } else {
-        const selectedYearOpt = resultYearOptions.find((o) => o.key === selectedResultYearId);
-        const yName = selectedYearOpt?.yearName || '';
-        yearFiltered = exams.filter((ex) => {
-          if (ex.academic_year_id) {
-            return String(ex.academic_year_id) === String(selectedResultYearId);
-          }
-          return Boolean(ex.exam_year && yName && yName.includes(String(ex.exam_year).trim()));
-        });
+        if (fallbackForClass && fallbackForClass.key !== selectedResultYearId) {
+          setSelectedResultYearId(fallbackForClass.key);
+        } else if (
+          !fallbackForClass &&
+          selectedResultYearId !== 'all' &&
+          getExamsForYearAndClass('all', selectedResultClassId).length > 0
+        ) {
+          setSelectedResultYearId('all');
+        }
       }
     }
+  }, [resultYearOptions, selectedResultYearId, selectedResultClassId, getExamsForYearAndClass]);
 
-    if (!selectedResultClassId) return yearFiltered;
-    const matching = yearFiltered.filter(
-      (ex) => !ex.class_id || ex.class_id === selectedResultClassId
-    );
-    return matching;
-  }, [siteData?.exams, selectedResultYearId, resultYearOptions, selectedResultClassId]);
+  const filteredExams = useMemo(
+    () => getExamsForYearAndClass(selectedResultYearId, selectedResultClassId),
+    [getExamsForYearAndClass, selectedResultYearId, selectedResultClassId]
+  );
 
   useEffect(() => {
     if (filteredExams.length === 0) {
@@ -1471,6 +1523,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
               <select
                 value={selectedResultYearId}
                 onChange={(e) => {
+                  manualYearSelectionRef.current = true;
                   setSelectedResultYearId(e.target.value);
                   setResultData(null);
                   setResultError(null);
@@ -1496,6 +1549,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
             <select
               value={selectedResultClassId}
               onChange={(e) => {
+                manualYearSelectionRef.current = false;
                 setSelectedResultClassId(e.target.value);
                 setResultData(null);
                 setResultError(null);
