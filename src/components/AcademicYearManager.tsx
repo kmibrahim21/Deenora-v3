@@ -3058,7 +3058,7 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1 md:pb-0 touch-pan-x">
+        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1 md:pb-0 [touch-action:pan-x_pan-y] overscroll-y-auto">
           <div
             className={`flex p-1 rounded-xl md:rounded-2xl border min-w-max ${isDark ? "bg-slate-900 border-slate-700" : "bg-slate-100 border-slate-200"}`}
           >
@@ -3777,7 +3777,7 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
                     <h4 className={`text-base font-black font-noto mb-4 ${isDark ? "text-white" : "text-[#1E3A8A]"}`}>
                       {lang === "bn" ? `${selectedReportYear.year_name} শিক্ষাবর্ষের এনরোল্ড শিক্ষার্থী (তখনকার ক্লাস ও রোল)` : `Enrolled Students in ${selectedReportYear.year_name}`}
                     </h4>
-                    <div className="overflow-x-auto">
+                    <div className="overflow-x-auto scrollbar-thin [touch-action:pan-x_pan-y] overscroll-y-auto">
                       <table className="w-full text-left text-xs font-bold">
                         <thead>
                           <tr className={`border-b ${isDark ? "border-slate-800 text-slate-400" : "border-slate-100 text-slate-500"}`}>
@@ -4484,7 +4484,7 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
                       </p>
                     </div>
                   ) : (
-                    <div className="max-h-[420px] overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                    <div className="max-h-[55dvh] sm:max-h-[420px] overflow-y-auto overscroll-y-auto divide-y divide-slate-100 dark:divide-slate-800">
                       {filteredPromoStudents.map((student) => {
                         const isAlreadyPromoted = alreadyPromotedStudentIds.has(String(student.id));
                         const isSelected = !isAlreadyPromoted && selectedStudentIds.has(student.id);
@@ -5138,7 +5138,7 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
             )}
 
             <div
-              className={`rounded-[2rem] border overflow-x-auto no-scrollbar ${
+              className={`rounded-[2rem] border overflow-x-auto scrollbar-thin [touch-action:pan-x_pan-y] overscroll-y-auto ${
                 isDark
                   ? "bg-slate-900 border-slate-800"
                   : "bg-white border-slate-100"

@@ -3976,7 +3976,7 @@ const Attendance: React.FC<AttendanceProps> = ({
                     {filteredReportData.length > 0 ? (
                       reportDisplayMode === 'table' ? (
                         <div className={`rounded-2xl sm:rounded-3xl border overflow-hidden shadow-lg ${isDark ? 'bg-slate-900/80 border-slate-800' : 'bg-white border-slate-200'}`}>
-                          <div className="overflow-x-auto scrollbar-thin">
+                          <div className="overflow-x-auto scrollbar-thin [touch-action:pan-x_pan-y] overscroll-y-auto">
                             <table className="w-full text-left border-collapse min-w-[680px]">
                               <thead>
                                 <tr className={`border-b text-[10px] sm:text-[11px] font-black uppercase tracking-wider ${isDark ? 'bg-slate-800 text-slate-100 border-slate-700' : 'bg-slate-100 text-slate-800 border-slate-300'}`}>

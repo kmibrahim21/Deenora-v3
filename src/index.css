@@ -104,7 +104,7 @@ body {
   text-rendering: optimizeLegibility;
   font-size: 14px;
   -webkit-touch-callout: none;
-  touch-action: pan-y;
+  touch-action: manipulation;
   font-family: 'BanglaDigits', 'Hind Siliguri', 'Noto Sans Bengali', sans-serif;
   -webkit-tap-highlight-color: transparent;
   color: #2D3142;
@@ -216,6 +216,28 @@ body {
     scrollbar-width: none;
   }
 
+  .scrollbar-thin {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(148, 163, 184, 0.45) transparent;
+  }
+  .scrollbar-thin::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  .scrollbar-thin::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  .scrollbar-thin::-webkit-scrollbar-thumb {
+    background: rgba(148, 163, 184, 0.45);
+    border-radius: 9999px;
+  }
+  .dark .scrollbar-thin {
+    scrollbar-color: rgba(148, 163, 184, 0.35) transparent;
+  }
+  .dark .scrollbar-thin::-webkit-scrollbar-thumb {
+    background: rgba(148, 163, 184, 0.35);
+  }
+
   .marks-table-scrollbar {
     scrollbar-width: auto;
     scrollbar-color: rgba(59, 130, 246, 0.55) rgba(148, 163, 184, 0.16);
@@ -279,13 +301,59 @@ aside,
   transform-style: preserve-3d;
 }
 
-.overflow-y-auto,
-.overflow-x-auto,
-.scroll-container,
-main {
-  -webkit-overflow-scrolling: touch;
-  overscroll-behavior: contain;
-  -webkit-overscroll-behavior: contain;
+@layer components {
+  /* App shell & explicit contained scrollers: prevent pull-to-refresh / outer bounce */
+  main,
+  .modal-overlay,
+  .overscroll-contain {
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-y: contain;
+    -webkit-overscroll-behavior-y: contain;
+  }
+
+  /* Nested vertical scrollers (single-axis): chain vertical scroll naturally to parent (<main>) */
+  .overflow-y-auto:not(main):not(.overscroll-contain):not(.overflow-x-auto):not(.overflow-x-scroll),
+  .overflow-y-scroll:not(main):not(.overscroll-contain):not(.overflow-x-auto):not(.overflow-x-scroll),
+  .scroll-container:not(main):not(.overscroll-contain):not(.overflow-x-auto):not(.overflow-x-scroll) {
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-y: auto;
+    -webkit-overscroll-behavior-y: auto;
+    touch-action: pan-y;
+  }
+
+  /* Horizontal scrollers (tables, chip bars): allow both horizontal & vertical touch gestures and chain vertical scroll */
+  .overflow-x-auto,
+  .overflow-x-scroll {
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
+    -webkit-overscroll-behavior-x: contain;
+    touch-action: pan-x pan-y;
+  }
+
+  .overflow-x-auto:not(.overscroll-contain),
+  .overflow-x-scroll:not(.overscroll-contain) {
+    overscroll-behavior-y: auto;
+    -webkit-overscroll-behavior-y: auto;
+  }
+
+  /* Dual-axis scrollers: ensure both horizontal and vertical touch panning work smoothly */
+  .overflow-x-auto.overflow-y-auto,
+  .overflow-x-auto.overflow-y-scroll,
+  .overflow-x-scroll.overflow-y-auto,
+  .overflow-x-scroll.overflow-y-scroll {
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
+    -webkit-overscroll-behavior-x: contain;
+    touch-action: pan-x pan-y;
+  }
+
+  .overflow-x-auto.overflow-y-auto:not(.overscroll-contain),
+  .overflow-x-auto.overflow-y-scroll:not(.overscroll-contain),
+  .overflow-x-scroll.overflow-y-auto:not(.overscroll-contain),
+  .overflow-x-scroll.overflow-y-scroll:not(.overscroll-contain) {
+    overscroll-behavior-y: auto;
+    -webkit-overscroll-behavior-y: auto;
+  }
 }
 
 .glass-card {
