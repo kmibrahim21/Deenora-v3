@@ -337,7 +337,8 @@ const SmartResultAnalytics: React.FC<SmartResultAnalyticsProps> = ({ institution
             const compFailed = isExamHighSchool && hasHighSchoolComponentFailure(sub, {
               cq: m.cq_marks,
               mcq: m.mcq_marks,
-              practical: m.practical_marks
+              practical: m.practical_marks,
+              ct: m.ct_marks
             });
 
             if (!studentMarksMap[m.student_id]) {
@@ -445,7 +446,8 @@ const SmartResultAnalytics: React.FC<SmartResultAnalyticsProps> = ({ institution
                 const compFailed = isSubHighSchool && hasHighSchoolComponentFailure(subject, {
                   cq: m.cq_marks,
                   mcq: m.mcq_marks,
-                  practical: m.practical_marks
+                  practical: m.practical_marks,
+                  ct: m.ct_marks
                 });
 
                 subjectStats[name].total += pct;
@@ -566,7 +568,8 @@ const SmartResultAnalytics: React.FC<SmartResultAnalyticsProps> = ({ institution
                         const compFailed = isSubHighSchool && hasHighSchoolComponentFailure(sub, {
                           cq: m.cq_marks,
                           mcq: m.mcq_marks,
-                          practical: m.practical_marks
+                          practical: m.practical_marks,
+                          ct: m.ct_marks
                         });
                         
                         totalPct += pct;

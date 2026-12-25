@@ -81,7 +81,8 @@ const getEffectiveObtained = (mark: any): number => {
   return (
     toSafeNumber(mark.cq_marks) +
     toSafeNumber(mark.mcq_marks) +
-    toSafeNumber(mark.practical_marks)
+    toSafeNumber(mark.practical_marks) +
+    toSafeNumber(mark.ct_marks)
   );
 };
 
@@ -166,8 +167,8 @@ export function evaluateStandardExamForStudent(params: {
         ? getCombinedComponentFailureDetails(
             [sub, partnerSub],
             [
-              { cq: m1?.cq_marks, mcq: m1?.mcq_marks, practical: m1?.practical_marks },
-              { cq: m2?.cq_marks, mcq: m2?.mcq_marks, practical: m2?.practical_marks },
+              { cq: m1?.cq_marks, mcq: m1?.mcq_marks, practical: m1?.practical_marks, ct: m1?.ct_marks },
+              { cq: m2?.cq_marks, mcq: m2?.mcq_marks, practical: m2?.practical_marks, ct: m2?.ct_marks },
             ]
           )
         : { anyFailed: false };
@@ -207,6 +208,7 @@ export function evaluateStandardExamForStudent(params: {
           cq: mark?.cq_marks,
           mcq: mark?.mcq_marks,
           practical: mark?.practical_marks,
+          ct: mark?.ct_marks,
         })
       : { anyFailed: false };
 

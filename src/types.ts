@@ -520,9 +520,11 @@ export interface ExamSubject {
   cq_full_marks?: number | null;
   mcq_full_marks?: number | null;
   practical_full_marks?: number | null;
+  ct_full_marks?: number | null;
   cq_pass_marks?: number | null;
   mcq_pass_marks?: number | null;
   practical_pass_marks?: number | null;
+  ct_pass_marks?: number | null;
   sort_order?: number;
   is_optional?: boolean;
   pair_with_id?: string | null;
@@ -534,9 +536,11 @@ export interface ExamMark {
   student_id: string;
   subject_id: string;
   marks_obtained: number;
-  cq_marks?: number;
-  mcq_marks?: number;
-  practical_marks?: number;
+  cq_marks?: number | null;
+  mcq_marks?: number | null;
+  practical_marks?: number | null;
+  ct_marks?: number | null;
+  ct_failed?: boolean;
 }
 
 export interface Attendance {

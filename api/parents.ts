@@ -76,12 +76,15 @@ type EvalMarkEntry = {
   cq_marks: number | null;
   mcq_marks: number | null;
   practical_marks: number | null;
+  ct_marks: number | null;
   cq_full_marks: number | null;
   mcq_full_marks: number | null;
   practical_full_marks: number | null;
+  ct_full_marks: number | null;
   cq_pass_marks: number | null;
   mcq_pass_marks: number | null;
   practical_pass_marks: number | null;
+  ct_pass_marks: number | null;
   is_optional: boolean;
   pair_with_id: string | null;
   sort_order: number;
@@ -106,7 +109,7 @@ function evaluateStudentExam(params: {
 
     const subjectResults = new Map<
       string,
-      { passed: boolean; gpa: number; grade: string; cq_failed: boolean; mcq_failed: boolean; practical_failed: boolean; is_optional: boolean }
+      { passed: boolean; gpa: number; grade: string; cq_failed: boolean; mcq_failed: boolean; practical_failed: boolean; ct_failed: boolean; is_optional: boolean }
     >();
     entries.forEach((e) => {
       const subPct = e.full_marks > 0 ? (e.marks_obtained / e.full_marks) * 100 : 0;
@@ -120,6 +123,7 @@ function evaluateStudentExam(params: {
         cq_failed: false,
         mcq_failed: false,
         practical_failed: false,
+        ct_failed: false,
         is_optional: false,
       });
     });
@@ -154,7 +158,7 @@ function evaluateStudentExam(params: {
   const isHighSchool = resultSystem === 'high_school';
   const subjectResults = new Map<
     string,
-    { passed: boolean; gpa: number; grade: string; cq_failed: boolean; mcq_failed: boolean; practical_failed: boolean; is_optional: boolean }
+    { passed: boolean; gpa: number; grade: string; cq_failed: boolean; mcq_failed: boolean; practical_failed: boolean; ct_failed: boolean; is_optional: boolean }
   >();
 
   for (const sub of entries) {
@@ -180,7 +184,7 @@ function evaluateStudentExam(params: {
         processedIds.add(child.subject_id);
       }
 
-      let combinedCompFail = { cqFailed: false, mcqFailed: false, practicalFailed: false, anyFailed: false };
+      let combinedCompFail = { cqFailed: false, mcqFailed: false, practicalFailed: false, ctFailed: false, anyFailed: false };
       if (isHighSchool) {
         combinedCompFail = getCombinedComponentFailureDetails(
           pairedSubjects,
@@ -188,6 +192,7 @@ function evaluateStudentExam(params: {
             cq: pSub.cq_marks,
             mcq: pSub.mcq_marks,
             practical: pSub.practical_marks,
+            ct: pSub.ct_marks,
           }))
         );
         if (combinedCompFail.anyFailed) combinedFailed = true;
@@ -232,6 +237,7 @@ function evaluateStudentExam(params: {
           cq_failed: combinedCompFail.cqFailed,
           mcq_failed: combinedCompFail.mcqFailed,
           practical_failed: combinedCompFail.practicalFailed,
+          ct_failed: Boolean(combinedCompFail.ctFailed),
           is_optional: isOptionalEffectively,
         });
       });
@@ -242,13 +248,14 @@ function evaluateStudentExam(params: {
       const full = sub.full_marks;
       const pass = sub.pass_marks;
       let failed = score < pass;
-      let compFail = { cqFailed: false, mcqFailed: false, practicalFailed: false, anyFailed: false };
+      let compFail = { cqFailed: false, mcqFailed: false, practicalFailed: false, ctFailed: false, anyFailed: false };
 
       if (isHighSchool) {
         compFail = getHighSchoolComponentFailureDetails(sub, {
           cq: sub.cq_marks,
           mcq: sub.mcq_marks,
           practical: sub.practical_marks,
+          ct: sub.ct_marks,
         });
         if (
           compFail.anyFailed ||
@@ -256,6 +263,7 @@ function evaluateStudentExam(params: {
             cq: sub.cq_marks,
             mcq: sub.mcq_marks,
             practical: sub.practical_marks,
+            ct: sub.ct_marks,
           })
         ) {
           failed = true;
@@ -298,6 +306,7 @@ function evaluateStudentExam(params: {
         cq_failed: compFail.cqFailed,
         mcq_failed: compFail.mcqFailed,
         practical_failed: compFail.practicalFailed,
+        ct_failed: Boolean(compFail.ctFailed),
         is_optional: isOptionalEffectively,
       });
 
@@ -725,6 +734,7 @@ export default async function handler(req, res) {
         cq_marks: number | null;
         mcq_marks: number | null;
         practical_marks: number | null;
+        ct_marks: number | null;
         examRecord: any;
         subjectRecord: any;
       };
@@ -789,6 +799,7 @@ export default async function handler(req, res) {
             cq_marks: null,
             mcq_marks: null,
             practical_marks: null,
+            ct_marks: null,
             examRecord: examRec,
             subjectRecord: subRec,
           });
@@ -832,8 +843,14 @@ export default async function handler(req, res) {
       try {
         let schoolRes: any = await supabase
           .from('exam_marks')
-          .select('*, exams(exam_name, exam_date, created_at, is_published, institution_id, class_id, academic_year_id), exam_subjects(id, subject_name, full_marks, pass_marks, cq_full_marks, mcq_full_marks, practical_full_marks, cq_pass_marks, mcq_pass_marks, practical_pass_marks, is_optional, pair_with_id, sort_order)')
+          .select('*, exams(exam_name, exam_date, created_at, is_published, institution_id, class_id, academic_year_id), exam_subjects(id, subject_name, full_marks, pass_marks, cq_full_marks, mcq_full_marks, practical_full_marks, ct_full_marks, cq_pass_marks, mcq_pass_marks, practical_pass_marks, ct_pass_marks, is_optional, pair_with_id, sort_order)')
           .eq('student_id', studentId);
+        if (schoolRes.error && isMissingColErr(schoolRes.error)) {
+          schoolRes = await supabase
+            .from('exam_marks')
+            .select('*, exams(exam_name, exam_date, created_at, is_published, institution_id, class_id, academic_year_id), exam_subjects(id, subject_name, full_marks, pass_marks, cq_full_marks, mcq_full_marks, practical_full_marks, cq_pass_marks, mcq_pass_marks, practical_pass_marks, is_optional, pair_with_id, sort_order)')
+            .eq('student_id', studentId);
+        }
         if (schoolRes.error && isMissingColErr(schoolRes.error)) {
           schoolRes = await supabase
             .from('exam_marks')
@@ -865,6 +882,7 @@ export default async function handler(req, res) {
             cq_marks: parseNullableNum(r.cq_marks),
             mcq_marks: parseNullableNum(r.mcq_marks),
             practical_marks: parseNullableNum(r.practical_marks),
+            ct_marks: parseNullableNum(r.ct_marks),
             examRecord: examRec,
             subjectRecord: subRec,
           });
@@ -883,9 +901,16 @@ export default async function handler(req, res) {
           if (classStudentIds.length > 0) {
             let classMarksRes: any = await supabase
               .from('exam_marks')
-              .select('student_id, exam_id, subject_id, marks_obtained, cq_marks, mcq_marks, practical_marks')
+              .select('student_id, exam_id, subject_id, marks_obtained, cq_marks, mcq_marks, practical_marks, ct_marks')
               .in('exam_id', schoolExamIds)
               .in('student_id', classStudentIds);
+            if (classMarksRes.error && isMissingColErr(classMarksRes.error)) {
+              classMarksRes = await supabase
+                .from('exam_marks')
+                .select('student_id, exam_id, subject_id, marks_obtained, cq_marks, mcq_marks, practical_marks')
+                .in('exam_id', schoolExamIds)
+                .in('student_id', classStudentIds);
+            }
             if (classMarksRes.error && isMissingColErr(classMarksRes.error)) {
               classMarksRes = await supabase
                 .from('exam_marks')
@@ -1141,12 +1166,15 @@ export default async function handler(req, res) {
             cq_marks: !isBefaqExam && mk ? parseNullableNum(mk.cq_marks) : null,
             mcq_marks: !isBefaqExam && mk ? parseNullableNum(mk.mcq_marks) : null,
             practical_marks: !isBefaqExam && mk ? parseNullableNum(mk.practical_marks) : null,
+            ct_marks: !isBefaqExam && mk ? parseNullableNum(mk.ct_marks) : null,
             cq_full_marks: !isBefaqExam ? parseNullableNum(s.cq_full_marks) : null,
             mcq_full_marks: !isBefaqExam ? parseNullableNum(s.mcq_full_marks) : null,
             practical_full_marks: !isBefaqExam ? parseNullableNum(s.practical_full_marks) : null,
+            ct_full_marks: !isBefaqExam ? parseNullableNum(s.ct_full_marks) : null,
             cq_pass_marks: !isBefaqExam ? parseNullableNum(s.cq_pass_marks) : null,
             mcq_pass_marks: !isBefaqExam ? parseNullableNum(s.mcq_pass_marks) : null,
             practical_pass_marks: !isBefaqExam ? parseNullableNum(s.practical_pass_marks) : null,
+            ct_pass_marks: !isBefaqExam ? parseNullableNum(s.ct_pass_marks) : null,
             is_optional: !isBefaqExam ? Boolean(s.is_optional) : false,
             pair_with_id: !isBefaqExam ? (s.pair_with_id || null) : null,
             sort_order: Number(s.sort_order) || 0,
@@ -1171,12 +1199,15 @@ export default async function handler(req, res) {
             cq_marks: !isBefaqExam ? parseNullableNum(mk.cq_marks) : null,
             mcq_marks: !isBefaqExam ? parseNullableNum(mk.mcq_marks) : null,
             practical_marks: !isBefaqExam ? parseNullableNum(mk.practical_marks) : null,
+            ct_marks: !isBefaqExam ? parseNullableNum(mk.ct_marks) : null,
             cq_full_marks: !isBefaqExam ? parseNullableNum(subInfo.cq_full_marks) : null,
             mcq_full_marks: !isBefaqExam ? parseNullableNum(subInfo.mcq_full_marks) : null,
             practical_full_marks: !isBefaqExam ? parseNullableNum(subInfo.practical_full_marks) : null,
+            ct_full_marks: !isBefaqExam ? parseNullableNum(subInfo.ct_full_marks) : null,
             cq_pass_marks: !isBefaqExam ? parseNullableNum(subInfo.cq_pass_marks) : null,
             mcq_pass_marks: !isBefaqExam ? parseNullableNum(subInfo.mcq_pass_marks) : null,
             practical_pass_marks: !isBefaqExam ? parseNullableNum(subInfo.practical_pass_marks) : null,
+            ct_pass_marks: !isBefaqExam ? parseNullableNum(subInfo.ct_pass_marks) : null,
             is_optional: !isBefaqExam ? Boolean(subInfo.is_optional) : false,
             pair_with_id: !isBefaqExam ? (subInfo.pair_with_id || null) : null,
             sort_order: Number(subInfo.sort_order) || 999,
@@ -1258,15 +1289,19 @@ export default async function handler(req, res) {
             cq_marks: entry.cq_marks,
             mcq_marks: entry.mcq_marks,
             practical_marks: entry.practical_marks,
+            ct_marks: entry.ct_marks,
             cq_full_marks: entry.cq_full_marks,
             mcq_full_marks: entry.mcq_full_marks,
             practical_full_marks: entry.practical_full_marks,
+            ct_full_marks: entry.ct_full_marks,
             cq_pass_marks: entry.cq_pass_marks,
             mcq_pass_marks: entry.mcq_pass_marks,
             practical_pass_marks: entry.practical_pass_marks,
+            ct_pass_marks: entry.ct_pass_marks,
             cq_failed: subRes ? subRes.cq_failed : false,
             mcq_failed: subRes ? subRes.mcq_failed : false,
             practical_failed: subRes ? subRes.practical_failed : false,
+            ct_failed: subRes ? subRes.ct_failed : false,
             class_highest: highestVal !== undefined ? highestVal : entry.marks_obtained,
           };
         });

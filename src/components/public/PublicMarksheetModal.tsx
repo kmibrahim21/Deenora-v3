@@ -27,9 +27,19 @@ export interface PublicMarksheetSubject {
   cq_marks?: number | null;
   mcq_marks?: number | null;
   practical_marks?: number | null;
+  ct_marks?: number | null;
   cq_full_marks?: number | null;
   mcq_full_marks?: number | null;
   practical_full_marks?: number | null;
+  ct_full_marks?: number | null;
+  cq_pass_marks?: number | null;
+  mcq_pass_marks?: number | null;
+  practical_pass_marks?: number | null;
+  ct_pass_marks?: number | null;
+  cq_failed?: boolean;
+  mcq_failed?: boolean;
+  practical_failed?: boolean;
+  ct_failed?: boolean;
   is_optional?: boolean;
   pair_with_id?: string | null;
 }
@@ -225,9 +235,19 @@ const PublicMarksheetModal = forwardRef<PublicMarksheetHandle, PublicMarksheetMo
         cq_marks: m.cq_marks ?? null,
         mcq_marks: m.mcq_marks ?? null,
         practical_marks: m.practical_marks ?? null,
+        ct_marks: m.ct_marks ?? null,
         cq_full_marks: m.cq_full_marks ?? null,
         mcq_full_marks: m.mcq_full_marks ?? null,
         practical_full_marks: m.practical_full_marks ?? null,
+        ct_full_marks: m.ct_full_marks ?? null,
+        cq_pass_marks: m.cq_pass_marks ?? null,
+        mcq_pass_marks: m.mcq_pass_marks ?? null,
+        practical_pass_marks: m.practical_pass_marks ?? null,
+        ct_pass_marks: m.ct_pass_marks ?? null,
+        cq_failed: Boolean(m.cq_failed),
+        mcq_failed: Boolean(m.mcq_failed),
+        practical_failed: Boolean(m.practical_failed),
+        ct_failed: Boolean(m.ct_failed),
         is_optional: Boolean(m.is_optional),
         pair_with_id: m.pair_with_id ?? null,
       }));

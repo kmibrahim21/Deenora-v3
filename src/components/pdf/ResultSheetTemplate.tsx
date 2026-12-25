@@ -37,13 +37,19 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
     (m) =>
       (m.cq_marks !== undefined && m.cq_marks !== null && m.cq_marks !== '') ||
       (m.mcq_marks !== undefined && m.mcq_marks !== null && m.mcq_marks !== '') ||
-      (m.practical_marks !== undefined && m.practical_marks !== null && m.practical_marks !== '')
+      (m.practical_marks !== undefined && m.practical_marks !== null && m.practical_marks !== '') ||
+      (m.ct_marks !== undefined && m.ct_marks !== null && m.ct_marks !== '')
   );
   const isHighSchool = !isBefaq && !(exam?.is_final_result && !hasAnyComponentMarks) && (
     exam?.result_engine === "high_school" ||
     classEngine === "high_school" ||
     config?.result_system === "high_school" ||
     config?.result_engine === "high_school"
+  );
+  const hasCtColumn = isHighSchool && marks.some(
+    (m) =>
+      Number(m.ct_full_marks) > 0 ||
+      (m.ct_marks !== undefined && m.ct_marks !== null && m.ct_marks !== '')
   );
   const extraFields = extractStudentExtraFields(student);
   const resolvedFatherName = (extraFields.father_name || (student as any)?.father_name || "").trim() || "-";
@@ -443,6 +449,7 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
                       <th className="border border-slate-700 py-1.5 px-1 w-[50px]">CQ</th>
                       <th className="border border-slate-700 py-1.5 px-1 w-[50px]">MCQ</th>
                       <th className="border border-slate-700 py-1.5 px-1 w-[50px]">Prac.</th>
+                      {hasCtColumn && <th className="border border-slate-700 py-1.5 px-1 w-[46px]">CT</th>}
                     </>
                   )}
                   <th className="border border-slate-700 py-1.5 px-1 w-[72px] bg-blue-900">{t.obtainedMarks}</th>
@@ -469,13 +476,15 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
                       ? getHighSchoolComponentFailureDetails(m, {
                           cq: m.cq_marks,
                           mcq: m.mcq_marks,
-                          practical: m.practical_marks
+                          practical: m.practical_marks,
+                          ct: m.ct_marks
                         })
-                      : { cqFailed: false, mcqFailed: false, practicalFailed: false, anyFailed: false };
+                      : { cqFailed: false, mcqFailed: false, practicalFailed: false, ctFailed: false, anyFailed: false };
                     const cqFailed = Boolean(m.cq_failed) || rowCompFail.cqFailed;
                     const mcqFailed = Boolean(m.mcq_failed) || rowCompFail.mcqFailed;
                     const prFailed = Boolean(m.practical_failed) || rowCompFail.practicalFailed;
-                    const rowComponentFailed = cqFailed || mcqFailed || prFailed;
+                    const ctFailed = Boolean(m.ct_failed) || Boolean(rowCompFail.ctFailed);
+                    const rowComponentFailed = cqFailed || mcqFailed || prFailed || ctFailed;
 
                     rows.push({
                       sl: rowCount++,
@@ -484,9 +493,11 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
                       cq: m.cq_marks,
                       mcq: m.mcq_marks,
                       pr: m.practical_marks,
+                      ct: m.ct_marks,
                       cqFailed,
                       mcqFailed,
                       prFailed,
+                      ctFailed,
                       full: rowFull,
                       pass: rowPass,
                       highest: m.class_highest || '-',
@@ -501,6 +512,10 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
                       let cCQ = Number(m.cq_marks || 0);
                       let cMCQ = Number(m.mcq_marks || 0);
                       let cPR = Number(m.practical_marks || 0);
+                      let cCT = Number(m.ct_marks || 0);
+                      let hasCombinedCt =
+                        Number(m.ct_full_marks) > 0 ||
+                        (m.ct_marks !== undefined && m.ct_marks !== null && m.ct_marks !== '');
                       let cFull = Number(m.full_marks || 100);
                       let cObtained = Number(m.marks_obtained || 0);
 
@@ -508,6 +523,13 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
                           cCQ += Number(child.cq_marks || 0);
                           cMCQ += Number(child.mcq_marks || 0);
                           cPR += Number(child.practical_marks || 0);
+                          cCT += Number(child.ct_marks || 0);
+                          if (
+                            Number(child.ct_full_marks) > 0 ||
+                            (child.ct_marks !== undefined && child.ct_marks !== null && child.ct_marks !== '')
+                          ) {
+                            hasCombinedCt = true;
+                          }
                           cFull += Number(child.full_marks || 100);
                           cObtained += Number(child.marks_obtained || 0);
                       });
@@ -515,14 +537,15 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
                       cCQ = Math.round(cCQ * 100) / 100;
                       cMCQ = Math.round(cMCQ * 100) / 100;
                       cPR = Math.round(cPR * 100) / 100;
+                      cCT = Math.round(cCT * 100) / 100;
                       cFull = Math.round(cFull * 100) / 100;
                       cObtained = Math.round(cObtained * 100) / 100;
 
                       const combinedCompFail = getCombinedComponentFailureDetails(
                         [m, ...children],
                         [
-                          { cq: m.cq_marks, mcq: m.mcq_marks, practical: m.practical_marks },
-                          ...children.map(child => ({ cq: child.cq_marks, mcq: child.mcq_marks, practical: child.practical_marks }))
+                          { cq: m.cq_marks, mcq: m.mcq_marks, practical: m.practical_marks, ct: m.ct_marks },
+                          ...children.map(child => ({ cq: child.cq_marks, mcq: child.mcq_marks, practical: child.practical_marks, ct: child.ct_marks }))
                         ]
                       );
 
@@ -548,9 +571,11 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
                         cq: cCQ,
                         mcq: cMCQ,
                         pr: cPR,
+                        ct: hasCombinedCt ? cCT : null,
                         cqFailed: combinedCompFail.cqFailed,
                         mcqFailed: combinedCompFail.mcqFailed,
                         prFailed: combinedCompFail.practicalFailed,
+                        ctFailed: Boolean(combinedCompFail.ctFailed),
                         full: cFull,
                         pass: combinedPassMark,
                         highest: '-',
@@ -580,6 +605,9 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
                           <td className={`border border-slate-300 py-1 px-1 text-center text-[14.5px] ${row.cqFailed ? 'text-red-700 bg-red-50/80 font-black' : 'font-bold text-slate-950'}`}>{toBnNum(formatMarkCell(row.cq))}</td>
                           <td className={`border border-slate-300 py-1 px-1 text-center text-[14.5px] ${row.mcqFailed ? 'text-red-700 bg-red-50/80 font-black' : 'font-bold text-slate-950'}`}>{toBnNum(formatMarkCell(row.mcq))}</td>
                           <td className={`border border-slate-300 py-1 px-1 text-center text-[14.5px] ${row.prFailed ? 'text-red-700 bg-red-50/80 font-black' : 'font-bold text-slate-950'}`}>{toBnNum(formatMarkCell(row.pr))}</td>
+                          {hasCtColumn && (
+                            <td className={`border border-slate-300 py-1 px-1 text-center text-[14.5px] ${row.ctFailed ? 'text-red-700 bg-red-50/80 font-black' : 'font-bold text-slate-950'}`}>{toBnNum(formatMarkCell(row.ct))}</td>
+                          )}
                         </>
                       )}
                       <td className="border border-slate-300 py-1 px-1 text-center font-black text-slate-950 bg-blue-50/40 text-[16px]">{row.obtained !== '' && row.obtained !== undefined && row.obtained !== null ? toBnNum(formatMarkCell(row.obtained, '')) : ''}</td>
@@ -597,7 +625,7 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
                   <td className="border border-slate-300 py-1 px-1 text-center font-bold text-[15px]">-</td>
                   <td className="border border-slate-300 py-1 px-1 text-center font-bold text-[15px]">-</td>
                   {isHighSchool && (
-                    <td className="border border-slate-300 py-1 px-1 text-center font-bold text-[15px]" colSpan={3}>-</td>
+                    <td className="border border-slate-300 py-1 px-1 text-center font-bold text-[15px]" colSpan={hasCtColumn ? 4 : 3}>-</td>
                   )}
                   <td className="border border-slate-300 py-1 px-1 text-center font-bold text-[#1E3A8A] text-[17px] bg-blue-100/60">{toBnNum(totalObtained)}</td>
                   <td className="border border-slate-300 py-1 px-1 text-center font-bold text-[17px] bg-blue-100/60 text-[#1E3A8A]">{finalGrade}</td>

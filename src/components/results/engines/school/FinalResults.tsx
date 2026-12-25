@@ -322,12 +322,12 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
           fetchAllPaginated(() =>
             supabase
               .from('exam_marks')
-              .select('*, exam_subjects(id, subject_name, full_marks, pass_marks, cq_full_marks, mcq_full_marks, practical_full_marks, cq_pass_marks, mcq_pass_marks, practical_pass_marks, is_optional, pair_with_id)')
+              .select('*, exam_subjects(id, subject_name, full_marks, pass_marks, cq_full_marks, mcq_full_marks, practical_full_marks, ct_full_marks, cq_pass_marks, mcq_pass_marks, practical_pass_marks, ct_pass_marks, is_optional, pair_with_id)')
               .eq('exam_id', examCfg.exam_id)
           ),
           supabase
             .from('exam_subjects')
-            .select('id, subject_name, full_marks, pass_marks, cq_full_marks, mcq_full_marks, practical_full_marks, cq_pass_marks, mcq_pass_marks, practical_pass_marks, is_optional, pair_with_id')
+            .select('id, subject_name, full_marks, pass_marks, cq_full_marks, mcq_full_marks, practical_full_marks, ct_full_marks, cq_pass_marks, mcq_pass_marks, practical_pass_marks, ct_pass_marks, is_optional, pair_with_id')
             .eq('exam_id', examCfg.exam_id),
           examCfg.exam?.academic_year_id && examCfg.exam?.exam_name
             ? Promise.resolve({ data: { exam_name: examCfg.exam.exam_name, academic_year_id: examCfg.exam.academic_year_id } })
@@ -485,12 +485,16 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
           weightedCq: number;
           weightedMcq: number;
           weightedPractical: number;
+          weightedCt: number;
+          weightedCtFull: number;
           weightedCqPass: number;
           weightedMcqPass: number;
           weightedPracticalPass: number;
+          weightedCtPass: number;
           hasAnyCq: boolean;
           hasAnyMcq: boolean;
           hasAnyPractical: boolean;
+          hasAnyCt: boolean;
           isOptional: boolean;
           subTerms: any[];
         }>();
@@ -503,12 +507,16 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
           let weightedCq = 0;
           let weightedMcq = 0;
           let weightedPractical = 0;
+          let weightedCt = 0;
+          let weightedCtFull = 0;
           let weightedCqPass = 0;
           let weightedMcqPass = 0;
           let weightedPracticalPass = 0;
+          let weightedCtPass = 0;
           let hasAnyCq = false;
           let hasAnyMcq = false;
           let hasAnyPractical = false;
+          let hasAnyCt = false;
           let isOptional = false;
           const subTerms: any[] = [];
 
@@ -564,6 +572,8 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
             if (Number(subDef.cq_pass_marks || 0) > 0) weightedCqPass += Number(subDef.cq_pass_marks) * normalizedWeightFactor;
             if (Number(subDef.mcq_pass_marks || 0) > 0) weightedMcqPass += Number(subDef.mcq_pass_marks) * normalizedWeightFactor;
             if (Number(subDef.practical_pass_marks || 0) > 0) weightedPracticalPass += Number(subDef.practical_pass_marks) * normalizedWeightFactor;
+            if (Number(subDef.ct_full_marks || 0) > 0) weightedCtFull += Number(subDef.ct_full_marks) * normalizedWeightFactor;
+            if (Number(subDef.ct_pass_marks || 0) > 0) weightedCtPass += Number(subDef.ct_pass_marks) * normalizedWeightFactor;
 
             const markEntry = exam.marks.find((m: any) =>
               m.student_id === student.id &&
@@ -586,6 +596,10 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
               if (markEntry.practical_marks !== '' && markEntry.practical_marks !== null && markEntry.practical_marks !== undefined) {
                 hasAnyPractical = true;
                 weightedPractical += (parseFloat(markEntry.practical_marks) || 0) * normalizedWeightFactor;
+              }
+              if (markEntry.ct_marks !== '' && markEntry.ct_marks !== null && markEntry.ct_marks !== undefined) {
+                hasAnyCt = true;
+                weightedCt += (parseFloat(markEntry.ct_marks) || 0) * normalizedWeightFactor;
               }
             }
 
@@ -614,12 +628,16 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
             weightedCq,
             weightedMcq,
             weightedPractical,
+            weightedCt,
+            weightedCtFull,
             weightedCqPass,
             weightedMcqPass,
             weightedPracticalPass,
+            weightedCtPass,
             hasAnyCq,
             hasAnyMcq,
             hasAnyPractical,
+            hasAnyCt,
             isOptional,
             subTerms
           });
@@ -652,9 +670,11 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
           const groupCq = groupItems.reduce((sum, item) => sum + item.weightedCq, 0);
           const groupMcq = groupItems.reduce((sum, item) => sum + item.weightedMcq, 0);
           const groupPractical = groupItems.reduce((sum, item) => sum + item.weightedPractical, 0);
+          const groupCt = groupItems.reduce((sum, item) => sum + item.weightedCt, 0);
           const groupCqPass = groupItems.reduce((sum, item) => sum + item.weightedCqPass, 0);
           const groupMcqPass = groupItems.reduce((sum, item) => sum + item.weightedMcqPass, 0);
           const groupPracticalPass = groupItems.reduce((sum, item) => sum + item.weightedPracticalPass, 0);
+          const groupCtPass = groupItems.reduce((sum, item) => sum + item.weightedCtPass, 0);
           const groupIsOptional = groupItems.some(item => item.isOptional);
 
           const isOptionalEffectively = groupIsOptional && (resultSystem === 'grading_optional' || resultSystem === 'high_school');
@@ -665,15 +685,17 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
                 {
                   cq_pass_marks: groupCqPass > 0 ? groupCqPass : null,
                   mcq_pass_marks: groupMcqPass > 0 ? groupMcqPass : null,
-                  practical_pass_marks: groupPracticalPass > 0 ? groupPracticalPass : null
+                  practical_pass_marks: groupPracticalPass > 0 ? groupPracticalPass : null,
+                  ct_pass_marks: groupCtPass > 0 ? groupCtPass : null
                 },
                 {
                   cq: groupCq,
                   mcq: groupMcq,
-                  practical: groupPractical
+                  practical: groupPractical,
+                  ct: groupCt
                 }
               )
-            : { cqFailed: false, mcqFailed: false, practicalFailed: false, anyFailed: false };
+            : { cqFailed: false, mcqFailed: false, practicalFailed: false, ctFailed: false, anyFailed: false };
 
           let failedCombined = false;
 
@@ -711,12 +733,16 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
               cq_marks: item.hasAnyCq || item.weightedCqPass > 0 ? formatCleanMark(item.weightedCq) : null,
               mcq_marks: item.hasAnyMcq || item.weightedMcqPass > 0 ? formatCleanMark(item.weightedMcq) : null,
               practical_marks: item.hasAnyPractical || item.weightedPracticalPass > 0 ? formatCleanMark(item.weightedPractical) : null,
+              ct_marks: item.hasAnyCt || item.weightedCtPass > 0 ? formatCleanMark(item.weightedCt) : null,
+              ct_full_marks: item.weightedCtFull > 0 ? roundOne(item.weightedCtFull) : 0,
               cq_pass_marks: item.weightedCqPass > 0 ? roundOne(item.weightedCqPass) : null,
               mcq_pass_marks: item.weightedMcqPass > 0 ? roundOne(item.weightedMcqPass) : null,
               practical_pass_marks: item.weightedPracticalPass > 0 ? roundOne(item.weightedPracticalPass) : null,
+              ct_pass_marks: item.weightedCtPass > 0 ? roundOne(item.weightedCtPass) : 0,
               cq_failed: compFail.cqFailed,
               mcq_failed: compFail.mcqFailed,
               practical_failed: compFail.practicalFailed,
+              ct_failed: Boolean(compFail.ctFailed),
               failed: failedCombined,
               grade: subGrade,
               grade_point: subGp,
@@ -1315,6 +1341,7 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
                         if (det?.cq_failed) failedParts.push('CQ');
                         if (det?.mcq_failed) failedParts.push('MCQ');
                         if (det?.practical_failed) failedParts.push('PR');
+                        if (det?.ct_failed) failedParts.push('CT');
                         const subTerms = Array.isArray(student.termBreakdown?.[sub]) ? student.termBreakdown[sub] : [];
                         return (
                           <td key={sub} className={`py-3 px-2 text-center align-middle ${isSubFailed ? 'bg-red-50/60 dark:bg-red-950/20' : ''}`}>

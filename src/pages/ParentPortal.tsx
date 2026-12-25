@@ -3260,7 +3260,8 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
                         const hasComponents =
                           (sub.cq_marks !== null && sub.cq_marks !== undefined) ||
                           (sub.mcq_marks !== null && sub.mcq_marks !== undefined) ||
-                          (sub.practical_marks !== null && sub.practical_marks !== undefined);
+                          (sub.practical_marks !== null && sub.practical_marks !== undefined) ||
+                          (sub.ct_marks !== null && sub.ct_marks !== undefined);
                         const subGpaDisplay = subPassed
                           ? (typeof sub.gpa === 'number' ? sub.gpa.toFixed(2) : (Number.isFinite(Number(sub.gpa)) ? Number(sub.gpa).toFixed(2) : (sub.gpa || '0.00')))
                           : '0.00';
@@ -3286,6 +3287,9 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
                                         )}
                                         {sub.practical_marks !== null && sub.practical_marks !== undefined && (
                                           <span className={sub.practical_failed ? 'text-red-500 font-black' : ''}>Prac: {sub.practical_marks}</span>
+                                        )}
+                                        {sub.ct_marks !== null && sub.ct_marks !== undefined && (
+                                          <span className={sub.ct_failed ? 'text-red-500 font-black' : ''}>CT: {sub.ct_marks}</span>
                                         )}
                                       </div>
                                     )}
@@ -3411,15 +3415,19 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
                           cq_marks: m.cq_marks ?? null,
                           mcq_marks: m.mcq_marks ?? null,
                           practical_marks: m.practical_marks ?? null,
+                          ct_marks: m.ct_marks ?? null,
                           cq_full_marks: m.cq_full_marks ?? null,
                           mcq_full_marks: m.mcq_full_marks ?? null,
                           practical_full_marks: m.practical_full_marks ?? null,
+                          ct_full_marks: m.ct_full_marks ?? null,
                           cq_pass_marks: m.cq_pass_marks ?? null,
                           mcq_pass_marks: m.mcq_pass_marks ?? null,
                           practical_pass_marks: m.practical_pass_marks ?? null,
+                          ct_pass_marks: m.ct_pass_marks ?? null,
                           cq_failed: Boolean(m.cq_failed),
                           mcq_failed: Boolean(m.mcq_failed),
                           practical_failed: Boolean(m.practical_failed),
+                          ct_failed: Boolean(m.ct_failed),
                           class_highest: m.class_highest ?? null
                         }));
                         const finalRemarks = currentExam.remarks && currentExam.remarks.trim() !== '' 

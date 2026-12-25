@@ -991,12 +991,14 @@ export const generateClassResultPDF = async (
                             {
                                 cq: studentMarks[`${s.id}_cq`],
                                 mcq: studentMarks[`${s.id}_mcq`],
-                                practical: studentMarks[`${s.id}_practical`]
+                                practical: studentMarks[`${s.id}_practical`],
+                                ct: studentMarks[`${s.id}_ct`]
                             },
                             ...children.map(child => ({
                                 cq: studentMarks[`${child.id}_cq`],
                                 mcq: studentMarks[`${child.id}_mcq`],
-                                practical: studentMarks[`${child.id}_practical`]
+                                practical: studentMarks[`${child.id}_practical`],
+                                ct: studentMarks[`${child.id}_ct`]
                             }))
                         ]
                     );
@@ -1049,7 +1051,8 @@ export const generateClassResultPDF = async (
                         if (hasHighSchoolComponentFailure(s, {
                             cq: studentMarks[`${s.id}_cq`],
                             mcq: studentMarks[`${s.id}_mcq`],
-                            practical: studentMarks[`${s.id}_practical`]
+                            practical: studentMarks[`${s.id}_practical`],
+                            ct: studentMarks[`${s.id}_ct`]
                         })) {
                             failed = true;
                         }
@@ -2140,12 +2143,16 @@ const buildFinalMarksheetRows = (
             cq_marks: detail?.cq_marks ?? null,
             mcq_marks: detail?.mcq_marks ?? null,
             practical_marks: detail?.practical_marks ?? null,
+            ct_marks: detail?.ct_marks ?? null,
+            ct_full_marks: detail?.ct_full_marks ?? 0,
             cq_pass_marks: detail?.cq_pass_marks ?? null,
             mcq_pass_marks: detail?.mcq_pass_marks ?? null,
             practical_pass_marks: detail?.practical_pass_marks ?? null,
+            ct_pass_marks: detail?.ct_pass_marks ?? 0,
             cq_failed: Boolean(detail?.cq_failed),
             mcq_failed: Boolean(detail?.mcq_failed),
             practical_failed: Boolean(detail?.practical_failed),
+            ct_failed: Boolean(detail?.ct_failed),
             grade,
             grade_point: gp,
             is_optional: Boolean(detail?.is_optional),
