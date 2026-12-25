@@ -23,6 +23,17 @@ import AdminInstitutionSupportTools from '../components/admin/AdminInstitutionSu
 import GatewayBalancesCard from '../components/GatewayBalancesCard';
 import { extractPlainSmsBody } from '../constants/defaultSmsTemplates';
 import { getDhakaDayOfMonth, getDhakaMonthKey, getDhakaTodayDateStr } from '../utils/subscriptionUtils';
+import {
+  PAID_ADDON_DEFINITIONS,
+  PAID_ADDON_MODULE_KEYS,
+  PaidAddonKey,
+  applyPaidAddonToggleToModules,
+  buildSubscriptionBillingConfigPayload,
+  calculateSubscriptionBilling,
+  getNextUnpaidMonths,
+  isPaidAddonEnabled,
+  resolveSubscriptionBillingState,
+} from '../utils/subscriptionBilling';
 
 interface InstitutionWithStats extends Institution {
   student_count?: number;
@@ -662,6 +673,10 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
   const [editPackageName, setEditPackageName] = useState<string>('');
   const [editSubscriptionNote, setEditSubscriptionNote] = useState<string>('');
   const [editDueAmount, setEditDueAmount] = useState<number>(0);
+  const [editRateMode, setEditRateMode] = useState<'auto' | 'fixed'>('auto');
+  const [editFixedBaseRate, setEditFixedBaseRate] = useState<number | ''>('');
+  const [editRecurringDiscount, setEditRecurringDiscount] = useState<number>(0);
+  const [editAddonPrices, setEditAddonPrices] = useState<Partial<Record<PaidAddonKey, number>>>({});
   const [editStudentLimit, setEditStudentLimit] = useState<number>(0);
   const [editBranchLimit, setEditBranchLimit] = useState<number>(0);
   const [editSharedBranchStudentLimit, setEditSharedBranchStudentLimit] = useState<boolean>(true);
@@ -1134,6 +1149,16 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
               ${!isCustomPayment && metadata.subscription_type ? `
                 <div style="font-size: 14px; color: #64748b; font-weight: 500; margin-top: 2px;">
                   Type: <span style="color: #0f172a; font-weight: 600; text-transform: capitalize;">${metadata.subscription_type}</span>
+                </div>
+              ` : ''}
+              ${Array.isArray(metadata.addons) && metadata.addons.length > 0 ? `
+                <div style="font-size: 13px; color: #475569; font-weight: 500; margin-top: 4px;">
+                  Add-ons: <span style="color: #0f172a; font-weight: 600;">${metadata.addons.map((a: any) => `${a.name || a.label_bn || a.key} (${Number(a.price || 0) > 0 ? `+${Number(a.price)}৳` : 'Free'})`).join(', ')}</span>
+                </div>
+              ` : ''}
+              ${metadata.net_monthly_rate !== undefined && metadata.net_monthly_rate !== null ? `
+                <div style="font-size: 12px; color: #64748b; font-weight: 500; margin-top: 3px;">
+                  Rate: ${Number(metadata.base_rate ?? metadata.net_monthly_rate)}৳${Number(metadata.addons_total || 0) > 0 ? ` + ${Number(metadata.addons_total)}৳ add-ons` : ''}${Number(metadata.recurring_discount || 0) > 0 ? ` - ${Number(metadata.recurring_discount)}৳ discount` : ''} = <strong style="color: #0f172a;">${Number(metadata.net_monthly_rate)}৳/mo</strong>
                 </div>
               ` : ''}
               ${isCustomPayment && transaction.description ? `
@@ -2659,6 +2684,14 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
       setEditSubscriptionNote(userConfig?.subscription_note || '');
       setEditCustomSubscriptionFee(inst.custom_subscription_fee || '');
       setEditDueAmount(userConfig?.due_amount || 0);
+      const resolvedBilling = resolveSubscriptionBillingState({
+        configJson: userConfig,
+        customSubscriptionFee: inst.custom_subscription_fee,
+      });
+      setEditRateMode(resolvedBilling.rateMode);
+      setEditFixedBaseRate(resolvedBilling.fixedBaseRate !== null ? resolvedBilling.fixedBaseRate : '');
+      setEditRecurringDiscount(resolvedBilling.recurringDiscount);
+      setEditAddonPrices(resolvedBilling.addonPrices);
       setEditMarketerId(userConfig?.marketer_id || '');
       setEditMarketerCommissionRate(
         userConfig?.marketer_commission_rate !== undefined && userConfig?.marketer_commission_rate !== null
@@ -2861,9 +2894,25 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
         return;
       }
 
+      const nextBillingConfig = buildSubscriptionBillingConfigPayload({
+        rateMode: editRateMode,
+        fixedBaseRate: editFixedBaseRate,
+        recurringDiscount: editRecurringDiscount,
+        addonPrices: editAddonPrices,
+      });
+      const billingSummaryForSave = calculateSubscriptionBilling({
+        studentCount: userStats.students,
+        packageRate: editPackageRate,
+        customSubscriptionFee: editCustomSubscriptionFee,
+        configJson: latestConfig,
+        modulesOverride: syncedModules,
+        billingConfigOverride: nextBillingConfig,
+      });
+
       const nextConfigPayload: Record<string, any> = {
         ...latestConfig,
         modules: syncedModules,
+        subscription_billing: nextBillingConfig,
         public_site: nextPublicSite,
         result_engine: editResultEngine,
         result_system: editResultSystem,
@@ -2894,6 +2943,8 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
         delete nextConfigPayload.user_pin;
       }
 
+      setEditCustomSubscriptionFee(billingSummaryForSave.syncedCustomFeeValue ?? '');
+
       const res = await fetch('/api/admin', {
         method: 'POST',
         headers: authHeaders,
@@ -2916,7 +2967,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
           reve_client_id: editReveClientId.trim() || null,
           sms_rate: Number(editSmsRate) || 0.50,
           voice_rate: Number(editVoiceRate) !== undefined && !isNaN(Number(editVoiceRate)) ? Number(editVoiceRate) : 0.45,
-          custom_subscription_fee: editCustomSubscriptionFee === '' ? null : Number(editCustomSubscriptionFee),
+          custom_subscription_fee: billingSummaryForSave.syncedCustomFeeValue,
           institute_code: editInstituteCode.trim(),
           config_json: nextConfigPayload
         })
@@ -3512,20 +3563,20 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
   }), [madrasahs, searchQuery, filterType, instFilterMonth, instPaymentFilter, accountAgeFilter, createdDateFilter]);
 
   return (
-    <div className={`min-h-screen pb-24 animate-in fade-in relative ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>
+    <div className={`min-h-screen pb-24 animate-in fade-in relative overflow-x-hidden ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>
       {loading ? (
         <div className="flex flex-col items-center justify-center min-h-[60vh] text-slate-400">
           <Loader2 className="animate-spin mb-4 text-blue-500" size={40} />
           <p className="text-[10px] font-black uppercase tracking-[0.2em] opacity-60">System Initializing...</p>
         </div>
       ) : (
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-4">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 pt-3 sm:pt-4">
           {view === 'dashboard' && (
-            <div className="space-y-6 md:space-y-8 animate-in slide-in-from-bottom-5 duration-500 pb-10">
-              <div className="flex items-center justify-between gap-4">
-                 <div>
-                    <h1 className={`text-xl md:text-3xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'} font-noto tracking-tight`}>সিস্টেম ড্যাশবোর্ড</h1>
-                    <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mt-1">Real-time System Overview</p>
+            <div className="space-y-4 sm:space-y-6 md:space-y-8 animate-in slide-in-from-bottom-5 duration-500 pb-10">
+              <div className="flex items-center justify-between gap-3">
+                 <div className="min-w-0">
+                    <h1 className={`text-xl sm:text-2xl md:text-3xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'} font-noto tracking-tight truncate`}>সিস্টেম ড্যাশবোর্ড</h1>
+                    <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mt-0.5 sm:mt-1 truncate">Real-time System Overview</p>
                  </div>
                  <button onClick={handleRefresh} disabled={isRefreshing} className={`w-10 h-10 md:w-12 md:h-12 shrink-0 flex items-center justify-center ${madrasah?.theme === 'dark' ? 'bg-slate-800 text-blue-400 border-slate-700' : 'bg-white text-blue-600 border-slate-200'} rounded-xl md:rounded-2xl active:scale-95 transition-all border shadow-sm disabled:opacity-50`}>
                     <RefreshCw size={18} className={isRefreshing ? 'animate-spin' : ''} />
@@ -3533,59 +3584,59 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
               </div>
 
               {/* Core System-wide Entity Metrics (All At Top) */}
-              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3 md:gap-4">
+              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3.5 md:gap-4">
                 {/* Portals count */}
-                <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100 shadow-sm'} p-4 md:p-6 rounded-[1.5rem] md:rounded-[2.5rem] border flex items-center gap-3 md:gap-4 group hover:border-blue-500/30 transition-all duration-300`}>
-                   <div className={`w-10 h-10 md:w-12 md:h-12 ${madrasah?.theme === 'dark' ? 'bg-blue-900/30 text-blue-400' : 'bg-blue-50 text-blue-500'} rounded-xl md:rounded-2xl flex items-center justify-center flex-shrink-0 group-hover:scale-110 transition-transform`}>
-                     <Building2 size={20} />
+                <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100 shadow-sm'} p-3.5 sm:p-5 md:p-6 rounded-2xl sm:rounded-3xl md:rounded-[2.5rem] border flex items-center gap-2.5 sm:gap-3.5 md:gap-4 min-w-0 group hover:border-blue-500/30 transition-all duration-300`}>
+                   <div className={`w-9 h-9 sm:w-11 sm:h-11 md:w-12 md:h-12 ${madrasah?.theme === 'dark' ? 'bg-blue-900/30 text-blue-400' : 'bg-blue-50 text-blue-500'} rounded-xl md:rounded-2xl flex items-center justify-center flex-shrink-0 group-hover:scale-110 transition-transform`}>
+                     <Building2 size={18} />
                    </div>
-                   <div className="min-w-0">
-                     <p className="text-[8px] md:text-[9px] font-black text-slate-400 uppercase tracking-widest mb-0.5 truncate">Portals</p>
-                     <h4 className={`text-lg md:text-2xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>{globalStats.totalInstitutions.toLocaleString('bn-BD')}</h4>
+                   <div className="min-w-0 flex-1">
+                     <p className="text-[9px] font-black text-slate-400 uppercase tracking-wider sm:tracking-widest mb-0.5 truncate">Portals</p>
+                     <h4 className={`text-xl sm:text-2xl md:text-2xl font-black truncate tabular-nums ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>{globalStats.totalInstitutions.toLocaleString('bn-BD')}</h4>
                    </div>
                 </div>
 
                 {/* Active count */}
-                <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100 shadow-sm'} p-4 md:p-6 rounded-[1.5rem] md:rounded-[2.5rem] border flex items-center gap-3 md:gap-4 group hover:border-emerald-500/30 transition-all duration-300`}>
-                   <div className={`w-10 h-10 md:w-12 md:h-12 ${madrasah?.theme === 'dark' ? 'bg-emerald-900/30 text-emerald-400' : 'bg-emerald-50 text-emerald-500'} rounded-xl md:rounded-2xl flex items-center justify-center flex-shrink-0 group-hover:scale-110 transition-transform`}>
-                     <Activity size={20} />
+                <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100 shadow-sm'} p-3.5 sm:p-5 md:p-6 rounded-2xl sm:rounded-3xl md:rounded-[2.5rem] border flex items-center gap-2.5 sm:gap-3.5 md:gap-4 min-w-0 group hover:border-emerald-500/30 transition-all duration-300`}>
+                   <div className={`w-9 h-9 sm:w-11 sm:h-11 md:w-12 md:h-12 ${madrasah?.theme === 'dark' ? 'bg-emerald-900/30 text-emerald-400' : 'bg-emerald-50 text-emerald-500'} rounded-xl md:rounded-2xl flex items-center justify-center flex-shrink-0 group-hover:scale-110 transition-transform`}>
+                     <Activity size={18} />
                    </div>
-                   <div className="min-w-0">
-                     <p className="text-[8px] md:text-[9px] font-black text-slate-400 uppercase tracking-widest mb-0.5 truncate">Active</p>
-                     <h4 className={`text-lg md:text-2xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>{globalStats.activeInstitutions.toLocaleString('bn-BD')}</h4>
+                   <div className="min-w-0 flex-1">
+                     <p className="text-[9px] font-black text-slate-400 uppercase tracking-wider sm:tracking-widest mb-0.5 truncate">Active</p>
+                     <h4 className={`text-xl sm:text-2xl md:text-2xl font-black truncate tabular-nums ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>{globalStats.activeInstitutions.toLocaleString('bn-BD')}</h4>
                    </div>
                 </div>
 
                 {/* Total System Students */}
-                <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100 shadow-sm'} p-4 md:p-6 rounded-[1.5rem] md:rounded-[2.5rem] border flex items-center gap-3 md:gap-4 group hover:border-blue-500/30 transition-all duration-300`}>
-                   <div className={`w-10 h-10 md:w-12 md:h-12 ${madrasah?.theme === 'dark' ? 'bg-purple-900/30 text-purple-400' : 'bg-purple-50 text-purple-500'} rounded-xl md:rounded-2xl flex items-center justify-center flex-shrink-0 group-hover:scale-110 transition-transform`}>
-                     <GraduationCap size={20} />
+                <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100 shadow-sm'} p-3.5 sm:p-5 md:p-6 rounded-2xl sm:rounded-3xl md:rounded-[2.5rem] border flex items-center gap-2.5 sm:gap-3.5 md:gap-4 min-w-0 group hover:border-blue-500/30 transition-all duration-300`}>
+                   <div className={`w-9 h-9 sm:w-11 sm:h-11 md:w-12 md:h-12 ${madrasah?.theme === 'dark' ? 'bg-purple-900/30 text-purple-400' : 'bg-purple-50 text-purple-500'} rounded-xl md:rounded-2xl flex items-center justify-center flex-shrink-0 group-hover:scale-110 transition-transform`}>
+                     <GraduationCap size={18} />
                    </div>
-                   <div className="min-w-0">
-                     <p className="text-[8px] md:text-[9px] font-black text-slate-400 uppercase tracking-widest mb-0.5 truncate">Students</p>
-                     <h4 className={`text-lg md:text-2xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>{globalStats.totalStudents.toLocaleString('bn-BD')}</h4>
+                   <div className="min-w-0 flex-1">
+                     <p className="text-[9px] font-black text-slate-400 uppercase tracking-wider sm:tracking-widest mb-0.5 truncate">Students</p>
+                     <h4 className={`text-xl sm:text-2xl md:text-2xl font-black truncate tabular-nums ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>{globalStats.totalStudents.toLocaleString('bn-BD')}</h4>
                    </div>
                 </div>
 
                 {/* Total Classrooms */}
-                <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100 shadow-sm'} p-4 md:p-6 rounded-[1.5rem] md:rounded-[2.5rem] border flex items-center gap-3 md:gap-4 group hover:border-orange-500/30 transition-all duration-300`}>
-                   <div className={`w-10 h-10 md:w-12 md:h-12 ${madrasah?.theme === 'dark' ? 'bg-orange-900/30 text-orange-400' : 'bg-orange-50 text-orange-500'} rounded-xl md:rounded-2xl flex items-center justify-center flex-shrink-0 group-hover:scale-110 transition-transform`}>
-                     <Layers size={20} />
+                <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100 shadow-sm'} p-3.5 sm:p-5 md:p-6 rounded-2xl sm:rounded-3xl md:rounded-[2.5rem] border flex items-center gap-2.5 sm:gap-3.5 md:gap-4 min-w-0 group hover:border-orange-500/30 transition-all duration-300`}>
+                   <div className={`w-9 h-9 sm:w-11 sm:h-11 md:w-12 md:h-12 ${madrasah?.theme === 'dark' ? 'bg-orange-900/30 text-orange-400' : 'bg-orange-50 text-orange-500'} rounded-xl md:rounded-2xl flex items-center justify-center flex-shrink-0 group-hover:scale-110 transition-transform`}>
+                     <Layers size={18} />
                    </div>
-                   <div className="min-w-0">
-                     <p className="text-[8px] md:text-[9px] font-black text-slate-400 uppercase tracking-widest mb-0.5 truncate">Classrooms</p>
-                     <h4 className={`text-lg md:text-2xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>{globalStats.totalClasses.toLocaleString('bn-BD')}</h4>
+                   <div className="min-w-0 flex-1">
+                     <p className="text-[9px] font-black text-slate-400 uppercase tracking-wider sm:tracking-widest mb-0.5 truncate">Classrooms</p>
+                     <h4 className={`text-xl sm:text-2xl md:text-2xl font-black truncate tabular-nums ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>{globalStats.totalClasses.toLocaleString('bn-BD')}</h4>
                    </div>
                 </div>
 
                 {/* Registered Teachers */}
-                <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100 shadow-sm'} p-4 md:p-6 rounded-[1.5rem] md:rounded-[2.5rem] border flex items-center gap-3 md:gap-4 col-span-2 md:col-span-1 group hover:border-emerald-500/30 transition-all duration-300`}>
-                   <div className={`w-10 h-10 md:w-12 md:h-12 ${madrasah?.theme === 'dark' ? 'bg-emerald-900/30 text-emerald-400' : 'bg-emerald-50 text-emerald-500'} rounded-xl md:rounded-2xl flex items-center justify-center flex-shrink-0 group-hover:scale-110 transition-transform`}>
-                     <BookOpen size={20} />
+                <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100 shadow-sm'} p-3.5 sm:p-5 md:p-6 rounded-2xl sm:rounded-3xl md:rounded-[2.5rem] border flex items-center gap-2.5 sm:gap-3.5 md:gap-4 min-w-0 col-span-2 md:col-span-1 group hover:border-emerald-500/30 transition-all duration-300`}>
+                   <div className={`w-9 h-9 sm:w-11 sm:h-11 md:w-12 md:h-12 ${madrasah?.theme === 'dark' ? 'bg-emerald-900/30 text-emerald-400' : 'bg-emerald-50 text-emerald-500'} rounded-xl md:rounded-2xl flex items-center justify-center flex-shrink-0 group-hover:scale-110 transition-transform`}>
+                     <BookOpen size={18} />
                    </div>
-                   <div className="min-w-0">
-                     <p className="text-[8px] md:text-[9px] font-black text-slate-400 uppercase tracking-widest mb-0.5 truncate">Teachers</p>
-                     <h4 className={`text-lg md:text-2xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>{globalStats.totalTeachers.toLocaleString('bn-BD')}</h4>
+                   <div className="min-w-0 flex-1">
+                     <p className="text-[9px] font-black text-slate-400 uppercase tracking-wider sm:tracking-widest mb-0.5 truncate">Teachers</p>
+                     <h4 className={`text-xl sm:text-2xl md:text-2xl font-black truncate tabular-nums ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>{globalStats.totalTeachers.toLocaleString('bn-BD')}</h4>
                    </div>
                 </div>
               </div>
@@ -3596,39 +3647,39 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
               )}
 
               {/* Bento Grid layout for Revenue and Approvals */}
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 sm:gap-4">
                 {/* Revenue Overview - Span 8 */}
                 {isSuperAdmin && (
-                  <div className={`lg:col-span-8 ${madrasah?.theme === 'dark' ? 'bg-gradient-to-br from-slate-900 to-slate-800 border-slate-800' : 'bg-gradient-to-br from-blue-900 to-[#1E3A8A] border-blue-800 shadow-xl'} p-6 md:p-10 rounded-[2rem] md:rounded-[3rem] border flex flex-col justify-between overflow-hidden relative group`}>
+                  <div className={`lg:col-span-8 ${madrasah?.theme === 'dark' ? 'bg-gradient-to-br from-slate-900 to-slate-800 border-slate-800' : 'bg-gradient-to-br from-blue-900 to-[#1E3A8A] border-blue-800 shadow-xl'} p-4 sm:p-6 md:p-8 lg:p-10 rounded-2xl sm:rounded-3xl md:rounded-[2.5rem] border flex flex-col justify-between overflow-hidden relative group`}>
                     {/* Decorative circle */}
                     <div className="absolute top-0 right-0 -mr-16 -mt-16 w-64 h-64 rounded-full bg-white opacity-5 group-hover:scale-110 transition-transform duration-700 pointer-events-none"></div>
                     
-                    <div className="mb-8 relative z-10">
-                      <p className={`text-[10px] md:text-xs font-black uppercase tracking-widest ${madrasah?.theme === 'dark' ? 'text-slate-400' : 'text-blue-200'}`}>Total System Revenue (Net)</p>
-                      <h2 className={`text-3xl md:text-5xl font-black mt-2 text-white tabular-nums`}>৳ {globalStats.totalRevenue?.toLocaleString('bn-BD') || 0}</h2>
+                    <div className="mb-5 sm:mb-8 relative z-10 min-w-0">
+                      <p className={`text-[10px] md:text-xs font-black uppercase tracking-wider sm:tracking-widest ${madrasah?.theme === 'dark' ? 'text-slate-400' : 'text-blue-200'}`}>Total System Revenue (Net)</p>
+                      <h2 className={`text-2xl sm:text-4xl md:text-5xl font-black mt-1.5 sm:mt-2 text-white tabular-nums break-words`}>৳ {globalStats.totalRevenue?.toLocaleString('bn-BD') || 0}</h2>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 md:gap-6 relative z-10 w-full">
-                       <div className={`p-4 md:p-5 rounded-2xl md:rounded-3xl ${madrasah?.theme === 'dark' ? 'bg-slate-900/50' : 'bg-white/10 backdrop-blur-md'} border ${madrasah?.theme === 'dark' ? 'border-slate-700' : 'border-white/10'}`}>
-                          <div className="flex items-center gap-2 mb-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-4 md:gap-6 relative z-10 w-full">
+                       <div className={`p-3.5 sm:p-4 md:p-5 rounded-xl sm:rounded-2xl md:rounded-3xl min-w-0 ${madrasah?.theme === 'dark' ? 'bg-slate-900/50' : 'bg-white/10 backdrop-blur-md'} border ${madrasah?.theme === 'dark' ? 'border-slate-700' : 'border-white/10'}`}>
+                          <div className="flex items-center gap-2 mb-1.5 sm:mb-2">
                             <MessageSquare size={14} className={madrasah?.theme === 'dark' ? 'text-purple-400' : 'text-purple-300'} />
-                            <p className="text-[9px] md:text-[10px] font-black uppercase tracking-wider text-slate-300">SMS Profit</p>
+                            <p className="text-[9px] md:text-[10px] font-black uppercase tracking-wider text-slate-300 truncate">SMS Profit</p>
                           </div>
-                          <h4 className="text-xl md:text-2xl font-bold text-white tabular-nums">৳ {globalStats.smsRevenue?.toLocaleString('bn-BD') || 0}</h4>
+                          <h4 className="text-lg sm:text-xl md:text-2xl font-bold text-white tabular-nums truncate">৳ {globalStats.smsRevenue?.toLocaleString('bn-BD') || 0}</h4>
                        </div>
-                       <div className={`p-4 md:p-5 rounded-2xl md:rounded-3xl ${madrasah?.theme === 'dark' ? 'bg-slate-900/50' : 'bg-white/10 backdrop-blur-md'} border ${madrasah?.theme === 'dark' ? 'border-slate-700' : 'border-white/10'}`}>
-                          <div className="flex items-center gap-2 mb-2">
+                       <div className={`p-3.5 sm:p-4 md:p-5 rounded-xl sm:rounded-2xl md:rounded-3xl min-w-0 ${madrasah?.theme === 'dark' ? 'bg-slate-900/50' : 'bg-white/10 backdrop-blur-md'} border ${madrasah?.theme === 'dark' ? 'border-slate-700' : 'border-white/10'}`}>
+                          <div className="flex items-center gap-2 mb-1.5 sm:mb-2">
                             <Mic size={14} className={madrasah?.theme === 'dark' ? 'text-emerald-400' : 'text-emerald-300'} />
-                            <p className="text-[9px] md:text-[10px] font-black uppercase tracking-wider text-slate-300">Voice Profit</p>
+                            <p className="text-[9px] md:text-[10px] font-black uppercase tracking-wider text-slate-300 truncate">Voice Profit</p>
                           </div>
-                          <h4 className="text-xl md:text-2xl font-bold text-white tabular-nums">৳ {globalStats.voiceRevenue?.toLocaleString('bn-BD') || 0}</h4>
+                          <h4 className="text-lg sm:text-xl md:text-2xl font-bold text-white tabular-nums truncate">৳ {globalStats.voiceRevenue?.toLocaleString('bn-BD') || 0}</h4>
                        </div>
-                       <div className={`p-4 md:p-5 rounded-2xl md:rounded-3xl ${madrasah?.theme === 'dark' ? 'bg-slate-900/50' : 'bg-white/10 backdrop-blur-md'} border ${madrasah?.theme === 'dark' ? 'border-slate-700' : 'border-white/10'}`}>
-                          <div className="flex items-center gap-2 mb-2">
+                       <div className={`p-3.5 sm:p-4 md:p-5 rounded-xl sm:rounded-2xl md:rounded-3xl min-w-0 ${madrasah?.theme === 'dark' ? 'bg-slate-900/50' : 'bg-white/10 backdrop-blur-md'} border ${madrasah?.theme === 'dark' ? 'border-slate-700' : 'border-white/10'}`}>
+                          <div className="flex items-center gap-2 mb-1.5 sm:mb-2">
                             <Banknote size={14} className={madrasah?.theme === 'dark' ? 'text-blue-400' : 'text-blue-300'} />
-                            <p className="text-[9px] md:text-[10px] font-black uppercase tracking-wider text-slate-300">Sub. Revenue</p>
+                            <p className="text-[9px] md:text-[10px] font-black uppercase tracking-wider text-slate-300 truncate">Sub. Revenue</p>
                           </div>
-                          <h4 className="text-xl md:text-2xl font-bold text-white tabular-nums">৳ {globalStats.subscriptionRevenue?.toLocaleString('bn-BD') || 0}</h4>
+                          <h4 className="text-lg sm:text-xl md:text-2xl font-bold text-white tabular-nums truncate">৳ {globalStats.subscriptionRevenue?.toLocaleString('bn-BD') || 0}</h4>
                        </div>
                     </div>
                   </div>
@@ -3636,20 +3687,20 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
 
                 {/* Approvals - Span 4 */}
                 <div className={`${isSuperAdmin ? 'lg:col-span-4' : 'lg:col-span-12'} flex flex-col justify-stretch`}>
-                  <div onClick={() => setView('approvals')} className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800 shadow-none hover:border-yellow-900' : 'bg-white border-slate-100 shadow-premium hover:border-yellow-200 hover:shadow-xl'} p-6 md:p-8 rounded-[2rem] md:rounded-[3rem] border flex flex-col justify-between cursor-pointer transition-all active:scale-95 group h-full`}>
-                      <div className="flex items-start justify-between w-full">
-                        <div>
-                          <p className="text-[9px] md:text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1">Pending Requests</p>
-                          <h4 className={`text-3xl md:text-5xl font-black ${globalStats.pendingApprovals > 0 ? 'text-yellow-500' : (madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900')}`}>{globalStats.pendingApprovals}</h4>
+                  <div onClick={() => setView('approvals')} className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800 shadow-none hover:border-yellow-900' : 'bg-white border-slate-100 shadow-premium hover:border-yellow-200 hover:shadow-xl'} p-4 sm:p-6 md:p-8 rounded-2xl sm:rounded-3xl md:rounded-[2.5rem] border flex flex-col justify-between cursor-pointer transition-all active:scale-95 group h-full`}>
+                      <div className="flex items-start justify-between gap-3 w-full">
+                        <div className="min-w-0">
+                          <p className="text-[9px] md:text-[10px] font-black text-slate-400 uppercase tracking-wider sm:tracking-widest mb-1">Pending Requests</p>
+                          <h4 className={`text-2xl sm:text-4xl md:text-5xl font-black ${globalStats.pendingApprovals > 0 ? 'text-yellow-500' : (madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900')}`}>{globalStats.pendingApprovals}</h4>
                         </div>
-                        <div className={`w-12 h-12 md:w-16 md:h-16 ${madrasah?.theme === 'dark' ? 'bg-yellow-900/30 text-yellow-400' : 'bg-yellow-50 text-yellow-500'} rounded-[1rem] md:rounded-[1.5rem] flex items-center justify-center shadow-inner group-hover:scale-110 group-hover:rotate-6 transition-all`}>
-                          <CreditCard size={24} className="md:size-7" />
+                        <div className={`w-11 h-11 sm:w-14 sm:h-14 md:w-16 md:h-16 shrink-0 ${madrasah?.theme === 'dark' ? 'bg-yellow-900/30 text-yellow-400' : 'bg-yellow-50 text-yellow-500'} rounded-xl sm:rounded-2xl flex items-center justify-center shadow-inner group-hover:scale-110 group-hover:rotate-6 transition-all`}>
+                          <CreditCard size={22} className="md:size-7" />
                         </div>
                       </div>
                       
-                      <div className="mt-6 pt-4 border-t border-dashed border-slate-200/50 w-full flex items-center justify-between text-slate-400 group-hover:text-amber-500 transition-colors">
-                        <span className="text-[9px] md:text-[10px] font-bold uppercase tracking-wider">পেন্ডিং পেমেন্ট আ্যপ্রুভ করুন</span>
-                        <ChevronRight size={16} className="transform group-hover:translate-x-1 transition-transform" />
+                      <div className="mt-4 sm:mt-6 pt-3 sm:pt-4 border-t border-dashed border-slate-200/50 w-full flex items-center justify-between text-slate-400 group-hover:text-amber-500 transition-colors">
+                        <span className="text-[10px] font-bold tracking-normal sm:tracking-wider font-noto">পেন্ডিং পেমেন্ট অ্যাপ্রুভ করুন</span>
+                        <ChevronRight size={16} className="shrink-0 transform group-hover:translate-x-1 transition-transform" />
                       </div>
                   </div>
                 </div>
@@ -3657,20 +3708,20 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
 
               {/* Detailed Filter Section */}
               {!isManager && (
-                <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800 shadow-none' : 'bg-white border-slate-100 shadow-premium'} p-6 md:p-8 rounded-[2rem] md:rounded-[3rem] border space-y-6`}>
-                  <div className="flex flex-col md:flex-row items-center justify-between gap-6">
-                    <div className="space-y-1 w-full md:w-auto text-center md:text-left">
-                      <h3 className={`text-lg md:text-xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E3A8A]'} font-noto`}>সিস্টেম আয় রিপোর্ট</h3>
-                      <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest flex items-center justify-center md:justify-start gap-1">
+                <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800 shadow-none' : 'bg-white border-slate-100 shadow-premium'} p-4 sm:p-6 md:p-8 rounded-2xl sm:rounded-3xl md:rounded-[2.5rem] border space-y-4 sm:space-y-6`}>
+                  <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-4 sm:gap-6">
+                    <div className="space-y-1 w-full md:w-auto text-left">
+                      <h3 className={`text-base sm:text-lg md:text-xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E3A8A]'} font-noto`}>সিস্টেম আয় রিপোর্ট</h3>
+                      <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider sm:tracking-widest flex items-center justify-start gap-1">
                         {detailedReport.loading && <RefreshCw size={12} className="animate-spin text-blue-500" />}
                         <span>System Revenue & Usage Report</span>
                       </p>
                     </div>
-                    <div className="flex flex-col sm:flex-row items-center gap-2 w-full md:w-auto">
+                    <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 w-full md:w-auto">
                       <select
                         value={detailedFilterMode}
                         onChange={(e) => setDetailedFilterMode(e.target.value as 'monthly' | 'yearly' | 'custom')}
-                        className={`w-full sm:w-auto text-[11px] font-black py-2.5 px-3 rounded-xl border cursor-pointer outline-none transition-all ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-50 border-slate-200 text-slate-700 focus:border-blue-500'}`}
+                        className={`w-full sm:w-auto min-h-[40px] text-[11px] font-black py-2.5 px-3 rounded-xl border cursor-pointer outline-none transition-all ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-50 border-slate-200 text-slate-700 focus:border-blue-500'}`}
                       >
                         <option value="monthly">মাসিক (Monthly)</option>
                         <option value="yearly">বাৎসরিক (Yearly)</option>
@@ -3681,14 +3732,14 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                           type="month"
                           value={detailedMonth}
                           onChange={(e) => setDetailedMonth(e.target.value)}
-                          className={`w-full sm:w-auto text-[11px] font-black py-2.5 px-3 rounded-xl border cursor-pointer outline-none transition-all ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-50 border-slate-200 text-slate-700 focus:border-blue-500'}`}
+                          className={`w-full sm:w-auto min-h-[40px] text-[11px] font-black py-2.5 px-3 rounded-xl border cursor-pointer outline-none transition-all ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-50 border-slate-200 text-slate-700 focus:border-blue-500'}`}
                         />
                       )}
                       {detailedFilterMode === 'yearly' && (
                         <select
                           value={detailedYear}
                           onChange={(e) => setDetailedYear(e.target.value)}
-                          className={`w-full sm:w-auto text-[11px] font-black py-2.5 px-3 rounded-xl border cursor-pointer outline-none transition-all ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-50 border-slate-200 text-slate-700 focus:border-blue-500'}`}
+                          className={`w-full sm:w-auto min-h-[40px] text-[11px] font-black py-2.5 px-3 rounded-xl border cursor-pointer outline-none transition-all ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-50 border-slate-200 text-slate-700 focus:border-blue-500'}`}
                         >
                           {Array.from({ length: 5 }).map((_, i) => {
                             const year = new Date().getFullYear() - i;
@@ -3697,19 +3748,19 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                         </select>
                       )}
                       {detailedFilterMode === 'custom' && (
-                        <div className="flex items-center gap-1 w-full sm:w-auto">
+                        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-1.5 w-full sm:w-auto">
                           <input
                             type="date"
                             value={detailedStartDate}
                             onChange={(e) => setDetailedStartDate(e.target.value)}
-                            className={`w-full sm:w-auto text-[11px] font-black py-2 px-2.5 rounded-xl border cursor-pointer outline-none transition-all ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-50 border-slate-200 text-slate-700 focus:border-blue-500'}`}
+                            className={`w-full sm:w-auto min-h-[40px] text-[11px] font-black py-2 px-2.5 rounded-xl border cursor-pointer outline-none transition-all ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-50 border-slate-200 text-slate-700 focus:border-blue-500'}`}
                           />
-                          <span className={`text-[10px] font-bold ${madrasah?.theme === 'dark' ? 'text-slate-400' : 'text-slate-500'}`}>থেকে</span>
+                          <span className={`text-[10px] font-bold text-center ${madrasah?.theme === 'dark' ? 'text-slate-400' : 'text-slate-500'}`}>থেকে</span>
                           <input
                             type="date"
                             value={detailedEndDate}
                             onChange={(e) => setDetailedEndDate(e.target.value)}
-                            className={`w-full sm:w-auto text-[11px] font-black py-2 px-2.5 rounded-xl border cursor-pointer outline-none transition-all ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-50 border-slate-200 text-slate-700 focus:border-blue-500'}`}
+                            className={`w-full sm:w-auto min-h-[40px] text-[11px] font-black py-2 px-2.5 rounded-xl border cursor-pointer outline-none transition-all ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-50 border-slate-200 text-slate-700 focus:border-blue-500'}`}
                           />
                         </div>
                       )}
@@ -3717,7 +3768,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                         type="button"
                         onClick={handleDownloadDetailedPDF}
                         disabled={detailedReport.loading}
-                        className="w-full sm:w-auto flex items-center justify-center gap-2 text-[11px] font-black py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white shadow-md active:scale-95 transition-all disabled:opacity-50 shrink-0 cursor-pointer"
+                        className="w-full sm:w-auto min-h-[40px] flex items-center justify-center gap-2 text-[11px] font-black py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white shadow-md active:scale-95 transition-all disabled:opacity-50 shrink-0 cursor-pointer"
                       >
                         <Download size={14} />
                         <span>PDF ডাউনলোড</span>
@@ -3725,86 +3776,86 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3 md:gap-4">
-                    <div className={`p-4 md:p-5 rounded-2xl md:rounded-[2rem] border flex flex-col gap-2 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700' : 'bg-slate-50 border-slate-100'}`}>
-                      <div className="flex items-center gap-2">
-                        <CreditCard size={14} className="text-amber-500" />
-                        <span className="text-[9px] md:text-[10px] font-bold text-slate-400 tracking-wider">সাবস্ক্রিপশন ফি</span>
+                  <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3.5 md:gap-4">
+                    <div className={`p-3.5 sm:p-4 md:p-5 rounded-2xl md:rounded-3xl border flex flex-col gap-1.5 sm:gap-2 min-w-0 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700' : 'bg-slate-50 border-slate-100'}`}>
+                      <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+                        <CreditCard size={14} className="text-amber-500 shrink-0" />
+                        <span className="text-[10px] font-bold text-slate-400 truncate font-noto">সাবস্ক্রিপশন ফি</span>
                       </div>
-                      <p className={`text-base md:text-xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-800'} tabular-nums`}>৳ {(detailedReport.subRechargeTotal || 0).toLocaleString('bn-BD')}</p>
+                      <p className={`text-lg sm:text-xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-800'} tabular-nums truncate`}>৳ {(detailedReport.subRechargeTotal || 0).toLocaleString('bn-BD')}</p>
                     </div>
-                    <div className={`p-4 md:p-5 rounded-2xl md:rounded-[2rem] border flex flex-col gap-2 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700' : 'bg-slate-50 border-slate-100'}`}>
-                      <div className="flex items-center gap-2">
-                        <MessageSquare size={14} className="text-blue-500" />
-                        <span className="text-[9px] md:text-[10px] font-bold text-slate-400 tracking-wider">SMS রিচার্জ</span>
+                    <div className={`p-3.5 sm:p-4 md:p-5 rounded-2xl md:rounded-3xl border flex flex-col gap-1.5 sm:gap-2 min-w-0 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700' : 'bg-slate-50 border-slate-100'}`}>
+                      <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+                        <MessageSquare size={14} className="text-blue-500 shrink-0" />
+                        <span className="text-[10px] font-bold text-slate-400 truncate font-noto">SMS রিচার্জ</span>
                       </div>
-                      <p className={`text-base md:text-xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-800'} tabular-nums`}>৳ {detailedReport.smsRechargeTotal.toLocaleString('bn-BD')}</p>
+                      <p className={`text-lg sm:text-xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-800'} tabular-nums truncate`}>৳ {detailedReport.smsRechargeTotal.toLocaleString('bn-BD')}</p>
                     </div>
-                    <div className={`p-4 md:p-5 rounded-2xl md:rounded-[2rem] border flex flex-col gap-2 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700' : 'bg-slate-50 border-slate-100'}`}>
-                      <div className="flex items-center gap-2">
-                        <Mic size={14} className="text-emerald-500" />
-                        <span className="text-[9px] md:text-[10px] font-bold text-slate-400 tracking-wider">VOICE রিচার্জ</span>
+                    <div className={`p-3.5 sm:p-4 md:p-5 rounded-2xl md:rounded-3xl border flex flex-col gap-1.5 sm:gap-2 min-w-0 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700' : 'bg-slate-50 border-slate-100'}`}>
+                      <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+                        <Mic size={14} className="text-emerald-500 shrink-0" />
+                        <span className="text-[10px] font-bold text-slate-400 truncate font-noto">VOICE রিচার্জ</span>
                       </div>
-                      <p className={`text-base md:text-xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-800'} tabular-nums`}>৳ {detailedReport.voiceRechargeTotal.toLocaleString('bn-BD')}</p>
+                      <p className={`text-lg sm:text-xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-800'} tabular-nums truncate`}>৳ {detailedReport.voiceRechargeTotal.toLocaleString('bn-BD')}</p>
                     </div>
-                    <div className={`p-4 md:p-5 rounded-2xl md:rounded-[2rem] border flex flex-col gap-2 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700' : 'bg-slate-50 border-slate-100'}`}>
-                      <div className="flex items-center gap-2">
-                        <Activity size={14} className="text-purple-500" />
-                        <span className="text-[9px] md:text-[10px] font-bold text-slate-400 tracking-wider">মোট SMS</span>
+                    <div className={`p-3.5 sm:p-4 md:p-5 rounded-2xl md:rounded-3xl border flex flex-col gap-1.5 sm:gap-2 min-w-0 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700' : 'bg-slate-50 border-slate-100'}`}>
+                      <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+                        <Activity size={14} className="text-purple-500 shrink-0" />
+                        <span className="text-[10px] font-bold text-slate-400 truncate font-noto">মোট SMS</span>
                       </div>
-                      <p className={`text-base md:text-xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-800'} tabular-nums`}>{detailedReport.smsSentNum.toLocaleString('bn-BD')}</p>
+                      <p className={`text-lg sm:text-xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-800'} tabular-nums truncate`}>{detailedReport.smsSentNum.toLocaleString('bn-BD')}</p>
                     </div>
-                    <div className={`p-4 md:p-5 rounded-2xl md:rounded-[2rem] border flex flex-col gap-2 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700' : 'bg-slate-50 border-slate-100'} col-span-2 md:col-span-1`}>
-                      <div className="flex items-center gap-2">
-                        <Megaphone size={14} className="text-orange-500" />
-                        <span className="text-[9px] md:text-[10px] font-bold text-slate-400 tracking-wider">ভয়েস কল</span>
+                    <div className={`p-3.5 sm:p-4 md:p-5 rounded-2xl md:rounded-3xl border flex flex-col gap-1.5 sm:gap-2 min-w-0 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700' : 'bg-slate-50 border-slate-100'} col-span-2 md:col-span-1`}>
+                      <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+                        <Megaphone size={14} className="text-orange-500 shrink-0" />
+                        <span className="text-[10px] font-bold text-slate-400 truncate font-noto">ভয়েস কল</span>
                       </div>
-                      <p className={`text-base md:text-xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-800'} tabular-nums`}>{detailedReport.voiceCallsNum.toLocaleString('bn-BD')}</p>
+                      <p className={`text-lg sm:text-xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-800'} tabular-nums truncate`}>{detailedReport.voiceCallsNum.toLocaleString('bn-BD')}</p>
                     </div>
                   </div>
                 </div>
               )}
 
               {/* Subscription tracking and SMS Inventory Row */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800 shadow-none' : 'bg-white border-slate-100 shadow-bubble'} p-8 rounded-[3rem] border space-y-6`}>
-                   <div className="flex items-center justify-between">
-                      <div className="space-y-1">
-                        <h3 className={`text-lg font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E3A8A]'} font-noto`}>সাবস্ক্রিপশন রিমাইন্ডার</h3>
-                        <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Subscription Tracking</p>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 sm:gap-4">
+                <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800 shadow-none' : 'bg-white border-slate-100 shadow-bubble'} p-4 sm:p-6 md:p-8 rounded-2xl sm:rounded-3xl md:rounded-[2.5rem] border space-y-4 sm:space-y-6`}>
+                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="space-y-0.5 min-w-0">
+                        <h3 className={`text-base sm:text-lg font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E3A8A]'} font-noto`}>সাবস্ক্রিপশন রিমাইন্ডার</h3>
+                        <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider sm:tracking-widest">Subscription Tracking</p>
                       </div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 w-full sm:w-auto">
                         <input 
                           type="month" 
                           value={selectedMonthForReminder}
                           onChange={(e) => setSelectedMonthForReminder(e.target.value)}
-                          className={`px-3 py-2 rounded-xl text-xs font-bold ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-50 border-slate-100 text-slate-900'} outline-none border focus:border-blue-500/50 transition-all`}
+                          className={`w-full sm:w-auto min-h-[40px] px-3 py-2 rounded-xl text-xs font-bold ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-50 border-slate-100 text-slate-900'} outline-none border focus:border-blue-500/50 transition-all`}
                         />
                       </div>
                    </div>
 
-                   <div className="grid grid-cols-2 gap-4">
-                      <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700' : 'bg-emerald-50 border-emerald-100'} p-5 rounded-3xl border text-center`}>
-                        <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">পেইড হয়েছে</p>
-                        <h5 className={`text-2xl font-black ${madrasah?.theme === 'dark' ? 'text-emerald-400' : 'text-emerald-600'}`}>{globalStats.totalInstitutions - unpaidInstitutions.length}</h5>
+                   <div className="grid grid-cols-2 gap-2.5 sm:gap-4">
+                      <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700' : 'bg-emerald-50 border-emerald-100'} p-3.5 sm:p-5 rounded-2xl sm:rounded-3xl border text-center`}>
+                        <p className="text-[10px] font-black text-slate-400 font-noto mb-1">পেইড হয়েছে</p>
+                        <h5 className={`text-xl sm:text-2xl font-black ${madrasah?.theme === 'dark' ? 'text-emerald-400' : 'text-emerald-600'}`}>{globalStats.totalInstitutions - unpaidInstitutions.length}</h5>
                       </div>
-                      <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700' : 'bg-red-50 border-red-100'} p-5 rounded-3xl border text-center shadow-inner`}>
-                        <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">বাকি আছে</p>
-                        <h5 className={`text-2xl font-black ${madrasah?.theme === 'dark' ? 'text-red-400' : 'text-red-600'}`}>{unpaidInstitutions.length}</h5>
+                      <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700' : 'bg-red-50 border-red-100'} p-3.5 sm:p-5 rounded-2xl sm:rounded-3xl border text-center shadow-inner`}>
+                        <p className="text-[10px] font-black text-slate-400 font-noto mb-1">বাকি আছে</p>
+                        <h5 className={`text-xl sm:text-2xl font-black ${madrasah?.theme === 'dark' ? 'text-red-400' : 'text-red-600'}`}>{unpaidInstitutions.length}</h5>
                       </div>
                    </div>
 
                     <button 
                       type="button"
                       onClick={(e) => handleDownloadSubscriptionMatrixPDF(e)}
-                      className="w-full min-h-[48px] py-3 bg-indigo-600 hover:bg-indigo-700 text-white font-black rounded-2xl text-[10px] uppercase tracking-widest shadow-md hover:shadow-indigo-600/20 active:scale-95 transition-all flex items-center justify-center gap-2 cursor-pointer mb-2"
+                      className="w-full min-h-[44px] py-3 px-3 bg-indigo-600 hover:bg-indigo-700 text-white font-black rounded-xl sm:rounded-2xl text-[11px] font-noto shadow-md hover:shadow-indigo-600/20 active:scale-95 transition-all flex items-center justify-center gap-2 cursor-pointer mb-2"
                     >
-                      <Download size={14} />
+                      <Download size={14} className="shrink-0" />
                       <span>পেমেন্ট ও বকেয়া ম্যাট্রিক্স (PDF)</span>
                     </button>
 
                    {unpaidInstitutions.length > 0 && (
-                     <div className="flex gap-3 relative z-[100]">
+                     <div className="flex flex-col sm:flex-row gap-2.5 sm:gap-3 relative z-[100]">
                        <button 
                          type="button"
                          onClick={(e) => {
@@ -3830,9 +3881,9 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                              setCommsModal({ show: true, institutions: [...unpaidInstitutions], type: 'sms' });
                            }
                          }}
-                         className="flex-1 min-h-[56px] py-4 bg-blue-600 text-white font-black rounded-2xl text-[10px] uppercase tracking-widest shadow-lg shadow-blue-600/30 active:scale-95 transition-all flex items-center justify-center gap-2 cursor-pointer relative z-[110]"
+                         className="flex-1 min-h-[46px] sm:min-h-[52px] py-3 sm:py-3.5 px-3 bg-blue-600 text-white font-black rounded-xl sm:rounded-2xl text-[11px] font-noto shadow-lg shadow-blue-600/30 active:scale-95 transition-all flex items-center justify-center gap-2 cursor-pointer relative z-[110]"
                        >
-                         <MessageSquare size={16} /> SMS রিমাইন্ডার
+                         <MessageSquare size={16} className="shrink-0" /> SMS রিমাইন্ডার
                        </button>
                        <button 
                          type="button"
@@ -3848,36 +3899,36 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                              setCommsModal({ show: true, institutions: [...unpaidInstitutions], type: 'voice' });
                            }
                          }}
-                         className="flex-1 min-h-[56px] py-4 bg-orange-500 text-white font-black rounded-2xl text-[10px] uppercase tracking-widest shadow-lg shadow-orange-500/30 active:scale-95 transition-all flex items-center justify-center gap-2 cursor-pointer relative z-[110]"
+                         className="flex-1 min-h-[46px] sm:min-h-[52px] py-3 sm:py-3.5 px-3 bg-orange-500 text-white font-black rounded-xl sm:rounded-2xl text-[11px] font-noto shadow-lg shadow-orange-500/30 active:scale-95 transition-all flex items-center justify-center gap-2 cursor-pointer relative z-[110]"
                        >
-                         <Mic size={16} /> ভয়েস রিমাইন্ডার
+                         <Mic size={16} className="shrink-0" /> ভয়েস রিমাইন্ডার
                        </button>
                      </div>
                    )}
                 </div>
 
                 {/* SMS Inventory */}
-                <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800 shadow-none' : 'bg-white border-slate-100 shadow-bubble'} p-8 rounded-[3rem] border space-y-6`}>
-                   <div className="flex items-center justify-between">
-                     <h3 className={`text-lg font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E3A8A]'} font-noto`}>SMS Inventory</h3>
-                     <Zap size={24} className={madrasah?.theme === 'dark' ? 'text-blue-400' : 'text-[#2563EB]'} fill="currentColor" />
+                <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800 shadow-none' : 'bg-white border-slate-100 shadow-bubble'} p-4 sm:p-6 md:p-8 rounded-2xl sm:rounded-3xl md:rounded-[2.5rem] border space-y-4 sm:space-y-6`}>
+                   <div className="flex items-center justify-between gap-2">
+                     <h3 className={`text-base sm:text-lg font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E3A8A]'} font-noto`}>SMS Inventory</h3>
+                     <Zap size={22} className={madrasah?.theme === 'dark' ? 'text-blue-400' : 'text-[#2563EB]'} fill="currentColor" />
                    </div>
-                  <div className="grid grid-cols-2 gap-4">
-                    <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700' : 'bg-slate-50 border-slate-100'} p-5 rounded-3xl border`}>
-                      <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">বিতরণকৃত SMS</p>
-                      <h5 className={`text-xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E3A8A]'}`}>{globalStats.totalDistributedSMS.toLocaleString('bn-BD')}</h5>
+                  <div className="grid grid-cols-2 gap-2.5 sm:gap-4">
+                    <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700' : 'bg-slate-50 border-slate-100'} p-3.5 sm:p-5 rounded-2xl sm:rounded-3xl border min-w-0`}>
+                      <p className="text-[10px] font-black text-slate-400 font-noto mb-1 truncate">বিতরণকৃত SMS</p>
+                      <h5 className={`text-lg sm:text-xl font-black tabular-nums truncate ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E3A8A]'}`}>{globalStats.totalDistributedSMS.toLocaleString('bn-BD')}</h5>
                     </div>
-                    <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700' : 'bg-slate-50 border-slate-100'} p-5 rounded-3xl border`}>
-                      <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">ব্যবহৃত SMS</p>
-                      <h5 className={`text-xl font-black ${madrasah?.theme === 'dark' ? 'text-red-400' : 'text-red-500'}`}>{globalStats.totalSentSMS.toLocaleString('bn-BD')}</h5>
+                    <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700' : 'bg-slate-50 border-slate-100'} p-3.5 sm:p-5 rounded-2xl sm:rounded-3xl border min-w-0`}>
+                      <p className="text-[10px] font-black text-slate-400 font-noto mb-1 truncate">ব্যবহৃত SMS</p>
+                      <h5 className={`text-lg sm:text-xl font-black tabular-nums truncate ${madrasah?.theme === 'dark' ? 'text-red-400' : 'text-red-500'}`}>{globalStats.totalSentSMS.toLocaleString('bn-BD')}</h5>
                     </div>
-                    <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700' : 'bg-slate-50 border-slate-100'} p-5 rounded-3xl border`}>
-                      <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">ইউজার ওয়ালেট (মোট SMS)</p>
-                      <h5 className={`text-xl font-black ${madrasah?.theme === 'dark' ? 'text-purple-400' : 'text-[#8D30F4]'}`}>{globalStats.currentInUserWallets.toLocaleString('bn-BD')}</h5>
+                    <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700' : 'bg-slate-50 border-slate-100'} p-3.5 sm:p-5 rounded-2xl sm:rounded-3xl border min-w-0`}>
+                      <p className="text-[10px] font-black text-slate-400 font-noto mb-1 truncate">ইউজার ওয়ালেট</p>
+                      <h5 className={`text-lg sm:text-xl font-black tabular-nums truncate ${madrasah?.theme === 'dark' ? 'text-purple-400' : 'text-[#8D30F4]'}`}>{globalStats.currentInUserWallets.toLocaleString('bn-BD')}</h5>
                     </div>
-                    <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700' : 'bg-slate-50 border-slate-100'} p-5 rounded-3xl border`}>
-                      <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">সিস্টেম স্টক (অবশিষ্ট SMS)</p>
-                      <h5 className={`text-xl font-black ${madrasah?.theme === 'dark' ? 'text-emerald-400' : 'text-emerald-500'}`}>{globalStats.adminSMSStock.toLocaleString('bn-BD')}</h5>
+                    <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700' : 'bg-slate-50 border-slate-100'} p-3.5 sm:p-5 rounded-2xl sm:rounded-3xl border min-w-0`}>
+                      <p className="text-[10px] font-black text-slate-400 font-noto mb-1 truncate">সিস্টেম স্টক</p>
+                      <h5 className={`text-lg sm:text-xl font-black tabular-nums truncate ${madrasah?.theme === 'dark' ? 'text-emerald-400' : 'text-emerald-500'}`}>{globalStats.adminSMSStock.toLocaleString('bn-BD')}</h5>
                     </div>
                   </div>
                   <button
@@ -3886,31 +3937,31 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                       setPaymentTab('sms');
                       setView('approvals');
                     }}
-                    className={`w-full py-3 px-4 rounded-2xl border text-xs font-black font-noto flex items-center justify-center gap-2 transition-all cursor-pointer active:scale-[0.98] ${
+                    className={`w-full min-h-[44px] py-3 px-3 sm:px-4 rounded-xl sm:rounded-2xl border text-xs font-black font-noto flex items-center justify-center gap-2 transition-all cursor-pointer active:scale-[0.98] ${
                       madrasah?.theme === 'dark'
                         ? 'bg-blue-950/40 border-blue-800/60 text-blue-300 hover:bg-blue-900/40'
                         : 'bg-blue-50 border-blue-200/80 text-blue-700 hover:bg-blue-100'
                     }`}
                   >
-                    <Globe size={15} />
-                    <span>সবার জন্য গ্লোবাল SMS টেমপ্লেট ম্যানেজ করুন</span>
+                    <Globe size={15} className="shrink-0" />
+                    <span className="truncate">সবার জন্য গ্লোবাল SMS টেমপ্লেট ম্যানেজ করুন</span>
                   </button>
                 </div>
               </div>
 
               {/* Side-by-side Layout of System Breakdown and Monthly Income histories (With Recent Portals and Transactions cleanly removed) */}
-              <div className={`grid grid-cols-1 ${isSuperAdmin ? 'md:grid-cols-2' : ''} gap-4`}>
+              <div className={`grid grid-cols-1 ${isSuperAdmin ? 'md:grid-cols-2' : ''} gap-3.5 sm:gap-4`}>
                 {/* System Breakdown */}
-                <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800 shadow-none' : 'bg-white border-slate-100 shadow-bubble'} p-8 rounded-[3rem] border space-y-6`}>
+                <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800 shadow-none' : 'bg-white border-slate-100 shadow-bubble'} p-4 sm:p-6 md:p-8 rounded-2xl sm:rounded-3xl md:rounded-[2.5rem] border space-y-4 sm:space-y-6`}>
                   <div className="flex items-center justify-between">
-                    <h3 className={`text-lg font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E3A8A]'} font-noto`}>System Breakdown</h3>
-                    <PieChart size={24} className="text-slate-300" />
+                    <h3 className={`text-base sm:text-lg font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E3A8A]'} font-noto`}>System Breakdown</h3>
+                    <PieChart size={22} className="text-slate-300" />
                   </div>
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
                     {Object.entries(globalStats.typeBreakdown).map(([type, count]) => (
-                      <div key={type} className={`p-4 rounded-2xl ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700' : 'bg-slate-50 border-slate-100'} border flex items-center justify-between`}>
-                        <span className="text-[10px] font-black uppercase tracking-widest text-slate-400">{type}</span>
-                        <span className={`text-sm font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E293B]'}`}>{count}</span>
+                      <div key={type} className={`p-3 sm:p-4 rounded-xl sm:rounded-2xl min-w-0 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700' : 'bg-slate-50 border-slate-100'} border flex items-center justify-between gap-2`}>
+                        <span className="text-[10px] font-black uppercase tracking-wider sm:tracking-widest text-slate-400 truncate">{type}</span>
+                        <span className={`text-sm font-black shrink-0 ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E293B]'}`}>{count}</span>
                       </div>
                     ))}
                   </div>
@@ -3918,17 +3969,17 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
 
                 {/* Monthly Subscription Income */}
                 {isSuperAdmin && (
-                  <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800 shadow-none' : 'bg-white border-slate-100 shadow-bubble'} p-8 rounded-[3rem] border space-y-6`}>
-                  <div className="flex items-center justify-between">
-                    <div className="flex flex-col gap-1">
-                      <h3 className={`text-lg font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E3A8A]'} font-noto`}>মাসিক সাবস্ক্রিপশন আয়</h3>
+                  <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800 shadow-none' : 'bg-white border-slate-100 shadow-bubble'} p-4 sm:p-6 md:p-8 rounded-2xl sm:rounded-3xl md:rounded-[2.5rem] border space-y-4 sm:space-y-6`}>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-col gap-0.5 min-w-0">
+                      <h3 className={`text-base sm:text-lg font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E3A8A]'} font-noto`}>মাসিক সাবস্ক্রিপশন আয়</h3>
                       <p className="text-[10px] font-bold text-slate-400 uppercase tracking-tighter">সাবস্ক্রিপশন পেমেন্ট হিস্ট্রি</p>
                     </div>
-                    <div className="flex items-center gap-3">
+                    <div className="flex items-center gap-2 sm:gap-3 shrink-0">
                       <select 
                         value={selectedRevMonth}
                         onChange={(e) => setSelectedRevMonth(e.target.value)}
-                        className={`text-[10px] font-black py-2 px-3 rounded-xl border appearance-none cursor-pointer transition-all ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-50 border-slate-100 text-[#1E3A8A]'}`}
+                        className={`text-[11px] font-black py-2 px-3 rounded-xl border appearance-none cursor-pointer transition-all ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-50 border-slate-100 text-[#1E3A8A]'}`}
                       >
                         <option value="all">{lang === 'bn' ? 'সকল মাস' : 'All Months'}</option>
                         {Object.keys(globalStats.monthlySubscriptionRevenue)
@@ -3941,10 +3992,10 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                           })
                         }
                       </select>
-                      <TrendingUp size={20} className="text-emerald-500" />
+                      <TrendingUp size={20} className="text-emerald-500 shrink-0" />
                     </div>
                   </div>
-                  <div className="space-y-3">
+                  <div className="space-y-2.5 sm:space-y-3">
                     {Object.entries(globalStats.monthlySubscriptionRevenue)
                       .sort((a, b) => b[0].localeCompare(a[0]))
                       .filter(([monthKey]) => selectedRevMonth === 'all' || monthKey === selectedRevMonth)
@@ -3953,24 +4004,24 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                         const date = new Date(parseInt(year), parseInt(month) - 1);
                         const monthName = date.toLocaleDateString('bn-BD', { month: 'long', year: 'numeric' });
                         return (
-                          <div key={monthKey} className={`flex items-center justify-between p-4 rounded-2xl ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700' : 'bg-slate-50 border-slate-100'} border`}>
-                            <div className="flex items-center gap-3">
-                              <div className={`w-10 h-10 rounded-xl flex items-center justify-center ${madrasah?.theme === 'dark' ? 'bg-emerald-900/30 text-emerald-400' : 'bg-emerald-50 text-emerald-500'}`}>
-                                <Calendar size={18} />
+                          <div key={monthKey} className={`flex items-center justify-between gap-2 p-3 sm:p-4 rounded-xl sm:rounded-2xl ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700' : 'bg-slate-50 border-slate-100'} border`}>
+                            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+                              <div className={`w-9 h-9 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center ${madrasah?.theme === 'dark' ? 'bg-emerald-900/30 text-emerald-400' : 'bg-emerald-50 text-emerald-500'}`}>
+                                <Calendar size={16} />
                               </div>
-                              <p className={`text-xs font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E293B]'}`}>{monthName}</p>
+                              <p className={`text-xs font-black truncate ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E293B]'}`}>{monthName}</p>
                             </div>
-                            <div className="text-right">
-                              <p className={`text-sm font-black ${madrasah?.theme === 'dark' ? 'text-emerald-400' : 'text-emerald-600'}`}>৳ {amount.toLocaleString('bn-BD')}</p>
+                            <div className="text-right shrink-0">
+                              <p className={`text-sm font-black tabular-nums ${madrasah?.theme === 'dark' ? 'text-emerald-400' : 'text-emerald-600'}`}>৳ {amount.toLocaleString('bn-BD')}</p>
                             </div>
                           </div>
                         );
                       })}
                     {Object.keys(globalStats.monthlySubscriptionRevenue).length === 0 && (
-                      <p className="text-center py-10 text-slate-400 text-xs font-bold italic">কোন লেনদেন পাওয়া যায়নি</p>
+                      <p className="text-center py-8 text-slate-400 text-xs font-bold italic">কোন লেনদেন পাওয়া যায়নি</p>
                     )}
                     {selectedRevMonth !== 'all' && !globalStats.monthlySubscriptionRevenue[selectedRevMonth] && (
-                      <p className="text-center py-10 text-slate-400 text-xs font-bold italic">এই মাসের জন্য কোন ডাটা নেই</p>
+                      <p className="text-center py-8 text-slate-400 text-xs font-bold italic">এই মাসের জন্য কোন ডাটা নেই</p>
                     )}
                   </div>
                 </div>
@@ -4068,24 +4119,24 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                 </div>
               </div>
 
-              <div className="flex flex-col gap-4">
-                <div className="flex flex-col md:flex-row gap-4 items-center">
-                  <div className="relative group flex-1 w-full shadow-premium rounded-3xl overflow-hidden">
-                    <div className="absolute left-6 top-1/2 -translate-y-1/2 text-slate-400 group-focus-within:text-blue-500 transition-colors">
-                      <Search size={20} />
+              <div className="flex flex-col gap-3 sm:gap-4">
+                <div className="flex flex-col md:flex-row gap-3 md:gap-4 items-stretch md:items-center">
+                  <div className="relative group flex-1 w-full shadow-premium rounded-2xl sm:rounded-3xl overflow-hidden">
+                    <div className="absolute left-3.5 sm:left-5 md:left-6 top-1/2 -translate-y-1/2 text-slate-400 group-focus-within:text-blue-500 transition-colors">
+                      <Search size={18} />
                     </div>
                     <input 
                       type="text" 
                       placeholder="মাদরাসার নাম, ফোন বা কোড দিয়ে খুঁজুন..." 
-                      className={`w-full h-16 pl-14 pr-6 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800 text-white focus:bg-slate-800' : 'bg-white border-slate-100/50 text-slate-800 focus:bg-slate-50'} border-0 outline-none font-bold transition-all text-sm sm:text-base`} 
+                      className={`w-full h-12 sm:h-14 md:h-16 pl-10 sm:pl-13 md:pl-14 pr-4 sm:pr-6 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800 text-white focus:bg-slate-800' : 'bg-white border-slate-100/50 text-slate-800 focus:bg-slate-50'} border-0 outline-none font-bold transition-all text-sm sm:text-base`} 
                       value={searchQuery} 
                       onChange={(e) => setSearchQuery(e.target.value)} 
                     />
                   </div>
                   
-                  <div className="flex items-center gap-3 w-full md:w-auto overflow-x-auto no-scrollbar pb-2 md:pb-0">
+                  <div className="flex flex-wrap md:flex-nowrap items-center gap-2 sm:gap-3 w-full md:w-auto">
                     {/* Single Account Age / Date Filter */}
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 w-full sm:w-auto">
                       <select
                         value={accountAgeFilter}
                         onChange={(e) => {
@@ -4093,7 +4144,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                           setAccountAgeFilter(val);
                           if (val !== 'custom_date') setCreatedDateFilter('');
                         }}
-                        className={`h-14 px-4 rounded-2xl border ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-100 text-slate-700'} font-bold font-noto text-xs outline-none shadow-premium focus:border-blue-500/50 transition-all`}
+                        className={`w-full sm:w-auto h-11 sm:h-12 md:h-14 px-3 sm:px-4 rounded-xl sm:rounded-2xl border ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-100 text-slate-700'} font-bold font-noto text-xs outline-none shadow-premium focus:border-blue-500/50 transition-all`}
                       >
                         <option value="all">অ্যাকাউন্ট বয়স / সব তারিখ</option>
                         <option value="today">আজকে (Today)</option>
@@ -4111,31 +4162,31 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                           type="date"
                           value={createdDateFilter}
                           onChange={(e) => setCreatedDateFilter(e.target.value)}
-                          className={`h-14 px-4 rounded-2xl border ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-100 text-slate-700'} font-bold text-xs outline-none shadow-premium focus:border-blue-500/50 transition-all`}
+                          className={`w-full sm:w-auto h-11 sm:h-12 md:h-14 px-3 sm:px-4 rounded-xl sm:rounded-2xl border ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-100 text-slate-700'} font-bold text-xs outline-none shadow-premium focus:border-blue-500/50 transition-all`}
                         />
                       )}
                     </div>
 
-                    <div className="relative shrink-0">
-                      <Calendar className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
+                    <div className="relative w-full sm:w-auto shrink-0">
+                      <Calendar className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" size={15} />
                       <input 
                         type="month" 
-                        className={`h-14 pl-12 pr-4 rounded-2xl border ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-100 text-slate-700'} font-bold text-xs outline-none shadow-premium focus:border-blue-500/50 transition-all`}
+                        className={`w-full sm:w-auto h-11 sm:h-12 md:h-14 pl-10 pr-3 sm:pr-4 rounded-xl sm:rounded-2xl border ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-100 text-slate-700'} font-bold text-xs outline-none shadow-premium focus:border-blue-500/50 transition-all`}
                         value={instFilterMonth}
                         onChange={(e) => setInstFilterMonth(e.target.value)}
                       />
                     </div>
 
-                    <div className={`p-1.5 rounded-2xl ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100 shadow-premium'} border flex gap-1 items-center shrink-0`}>
+                    <div className={`w-full sm:w-auto p-1 sm:p-1.5 rounded-xl sm:rounded-2xl ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100 shadow-premium'} border flex gap-1 items-center shrink-0`}>
                       {[
-                        { id: 'all', label: 'All', icon: <Layers size={14} /> },
-                        { id: 'paid', label: 'Paid', icon: <CheckCircle2 size={14} /> },
-                        { id: 'unpaid', label: 'Unpaid', icon: <AlertCircle size={14} /> }
+                        { id: 'all', label: 'All', icon: <Layers size={13} /> },
+                        { id: 'paid', label: 'Paid', icon: <CheckCircle2 size={13} /> },
+                        { id: 'unpaid', label: 'Unpaid', icon: <AlertCircle size={13} /> }
                       ].map(btn => (
                         <button
                           key={btn.id}
                           onClick={() => setInstPaymentFilter(btn.id as any)}
-                          className={`px-4 h-11 rounded-xl text-[10px] font-black uppercase tracking-widest flex items-center gap-2 transition-all ${instPaymentFilter === btn.id ? 'bg-blue-600 text-white shadow-lg shadow-blue-500/20' : 'text-slate-400 hover:bg-slate-50'}`}
+                          className={`flex-1 sm:flex-none px-3 sm:px-4 h-10 sm:h-11 rounded-lg sm:rounded-xl text-[10px] font-black uppercase tracking-wider sm:tracking-widest flex items-center justify-center gap-1.5 transition-all ${instPaymentFilter === btn.id ? 'bg-blue-600 text-white shadow-lg shadow-blue-500/20' : 'text-slate-400 hover:bg-slate-50'}`}
                         >
                           {btn.icon}
                           {btn.label}
@@ -4145,7 +4196,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                   </div>
                 </div>
 
-                <div className="flex gap-2 overflow-x-auto pb-2 md:pb-0 no-scrollbar items-center">
+                <div className="flex gap-2 overflow-x-auto pb-1 md:pb-0 no-scrollbar items-center">
                   {[
                     { id: 'all', label: 'All' },
                     { id: 'madrasah', label: 'Madrasah' },
@@ -4157,20 +4208,20 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                     <button 
                       key={type.id}
                       onClick={() => setFilterType(type.id as any)}
-                      className={`h-14 px-6 rounded-[1.5rem] whitespace-nowrap text-[10px] font-black uppercase tracking-widest transition-all flex items-center justify-center border-2 ${filterType === type.id ? 'bg-[#2563EB] text-white border-[#2563EB] shadow-lg shadow-blue-500/20' : (madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800 text-slate-400' : 'bg-white border-slate-100 text-slate-500 shadow-sm')}`}
+                      className={`h-10 sm:h-12 md:h-14 px-3.5 sm:px-5 md:px-6 rounded-xl sm:rounded-2xl whitespace-nowrap text-[10px] font-black uppercase tracking-wider sm:tracking-widest transition-all flex items-center justify-center border-2 shrink-0 ${filterType === type.id ? 'bg-[#2563EB] text-white border-[#2563EB] shadow-lg shadow-blue-500/20' : (madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800 text-slate-400' : 'bg-white border-slate-100 text-slate-500 shadow-sm')}`}
                     >
                       {type.label}
                     </button>
                   ))}
                 </div>
               </div>
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
                 {filtered.length > 0 ? filtered.slice(0, visibleCount).map(m => (
-                  <div key={m.id} onClick={() => handleUserClick(m)} className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800 hover:border-blue-500/50' : 'bg-white border-slate-100 shadow-premium hover:border-blue-500/30'} p-6 rounded-[2.5rem] border active:scale-[0.98] transition-all cursor-pointer group relative overflow-hidden`}>
-                    <div className="flex items-start justify-between mb-4">
-                      <div className="flex items-center gap-4 min-w-0">
-                        <div className={`w-16 h-16 relative ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700' : 'bg-slate-50 border-slate-100'} rounded-[1.5rem] flex items-center justify-center text-slate-300 border shadow-inner shrink-0 overflow-hidden group-hover:scale-105 transition-transform`}>
-                          {m.logo_url ? <img src={m.logo_url} className="w-full h-full object-contain" /> : <UserIcon size={28} />}
+                  <div key={m.id} onClick={() => handleUserClick(m)} className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800 hover:border-blue-500/50' : 'bg-white border-slate-100 shadow-premium hover:border-blue-500/30'} p-3.5 sm:p-5 md:p-6 rounded-2xl sm:rounded-3xl md:rounded-[2.5rem] border active:scale-[0.98] transition-all cursor-pointer group relative overflow-hidden min-w-0`}>
+                    <div className="flex items-start justify-between gap-2.5 mb-3 sm:mb-4">
+                      <div className="flex items-center gap-3 sm:gap-4 min-w-0 flex-1">
+                        <div className={`w-12 h-12 sm:w-14 sm:h-14 md:w-16 md:h-16 relative ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700' : 'bg-slate-50 border-slate-100'} rounded-xl sm:rounded-2xl flex items-center justify-center text-slate-300 border shadow-inner shrink-0 overflow-hidden group-hover:scale-105 transition-transform`}>
+                          {m.logo_url ? <img src={m.logo_url} className="w-full h-full object-contain" /> : <UserIcon size={24} />}
                           <button 
                             onClick={(e) => {
                               e.stopPropagation();
@@ -4181,59 +4232,98 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                                 setSelectedInstIds(prev => [...prev, m.id]);
                               }
                             }}
-                            className={`absolute top-0 left-0 w-6 h-6 rounded-tl-[1.5rem] rounded-br-[1.5rem] z-10 flex items-center justify-center transition-all shadow-sm ${selectedInstIds.includes(m.id) ? 'bg-blue-500 text-white' : 'bg-white/80 text-slate-300 backdrop-blur-sm opacity-0 group-hover:opacity-100'}`}
+                            className={`absolute top-0 left-0 w-6 h-6 rounded-tl-xl sm:rounded-tl-2xl rounded-br-xl z-10 flex items-center justify-center transition-all shadow-sm ${selectedInstIds.includes(m.id) ? 'bg-blue-500 text-white' : 'bg-white/80 text-slate-300 backdrop-blur-sm opacity-0 group-hover:opacity-100'}`}
                           >
                             <Check size={12} strokeWidth={4} />
                           </button>
                         </div>
-                        <div className="min-w-0">
-                          <div className="flex flex-col mb-1">
-                            <p className="text-[10px] font-black text-blue-500 uppercase tracking-widest leading-none">Code: {(m.config_json as any)?.institute_code || 'N/A'}</p>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mb-1">
+                            <p className="text-[10px] font-black text-blue-500 uppercase tracking-wider leading-none truncate">Code: {(m.config_json as any)?.institute_code || 'N/A'}</p>
                             {m.created_at && (
-                              <p className="text-[9px] font-bold text-slate-400 uppercase tracking-wider leading-none mt-1">
+                              <p className="text-[9px] font-bold text-slate-400 uppercase tracking-wider leading-none">
                                 {new Date(m.created_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}
                               </p>
                             )}
                           </div>
-                          <h3 className={`font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'} truncate font-noto text-lg leading-tight`}>{m.name}</h3>
-                          <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mt-1 truncate">{m.phone || 'No Phone'}</p>
+                          <h3 className={`font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'} truncate font-noto text-base sm:text-lg leading-tight`}>{m.name}</h3>
+                          <p className="text-[10px] font-black text-slate-400 uppercase tracking-wider mt-0.5 sm:mt-1 truncate">{m.phone || 'No Phone'}</p>
                         </div>
                       </div>
-                      <div className="flex flex-col items-end gap-1.5 shrink-0">
+                      <div className="flex flex-col items-end gap-1 shrink-0">
                         {Boolean((m.config_json as any)?.parent_institution_id || (m.config_json as any)?.is_branch) && (
-                          <span className="px-2.5 py-1 rounded-full text-[8px] font-black uppercase tracking-widest bg-purple-500/15 text-purple-600 dark:text-purple-300 border border-purple-300/80 dark:border-purple-800/60 flex items-center gap-1">
+                          <span className="px-2 py-0.5 rounded-full text-[8px] font-black uppercase tracking-wider bg-purple-500/15 text-purple-600 dark:text-purple-300 border border-purple-300/80 dark:border-purple-800/60 flex items-center gap-1">
                             <GitFork size={10} />
                             <span>শাখা</span>
                           </span>
                         )}
-                        <div className={`px-3 py-1 rounded-full text-[8px] font-black uppercase tracking-widest ${m.is_active ? 'bg-emerald-500/10 text-emerald-500' : 'bg-red-500/10 text-red-500'}`}>
+                        <div className={`px-2.5 py-0.5 sm:py-1 rounded-full text-[8px] font-black uppercase tracking-wider ${m.is_active ? 'bg-emerald-500/10 text-emerald-500' : 'bg-red-500/10 text-red-500'}`}>
                           {m.is_active ? 'Active' : 'Blocked'}
                         </div>
                       </div>
                     </div>
                     
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className={`px-3 py-1 rounded-lg text-[9px] font-black uppercase tracking-widest ${madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-400' : 'bg-slate-100 text-slate-500'}`}>
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                      <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                        <span className={`px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-lg text-[9px] font-black uppercase tracking-wider ${madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-400' : 'bg-slate-100 text-slate-500'}`}>
                           {m.institution_type === 'choching' ? 'Choching' : (m.institution_type || 'madrasah')}
                         </span>
-                        <span className="px-3 py-1 rounded-lg text-[9px] font-black uppercase tracking-widest bg-blue-500/10 text-blue-600">
+                        <span className="px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-lg text-[9px] font-black uppercase tracking-wider bg-blue-500/10 text-blue-600">
                           Students: {m.student_count || 0}
                         </span>
                         {(m.teacher_count || 0) > 0 && (
-                          <span className={`px-3 py-1 rounded-lg text-[9px] font-black uppercase tracking-widest ${madrasah?.theme === 'dark' ? 'bg-slate-800 text-teal-400' : 'bg-teal-50 text-teal-600'}`}>
+                          <span className={`px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-lg text-[9px] font-black uppercase tracking-wider ${madrasah?.theme === 'dark' ? 'bg-slate-800 text-teal-400' : 'bg-teal-50 text-teal-600'}`}>
                             {m.teacher_count} Teachers
                           </span>
                         )}
-                        <span className="px-3 py-1 rounded-lg text-[9px] font-black uppercase tracking-widest bg-blue-500/10 text-blue-600">
+                        <span className="px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-lg text-[9px] font-black uppercase tracking-wider bg-blue-500/10 text-blue-600">
                           SMS: {m.sms_balance || 0}
                         </span>
-                        <span className="px-3 py-1 rounded-lg text-[9px] font-black uppercase tracking-widest bg-emerald-500/10 text-emerald-600 font-mono">
+                        <span className="px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-lg text-[9px] font-black uppercase tracking-wider bg-emerald-500/10 text-emerald-600 font-mono">
                           Voice: ৳{Number(m.balance || 0).toFixed(2)}
                         </span>
+                        {(() => {
+                          const cardBilling = calculateSubscriptionBilling({
+                            studentCount: m.student_count || 0,
+                            packageRate: (m.config_json as any)?.package_rate || 0,
+                            customSubscriptionFee: m.custom_subscription_fee,
+                            configJson: m.config_json,
+                          });
+                          return (
+                            <>
+                              {cardBilling.netMonthlyRate > 0 && (
+                                <span
+                                  title={cardBilling.rateMode === 'fixed' ? 'Fixed Monthly Rate' : 'Auto Monthly Rate'}
+                                  className={`px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-lg text-[9px] font-black font-noto tracking-wide ${
+                                    cardBilling.rateMode === 'fixed'
+                                      ? (madrasah?.theme === 'dark' ? 'bg-amber-500/15 text-amber-300 border border-amber-500/25' : 'bg-amber-50 text-amber-700 border border-amber-200/80')
+                                      : (madrasah?.theme === 'dark' ? 'bg-indigo-500/15 text-indigo-300 border border-indigo-500/25' : 'bg-indigo-50 text-indigo-700 border border-indigo-200/80')
+                                  }`}
+                                >
+                                  {cardBilling.netMonthlyRate}৳/মাস
+                                </span>
+                              )}
+                              {cardBilling.activeAddons.map((addon) => (
+                                <span
+                                  key={addon.key}
+                                  title={`${addon.labelEn} (${addon.isFree ? 'Free' : `+${addon.price}৳/mo`})`}
+                                  className={`px-2 py-0.5 sm:py-1 rounded-lg text-[9px] font-black uppercase tracking-wider ${
+                                    addon.key === 'public_website'
+                                      ? (madrasah?.theme === 'dark' ? 'bg-sky-500/15 text-sky-300' : 'bg-sky-50 text-sky-700 border border-sky-200/70')
+                                      : addon.key === 'hostel_library'
+                                        ? (madrasah?.theme === 'dark' ? 'bg-violet-500/15 text-violet-300' : 'bg-violet-50 text-violet-700 border border-violet-200/70')
+                                        : (madrasah?.theme === 'dark' ? 'bg-emerald-500/15 text-emerald-300' : 'bg-emerald-50 text-emerald-700 border border-emerald-200/70')
+                                  }`}
+                                >
+                                  {addon.shortBadge}
+                                </span>
+                              ))}
+                            </>
+                          );
+                        })()}
                       </div>
 
-                      <div className="flex items-center gap-2 relative z-10">
+                      <div className="flex items-center gap-2 relative z-10 shrink-0 pt-1 sm:pt-0 border-t border-slate-100/80 dark:border-slate-800/80 sm:border-0 justify-end">
                         <button
                           type="button"
                           onClick={(e) => {
@@ -4242,34 +4332,34 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                           }}
                           title="সেটআপ / এক্সেল"
                           aria-label="সেটআপ / এক্সেল"
-                          className="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center hover:bg-indigo-100 transition-colors cursor-pointer"
+                          className="w-10 h-10 sm:w-8 sm:h-8 rounded-xl sm:rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center hover:bg-indigo-100 transition-colors cursor-pointer"
                         >
-                          <FileSpreadsheet size={14} />
+                          <FileSpreadsheet size={15} />
                         </button>
                         <button
                           onClick={(e) => {
                             e.stopPropagation();
                             if (onNavigateToVoiceBroadcast) onNavigateToVoiceBroadcast([m.id]);
                           }} 
-                          className="w-8 h-8 rounded-lg bg-orange-50 text-orange-600 flex items-center justify-center hover:bg-orange-100 transition-colors"
+                          className="w-10 h-10 sm:w-8 sm:h-8 rounded-xl sm:rounded-lg bg-orange-50 text-orange-600 flex items-center justify-center hover:bg-orange-100 transition-colors"
                         >
-                          <Mic size={14} />
+                          <Mic size={15} />
                         </button>
-                        <a href={`tel:${m.phone}`} onClick={e => e.stopPropagation()} className="w-8 h-8 rounded-lg bg-green-50 text-green-600 flex items-center justify-center hover:bg-green-100 transition-colors">
-                          <PhoneCall size={14} />
+                        <a href={`tel:${m.phone}`} onClick={e => e.stopPropagation()} className="w-10 h-10 sm:w-8 sm:h-8 rounded-xl sm:rounded-lg bg-green-50 text-green-600 flex items-center justify-center hover:bg-green-100 transition-colors">
+                          <PhoneCall size={15} />
                         </a>
-                        <a href={`https://wa.me/${m.phone?.replace('+', '')}`} onClick={e => e.stopPropagation()} target="_blank" rel="noopener noreferrer" className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center hover:bg-emerald-100 transition-colors">
-                          <MessageCircle size={14} />
+                        <a href={`https://wa.me/${m.phone?.replace('+', '')}`} onClick={e => e.stopPropagation()} target="_blank" rel="noopener noreferrer" className="w-10 h-10 sm:w-8 sm:h-8 rounded-xl sm:rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center hover:bg-emerald-100 transition-colors">
+                          <MessageCircle size={15} />
                         </a>
                       </div>
                     </div>
 
-                    <div className="absolute bottom-0 right-0 p-4 opacity-0 group-hover:opacity-100 transition-opacity">
+                    <div className="absolute bottom-0 right-0 p-4 opacity-0 group-hover:opacity-100 transition-opacity hidden sm:block">
                       <ChevronRight size={20} className="text-blue-500" />
                     </div>
                   </div>
                 )) : (
-                  <div className={`col-span-full text-center py-24 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800' : 'bg-slate-50 border-slate-200'} rounded-[3rem] border-2 border-dashed`}>
+                  <div className={`col-span-full text-center py-14 sm:py-24 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800' : 'bg-slate-50 border-slate-200'} rounded-2xl sm:rounded-[2.5rem] border-2 border-dashed`}>
                     <div className="w-20 h-20 bg-slate-100 rounded-full flex items-center justify-center mx-auto mb-4">
                       <Search size={32} className="text-slate-300" />
                     </div>
@@ -4297,16 +4387,16 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                     initial={{ y: 100, opacity: 0 }}
                     animate={{ y: 0, opacity: 1 }}
                     exit={{ y: 100, opacity: 0 }}
-                    className="fixed bottom-28 sm:bottom-10 left-1/2 -translate-x-1/2 z-[500] w-[92%] max-w-2xl"
+                    className="fixed bottom-24 sm:bottom-10 left-1/2 -translate-x-1/2 z-[500] w-[94%] max-w-2xl"
                   >
-                    <div className="bg-[#1E3A8A] text-white p-4 sm:p-6 rounded-[2.5rem] shadow-2xl flex flex-col sm:flex-row items-center justify-between gap-4 border border-blue-400/20 backdrop-blur-md">
-                      <div className="flex items-center gap-4">
-                        <div className="w-12 h-12 bg-blue-500 rounded-2xl flex items-center justify-center font-black text-lg">
+                    <div className="bg-[#1E3A8A] text-white p-3.5 sm:p-5 md:p-6 rounded-2xl sm:rounded-[2.5rem] shadow-2xl flex flex-col sm:flex-row items-center justify-between gap-3 sm:gap-4 border border-blue-400/20 backdrop-blur-md">
+                      <div className="flex items-center gap-3 sm:gap-4 w-full sm:w-auto min-w-0">
+                        <div className="w-10 h-10 sm:w-12 sm:h-12 shrink-0 bg-blue-500 rounded-xl sm:rounded-2xl flex items-center justify-center font-black text-base sm:text-lg">
                           {selectedInstIds.length}
                         </div>
-                        <div>
-                          <p className="text-[10px] font-black uppercase tracking-[0.2em] text-blue-300">নির্বাচিত প্রতিষ্ঠান</p>
-                          <h4 className="font-bold text-base leading-tight">গ্রুপ কমিউনিকেশন</h4>
+                        <div className="min-w-0">
+                          <p className="text-[10px] font-black uppercase tracking-wider sm:tracking-[0.2em] text-blue-300 truncate">নির্বাচিত প্রতিষ্ঠান</p>
+                          <h4 className="font-bold text-sm sm:text-base leading-tight truncate">গ্রুপ কমিউনিকেশন</h4>
                         </div>
                       </div>
                       
@@ -4316,9 +4406,9 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                             const selected = madrasahs.filter(m => selectedInstIds.includes(m.id));
                             setCommsModal({ show: true, institutions: selected, type: 'sms' });
                           }}
-                          className="flex-1 sm:flex-none h-12 px-6 bg-blue-500 hover:bg-blue-400 text-white rounded-xl font-black text-[10px] uppercase tracking-widest flex items-center justify-center gap-2 transition-all active:scale-95"
+                          className="flex-1 sm:flex-none h-11 sm:h-12 px-3 sm:px-6 bg-blue-500 hover:bg-blue-400 text-white rounded-xl font-black text-[10px] uppercase tracking-wider sm:tracking-widest flex items-center justify-center gap-1.5 sm:gap-2 transition-all active:scale-95 whitespace-nowrap"
                         >
-                          <MessageSquare size={16} /> SMS পাঠান
+                          <MessageSquare size={15} /> SMS পাঠান
                         </button>
                         <button 
                           onClick={() => {
@@ -4330,13 +4420,13 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                               setCommsModal({ show: true, institutions: selected, type: 'voice' });
                             }
                           }}
-                          className="flex-1 sm:flex-none h-12 px-6 bg-orange-500 hover:bg-orange-400 text-white rounded-xl font-black text-[10px] uppercase tracking-widest flex items-center justify-center gap-2 transition-all active:scale-95"
+                          className="flex-1 sm:flex-none h-11 sm:h-12 px-3 sm:px-6 bg-orange-500 hover:bg-orange-400 text-white rounded-xl font-black text-[10px] uppercase tracking-wider sm:tracking-widest flex items-center justify-center gap-1.5 sm:gap-2 transition-all active:scale-95 whitespace-nowrap"
                         >
-                          <Mic size={16} /> ভয়েস কল
+                          <Mic size={15} /> ভয়েস কল
                         </button>
                         <button 
                           onClick={() => setSelectedInstIds([])}
-                          className="w-12 h-12 bg-white/10 hover:bg-white/20 text-white rounded-xl flex items-center justify-center transition-all active:scale-95 text-xs font-black"
+                          className="w-11 h-11 sm:w-12 sm:h-12 shrink-0 bg-white/10 hover:bg-white/20 text-white rounded-xl flex items-center justify-center transition-all active:scale-95 text-xs font-black"
                         >
                           X
                         </button>
@@ -4605,23 +4695,23 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
           )}
 
           {view === 'approvals' && (
-            <div className="space-y-8 animate-in slide-in-from-bottom-5 duration-500">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h1 className={`text-2xl md:text-3xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'} font-noto tracking-tight`}>পেমেন্ট ম্যানেজমেন্ট</h1>
-                  <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mt-1">Approve and Manage Transactions</p>
+            <div className="space-y-5 sm:space-y-8 animate-in slide-in-from-bottom-5 duration-500">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <h1 className={`text-xl sm:text-2xl md:text-3xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'} font-noto tracking-tight truncate`}>পেমেন্ট ম্যানেজমেন্ট</h1>
+                  <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider sm:tracking-widest mt-0.5 sm:mt-1 truncate">Approve and Manage Transactions</p>
                 </div>
-                <button onClick={handleRefresh} disabled={isRefreshing} className={`w-12 h-12 flex items-center justify-center ${madrasah?.theme === 'dark' ? 'bg-slate-800 text-blue-400 border-slate-700' : 'bg-white text-blue-600 border-slate-200'} rounded-2xl active:scale-95 transition-all border shadow-sm disabled:opacity-50`}>
-                   <RefreshCw size={20} className={isRefreshing ? 'animate-spin' : ''} />
+                <button onClick={handleRefresh} disabled={isRefreshing} className={`w-10 h-10 sm:w-12 sm:h-12 shrink-0 flex items-center justify-center ${madrasah?.theme === 'dark' ? 'bg-slate-800 text-blue-400 border-slate-700' : 'bg-white text-blue-600 border-slate-200'} rounded-xl sm:rounded-2xl active:scale-95 transition-all border shadow-sm disabled:opacity-50`}>
+                   <RefreshCw size={18} className={isRefreshing ? 'animate-spin' : ''} />
                 </button>
               </div>
 
-              <div className={`p-5 rounded-2xl border ${madrasah?.theme === 'dark' ? 'bg-blue-900/20 border-blue-800/50 text-blue-200' : 'bg-blue-50 border-blue-100 text-blue-800'}`}>
-                <div className="flex items-start gap-3">
-                  <AlertCircle size={24} className="text-blue-500 shrink-0 mt-0.5" />
-                  <div>
-                    <h4 className="text-sm font-black mb-1">অটোমেটিক পেমেন্ট সিস্টেম</h4>
-                    <p className="text-xs font-bold opacity-80 leading-relaxed font-noto">
+              <div className={`p-3.5 sm:p-5 rounded-2xl border ${madrasah?.theme === 'dark' ? 'bg-blue-900/20 border-blue-800/50 text-blue-200' : 'bg-blue-50 border-blue-100 text-blue-800'}`}>
+                <div className="flex items-start gap-2.5 sm:gap-3">
+                  <AlertCircle size={20} className="text-blue-500 shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <h4 className="text-xs sm:text-sm font-black mb-1">অটোমেটিক পেমেন্ট সিস্টেম</h4>
+                    <p className="text-[11px] sm:text-xs font-bold opacity-80 leading-relaxed font-noto">
                       ইউজাররা যখন পেমেন্ট পেজে গিয়ে পরিমাণ লেখে, তখন একটি "অটো-পেমেন্টের অপেক্ষায়" রিকোয়েস্ট তৈরি হয়। তারা পেমেন্ট সম্পন্ন করলে Android Gateway অ্যাপের মাধ্যমে সেটি স্বয়ংক্রিয়ভাবে Approve হয়ে যাবে। 
                       <strong> আপনার ম্যানুয়ালি Approve করার দরকার নেই।</strong> শুধুমাত্র যদি কোনো কারণে Gateway কাজ না করে এবং ইউজার আপনাকে জানায়, তবেই TrxID মিলিয়ে ম্যানুয়ালি Approve করুন।
                     </p>
@@ -4629,10 +4719,10 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                 </div>
               </div>
 
-              <div className={`flex ${madrasah?.theme === 'dark' ? 'bg-slate-800' : 'bg-slate-100'} p-1.5 rounded-2xl`}>
+              <div className={`flex ${madrasah?.theme === 'dark' ? 'bg-slate-800' : 'bg-slate-100'} p-1 sm:p-1.5 rounded-xl sm:rounded-2xl gap-1`}>
                 <button 
                   onClick={() => setPaymentTab('sms')}
-                  className={`flex-1 py-3.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${paymentTab === 'sms' ? (madrasah?.theme === 'dark' ? 'bg-slate-700 text-blue-400 shadow-sm' : 'bg-white text-blue-600 shadow-sm') : 'text-slate-400'}`}
+                  className={`flex-1 min-h-[40px] py-2.5 sm:py-3.5 px-1.5 sm:px-3 rounded-lg sm:rounded-xl text-[10px] font-black uppercase tracking-normal sm:tracking-widest transition-all truncate ${paymentTab === 'sms' ? (madrasah?.theme === 'dark' ? 'bg-slate-700 text-blue-400 shadow-sm' : 'bg-white text-blue-600 shadow-sm') : 'text-slate-400'}`}
                 >
                   SMS Recharge
                 </button>
@@ -4640,13 +4730,13 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                   onClick={() => {
                     setPaymentTab('voice');
                   }}
-                  className={`flex-1 py-3.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${paymentTab === 'voice' ? (madrasah?.theme === 'dark' ? 'bg-slate-700 text-blue-400 shadow-sm' : 'bg-white text-blue-600 shadow-sm') : 'text-slate-400'}`}
+                  className={`flex-1 min-h-[40px] py-2.5 sm:py-3.5 px-1.5 sm:px-3 rounded-lg sm:rounded-xl text-[10px] font-black uppercase tracking-normal sm:tracking-widest transition-all truncate ${paymentTab === 'voice' ? (madrasah?.theme === 'dark' ? 'bg-slate-700 text-blue-400 shadow-sm' : 'bg-white text-blue-600 shadow-sm') : 'text-slate-400'}`}
                 >
                   Voice Recharge
                 </button>
                 <button 
                   onClick={() => setPaymentTab('subscription')}
-                  className={`flex-1 py-3.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${paymentTab === 'subscription' ? (madrasah?.theme === 'dark' ? 'bg-slate-700 text-blue-400 shadow-sm' : 'bg-white text-blue-600 shadow-sm') : 'text-slate-400'}`}
+                  className={`flex-1 min-h-[40px] py-2.5 sm:py-3.5 px-1.5 sm:px-3 rounded-lg sm:rounded-xl text-[10px] font-black uppercase tracking-normal sm:tracking-widest transition-all truncate ${paymentTab === 'subscription' ? (madrasah?.theme === 'dark' ? 'bg-slate-700 text-blue-400 shadow-sm' : 'bg-white text-blue-600 shadow-sm') : 'text-slate-400'}`}
                 >
                   Subscription
                 </button>
@@ -4899,26 +4989,26 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                 </div>
               )}
 
-              <div className="space-y-6">
-                  <div className="flex items-center justify-between px-2">
-                    <h2 className="text-[11px] font-black text-slate-400 uppercase tracking-[0.2em] flex items-center gap-2">
-                       <AlertCircle size={14} className="text-amber-400" /> Pending Requests ({paymentTab === 'sms' ? 'SMS' : paymentTab === 'voice' ? 'Voice' : 'Subscription'})
+              <div className="space-y-4 sm:space-y-6">
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                    <h2 className="text-[11px] font-black text-slate-400 uppercase tracking-wider sm:tracking-[0.2em] flex items-center gap-2">
+                       <AlertCircle size={14} className="text-amber-400 shrink-0" /> Pending Requests ({paymentTab === 'sms' ? 'SMS' : paymentTab === 'voice' ? 'Voice' : 'Subscription'})
                     </h2>
                   {pendingTrans.filter(tr => filterTransactionByTab(tr, paymentTab)).length > 0 && (
                     <button
                       onClick={() => setBulkDeleteTab(paymentTab)}
-                      className="text-[10px] font-black uppercase tracking-wider text-rose-500 hover:text-white bg-rose-500/10 hover:bg-rose-500 px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5"
+                      className="text-[10px] font-black uppercase tracking-wider text-rose-500 hover:text-white bg-rose-500/10 hover:bg-rose-500 px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 shrink-0"
                     >
                       <Trash2 size={12} /> Delete All Pending
                     </button>
                   )}
                 </div>
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-4">
                   {pendingTrans.filter(tr => filterTransactionByTab(tr, paymentTab)).length > 0 ? pendingTrans.filter(tr => filterTransactionByTab(tr, paymentTab)).map(tr => (
-                    <div key={tr.id} className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100 shadow-premium'} p-6 rounded-[2.5rem] border space-y-5 animate-in slide-in-from-left-4`}>
-                        <div className="flex items-center justify-between">
-                          <div className="flex flex-col">
-                            <div className="bg-emerald-500/10 text-emerald-600 px-4 py-2 rounded-2xl text-lg font-black">
+                    <div key={tr.id} className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100 shadow-premium'} p-4 sm:p-5 md:p-6 rounded-2xl sm:rounded-3xl md:rounded-[2.5rem] border space-y-4 sm:space-y-5 animate-in slide-in-from-left-4 min-w-0`}>
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex flex-col min-w-0">
+                            <div className="bg-emerald-500/10 text-emerald-600 px-3.5 py-1.5 sm:px-4 sm:py-2 rounded-xl sm:rounded-2xl text-base sm:text-lg font-black w-fit">
                                 {correctionAmounts[tr.id] ? correctionAmounts[tr.id] : tr.amount} ৳
                             </div>
                             {tr.metadata?.expected_amount && Number(tr.metadata.expected_amount) !== (correctionAmounts[tr.id] ? Number(correctionAmounts[tr.id]) : Number(tr.amount)) && (
@@ -4937,13 +5027,13 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                               </div>
                             )}
                           </div>
-                          <div className="text-[10px] font-black text-slate-400 uppercase flex items-center gap-1.5">
+                          <div className="text-[10px] font-black text-slate-400 uppercase flex items-center gap-1.5 shrink-0">
                              <Clock size={12} /> {new Date(tr.created_at).toLocaleDateString('bn-BD')}
                           </div>
                         </div>
-                      <div className="px-1 space-y-2">
+                      <div className="px-0.5 space-y-2 min-w-0">
                         <div className={`flex items-start justify-between gap-2`}>
-                          <p className={`text-lg font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'} font-noto leading-tight`}>
+                          <p className={`text-base sm:text-lg font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'} font-noto leading-tight break-words min-w-0 flex-1`}>
                             {tr.institutions?.config_json?.institute_code ? `[${tr.institutions.config_json.institute_code}] ` : ''}{tr.institutions?.name}
                           </p>
                           <div className="flex items-center gap-1.5 shrink-0">
@@ -4962,15 +5052,15 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                               </button>
                             )}
                             {tr.institutions?.reve_api_key && (
-                              <span className={`px-2 py-1 text-[9px] font-black uppercase tracking-widest rounded-lg border ${madrasah?.theme === 'dark' ? 'bg-purple-500/10 text-purple-400 border-purple-500/20' : 'bg-purple-50 text-purple-600 border-purple-100'} whitespace-nowrap`}>
+                              <span className={`px-2 py-1 text-[9px] font-black uppercase tracking-wider rounded-lg border ${madrasah?.theme === 'dark' ? 'bg-purple-500/10 text-purple-400 border-purple-500/20' : 'bg-purple-50 text-purple-600 border-purple-100'} whitespace-nowrap`}>
                                 Masking
                               </span>
                             )}
                           </div>
                         </div>
-                        <div className="flex flex-col gap-1">
+                        <div className="flex flex-col gap-1 min-w-0">
                            {tr.description && (
-                             <p className={`text-[10px] font-bold ${madrasah?.theme === 'dark' ? 'text-blue-400' : 'text-blue-600'} uppercase tracking-tight mb-1`}>
+                             <p className={`text-[10px] font-bold ${madrasah?.theme === 'dark' ? 'text-blue-400' : 'text-blue-600'} uppercase tracking-tight mb-1 break-words`}>
                                 {tr.description}
                              </p>
                            )}
@@ -4983,22 +5073,22 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                                ))}
                              </div>
                            )}
-                           <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">TrxID: <span className="text-blue-500 font-mono">{tr.transaction_id}</span></p>
+                           <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider break-all">TrxID: <span className="text-blue-500 font-mono">{tr.transaction_id}</span></p>
                            <p className={`text-xs font-black flex items-center gap-2 ${madrasah?.theme === 'dark' ? 'text-slate-300' : 'text-slate-700'}`}>
-                               <Smartphone size={14} className="text-blue-500" /> 
-                               বিকাশ নম্বর: <span className="font-mono">{tr.sender_phone || 'N/A'}</span>
+                               <Smartphone size={14} className="text-blue-500 shrink-0" /> 
+                               বিকাশ নম্বর: <span className="font-mono break-all">{tr.sender_phone || 'N/A'}</span>
                            </p>
                         </div>
                       </div>
                       
-                      <div className={`flex items-center justify-between ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700' : 'bg-slate-50 border-slate-100'} p-4 rounded-2xl border`}>
-                        <div className="flex items-center gap-3">
-                           <div className={`w-8 h-8 rounded-lg flex items-center justify-center ${smsEnabledMap[tr.id] ? 'bg-blue-500/20 text-blue-500' : 'bg-slate-200 text-slate-400'}`}>
+                      <div className={`flex items-center justify-between gap-3 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700' : 'bg-slate-50 border-slate-100'} p-3 sm:p-4 rounded-xl sm:rounded-2xl border`}>
+                        <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+                           <div className={`w-8 h-8 shrink-0 rounded-lg flex items-center justify-center ${smsEnabledMap[tr.id] ? 'bg-blue-500/20 text-blue-500' : 'bg-slate-200 text-slate-400'}`}>
                               <MessageSquare size={16} />
                            </div>
-                           <span className="text-[10px] font-black text-slate-500 uppercase tracking-tight">অ্যাপ্রুভ হলে SMS পাঠান</span>
+                           <span className="text-[10px] font-black text-slate-500 font-noto leading-snug">অ্যাপ্রুভ হলে SMS পাঠান</span>
                         </div>
-                        <button onClick={() => toggleSmsForRequest(tr.id)} className="transition-all active:scale-90">
+                        <button onClick={() => toggleSmsForRequest(tr.id)} className="transition-all active:scale-90 shrink-0">
                            {smsEnabledMap[tr.id] ? (
                              <ToggleRight className="text-blue-500" size={32} />
                            ) : (
@@ -5010,11 +5100,11 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                       <div className="space-y-3">
                         <div className="grid grid-cols-1 gap-2">
                            <div className="space-y-1">
-                              <p className="text-[8px] font-black text-slate-400 uppercase tracking-widest px-1">টাকার পরিমাণ সংশোধন (প্রয়োজন হলে)</p>
+                              <p className="text-[9px] font-black text-slate-400 font-noto px-1">টাকার পরিমাণ সংশোধন (প্রয়োজন হলে)</p>
                               <input 
                                 type="number" 
                                 disabled={approvingIds.has(tr.id)}
-                                className={`w-full h-12 px-6 ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-50 border-slate-100 text-slate-900'} border rounded-2xl font-black text-sm text-center outline-none focus:border-blue-500/30 disabled:opacity-50 transition-all`} 
+                                className={`w-full h-11 sm:h-12 px-4 sm:px-6 ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-50 border-slate-100 text-slate-900'} border rounded-xl sm:rounded-2xl font-black text-sm text-center outline-none focus:border-blue-500/30 disabled:opacity-50 transition-all`} 
                                 value={correctionAmounts[tr.id] || ''} 
                                 onChange={(e) => {
                                   const val = e.target.value;
@@ -5034,7 +5124,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                            {paymentTab === 'sms' && !tr.description?.toLowerCase().includes('subscription') && tr.module !== 'subscription' && (
                              <div className="flex flex-col gap-2">
                                <div className="space-y-1">
-                                  <p className="text-[8px] font-black text-slate-400 uppercase tracking-widest px-1">রেট ধরণ</p>
+                                  <p className="text-[9px] font-black text-slate-400 font-noto px-1">রেট ধরণ</p>
                                   <div className={`flex p-1 rounded-xl border ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700' : 'bg-white border-slate-100'}`}>
                                      <button 
                                        onClick={() => {
@@ -5067,11 +5157,11 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                                   </div>
                                </div>
                                <div className="space-y-1">
-                                  <p className="text-[8px] font-black text-slate-400 uppercase tracking-widest px-1">SMS সংখ্যা</p>
+                                  <p className="text-[9px] font-black text-slate-400 font-noto px-1">SMS সংখ্যা</p>
                                   <input 
                                     type="number" 
                                     disabled={approvingIds.has(tr.id)}
-                                    className={`w-full h-12 px-6 ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-50 border-slate-100 text-slate-900'} border rounded-2xl font-black text-sm text-center outline-none focus:border-blue-500/30 disabled:opacity-50 transition-all`} 
+                                    className={`w-full h-11 sm:h-12 px-4 sm:px-6 ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-50 border-slate-100 text-slate-900'} border rounded-xl sm:rounded-2xl font-black text-sm text-center outline-none focus:border-blue-500/30 disabled:opacity-50 transition-all`} 
                                     value={smsToCredit[tr.id] || ''} 
                                     onChange={(e) => setSmsToCredit({...smsToCredit, [tr.id]: e.target.value})} 
                                     placeholder="SMS Quantity" 
@@ -5083,7 +5173,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                         <button 
                           onClick={() => approveTransaction(tr)} 
                           disabled={approvingIds.has(tr.id) || (paymentTab === 'sms' && !tr.description?.toLowerCase().includes('subscription') && tr.module !== 'subscription' && !smsToCredit[tr.id])}
-                          className={`w-full h-14 font-black rounded-2xl text-sm active:scale-95 transition-all flex items-center justify-center gap-2 ${tr.transaction_id?.startsWith('PENDING_') ? 'bg-amber-100 text-amber-700 hover:bg-amber-200 shadow-sm border border-amber-200' : 'bg-blue-600 text-white shadow-lg shadow-blue-600/20 disabled:bg-slate-300 disabled:shadow-none'}`}
+                          className={`w-full h-12 sm:h-14 font-black rounded-xl sm:rounded-2xl text-sm active:scale-95 transition-all flex items-center justify-center gap-2 ${tr.transaction_id?.startsWith('PENDING_') ? 'bg-amber-100 text-amber-700 hover:bg-amber-200 shadow-sm border border-amber-200' : 'bg-blue-600 text-white shadow-lg shadow-blue-600/20 disabled:bg-slate-300 disabled:shadow-none'}`}
                         >
                           {approvingIds.has(tr.id) ? <Loader2 className="animate-spin" size={20} /> : <><CheckCircle size={18} /> {tr.transaction_id?.startsWith('PENDING_') ? 'ম্যানুয়ালি অনুমোদন দিন' : 'অনুমোদন দিন'}</>}
                         </button>
@@ -5093,16 +5183,16 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                         <button 
                           onClick={() => setRejectConfirm(tr)} 
                           disabled={approvingIds.has(tr.id)}
-                          className={`w-full h-12 ${madrasah?.theme === 'dark' ? 'bg-red-500/10 text-red-400 border-red-500/20' : 'bg-red-50 text-red-500 border-red-100'} font-black rounded-2xl text-xs active:scale-95 transition-all border disabled:opacity-50`}
+                          className={`w-full h-11 sm:h-12 ${madrasah?.theme === 'dark' ? 'bg-red-500/10 text-red-400 border-red-500/20' : 'bg-red-50 text-red-500 border-red-100'} font-black rounded-xl sm:rounded-2xl text-xs active:scale-95 transition-all border disabled:opacity-50`}
                         >
                           রিকোয়েস্ট বাতিল করুন
                         </button>
                       </div>
                     </div>
                   )) : (
-                    <div className={`col-span-full text-center py-24 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800' : 'bg-slate-50 border-slate-200'} rounded-[3rem] border-2 border-dashed`}>
-                      <div className="w-16 h-16 bg-slate-100 rounded-full flex items-center justify-center mx-auto mb-4">
-                        <AlertCircle size={28} className="text-slate-300" />
+                    <div className={`col-span-full text-center py-14 sm:py-24 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800' : 'bg-slate-50 border-slate-200'} rounded-2xl sm:rounded-[2.5rem] border-2 border-dashed`}>
+                      <div className="w-14 h-14 sm:w-16 sm:h-16 bg-slate-100 rounded-full flex items-center justify-center mx-auto mb-3 sm:mb-4">
+                        <AlertCircle size={26} className="text-slate-300" />
                       </div>
                       <p className="text-slate-400 text-[10px] font-black uppercase tracking-widest">No Pending Requests</p>
                     </div>
@@ -5110,21 +5200,21 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                 </div>
               </div>
 
-              <div className="space-y-6 pt-8 border-t border-slate-100">
-                <div className="flex items-center justify-between px-2">
-                   <h2 className="text-[11px] font-black text-slate-400 uppercase tracking-[0.2em] flex items-center gap-2 font-noto">
-                      <History size={14} className="text-blue-400" /> বিগত ৩০ দিনের ইতিহাস ({paymentTab === 'sms' ? 'SMS' : paymentTab === 'voice' ? 'Voice' : 'Subscription'})
+              <div className="space-y-4 sm:space-y-6 pt-6 sm:pt-8 border-t border-slate-100">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                   <h2 className="text-[11px] font-black text-slate-400 uppercase tracking-wider sm:tracking-[0.2em] flex items-center gap-2 font-noto">
+                      <History size={14} className="text-blue-400 shrink-0" /> বিগত ৩০ দিনের ইতিহাস ({paymentTab === 'sms' ? 'SMS' : paymentTab === 'voice' ? 'Voice' : 'Subscription'})
                    </h2>
-                   <span className="text-[10px] font-black text-slate-400 bg-slate-100 dark:bg-slate-800 px-3 py-1 rounded-full border dark:border-slate-700 font-noto">
+                   <span className="text-[10px] font-black text-slate-400 bg-slate-100 dark:bg-slate-800 px-3 py-1 rounded-full border dark:border-slate-700 font-noto shrink-0">
                       গত ৩০ দিন
                    </span>
                 </div>
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
                   {transactionHistory.filter(tr => filterTransactionByTab(tr, paymentTab) && isWithinLast30Days(tr.created_at)).length > 0 ? transactionHistory.filter(tr => filterTransactionByTab(tr, paymentTab) && isWithinLast30Days(tr.created_at)).map(tr => (
-                    <div key={tr.id} className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100 shadow-premium'} p-5 rounded-[2rem] border flex items-center justify-between group hover:border-blue-500/30 transition-all`}>
+                    <div key={tr.id} className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100 shadow-premium'} p-3.5 sm:p-5 rounded-2xl sm:rounded-[2rem] border flex items-center justify-between gap-3 group hover:border-blue-500/30 transition-all min-w-0`}>
                        <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2 mb-1">
-                             <p className={`text-lg font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'} leading-none`}>{tr.amount} ৳</p>
+                             <p className={`text-base sm:text-lg font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'} leading-none`}>{tr.amount} ৳</p>
                              <span className={`text-[8px] font-black uppercase px-2 py-0.5 rounded-full ${tr.status === 'approved' ? 'bg-emerald-500/10 text-emerald-500' : 'bg-red-500/10 text-red-500'}`}>
                                 {tr.status}
                              </span>
@@ -5132,23 +5222,23 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                           <p className={`text-xs font-black ${madrasah?.theme === 'dark' ? 'text-slate-300' : 'text-slate-700'} font-noto truncate`}>
                              {tr.institutions?.config_json?.institute_code ? `[${tr.institutions.config_json.institute_code}] ` : ''}{tr.institutions?.name}
                           </p>
-                          <p className="text-[10px] font-bold text-slate-400 mt-1 flex items-center gap-2">
-                             <Smartphone size={10} /> {tr.sender_phone || 'N/A'}
+                          <p className="text-[10px] font-bold text-slate-400 mt-1 flex items-center gap-1.5 flex-wrap">
+                             <Smartphone size={10} className="shrink-0" /> {tr.sender_phone || 'N/A'}
                              {tr.sms_count && <span className="text-blue-500 font-black">({tr.sms_count} SMS)</span>}
                           </p>
-                          <div className="flex items-center gap-2 mt-2 text-slate-400">
+                          <div className="flex items-center gap-2 mt-1.5 text-slate-400">
                              <Clock size={10} />
                              <p className="text-[9px] font-bold">{new Date(tr.created_at).toLocaleDateString('bn-BD')}</p>
                           </div>
                        </div>
-                       <div className="text-right ml-4 shrink-0">
+                       <div className="text-right shrink-0 max-w-[110px] sm:max-w-[140px]">
                           <p className="text-[8px] font-black text-slate-300 uppercase tracking-tighter">TrxID</p>
-                          <p className="text-[10px] font-black text-blue-500 font-mono uppercase leading-tight">{tr.transaction_id}</p>
+                          <p className="text-[10px] font-black text-blue-500 font-mono uppercase leading-tight break-all">{tr.transaction_id}</p>
                        </div>
                     </div>
                   )) : (
-                    <div className={`col-span-full text-center py-20 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800' : 'bg-slate-50 border-slate-200'} rounded-[2.5rem] border-2 border-dashed`}>
-                       <p className="text-slate-400 text-[10px] font-black uppercase tracking-widest font-noto">বিগত ৩০ দিনে কোনো ইতিহাস পাওয়া যায়নি</p>
+                    <div className={`col-span-full text-center py-14 sm:py-20 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800' : 'bg-slate-50 border-slate-200'} rounded-2xl sm:rounded-[2.5rem] border-2 border-dashed`}>
+                       <p className="text-slate-400 text-[10px] font-black uppercase tracking-wider font-noto">বিগত ৩০ দিনে কোনো ইতিহাস পাওয়া যায়নি</p>
                     </div>
                   )}
                 </div>
@@ -5174,40 +5264,40 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
           )}
 
           {view === 'details' && selectedUser && (
-             <div className="animate-in slide-in-from-right-10 duration-500 pb-24 space-y-8 pt-2">
+             <div className="animate-in slide-in-from-right-10 duration-500 pb-24 space-y-5 sm:space-y-8 pt-1 sm:pt-2 min-w-0">
                 {/* Header */}
-                <div className="flex items-center gap-4">
-                   <button onClick={() => { activeDetailsRequestIdRef.current = null; setIsLoadingUserDetails(false); setView('list'); }} className={`w-12 h-12 shrink-0 ${madrasah?.theme === 'dark' ? 'bg-slate-800 text-blue-400 border-slate-700 hover:bg-slate-700' : 'bg-white text-blue-600 border-slate-200 hover:bg-slate-50'} rounded-2xl flex items-center justify-center active:scale-95 transition-all border shadow-sm`}>
-                      <ArrowLeft size={24} strokeWidth={2.5} />
+                <div className="flex items-center gap-3 sm:gap-4 min-w-0">
+                   <button onClick={() => { activeDetailsRequestIdRef.current = null; setIsLoadingUserDetails(false); setView('list'); }} className={`w-11 h-11 sm:w-12 sm:h-12 shrink-0 ${madrasah?.theme === 'dark' ? 'bg-slate-800 text-blue-400 border-slate-700 hover:bg-slate-700' : 'bg-white text-blue-600 border-slate-200 hover:bg-slate-50'} rounded-xl sm:rounded-2xl flex items-center justify-center active:scale-95 transition-all border shadow-sm`}>
+                      <ArrowLeft size={20} strokeWidth={2.5} />
                    </button>
                    <div className="min-w-0 flex-1">
-                      <h1 className={`text-2xl md:text-3xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'} font-noto truncate tracking-tight`}>Institution Details</h1>
-                      <p className="text-[10px] md:text-xs font-bold text-slate-400 uppercase tracking-widest mt-0.5 truncate">ID: {selectedUser.id}</p>
+                      <h1 className={`text-lg sm:text-2xl md:text-3xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'} font-noto truncate tracking-tight`}>Institution Details</h1>
+                      <p className="text-[10px] md:text-xs font-bold text-slate-400 uppercase tracking-wider sm:tracking-widest mt-0.5 truncate">ID: {selectedUser.id}</p>
                    </div>
                 </div>
 
-                <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800 shadow-none' : 'bg-white border-slate-200 shadow-premium'} rounded-[3rem] p-6 md:p-10 border space-y-10`}>
+                <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800 shadow-none' : 'bg-white border-slate-200 shadow-premium'} rounded-2xl sm:rounded-3xl md:rounded-[2.5rem] p-3.5 sm:p-6 md:p-8 border space-y-5 sm:space-y-8 min-w-0`}>
                    {/* Profile Header */}
-                   <div className="flex flex-col md:flex-row items-center gap-8 text-center md:text-left">
-                      <div className={`w-32 h-32 shrink-0 ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700' : 'bg-slate-50 border-white'} rounded-[2.5rem] flex items-center justify-center border-4 shadow-xl overflow-hidden relative group`}>
-                         {selectedUser.logo_url ? <img src={selectedUser.logo_url} className="w-full h-full object-contain" /> : <UserIcon size={56} className="text-slate-300" />}
+                   <div className="flex flex-col md:flex-row items-center gap-4 sm:gap-6 md:gap-8 text-center md:text-left min-w-0">
+                      <div className={`w-20 h-20 sm:w-24 sm:h-24 md:w-28 md:h-28 shrink-0 ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700' : 'bg-slate-50 border-white'} rounded-2xl sm:rounded-[2rem] flex items-center justify-center border-4 shadow-xl overflow-hidden relative group`}>
+                         {selectedUser.logo_url ? <img src={selectedUser.logo_url} className="w-full h-full object-contain" /> : <UserIcon size={40} className="text-slate-300 sm:w-12 sm:h-12" />}
                          <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center backdrop-blur-sm cursor-pointer">
-                            <Camera size={24} className="text-white" />
+                            <Camera size={22} className="text-white" />
                          </div>
                       </div>
-                      <div className="flex-1 space-y-4">
-                        <h2 className={`text-3xl md:text-4xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'} font-noto leading-tight tracking-tight`}>{selectedUser.name}</h2>
-                        <div className="flex flex-wrap items-center justify-center md:justify-start gap-3">
+                      <div className="flex-1 min-w-0 space-y-2.5 sm:space-y-3.5 w-full">
+                        <h2 className={`text-xl sm:text-2xl md:text-3xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'} font-noto leading-tight tracking-tight break-words`}>{selectedUser.name}</h2>
+                        <div className="flex flex-wrap items-center justify-center md:justify-start gap-2 sm:gap-2.5">
                           {Boolean((selectedUser.config_json as any)?.parent_institution_id || (selectedUser.config_json as any)?.is_branch) && (
-                            <div className="px-5 py-2 rounded-full text-[11px] font-black uppercase tracking-widest flex items-center gap-2 border bg-purple-500/15 text-purple-600 dark:text-purple-300 border-purple-300 dark:border-purple-800">
-                               <GitFork size={14} className="text-purple-600 dark:text-purple-400" />
+                            <div className="px-3 sm:px-4 py-1 sm:py-1.5 rounded-full text-[10px] sm:text-[11px] font-black uppercase tracking-normal sm:tracking-wider flex items-center gap-1.5 border bg-purple-500/15 text-purple-600 dark:text-purple-300 border-purple-300 dark:border-purple-800">
+                               <GitFork size={13} className="text-purple-600 dark:text-purple-400 shrink-0" />
                                <span>শাখা অ্যাকাউন্ট (Branch)</span>
                             </div>
                           )}
-                          <div className={`px-5 py-2 rounded-full text-[11px] font-black uppercase tracking-widest flex items-center gap-2 border ${editActive ? (madrasah?.theme === 'dark' ? 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20' : 'bg-emerald-50 text-emerald-600 border-emerald-200') : (madrasah?.theme === 'dark' ? 'bg-red-500/10 text-red-500 border-red-500/20' : 'bg-red-50 text-red-600 border-red-200')}`}>
-                             <Activity size={14} /> {editActive ? 'Active Portal' : 'Access Restricted'}
+                          <div className={`px-3 sm:px-4 py-1 sm:py-1.5 rounded-full text-[10px] sm:text-[11px] font-black uppercase tracking-normal sm:tracking-wider flex items-center gap-1.5 border ${editActive ? (madrasah?.theme === 'dark' ? 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20' : 'bg-emerald-50 text-emerald-600 border-emerald-200') : (madrasah?.theme === 'dark' ? 'bg-red-500/10 text-red-500 border-red-500/20' : 'bg-red-50 text-red-600 border-red-200')}`}>
+                             <Activity size={13} className="shrink-0" /> {editActive ? 'Active Portal' : 'Access Restricted'}
                           </div>
-                          <div className={`px-5 py-2 rounded-full text-[11px] font-black uppercase tracking-widest flex items-center gap-2 border ${madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-300 border-slate-700' : 'bg-slate-100 text-slate-600 border-slate-200'}`}>
+                          <div className={`px-3 sm:px-4 py-1 sm:py-1.5 rounded-full text-[10px] sm:text-[11px] font-black uppercase tracking-normal sm:tracking-wider flex items-center gap-1.5 border ${madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-300 border-slate-700' : 'bg-slate-100 text-slate-600 border-slate-200'}`}>
                              {editInstitutionType || 'Institution'}
                           </div>
                         </div>
@@ -5215,22 +5305,22 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                    </div>
 
                    {/* Stats Grid */}
-                   <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                      <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700' : 'bg-slate-50 border-slate-100'} p-6 rounded-[2rem] border flex flex-col justify-center group hover:border-blue-500/30 transition-all`}>
-                         <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1">
+                   <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
+                      <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700' : 'bg-slate-50 border-slate-100'} p-3.5 sm:p-5 rounded-2xl sm:rounded-3xl border flex flex-col justify-center min-w-0 group hover:border-blue-500/30 transition-all`}>
+                         <p className="text-[9px] sm:text-[10px] font-black text-slate-400 uppercase tracking-wider sm:tracking-widest mb-1 truncate">
                            {selectedUserChildBranches.length > 0 ? 'Total Students (সকল শাখা সহ)' : 'Students'}
                          </p>
-                         <h5 className={`text-3xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'} flex items-baseline gap-1.5`}>
+                         <h5 className={`text-xl sm:text-2xl md:text-3xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'} flex items-baseline gap-1 flex-wrap`}>
                            {selectedUserChildBranches.length > 0 ? ((selectedUser.student_count ?? userStats.students) || 0) : userStats.students}
                            {selectedUserChildBranches.length > 0 && Number((selectedUser.config_json as any)?.student_limit || 0) > 0 && (
-                             <span className="text-sm font-bold text-slate-400">
+                             <span className="text-xs sm:text-sm font-bold text-slate-400">
                                / {(selectedUser.config_json as any).student_limit}
                              </span>
                            )}
                          </h5>
                          {selectedUserChildBranches.length > 0 && (
                            <div className="space-y-0.5 mt-1">
-                             <p className="text-[9px] font-bold text-slate-400">
+                             <p className="text-[9px] font-bold text-slate-400 leading-snug">
                                মেইন ক্যাম্পাস: {selectedUser.direct_student_count ?? userStats.students} জন | শাখাগুলো: {Math.max(0, ((selectedUser.student_count ?? userStats.students) - (selectedUser.direct_student_count ?? userStats.students)))} জন
                              </p>
                              {Number((selectedUser.config_json as any)?.student_limit || 0) > 0 && (
@@ -5243,31 +5333,31 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                            </div>
                          )}
                       </div>
-                      <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700' : 'bg-slate-50 border-slate-100'} p-6 rounded-[2rem] border flex flex-col justify-center group hover:border-blue-500/30 transition-all`}>
-                         <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1">
+                      <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700' : 'bg-slate-50 border-slate-100'} p-3.5 sm:p-5 rounded-2xl sm:rounded-3xl border flex flex-col justify-center min-w-0 group hover:border-blue-500/30 transition-all`}>
+                         <p className="text-[9px] sm:text-[10px] font-black text-slate-400 uppercase tracking-wider sm:tracking-widest mb-1 truncate">
                            {selectedUserChildBranches.length > 0 ? 'Total Teachers (সকল শাখা সহ)' : 'Classes'}
                          </p>
-                         <h5 className={`text-3xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>
+                         <h5 className={`text-xl sm:text-2xl md:text-3xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>
                            {selectedUserChildBranches.length > 0 ? (selectedUser.teacher_count ?? 'N/A') : userStats.classes}
                          </h5>
                          {selectedUserChildBranches.length > 0 && (
-                           <p className="text-[9px] font-bold text-slate-400 mt-1">
+                           <p className="text-[9px] font-bold text-slate-400 mt-1 leading-snug">
                              মেইন ক্যাম্পাস: {selectedUser.direct_teacher_count ?? 'N/A'} জন | শ্রেণি: {userStats.classes}
                            </p>
                          )}
                       </div>
-                      <div className={`${madrasah?.theme === 'dark' ? 'bg-blue-500/10 border-blue-500/20' : 'bg-blue-50 border-blue-100'} p-6 rounded-[2rem] border flex flex-col justify-center group hover:border-blue-500/50 transition-all`}>
-                         <p className="text-[10px] font-black text-blue-500 uppercase tracking-widest mb-1">SMS Balance</p>
-                         <h5 className={`text-3xl font-black ${madrasah?.theme === 'dark' ? 'text-blue-400' : 'text-blue-600'}`}>{selectedUser.sms_balance || 0}</h5>
+                      <div className={`${madrasah?.theme === 'dark' ? 'bg-blue-500/10 border-blue-500/20' : 'bg-blue-50 border-blue-100'} p-3.5 sm:p-5 rounded-2xl sm:rounded-3xl border flex flex-col justify-center min-w-0 group hover:border-blue-500/50 transition-all`}>
+                         <p className="text-[9px] sm:text-[10px] font-black text-blue-500 uppercase tracking-wider sm:tracking-widest mb-1 truncate">SMS Balance</p>
+                         <h5 className={`text-xl sm:text-2xl md:text-3xl font-black ${madrasah?.theme === 'dark' ? 'text-blue-400' : 'text-blue-600'} break-words`}>{selectedUser.sms_balance || 0}</h5>
                          {selectedUserChildBranches.length > 0 && (
                            <p className="text-[9px] font-bold text-blue-400 mt-1">
                              সকল শাখার জন্য শেয়ার্ড
                            </p>
                          )}
                       </div>
-                      <div className={`${madrasah?.theme === 'dark' ? 'bg-emerald-500/10 border-emerald-500/20' : 'bg-emerald-50 border-emerald-100'} p-6 rounded-[2rem] border flex flex-col justify-center group hover:border-emerald-500/50 transition-all`}>
-                         <p className="text-[10px] font-black text-emerald-500 uppercase tracking-widest mb-1">Voice Balance</p>
-                         <h5 className={`text-3xl font-black ${madrasah?.theme === 'dark' ? 'text-emerald-400' : 'text-emerald-600'}`}>৳ {Number(selectedUser.balance || 0).toFixed(2)}</h5>
+                      <div className={`${madrasah?.theme === 'dark' ? 'bg-emerald-500/10 border-emerald-500/20' : 'bg-emerald-50 border-emerald-100'} p-3.5 sm:p-5 rounded-2xl sm:rounded-3xl border flex flex-col justify-center min-w-0 group hover:border-emerald-500/50 transition-all`}>
+                         <p className="text-[9px] sm:text-[10px] font-black text-emerald-500 uppercase tracking-wider sm:tracking-widest mb-1 truncate">Voice Balance</p>
+                         <h5 className={`text-xl sm:text-2xl md:text-3xl font-black ${madrasah?.theme === 'dark' ? 'text-emerald-400' : 'text-emerald-600'} break-words`}>৳ {Number(selectedUser.balance || 0).toFixed(2)}</h5>
                          {selectedUserChildBranches.length > 0 && (
                            <p className="text-[9px] font-bold text-emerald-500 mt-1">
                              সকল শাখার জন্য শেয়ার্ড
@@ -5278,33 +5368,33 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
 
                    {/* Branch Accounts List Section for Main Account */}
                    {selectedUserChildBranches.length > 0 && (
-                      <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-900/90 border-slate-800' : 'bg-purple-50/40 border-purple-100 shadow-sm'} p-6 rounded-[2.5rem] border space-y-6`}>
+                      <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-900/90 border-slate-800' : 'bg-purple-50/40 border-purple-100 shadow-sm'} p-3.5 sm:p-5 md:p-6 rounded-2xl sm:rounded-3xl border space-y-4 sm:space-y-6`}>
                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                            <div className="flex items-center gap-3">
-                               <div className="w-10 h-10 rounded-2xl bg-purple-500/10 text-purple-600 dark:text-purple-400 flex items-center justify-center">
-                                  <GitFork size={20} />
+                            <div className="flex items-start sm:items-center gap-3 min-w-0">
+                               <div className="w-9 h-9 sm:w-10 sm:h-10 shrink-0 rounded-xl sm:rounded-2xl bg-purple-500/10 text-purple-600 dark:text-purple-400 flex items-center justify-center">
+                                  <GitFork size={18} />
                                </div>
-                               <div>
-                                  <h3 className={`text-lg font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'} font-noto flex items-center gap-2`}>
-                                     শাখা অ্যাকাউন্টসমূহ (Child Branches)
+                               <div className="min-w-0">
+                                  <h3 className={`text-sm sm:text-lg font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'} font-noto flex flex-wrap items-center gap-2`}>
+                                     <span>শাখা অ্যাকাউন্টসমূহ (Child Branches)</span>
                                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-purple-500/15 text-purple-600 dark:text-purple-300 border border-purple-200 dark:border-purple-800">
                                         {selectedUserChildBranches.length} টি শাখা
                                      </span>
                                   </h3>
-                                  <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                                  <p className="text-[10px] font-bold text-slate-400 tracking-normal sm:tracking-wider mt-0.5">
                                      এই মেইন অ্যাকাউন্টের সকল শাখার ডাটা ও বিস্তারিত তালিকা
                                   </p>
                                </div>
                             </div>
                             <div className="flex items-center gap-2">
-                               <span className="text-xs font-black text-purple-600 dark:text-purple-400 bg-purple-100 dark:bg-purple-900/30 px-3 py-1.5 rounded-xl border border-purple-200 dark:border-purple-800">
+                               <span className="text-[11px] sm:text-xs font-black text-purple-600 dark:text-purple-400 bg-purple-100 dark:bg-purple-900/30 px-3 py-1.5 rounded-xl border border-purple-200 dark:border-purple-800">
                                   মোট শাখা শিক্ষার্থী: {selectedUserChildBranches.reduce((sum, b) => sum + (b.student_count || b.direct_student_count || 0), 0).toLocaleString('bn-BD')} জন
                                </span>
                             </div>
                          </div>
 
                          {/* Branch Cards Grid */}
-                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 sm:gap-4">
                             {selectedUserChildBranches.map((branch) => {
                                const bCode = (branch.config_json as any)?.institute_code || branch.id.slice(0, 8);
                                const bStudents = branch.student_count ?? branch.direct_student_count ?? 0;
@@ -5315,21 +5405,21 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                                      key={branch.id}
                                      className={`${
                                         madrasah?.theme === 'dark' ? 'bg-slate-800/80 border-slate-700/80 hover:border-purple-500/50' : 'bg-white border-purple-100 shadow-sm hover:border-purple-300'
-                                     } p-5 rounded-[2rem] border transition-all duration-300 flex flex-col justify-between space-y-4`}
+                                     } p-3.5 sm:p-5 rounded-2xl sm:rounded-3xl border transition-all duration-300 flex flex-col justify-between space-y-3.5 sm:space-y-4 min-w-0`}
                                   >
-                                     <div className="flex items-start justify-between gap-3">
-                                        <div className="flex items-center gap-3 min-w-0">
-                                           <div className={`w-12 h-12 rounded-2xl shrink-0 flex items-center justify-center border overflow-hidden ${
+                                     <div className="flex flex-wrap sm:flex-nowrap items-start justify-between gap-2.5 sm:gap-3">
+                                        <div className="flex items-center gap-3 min-w-0 flex-1">
+                                           <div className={`w-11 h-11 sm:w-12 sm:h-12 rounded-xl sm:rounded-2xl shrink-0 flex items-center justify-center border overflow-hidden ${
                                               madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700' : 'bg-purple-50 border-purple-100'
                                            }`}>
                                               {branch.logo_url ? (
                                                  <img src={branch.logo_url} alt={branch.name} className="w-full h-full object-contain" />
                                               ) : (
-                                                 <Building2 size={22} className="text-purple-500" />
+                                                 <Building2 size={20} className="text-purple-500" />
                                               )}
                                            </div>
-                                           <div className="min-w-0">
-                                              <div className="flex items-center gap-2">
+                                           <div className="min-w-0 flex-1">
+                                              <div className="flex items-center gap-1.5 flex-wrap">
                                                  <span className="text-[10px] font-black text-purple-600 dark:text-purple-400 bg-purple-50 dark:bg-purple-900/30 px-2 py-0.5 rounded-md font-mono border border-purple-200 dark:border-purple-800">
                                                     [{bCode}]
                                                  </span>
@@ -5339,7 +5429,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                                                     {branch.is_active ? 'Active' : 'Restricted'}
                                                  </span>
                                               </div>
-                                              <h4 className={`text-base font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'} font-noto truncate mt-0.5`}>
+                                              <h4 className={`text-sm sm:text-base font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'} font-noto truncate mt-0.5`}>
                                                  {branch.name}
                                               </h4>
                                               <p className="text-[10px] font-bold text-slate-400 truncate">
@@ -5350,7 +5440,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
 
                                         <button
                                            onClick={() => handleUserClick(branch)}
-                                           className="shrink-0 px-3.5 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-[10px] font-black uppercase tracking-wider shadow-sm active:scale-95 transition-all flex items-center gap-1.5 cursor-pointer"
+                                           className="w-full sm:w-auto shrink-0 px-3.5 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-[10px] font-black uppercase tracking-wider shadow-sm active:scale-95 transition-all flex items-center justify-center gap-1.5 cursor-pointer"
                                         >
                                            <Eye size={13} />
                                            <span>ভিউ প্রোফাইল</span>
@@ -5358,7 +5448,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                                      </div>
 
                                      {/* Stats Row */}
-                                     <div className="grid grid-cols-4 gap-2 pt-3 border-t border-slate-100 dark:border-slate-700/50 text-center">
+                                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-3 border-t border-slate-100 dark:border-slate-700/50 text-center">
                                         <div className="p-2 rounded-xl bg-slate-50 dark:bg-slate-900/50 border border-slate-100 dark:border-slate-800">
                                            <p className="text-[8px] font-black text-slate-400 uppercase">শিক্ষার্থী</p>
                                            <p className={`text-sm font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-800'}`}>
@@ -5391,46 +5481,46 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                       </div>
                    )}
 
-                   {/* Tab Navigation */}
-                   <div className="flex items-center gap-2 overflow-x-auto pb-4 custom-scrollbar -mx-6 px-6 md:mx-0 md:px-0">
+                   {/* Tab Navigation — 2-col grid on mobile, 3-col on sm, wrapping pill bar on lg */}
+                   <div className="grid grid-cols-2 sm:grid-cols-3 lg:flex lg:flex-wrap items-center gap-2">
                       <button 
                         onClick={() => setDetailsTab('institution')}
-                        className={`px-8 py-4 rounded-2xl font-black text-[11px] uppercase tracking-widest transition-all whitespace-nowrap flex items-center gap-3 shrink-0 ${detailsTab === 'institution' ? (madrasah?.theme === 'dark' ? 'bg-blue-500 text-white shadow-lg shadow-blue-500/20' : 'bg-blue-600 text-white shadow-lg shadow-blue-600/20') : (madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-400 border border-slate-700 hover:bg-slate-700' : 'bg-slate-100 text-slate-500 border border-slate-200 hover:bg-slate-200')}`}
+                        className={`min-h-[42px] px-3 sm:px-4 lg:px-6 py-2.5 sm:py-3 rounded-xl sm:rounded-2xl font-black text-[11px] font-noto tracking-normal lg:tracking-wider transition-all flex items-center justify-center lg:justify-start gap-1.5 sm:gap-2 min-w-0 ${detailsTab === 'institution' ? (madrasah?.theme === 'dark' ? 'bg-blue-500 text-white shadow-lg shadow-blue-500/20' : 'bg-blue-600 text-white shadow-lg shadow-blue-600/20') : (madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-400 border border-slate-700 hover:bg-slate-700' : 'bg-slate-100 text-slate-500 border border-slate-200 hover:bg-slate-200')}`}
                       >
-                         <Building2 size={18} /> {lang === 'bn' ? 'প্রতিষ্ঠান তথ্য' : 'Institution Info'}
+                         <Building2 size={15} className="shrink-0" /> <span className="truncate">{lang === 'bn' ? 'প্রতিষ্ঠান তথ্য' : 'Institution Info'}</span>
                       </button>
                       <button 
                         onClick={() => setDetailsTab('api')}
-                        className={`px-8 py-4 rounded-2xl font-black text-[11px] uppercase tracking-widest transition-all whitespace-nowrap flex items-center gap-3 shrink-0 ${detailsTab === 'api' ? (madrasah?.theme === 'dark' ? 'bg-blue-500 text-white shadow-lg shadow-blue-500/20' : 'bg-blue-600 text-white shadow-lg shadow-blue-600/20') : (madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-400 border border-slate-700 hover:bg-slate-700' : 'bg-slate-100 text-slate-500 border border-slate-200 hover:bg-slate-200')}`}
+                        className={`min-h-[42px] px-3 sm:px-4 lg:px-6 py-2.5 sm:py-3 rounded-xl sm:rounded-2xl font-black text-[11px] font-noto tracking-normal lg:tracking-wider transition-all flex items-center justify-center lg:justify-start gap-1.5 sm:gap-2 min-w-0 ${detailsTab === 'api' ? (madrasah?.theme === 'dark' ? 'bg-blue-500 text-white shadow-lg shadow-blue-500/20' : 'bg-blue-600 text-white shadow-lg shadow-blue-600/20') : (madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-400 border border-slate-700 hover:bg-slate-700' : 'bg-slate-100 text-slate-500 border border-slate-200 hover:bg-slate-200')}`}
                       >
-                         <Key size={18} /> {lang === 'bn' ? 'এপিআই সিকিউরিটি' : 'API Security'}
+                         <Key size={15} className="shrink-0" /> <span className="truncate">{lang === 'bn' ? 'এপিআই সিকিউরিটি' : 'API Security'}</span>
                       </button>
                       <button 
                         onClick={() => setDetailsTab('permissions')}
-                        className={`px-8 py-4 rounded-2xl font-black text-[11px] uppercase tracking-widest transition-all whitespace-nowrap flex items-center gap-3 shrink-0 ${detailsTab === 'permissions' ? (madrasah?.theme === 'dark' ? 'bg-blue-500 text-white shadow-lg shadow-blue-500/20' : 'bg-blue-600 text-white shadow-lg shadow-blue-600/20') : (madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-400 border border-slate-700 hover:bg-slate-700' : 'bg-slate-100 text-slate-500 border border-slate-200 hover:bg-slate-200')}`}
+                        className={`min-h-[42px] px-3 sm:px-4 lg:px-6 py-2.5 sm:py-3 rounded-xl sm:rounded-2xl font-black text-[11px] font-noto tracking-normal lg:tracking-wider transition-all flex items-center justify-center lg:justify-start gap-1.5 sm:gap-2 min-w-0 ${detailsTab === 'permissions' ? (madrasah?.theme === 'dark' ? 'bg-blue-500 text-white shadow-lg shadow-blue-500/20' : 'bg-blue-600 text-white shadow-lg shadow-blue-600/20') : (madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-400 border border-slate-700 hover:bg-slate-700' : 'bg-slate-100 text-slate-500 border border-slate-200 hover:bg-slate-200')}`}
                       >
-                         <Shield size={18} /> {lang === 'bn' ? 'পারমিশন' : 'Permissions'}
+                         <Shield size={15} className="shrink-0" /> <span className="truncate">{lang === 'bn' ? 'পারমিশন' : 'Permissions'}</span>
                       </button>
                       <button 
                         onClick={() => setDetailsTab('subscription')}
-                        className={`px-8 py-4 rounded-2xl font-black text-[11px] uppercase tracking-widest transition-all whitespace-nowrap flex items-center gap-3 shrink-0 ${detailsTab === 'subscription' ? (madrasah?.theme === 'dark' ? 'bg-blue-500 text-white shadow-lg shadow-blue-500/20' : 'bg-blue-600 text-white shadow-lg shadow-blue-600/20') : (madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-400 border border-slate-700 hover:bg-slate-700' : 'bg-slate-100 text-slate-500 border border-slate-200 hover:bg-slate-200')}`}
+                        className={`min-h-[42px] px-3 sm:px-4 lg:px-6 py-2.5 sm:py-3 rounded-xl sm:rounded-2xl font-black text-[11px] font-noto tracking-normal lg:tracking-wider transition-all flex items-center justify-center lg:justify-start gap-1.5 sm:gap-2 min-w-0 ${detailsTab === 'subscription' ? (madrasah?.theme === 'dark' ? 'bg-blue-500 text-white shadow-lg shadow-blue-500/20' : 'bg-blue-600 text-white shadow-lg shadow-blue-600/20') : (madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-400 border border-slate-700 hover:bg-slate-700' : 'bg-slate-100 text-slate-500 border border-slate-200 hover:bg-slate-200')}`}
                       >
-                         <CreditCard size={18} /> {lang === 'bn' ? 'সাবস্ক্রিপশন' : 'Subscription'}
+                         <CreditCard size={15} className="shrink-0" /> <span className="truncate">{lang === 'bn' ? 'সাবস্ক্রিপশন' : 'Subscription'}</span>
                       </button>
                       <button 
                         onClick={() => {
                           setDetailsTab('history');
                           if (selectedUser) fetchPaymentHistory(selectedUser.id);
                         }}
-                        className={`px-8 py-4 rounded-2xl font-black text-[11px] uppercase tracking-widest transition-all whitespace-nowrap flex items-center gap-3 shrink-0 ${detailsTab === 'history' ? (madrasah?.theme === 'dark' ? 'bg-blue-500 text-white shadow-lg shadow-blue-500/20' : 'bg-blue-600 text-white shadow-lg shadow-blue-600/20') : (madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-400 border border-slate-700 hover:bg-slate-700' : 'bg-slate-100 text-slate-500 border border-slate-200 hover:bg-slate-200')}`}
+                        className={`min-h-[42px] px-3 sm:px-4 lg:px-6 py-2.5 sm:py-3 rounded-xl sm:rounded-2xl font-black text-[11px] font-noto tracking-normal lg:tracking-wider transition-all flex items-center justify-center lg:justify-start gap-1.5 sm:gap-2 min-w-0 ${detailsTab === 'history' ? (madrasah?.theme === 'dark' ? 'bg-blue-500 text-white shadow-lg shadow-blue-500/20' : 'bg-blue-600 text-white shadow-lg shadow-blue-600/20') : (madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-400 border border-slate-700 hover:bg-slate-700' : 'bg-slate-100 text-slate-500 border border-slate-200 hover:bg-slate-200')}`}
                       >
-                         <History size={18} /> {lang === 'bn' ? 'ইতিহাস' : 'History'}
+                         <History size={15} className="shrink-0" /> <span className="truncate">{lang === 'bn' ? 'ইতিহাস' : 'History'}</span>
                       </button>
                       <button 
                         onClick={() => setDetailsTab('support')}
-                        className={`px-8 py-4 rounded-2xl font-black text-[11px] uppercase tracking-widest transition-all whitespace-nowrap flex items-center gap-3 shrink-0 ${detailsTab === 'support' ? (madrasah?.theme === 'dark' ? 'bg-indigo-500 text-white shadow-lg shadow-indigo-500/20' : 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/20') : (madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-400 border border-slate-700 hover:bg-slate-700' : 'bg-slate-100 text-slate-500 border border-slate-200 hover:bg-slate-200')}`}
+                        className={`min-h-[42px] px-3 sm:px-4 lg:px-6 py-2.5 sm:py-3 rounded-xl sm:rounded-2xl font-black text-[11px] font-noto tracking-normal lg:tracking-wider transition-all flex items-center justify-center lg:justify-start gap-1.5 sm:gap-2 min-w-0 ${detailsTab === 'support' ? (madrasah?.theme === 'dark' ? 'bg-indigo-500 text-white shadow-lg shadow-indigo-500/20' : 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/20') : (madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-400 border border-slate-700 hover:bg-slate-700' : 'bg-slate-100 text-slate-500 border border-slate-200 hover:bg-slate-200')}`}
                       >
-                         <Wrench size={18} /> {lang === 'bn' ? 'সেটআপ ও সাপোর্ট' : 'Setup & Support'}
+                         <Wrench size={15} className="shrink-0" /> <span className="truncate">{lang === 'bn' ? 'সেটআপ ও সাপোর্ট' : 'Setup & Support'}</span>
                       </button>
                    </div>
 
@@ -5448,40 +5538,40 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                         </div>
                       )}
                       {detailsTab === 'institution' && (
-                        <div className="space-y-6 animate-in fade-in slide-in-from-bottom-2 duration-300">
-                           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                              <div className="space-y-2">
-                                 <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">Institution Name</label>
-                                 <input type="text" readOnly={!canWrite('institution_info')} className={`w-full h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700 text-white focus:bg-slate-800' : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white'} border rounded-2xl px-6 font-black outline-none focus:border-blue-500 transition-all ${!canWrite('institution_info') ? 'cursor-not-allowed opacity-85' : ''}`} value={editName} onChange={(e) => setEditName(e.target.value)} />
+                        <div className="space-y-4 sm:space-y-6 animate-in fade-in slide-in-from-bottom-2 duration-300">
+                           <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 sm:gap-5 md:gap-6">
+                              <div className="space-y-1.5 sm:space-y-2">
+                                 <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider sm:tracking-widest px-1 sm:px-2">Institution Name</label>
+                                 <input type="text" readOnly={!canWrite('institution_info')} className={`w-full h-11 sm:h-12 md:h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700 text-white focus:bg-slate-800' : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white'} border rounded-xl sm:rounded-2xl px-3.5 sm:px-5 font-black text-sm outline-none focus:border-blue-500 transition-all ${!canWrite('institution_info') ? 'cursor-not-allowed opacity-85' : ''}`} value={editName} onChange={(e) => setEditName(e.target.value)} />
                               </div>
-                              <div className="space-y-2">
-                                 <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">Gmail / Email</label>
-                                 <input type="email" readOnly={!canWrite('institution_info')} className={`w-full h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700 text-white focus:bg-slate-800' : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white'} border rounded-2xl px-6 font-black outline-none focus:border-blue-500 transition-all ${!canWrite('institution_info') ? 'cursor-not-allowed opacity-85' : ''}`} value={editEmail} onChange={(e) => setEditEmail(e.target.value)} />
+                              <div className="space-y-1.5 sm:space-y-2">
+                                 <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider sm:tracking-widest px-1 sm:px-2">Gmail / Email</label>
+                                 <input type="email" readOnly={!canWrite('institution_info')} className={`w-full h-11 sm:h-12 md:h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700 text-white focus:bg-slate-800' : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white'} border rounded-xl sm:rounded-2xl px-3.5 sm:px-5 font-black text-sm outline-none focus:border-blue-500 transition-all ${!canWrite('institution_info') ? 'cursor-not-allowed opacity-85' : ''}`} value={editEmail} onChange={(e) => setEditEmail(e.target.value)} />
                               </div>
-                              <div className="space-y-2">
-                                 <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">Phone</label>
-                                 <input type="tel" readOnly={!canWrite('institution_info')} className={`w-full h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700 text-white focus:bg-slate-800' : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white'} border rounded-2xl px-6 font-black outline-none focus:border-blue-500 transition-all ${!canWrite('institution_info') ? 'cursor-not-allowed opacity-85' : ''}`} value={editPhone} onChange={(e) => setEditPhone(e.target.value)} />
+                              <div className="space-y-1.5 sm:space-y-2">
+                                 <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider sm:tracking-widest px-1 sm:px-2">Phone</label>
+                                 <input type="tel" readOnly={!canWrite('institution_info')} className={`w-full h-11 sm:h-12 md:h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700 text-white focus:bg-slate-800' : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white'} border rounded-xl sm:rounded-2xl px-3.5 sm:px-5 font-black text-sm outline-none focus:border-blue-500 transition-all ${!canWrite('institution_info') ? 'cursor-not-allowed opacity-85' : ''}`} value={editPhone} onChange={(e) => setEditPhone(e.target.value)} />
                               </div>
-                              <div className="space-y-2">
-                                 <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">User PIN / Password</label>
+                              <div className="space-y-1.5 sm:space-y-2">
+                                 <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider sm:tracking-widest px-1 sm:px-2">User PIN / Password</label>
                                  <div className="flex flex-col sm:flex-row gap-2">
                                     <div className="relative flex-1">
                                        <input
                                          type="text"
                                          readOnly={!(canWrite('institution_info') || canWrite('api_security'))}
-                                         className={`w-full h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700 text-white focus:bg-slate-800' : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white'} border rounded-2xl pl-6 pr-12 font-black outline-none focus:border-blue-500 transition-all ${!(canWrite('institution_info') || canWrite('api_security')) ? 'cursor-not-allowed opacity-85' : ''}`}
+                                         className={`w-full h-11 sm:h-12 md:h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700 text-white focus:bg-slate-800' : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white'} border rounded-xl sm:rounded-2xl pl-3.5 sm:pl-5 pr-11 font-black text-sm outline-none focus:border-blue-500 transition-all ${!(canWrite('institution_info') || canWrite('api_security')) ? 'cursor-not-allowed opacity-85' : ''}`}
                                          value={editPassword}
                                          onChange={(e) => setEditPassword(e.target.value)}
                                          placeholder="Enter PIN (4+) or Password (6+)"
                                        />
-                                       <Shield className="absolute right-4 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
+                                       <Shield className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={17} />
                                     </div>
                                     {(canWrite('institution_info') || canWrite('api_security')) && (
                                        <button
                                          type="button"
                                          onClick={handleInlinePasswordUpdate}
                                          disabled={isUpdatingPasswordInline || !editPassword.trim() || editPassword.trim() === initialUserPinRef.current}
-                                         className={`h-14 px-5 rounded-2xl font-black text-xs font-noto whitespace-nowrap flex items-center justify-center gap-2 transition-all shrink-0 ${
+                                         className={`h-11 sm:h-12 md:h-14 px-4 sm:px-5 rounded-xl sm:rounded-2xl font-black text-xs font-noto whitespace-nowrap flex items-center justify-center gap-2 transition-all shrink-0 ${
                                            isUpdatingPasswordInline || !editPassword.trim() || editPassword.trim() === initialUserPinRef.current
                                              ? (madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-500 border border-slate-700 cursor-not-allowed' : 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed')
                                              : 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-lg shadow-emerald-600/20 active:scale-95 cursor-pointer'
@@ -5493,39 +5583,39 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                                     )}
                                  </div>
                                  {editPassword.trim().length > 0 && editPassword.trim().length < 4 && editPassword.trim() !== initialUserPinRef.current && (
-                                   <p className="text-[11px] font-bold text-red-500 px-2 font-noto">
+                                   <p className="text-[11px] font-bold text-red-500 px-1 sm:px-2 font-noto">
                                      {lang === 'bn' ? 'কমপক্ষে ৪ অক্ষরের পাসওয়ার্ড/পিন দিন' : 'PIN/Password must be at least 4 characters'}
                                    </p>
                                  )}
                                  {editPassword.trim().length >= 4 && editPassword.trim().length < 6 && editPassword.trim() !== initialUserPinRef.current && (
-                                   <p className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 px-2 font-noto">
+                                   <p className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 px-1 sm:px-2 font-noto">
                                      {lang === 'bn' ? '৪–৫ অক্ষরের পিন/পাসওয়ার্ড লগইন অ্যাকাউন্টেও আপডেট হবে' : '4–5 char PIN/Password will also update the login account'}
                                    </p>
                                  )}
                               </div>
-                              <div className="space-y-2">
-                                 <label className="text-[10px] font-black text-blue-400 uppercase tracking-widest px-2">SMS Balance</label>
+                              <div className="space-y-1.5 sm:space-y-2">
+                                 <label className="text-[10px] font-black text-blue-400 uppercase tracking-wider sm:tracking-widest px-1 sm:px-2">SMS Balance</label>
                                  <div className="relative">
-                                    <input type="number" readOnly={!canWrite('institution_info')} className={`w-full h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700 text-white focus:bg-slate-800' : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white'} border rounded-2xl px-6 font-black outline-none focus:border-blue-500 transition-all ${!canWrite('institution_info') ? 'cursor-not-allowed opacity-85' : ''}`} value={editSmsBalance} onChange={(e) => setEditSmsBalance(Number(e.target.value))} />
-                                    <MessageSquare className="absolute right-5 top-1/2 -translate-y-1/2 text-blue-400" size={20} />
+                                    <input type="number" readOnly={!canWrite('institution_info')} className={`w-full h-11 sm:h-12 md:h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700 text-white focus:bg-slate-800' : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white'} border rounded-xl sm:rounded-2xl pl-3.5 sm:pl-5 pr-11 font-black text-sm outline-none focus:border-blue-500 transition-all ${!canWrite('institution_info') ? 'cursor-not-allowed opacity-85' : ''}`} value={editSmsBalance} onChange={(e) => setEditSmsBalance(Number(e.target.value))} />
+                                    <MessageSquare className="absolute right-4 top-1/2 -translate-y-1/2 text-blue-400" size={18} />
                                  </div>
                               </div>
-                              <div className="space-y-2">
-                                 <label className="text-[10px] font-black text-emerald-400 uppercase tracking-widest px-2">Voice Balance (৳)</label>
+                              <div className="space-y-1.5 sm:space-y-2">
+                                 <label className="text-[10px] font-black text-emerald-400 uppercase tracking-wider sm:tracking-widest px-1 sm:px-2">Voice Balance (৳)</label>
                                  <div className="relative">
-                                    <input type="number" step="0.01" readOnly={!canWrite('institution_info')} className={`w-full h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700 text-white focus:bg-slate-800' : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white'} border rounded-2xl px-6 font-black outline-none focus:border-blue-500 transition-all ${!canWrite('institution_info') ? 'cursor-not-allowed opacity-85' : ''}`} value={editBalance} onChange={(e) => setEditBalance(Number(e.target.value))} />
-                                    <Mic className="absolute right-5 top-1/2 -translate-y-1/2 text-emerald-400" size={20} />
+                                    <input type="number" step="0.01" readOnly={!canWrite('institution_info')} className={`w-full h-11 sm:h-12 md:h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700 text-white focus:bg-slate-800' : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white'} border rounded-xl sm:rounded-2xl pl-3.5 sm:pl-5 pr-11 font-black text-sm outline-none focus:border-blue-500 transition-all ${!canWrite('institution_info') ? 'cursor-not-allowed opacity-85' : ''}`} value={editBalance} onChange={(e) => setEditBalance(Number(e.target.value))} />
+                                    <Mic className="absolute right-4 top-1/2 -translate-y-1/2 text-emerald-400" size={18} />
                                  </div>
                               </div>
-                              <div className="space-y-2">
-                                 <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">Institute Code</label>
-                                 <input type="text" readOnly={!canWrite('institution_info')} className={`w-full h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700 text-white focus:bg-slate-800' : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white'} border rounded-2xl px-6 font-black outline-none focus:border-blue-500 transition-all ${!canWrite('institution_info') ? 'cursor-not-allowed opacity-85' : ''}`} value={editInstituteCode} onChange={(e) => setEditInstituteCode(e.target.value)} placeholder="Enter Institute Code" />
+                              <div className="space-y-1.5 sm:space-y-2">
+                                 <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider sm:tracking-widest px-1 sm:px-2">Institute Code</label>
+                                 <input type="text" readOnly={!canWrite('institution_info')} className={`w-full h-11 sm:h-12 md:h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700 text-white focus:bg-slate-800' : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white'} border rounded-xl sm:rounded-2xl px-3.5 sm:px-5 font-black text-sm outline-none focus:border-blue-500 transition-all ${!canWrite('institution_info') ? 'cursor-not-allowed opacity-85' : ''}`} value={editInstituteCode} onChange={(e) => setEditInstituteCode(e.target.value)} placeholder="Enter Institute Code" />
                               </div>
-                              <div className="space-y-2">
-                                 <label className="text-[10px] font-black text-emerald-500 uppercase tracking-widest px-2">অ্যাসাইনকৃত মার্কেটার (Assign Marketer)</label>
+                              <div className="space-y-1.5 sm:space-y-2">
+                                 <label className="text-[10px] font-black text-emerald-500 uppercase tracking-normal sm:tracking-wider px-1 sm:px-2">অ্যাসাইনকৃত মার্কেটার (Assign Marketer)</label>
                                  <select
                                    disabled={!canWrite('institution_info')}
-                                   className={`w-full h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700 text-white focus:bg-slate-800' : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white'} border rounded-2xl px-6 font-black outline-none focus:border-blue-500 transition-all ${!canWrite('institution_info') ? 'cursor-not-allowed opacity-85' : ''}`}
+                                   className={`w-full h-11 sm:h-12 md:h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700 text-white focus:bg-slate-800' : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white'} border rounded-xl sm:rounded-2xl px-3.5 sm:px-5 font-black text-sm outline-none focus:border-blue-500 transition-all ${!canWrite('institution_info') ? 'cursor-not-allowed opacity-85' : ''}`}
                                    value={editMarketerId}
                                    onChange={(e) => {
                                      const val = e.target.value;
@@ -5553,8 +5643,8 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                                  </select>
                               </div>
                               {editMarketerId && (
-                                <div className="space-y-2">
-                                  <label className="text-[10px] font-black text-purple-500 uppercase tracking-widest px-2">
+                                <div className="space-y-1.5 sm:space-y-2">
+                                  <label className="text-[10px] font-black text-purple-500 uppercase tracking-normal sm:tracking-wider px-1 sm:px-2">
                                     মার্কেটার কমিশন পার্সেন্টেজ (%) — ১০০ টাকা সফটওয়্যার ফি বাদে
                                   </label>
                                   <input
@@ -5562,22 +5652,22 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                                     min={0}
                                     max={100}
                                     readOnly={!canWrite('institution_info')}
-                                    className={`w-full h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700 text-white focus:bg-slate-800' : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white'} border rounded-2xl px-6 font-black outline-none focus:border-blue-500 transition-all ${!canWrite('institution_info') ? 'cursor-not-allowed opacity-85' : ''}`}
+                                    className={`w-full h-11 sm:h-12 md:h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700 text-white focus:bg-slate-800' : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white'} border rounded-xl sm:rounded-2xl px-3.5 sm:px-5 font-black text-sm outline-none focus:border-blue-500 transition-all ${!canWrite('institution_info') ? 'cursor-not-allowed opacity-85' : ''}`}
                                     value={editMarketerCommissionRate}
                                     onChange={(e) => setEditMarketerCommissionRate(e.target.value === '' ? '' : Number(e.target.value))}
                                     placeholder="খালি রাখলে মার্কেটারের ডিফল্ট কমিশন রেট প্রযোজ্য হবে"
                                   />
                                 </div>
                               )}
-                              <div className="md:col-span-2 space-y-2">
-                                 <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">Institution Address</label>
-                                 <textarea readOnly={!canWrite('institution_info')} className={`w-full h-28 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700 text-white focus:bg-slate-800' : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white'} border rounded-2xl px-6 py-4 font-black outline-none focus:border-blue-500 transition-all resize-none ${!canWrite('institution_info') ? 'cursor-not-allowed opacity-85' : ''}`} value={editAddress} onChange={(e) => setEditAddress(e.target.value)} placeholder="Enter full address..." />
+                              <div className="md:col-span-2 space-y-1.5 sm:space-y-2">
+                                 <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider sm:tracking-widest px-1 sm:px-2">Institution Address</label>
+                                 <textarea readOnly={!canWrite('institution_info')} className={`w-full h-24 sm:h-28 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700 text-white focus:bg-slate-800' : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white'} border rounded-xl sm:rounded-2xl px-3.5 sm:px-5 py-3 sm:py-4 font-black text-sm outline-none focus:border-blue-500 transition-all resize-none ${!canWrite('institution_info') ? 'cursor-not-allowed opacity-85' : ''}`} value={editAddress} onChange={(e) => setEditAddress(e.target.value)} placeholder="Enter full address..." />
                               </div>
                            </div>
 
-                           <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-800/40 border-slate-700/50' : 'bg-slate-50/50 border-slate-100'} p-6 md:p-8 rounded-[2.5rem] border space-y-6`}>
-                              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 px-1">
-                                 <h4 className="text-[11px] font-black text-slate-400 uppercase tracking-[0.2em] flex items-center gap-2">
+                           <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-800/40 border-slate-700/50' : 'bg-slate-50/50 border-slate-100'} p-3.5 sm:p-5 md:p-7 rounded-2xl sm:rounded-3xl border space-y-4 sm:space-y-6`}>
+                              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 sm:gap-4 px-0.5 sm:px-1">
+                                 <h4 className="text-[11px] font-black text-slate-400 uppercase tracking-wider sm:tracking-[0.2em] flex items-center gap-2">
                                     <Sliders size={16} className={madrasah?.theme === 'dark' ? 'text-blue-400' : 'text-blue-600'} /> Basic Config
                                  </h4>
                                  <button 
@@ -5588,18 +5678,18 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                                        setStatusModal({ show: true, type: 'error', title: 'অনুমতি নেই', message: 'আপনার পরিবর্তন করার অনুমতি নেই।' });
                                      }
                                    }} 
-                                   className={`flex items-center justify-center gap-2 px-4 py-2 rounded-xl transition-all w-full md:w-auto ${editActive ? 'bg-emerald-500 text-white shadow-lg shadow-emerald-500/20' : 'bg-red-500 text-white shadow-lg shadow-red-500/20'} ${!canWrite('institution_info') ? 'opacity-80 cursor-not-allowed' : ''}`}
+                                   className={`flex items-center justify-center gap-2 px-4 py-2.5 sm:py-2 rounded-xl transition-all w-full md:w-auto ${editActive ? 'bg-emerald-500 text-white shadow-lg shadow-emerald-500/20' : 'bg-red-500 text-white shadow-lg shadow-red-500/20'} ${!canWrite('institution_info') ? 'opacity-80 cursor-not-allowed' : ''}`}
                                  >
                                     {editActive ? <ToggleRight size={20} /> : <ToggleLeft size={20} />}
                                     <span className="text-[10px] font-black uppercase tracking-widest">{editActive ? 'Active' : 'Inactive'}</span>
                                  </button>
                               </div>
-                              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                                 <div className="space-y-2">
-                                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">Institution Type</label>
+                              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 sm:gap-5 md:gap-6">
+                                 <div className="space-y-1.5 sm:space-y-2">
+                                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider sm:tracking-widest px-1 sm:px-2">Institution Type</label>
                                     <select 
                                       disabled={!canWrite('institution_info')}
-                                      className={`w-full h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-200 text-slate-900'} border rounded-2xl px-5 font-black text-sm outline-none focus:border-blue-500 transition-all ${!canWrite('institution_info') ? 'cursor-not-allowed opacity-85' : ''}`}
+                                      className={`w-full h-11 sm:h-12 md:h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-200 text-slate-900'} border rounded-xl sm:rounded-2xl px-3.5 sm:px-5 font-black text-sm outline-none focus:border-blue-500 transition-all ${!canWrite('institution_info') ? 'cursor-not-allowed opacity-85' : ''}`}
                                       value={editInstitutionType}
                                       onChange={(e) => setEditInstitutionType(e.target.value as any)}
                                     >
@@ -5609,35 +5699,35 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                                       <option value="choching">Choching</option>
                                     </select>
                                  </div>
-                                 <div className="space-y-2">
-                                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2 flex items-center justify-between">
+                                 <div className="space-y-1.5 sm:space-y-2">
+                                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider sm:tracking-widest px-1 sm:px-2 flex items-center justify-between">
                                       <span>Student Limit (0 for unlimited)</span>
                                     </label>
                                     <input 
                                       type="number" 
                                       readOnly={!canWrite('institution_info')}
-                                      className={`w-full h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-200 text-slate-900'} border rounded-2xl px-5 font-black outline-none focus:border-blue-500 transition-all ${!canWrite('institution_info') ? 'cursor-not-allowed opacity-85' : ''}`}
+                                      className={`w-full h-11 sm:h-12 md:h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-200 text-slate-900'} border rounded-xl sm:rounded-2xl px-3.5 sm:px-5 font-black text-sm outline-none focus:border-blue-500 transition-all ${!canWrite('institution_info') ? 'cursor-not-allowed opacity-85' : ''}`}
                                       value={editStudentLimit}
                                       onChange={(e) => setEditStudentLimit(Math.max(0, Number(e.target.value)))}
                                       placeholder="0 for unlimited"
                                     />
                                  </div>
-                                  <div className="space-y-2">
-                                     <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2 flex items-center justify-between">
-                                       <span>শাখার সর্বোচ্চ সীমা / Branch Limit (0 = বন্ধ)</span>
-                                       <span className="text-blue-500 font-mono font-bold">{editBranchLimit} টি</span>
+                                  <div className="space-y-1.5 sm:space-y-2">
+                                     <label className="text-[10px] font-black text-slate-400 uppercase tracking-normal sm:tracking-wider px-1 sm:px-2 flex items-center justify-between gap-2">
+                                       <span className="truncate">শাখার সর্বোচ্চ সীমা / Branch Limit (0 = বন্ধ)</span>
+                                       <span className="text-blue-500 font-mono font-bold shrink-0">{editBranchLimit} টি</span>
                                      </label>
                                      <input 
                                        type="number" 
                                        readOnly={!canWrite('institution_info')}
-                                       className={`w-full h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-200 text-slate-900'} border rounded-2xl px-5 font-black outline-none focus:border-blue-500 transition-all ${!canWrite('institution_info') ? 'cursor-not-allowed opacity-85' : ''}`}
+                                       className={`w-full h-11 sm:h-12 md:h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-200 text-slate-900'} border rounded-xl sm:rounded-2xl px-3.5 sm:px-5 font-black text-sm outline-none focus:border-blue-500 transition-all ${!canWrite('institution_info') ? 'cursor-not-allowed opacity-85' : ''}`}
                                        value={editBranchLimit}
                                        onChange={(e) => setEditBranchLimit(Math.max(0, Number(e.target.value)))}
                                        placeholder="0 = কোনো শাখা খুলতে পারবে না"
                                      />
                                   </div>
                                   <div className="col-span-full space-y-2 pt-1">
-                                     <div className={`p-4 rounded-2xl border transition-all ${editSharedBranchStudentLimit ? (madrasah?.theme === 'dark' ? 'bg-blue-900/20 border-blue-800' : 'bg-blue-50/70 border-blue-200') : (madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700' : 'bg-slate-50 border-slate-200')}`}>
+                                     <div className={`p-3.5 sm:p-4 rounded-xl sm:rounded-2xl border transition-all ${editSharedBranchStudentLimit ? (madrasah?.theme === 'dark' ? 'bg-blue-900/20 border-blue-800' : 'bg-blue-50/70 border-blue-200') : (madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700' : 'bg-slate-50 border-slate-200')}`}>
                                         <label className="flex items-start gap-3 cursor-pointer select-none">
                                            <input 
                                              type="checkbox"
@@ -5646,8 +5736,8 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                                              onChange={(e) => setEditSharedBranchStudentLimit(e.target.checked)}
                                              className="mt-1 w-5 h-5 rounded text-[#2563EB] focus:ring-blue-500 accent-[#2563EB] cursor-pointer shrink-0"
                                            />
-                                           <div className="space-y-0.5">
-                                              <span className="text-xs font-black text-[#1E3A8A] dark:text-blue-300 font-noto flex items-center gap-2">
+                                           <div className="space-y-1 min-w-0">
+                                              <span className="text-xs font-black text-[#1E3A8A] dark:text-blue-300 font-noto flex flex-wrap items-center gap-1.5 sm:gap-2">
                                                  <span>শাখা সমন্বিত শিক্ষার্থী লিমিট (Shared Branch Student Limit)</span>
                                                  <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ${editSharedBranchStudentLimit ? 'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300' : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'}`}>
                                                     {editSharedBranchStudentLimit ? 'সক্রিয় (Active)' : 'নিষ্ক্রিয় (Off)'}
@@ -5663,18 +5753,18 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                               </div>
                            </div>
 
-                           <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-800/40 border-slate-700/50' : 'bg-slate-50/50 border-slate-100'} p-6 md:p-8 rounded-[2.5rem] border space-y-6`}>
-                              <div className="flex items-center justify-between px-1">
-                                 <h4 className="text-[11px] font-black text-slate-400 uppercase tracking-[0.2em] flex items-center gap-2">
+                           <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-800/40 border-slate-700/50' : 'bg-slate-50/50 border-slate-100'} p-3.5 sm:p-5 md:p-7 rounded-2xl sm:rounded-3xl border space-y-4 sm:space-y-6`}>
+                              <div className="flex items-center justify-between px-0.5 sm:px-1">
+                                 <h4 className="text-[11px] font-black text-slate-400 uppercase tracking-wider sm:tracking-[0.2em] flex items-center gap-2">
                                     <Settings size={16} className={madrasah?.theme === 'dark' ? 'text-blue-400' : 'text-blue-600'} /> System Settings
                                  </h4>
                               </div>
-                              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                                 <div className="space-y-2">
-                                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">Result Engine</label>
+                              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 sm:gap-5 md:gap-6">
+                                 <div className="space-y-1.5 sm:space-y-2">
+                                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider sm:tracking-widest px-1 sm:px-2">Result Engine</label>
                                     <select 
                                       disabled={!canWrite('institution_info')}
-                                      className={`w-full h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-200 text-slate-900'} border rounded-2xl px-5 font-black text-sm outline-none focus:border-blue-500 transition-all ${!canWrite('institution_info') ? 'cursor-not-allowed opacity-85' : ''}`}
+                                      className={`w-full h-11 sm:h-12 md:h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-200 text-slate-900'} border rounded-xl sm:rounded-2xl px-3.5 sm:px-5 font-black text-sm outline-none focus:border-blue-500 transition-all ${!canWrite('institution_info') ? 'cursor-not-allowed opacity-85' : ''}`}
                                       value={editResultEngine}
                                       onChange={(e) => setEditResultEngine(e.target.value as any)}
                                     >
@@ -5683,11 +5773,11 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                                       <option value="qawmi_custom">Qawmi Custom</option>
                                     </select>
                                  </div>
-                                 <div className="space-y-2">
-                                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">Result System</label>
+                                 <div className="space-y-1.5 sm:space-y-2">
+                                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider sm:tracking-widest px-1 sm:px-2">Result System</label>
                                     <select 
                                       disabled={!canWrite('institution_info')}
-                                      className={`w-full h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-200 text-slate-900'} border rounded-2xl px-5 font-black text-sm outline-none focus:border-blue-500 transition-all ${!canWrite('institution_info') ? 'cursor-not-allowed opacity-85' : ''}`}
+                                      className={`w-full h-11 sm:h-12 md:h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-200 text-slate-900'} border rounded-xl sm:rounded-2xl px-3.5 sm:px-5 font-black text-sm outline-none focus:border-blue-500 transition-all ${!canWrite('institution_info') ? 'cursor-not-allowed opacity-85' : ''}`}
                                       value={editResultSystem}
                                       onChange={(e) => setEditResultSystem(e.target.value as any)}
                                     >
@@ -5697,11 +5787,11 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                                       <option value="marks">Marks Only</option>
                                     </select>
                                  </div>
-                                 <div className="space-y-2">
-                                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">Accounting Mode</label>
+                                 <div className="space-y-1.5 sm:space-y-2">
+                                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider sm:tracking-widest px-1 sm:px-2">Accounting Mode</label>
                                     <select 
                                       disabled={!canWrite('institution_info')}
-                                      className={`w-full h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-200 text-slate-900'} border rounded-2xl px-5 font-black text-sm outline-none focus:border-blue-500 transition-all ${!canWrite('institution_info') ? 'cursor-not-allowed opacity-85' : ''}`}
+                                      className={`w-full h-11 sm:h-12 md:h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-200 text-slate-900'} border rounded-xl sm:rounded-2xl px-3.5 sm:px-5 font-black text-sm outline-none focus:border-blue-500 transition-all ${!canWrite('institution_info') ? 'cursor-not-allowed opacity-85' : ''}`}
                                       value={editAccountingMode}
                                       onChange={(e) => setEditAccountingMode(e.target.value as any)}
                                     >
@@ -5715,37 +5805,37 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                       )}
 
                       {detailsTab === 'api' && (
-                        <div className="space-y-6 animate-in fade-in slide-in-from-bottom-2 duration-300">
-                           <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-800/40 border-slate-700/50' : 'bg-slate-50/50 border-slate-100'} p-6 md:p-8 rounded-[2.5rem] border space-y-6`}>
-                              <div className="flex items-center justify-between px-1">
-                                 <h4 className="text-[11px] font-black text-slate-400 uppercase tracking-[0.2em] flex items-center gap-2">
+                        <div className="space-y-4 sm:space-y-6 animate-in fade-in slide-in-from-bottom-2 duration-300">
+                           <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-800/40 border-slate-700/50' : 'bg-slate-50/50 border-slate-100'} p-3.5 sm:p-5 md:p-7 rounded-2xl sm:rounded-3xl border space-y-4 sm:space-y-6`}>
+                              <div className="flex items-center justify-between px-0.5 sm:px-1">
+                                 <h4 className="text-[11px] font-black text-slate-400 uppercase tracking-wider sm:tracking-[0.2em] flex items-center gap-2">
                                     <Key size={16} className={madrasah?.theme === 'dark' ? 'text-amber-400' : 'text-amber-500'} /> API & Security
                                  </h4>
                               </div>
-                              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                                 <div className="space-y-2">
-                                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">Voice Sender ID</label>
-                                    <input type="text" readOnly={!canWrite('api_security')} className={`w-full h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white focus:bg-slate-800' : 'bg-white border-slate-200 text-slate-900 focus:bg-white'} border rounded-2xl px-5 font-black text-sm outline-none focus:border-blue-500 transition-all ${!canWrite('api_security') ? 'cursor-not-allowed opacity-85' : ''}`} value={editVoiceSenderId} onChange={(e) => setEditVoiceSenderId(e.target.value)} placeholder="e.g. 8801..." />
+                              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 sm:gap-5 md:gap-6">
+                                 <div className="space-y-1.5 sm:space-y-2">
+                                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider sm:tracking-widest px-1 sm:px-2">Voice Sender ID</label>
+                                    <input type="text" readOnly={!canWrite('api_security')} className={`w-full h-11 sm:h-12 md:h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white focus:bg-slate-800' : 'bg-white border-slate-200 text-slate-900 focus:bg-white'} border rounded-xl sm:rounded-2xl px-3.5 sm:px-5 font-black text-sm outline-none focus:border-blue-500 transition-all ${!canWrite('api_security') ? 'cursor-not-allowed opacity-85' : ''}`} value={editVoiceSenderId} onChange={(e) => setEditVoiceSenderId(e.target.value)} placeholder="e.g. 8801..." />
                                  </div>
-                                 <div className="space-y-2">
-                                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">REVE API Key</label>
-                                    <input type="text" readOnly={!canWrite('api_security')} className={`w-full h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white focus:bg-slate-800' : 'bg-white border-slate-200 text-slate-900 focus:bg-white'} border rounded-2xl px-5 font-black text-sm outline-none focus:border-blue-500 transition-all ${!canWrite('api_security') ? 'cursor-not-allowed opacity-85' : ''}`} value={editReveApiKey} onChange={(e) => setEditReveApiKey(e.target.value)} placeholder="API Key" />
+                                 <div className="space-y-1.5 sm:space-y-2">
+                                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider sm:tracking-widest px-1 sm:px-2">REVE API Key</label>
+                                    <input type="text" readOnly={!canWrite('api_security')} className={`w-full h-11 sm:h-12 md:h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white focus:bg-slate-800' : 'bg-white border-slate-200 text-slate-900 focus:bg-white'} border rounded-xl sm:rounded-2xl px-3.5 sm:px-5 font-black text-sm outline-none focus:border-blue-500 transition-all ${!canWrite('api_security') ? 'cursor-not-allowed opacity-85' : ''}`} value={editReveApiKey} onChange={(e) => setEditReveApiKey(e.target.value)} placeholder="API Key" />
                                  </div>
-                                 <div className="space-y-2">
-                                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">Secret Key</label>
-                                    <input type="text" readOnly={!canWrite('api_security')} className={`w-full h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white focus:bg-slate-800' : 'bg-white border-slate-200 text-slate-900 focus:bg-white'} border rounded-2xl px-5 font-black text-sm outline-none focus:border-blue-500 transition-all ${!canWrite('api_security') ? 'cursor-not-allowed opacity-85' : ''}`} value={editReveSecretKey} onChange={(e) => setEditReveSecretKey(e.target.value)} placeholder="Secret Key" />
+                                 <div className="space-y-1.5 sm:space-y-2">
+                                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider sm:tracking-widest px-1 sm:px-2">Secret Key</label>
+                                    <input type="text" readOnly={!canWrite('api_security')} className={`w-full h-11 sm:h-12 md:h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white focus:bg-slate-800' : 'bg-white border-slate-200 text-slate-900 focus:bg-white'} border rounded-xl sm:rounded-2xl px-3.5 sm:px-5 font-black text-sm outline-none focus:border-blue-500 transition-all ${!canWrite('api_security') ? 'cursor-not-allowed opacity-85' : ''}`} value={editReveSecretKey} onChange={(e) => setEditReveSecretKey(e.target.value)} placeholder="Secret Key" />
                                  </div>
-                                 <div className="space-y-2">
-                                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">Masking / Sender ID</label>
-                                    <input type="text" readOnly={!canWrite('api_security')} className={`w-full h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white focus:bg-slate-800' : 'bg-white border-slate-200 text-slate-900 focus:bg-white'} border rounded-2xl px-5 font-black text-sm outline-none focus:border-blue-500 transition-all ${!canWrite('api_security') ? 'cursor-not-allowed opacity-85' : ''}`} value={editReveClientId} onChange={(e) => setEditReveClientId(e.target.value)} placeholder="e.g. DEENORA" />
+                                 <div className="space-y-1.5 sm:space-y-2">
+                                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider sm:tracking-widest px-1 sm:px-2">Masking / Sender ID</label>
+                                    <input type="text" readOnly={!canWrite('api_security')} className={`w-full h-11 sm:h-12 md:h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white focus:bg-slate-800' : 'bg-white border-slate-200 text-slate-900 focus:bg-white'} border rounded-xl sm:rounded-2xl px-3.5 sm:px-5 font-black text-sm outline-none focus:border-blue-500 transition-all ${!canWrite('api_security') ? 'cursor-not-allowed opacity-85' : ''}`} value={editReveClientId} onChange={(e) => setEditReveClientId(e.target.value)} placeholder="e.g. DEENORA" />
                                   </div>
-                                  <div className="space-y-2">
-                                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">SMS Rate (BDT)</label>
-                                    <input type="number" step="0.01" readOnly={!canWrite('api_security')} className={`w-full h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white focus:bg-slate-800' : 'bg-white border-slate-200 text-slate-900 focus:bg-white'} border rounded-2xl px-5 font-black text-sm outline-none focus:border-blue-500 transition-all ${!canWrite('api_security') ? 'cursor-not-allowed opacity-85' : ''}`} value={editSmsRate} onChange={(e) => setEditSmsRate(Number(e.target.value))} placeholder="0.55" />
+                                  <div className="space-y-1.5 sm:space-y-2">
+                                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider sm:tracking-widest px-1 sm:px-2">SMS Rate (BDT)</label>
+                                    <input type="number" step="0.01" readOnly={!canWrite('api_security')} className={`w-full h-11 sm:h-12 md:h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white focus:bg-slate-800' : 'bg-white border-slate-200 text-slate-900 focus:bg-white'} border rounded-xl sm:rounded-2xl px-3.5 sm:px-5 font-black text-sm outline-none focus:border-blue-500 transition-all ${!canWrite('api_security') ? 'cursor-not-allowed opacity-85' : ''}`} value={editSmsRate} onChange={(e) => setEditSmsRate(Number(e.target.value))} placeholder="0.55" />
                                   </div>
-                                  <div className="space-y-2">
-                                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">Voice Rate (BDT)</label>
-                                    <input type="number" step="0.01" readOnly={!canWrite('api_security')} className={`w-full h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white focus:bg-slate-800' : 'bg-white border-slate-200 text-slate-900 focus:bg-white'} border rounded-2xl px-5 font-black text-sm outline-none focus:border-blue-500 transition-all ${!canWrite('api_security') ? 'cursor-not-allowed opacity-85' : ''}`} value={editVoiceRate} onChange={(e) => setEditVoiceRate(Number(e.target.value))} placeholder="0.45" />
+                                  <div className="space-y-1.5 sm:space-y-2">
+                                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider sm:tracking-widest px-1 sm:px-2">Voice Rate (BDT)</label>
+                                    <input type="number" step="0.01" readOnly={!canWrite('api_security')} className={`w-full h-11 sm:h-12 md:h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white focus:bg-slate-800' : 'bg-white border-slate-200 text-slate-900 focus:bg-white'} border rounded-xl sm:rounded-2xl px-3.5 sm:px-5 font-black text-sm outline-none focus:border-blue-500 transition-all ${!canWrite('api_security') ? 'cursor-not-allowed opacity-85' : ''}`} value={editVoiceRate} onChange={(e) => setEditVoiceRate(Number(e.target.value))} placeholder="0.45" />
 
                                   </div>
                                </div>
@@ -5753,14 +5843,14 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                          </div>
                       )}
                       {detailsTab === 'permissions' && (
-                        <div className="space-y-6 animate-in fade-in slide-in-from-bottom-2 duration-300">
-                           <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-800/40 border-slate-700/50' : 'bg-slate-50/50 border-slate-100'} p-6 md:p-8 rounded-[2.5rem] border space-y-6`}>
-                              <div className="flex items-center justify-between px-1">
-                                 <h4 className="text-[11px] font-black text-slate-400 uppercase tracking-[0.2em] flex items-center gap-2">
+                        <div className="space-y-4 sm:space-y-6 animate-in fade-in slide-in-from-bottom-2 duration-300">
+                           <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-800/40 border-slate-700/50' : 'bg-slate-50/50 border-slate-100'} p-3.5 sm:p-5 md:p-7 rounded-2xl sm:rounded-3xl border space-y-4 sm:space-y-6`}>
+                              <div className="flex items-center justify-between px-0.5 sm:px-1">
+                                 <h4 className="text-[11px] font-black text-slate-400 uppercase tracking-wider sm:tracking-[0.2em] flex items-center gap-2">
                                     <ShieldCheck size={16} className={madrasah?.theme === 'dark' ? 'text-indigo-400' : 'text-indigo-500'} /> Module Permissions
                                  </h4>
                               </div>
-                              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
+                              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-3.5">
                                 {Object.entries(editModules)
                                   .filter(([key]) => key !== 'sensitive' && key !== 'donations')
                                   .map(([key, value]) => {
@@ -5791,8 +5881,8 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                                     };
 
                                     return (
-                                      <div key={key} className={`flex items-center justify-between p-4 rounded-2xl border ${madrasah?.theme === 'dark' ? 'bg-slate-900/50 border-slate-800' : 'bg-white border-slate-100'}`}>
-                                        <span className={`text-[11px] font-black uppercase tracking-widest ${madrasah?.theme === 'dark' ? 'text-slate-300' : 'text-slate-600'}`}>{labels[key] || key.replace(/_/g, ' ')}</span>
+                                      <div key={key} className={`flex items-center justify-between gap-3 min-w-0 p-3 sm:p-4 rounded-xl sm:rounded-2xl border ${madrasah?.theme === 'dark' ? 'bg-slate-900/50 border-slate-800' : 'bg-white border-slate-100'}`}>
+                                        <span className={`text-xs sm:text-[11px] font-black uppercase tracking-normal sm:tracking-wider leading-snug min-w-0 flex-1 break-words ${madrasah?.theme === 'dark' ? 'text-slate-300' : 'text-slate-600'}`}>{labels[key] || key.replace(/_/g, ' ')}</span>
                                         <button 
                                           onClick={() => {
                                             if (canWrite('permissions')) {
@@ -5801,7 +5891,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                                               setStatusModal({ show: true, type: 'error', title: 'অনুমতি নেই', message: 'আপনার মডিউল পারমিশন পরিবর্তন করার অনুমতি নেই।' });
                                             }
                                           }}
-                                          className={`w-12 h-6 rounded-full transition-all relative ${value ? 'bg-emerald-500' : (madrasah?.theme === 'dark' ? 'bg-slate-700' : 'bg-slate-200')} ${!canWrite('permissions') ? 'cursor-not-allowed opacity-80' : ''}`}
+                                          className={`w-12 h-6 rounded-full transition-all relative shrink-0 ${value ? 'bg-emerald-500' : (madrasah?.theme === 'dark' ? 'bg-slate-700' : 'bg-slate-200')} ${!canWrite('permissions') ? 'cursor-not-allowed opacity-80' : ''}`}
                                         >
                                           <div className={`w-4 h-4 bg-white rounded-full absolute top-1 transition-all ${value ? 'left-7' : 'left-1'}`} />
                                         </button>
@@ -5810,9 +5900,9 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                                   })}
                               </div>
 
-                              <div className={`mt-4 p-4 sm:p-5 rounded-3xl border flex items-center justify-between gap-4 ${editAllowSelfPromotion ? (madrasah?.theme === 'dark' ? 'bg-emerald-950/20 border-emerald-800/50' : 'bg-emerald-50/60 border-emerald-200') : (madrasah?.theme === 'dark' ? 'bg-amber-950/25 border-amber-700/50' : 'bg-amber-50 border-amber-200')}`}>
-                                <div className="space-y-1 min-w-0">
-                                  <div className="flex flex-wrap items-center gap-2">
+                              <div className={`mt-4 p-3.5 sm:p-5 rounded-2xl sm:rounded-3xl border flex items-start sm:items-center justify-between gap-3 sm:gap-4 min-w-0 ${editAllowSelfPromotion ? (madrasah?.theme === 'dark' ? 'bg-emerald-950/20 border-emerald-800/50' : 'bg-emerald-50/60 border-emerald-200') : (madrasah?.theme === 'dark' ? 'bg-amber-950/25 border-amber-700/50' : 'bg-amber-50 border-amber-200')}`}>
+                                <div className="space-y-1 min-w-0 flex-1">
+                                  <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                                     <span className={`text-xs font-black font-noto ${madrasah?.theme === 'dark' ? 'text-slate-100' : 'text-slate-800'}`}>
                                       প্রতিষ্ঠান নিজে প্রমোশন করতে পারবে
                                     </span>
@@ -5833,32 +5923,32 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                                       setStatusModal({ show: true, type: 'error', title: 'অনুমতি নেই', message: 'আপনার মডিউল পারমিশন পরিবর্তন করার অনুমতি নেই।' });
                                     }
                                   }}
-                                  className={`w-12 h-6 rounded-full transition-all relative shrink-0 ${editAllowSelfPromotion ? 'bg-emerald-500' : (madrasah?.theme === 'dark' ? 'bg-slate-700' : 'bg-slate-300')} ${!canWrite('permissions') ? 'cursor-not-allowed opacity-80' : 'cursor-pointer'}`}
+                                  className={`w-12 h-6 rounded-full transition-all relative shrink-0 mt-0.5 sm:mt-0 ${editAllowSelfPromotion ? 'bg-emerald-500' : (madrasah?.theme === 'dark' ? 'bg-slate-700' : 'bg-slate-300')} ${!canWrite('permissions') ? 'cursor-not-allowed opacity-80' : 'cursor-pointer'}`}
                                 >
                                   <div className={`w-4 h-4 bg-white rounded-full absolute top-1 transition-all ${editAllowSelfPromotion ? 'left-7' : 'left-1'}`} />
                                 </button>
                               </div>
 
                               {editModules.public_website && (
-                                <div className={`mt-4 p-5 rounded-3xl border space-y-4 ${madrasah?.theme === 'dark' ? 'bg-slate-900/70 border-slate-700/80' : 'bg-white border-blue-100 shadow-sm'}`}>
-                                  <div className="flex items-center justify-between gap-2">
-                                    <div className="flex items-center gap-2.5">
-                                      <div className={`w-9 h-9 rounded-xl flex items-center justify-center ${madrasah?.theme === 'dark' ? 'bg-blue-500/15 text-blue-400' : 'bg-blue-50 text-blue-600'}`}>
+                                <div className={`mt-4 p-3.5 sm:p-5 rounded-2xl sm:rounded-3xl border space-y-3.5 sm:space-y-4 min-w-0 ${madrasah?.theme === 'dark' ? 'bg-slate-900/70 border-slate-700/80' : 'bg-white border-blue-100 shadow-sm'}`}>
+                                  <div className="flex items-start sm:items-center justify-between gap-2 min-w-0">
+                                    <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+                                      <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${madrasah?.theme === 'dark' ? 'bg-blue-500/15 text-blue-400' : 'bg-blue-50 text-blue-600'}`}>
                                         <Globe size={18} />
                                       </div>
-                                      <div>
-                                        <h5 className={`text-xs font-black tracking-wide ${madrasah?.theme === 'dark' ? 'text-slate-100' : 'text-slate-800'}`}>
+                                      <div className="min-w-0">
+                                        <h5 className={`text-xs font-black tracking-wide break-words ${madrasah?.theme === 'dark' ? 'text-slate-100' : 'text-slate-800'}`}>
                                           Custom Public URL Slug (সুপার অ্যাডমিন অনলি)
                                         </h5>
-                                        <p className="text-[11px] font-medium text-slate-400">
+                                        <p className="text-[11px] font-medium text-slate-400 leading-snug mt-0.5">
                                           প্রতিষ্ঠানের কাস্টম পাবলিক ওয়েবসাইট লিংক নির্ধারণ করুন (শুধুমাত্র a-z, 0-9 এবং -)
                                         </p>
                                       </div>
                                     </div>
                                   </div>
 
-                                  <div className={`flex items-center rounded-2xl border overflow-hidden focus-within:border-blue-500 transition-all ${madrasah?.theme === 'dark' ? 'bg-slate-950 border-slate-700' : 'bg-slate-50 border-slate-200'}`}>
-                                    <span className={`px-3.5 py-3 text-xs font-black font-mono select-none border-r shrink-0 ${madrasah?.theme === 'dark' ? 'bg-slate-800/80 border-slate-700 text-slate-300' : 'bg-slate-100 border-slate-200 text-slate-600'}`}>
+                                  <div className={`flex flex-col sm:flex-row sm:items-center rounded-xl sm:rounded-2xl border overflow-hidden focus-within:border-blue-500 transition-all ${madrasah?.theme === 'dark' ? 'bg-slate-950 border-slate-700' : 'bg-slate-50 border-slate-200'}`}>
+                                    <span className={`px-3 sm:px-3.5 py-2 sm:py-3 text-[11px] sm:text-xs font-black font-mono select-none border-b sm:border-b-0 sm:border-r shrink-0 ${madrasah?.theme === 'dark' ? 'bg-slate-800/80 border-slate-700 text-slate-300' : 'bg-slate-100 border-slate-200 text-slate-600'}`}>
                                       {editInstitutionType === 'madrasah' ? 'deenora.app/m/' : 'deenora.app/s/'}
                                     </span>
                                     <input
@@ -5887,10 +5977,10 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                                       }
                                       placeholder={editInstitutionType === 'madrasah' ? 'hamidia' : 'sunrise-school'}
                                       maxLength={60}
-                                      className={`w-full px-3.5 py-3 bg-transparent font-mono text-sm font-bold outline-none ${madrasah?.theme === 'dark' ? 'text-white placeholder:text-slate-500' : 'text-slate-900 placeholder:text-slate-400'} ${!canWrite('permissions') ? 'cursor-not-allowed opacity-70' : ''}`}
+                                      className={`w-full px-3 sm:px-3.5 py-2.5 sm:py-3 bg-transparent font-mono text-sm font-bold outline-none min-w-0 ${madrasah?.theme === 'dark' ? 'text-white placeholder:text-slate-500' : 'text-slate-900 placeholder:text-slate-400'} ${!canWrite('permissions') ? 'cursor-not-allowed opacity-70' : ''}`}
                                     />
                                   </div>
-                                  <p className={`text-[11px] font-semibold leading-relaxed ${madrasah?.theme === 'dark' ? 'text-emerald-300/90' : 'text-emerald-700'}`}>
+                                  <p className={`text-[11px] font-semibold leading-relaxed break-words ${madrasah?.theme === 'dark' ? 'text-emerald-300/90' : 'text-emerald-700'}`}>
                                     SEO টিপস: প্রতিষ্ঠানের ইংরেজি নাম ও জেলার নাম দিন (যেমন: khademul-quran-madrasah-bogura)। স্পেস বা ডট দিলে অটো হাইফেন (-) বসে যাবে।
                                   </p>
 
@@ -5899,12 +5989,12 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                                     const previewSlug = editPublicSlug || editInstituteCode.trim() || selectedUser?.id || '';
                                     const previewUrl = `https://deenora.app/${pathPrefix}/${previewSlug}`;
                                     return (
-                                      <div className={`px-3.5 py-2.5 rounded-2xl border flex items-center justify-between gap-2 ${madrasah?.theme === 'dark' ? 'bg-slate-950/70 border-slate-800 text-blue-300' : 'bg-blue-50/60 border-blue-100 text-blue-700'}`}>
-                                        <div className="min-w-0">
+                                      <div className={`px-3 sm:px-3.5 py-2.5 rounded-xl sm:rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2 min-w-0 ${madrasah?.theme === 'dark' ? 'bg-slate-950/70 border-slate-800 text-blue-300' : 'bg-blue-50/60 border-blue-100 text-blue-700'}`}>
+                                        <div className="min-w-0 flex-1">
                                           <span className="block text-[10px] font-black uppercase tracking-wider text-slate-400">
                                             Live Preview URL
                                           </span>
-                                          <span className="block text-xs font-bold font-mono truncate">
+                                          <span className="block text-xs font-bold font-mono break-all sm:truncate">
                                             {previewUrl}
                                           </span>
                                         </div>
@@ -5924,7 +6014,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                                               });
                                             }
                                           }}
-                                          className={`h-8 px-3 rounded-xl text-[11px] font-black inline-flex items-center gap-1.5 shrink-0 transition-all cursor-pointer ${
+                                          className={`h-9 sm:h-8 px-3 rounded-xl text-[11px] font-black inline-flex items-center justify-center gap-1.5 shrink-0 transition-all cursor-pointer w-full sm:w-auto ${
                                             copiedPublicSlug
                                               ? 'bg-emerald-600 text-white'
                                               : 'bg-blue-600 hover:bg-blue-700 text-white'
@@ -5941,57 +6031,337 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                            </div>
                         </div>
                       )}
-                      {detailsTab === 'subscription' && (
-                        <div className="space-y-6 animate-in fade-in slide-in-from-bottom-2 duration-300">
-                           <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-800/40 border-slate-700/50' : 'bg-slate-50/50 border-slate-100'} p-6 md:p-8 rounded-[2.5rem] border space-y-8`}>
-                              <div className="flex items-center justify-between px-1">
-                                 <h4 className="text-[11px] font-black text-slate-400 uppercase tracking-[0.2em] flex items-center gap-2">
-                                    <CreditCard size={16} className={madrasah?.theme === 'dark' ? 'text-emerald-400' : 'text-emerald-500'} /> Subscription Info
+                      {detailsTab === 'subscription' && (() => {
+                        const liveBillingConfig = buildSubscriptionBillingConfigPayload({
+                          rateMode: editRateMode,
+                          fixedBaseRate: editFixedBaseRate,
+                          recurringDiscount: editRecurringDiscount,
+                          addonPrices: editAddonPrices,
+                        });
+                        const liveBilling = calculateSubscriptionBilling({
+                          studentCount: userStats.students,
+                          packageRate: editPackageRate,
+                          customSubscriptionFee: editCustomSubscriptionFee,
+                          configJson: selectedUser?.config_json,
+                          modulesOverride: editModules,
+                          billingConfigOverride: liveBillingConfig,
+                        });
+                        const baseAmount = liveBilling.netMonthlyRate * selectedMonthsForPayment.length;
+                        const calculatedAmount = Math.floor(Math.max(0, baseAmount - Number(editDiscount || 0)));
+                        const finalAmount =
+                          overrideTotal !== '' && !Number.isNaN(Number(overrideTotal))
+                            ? Number(overrideTotal)
+                            : calculatedAmount;
+                        const isReceivePaymentDisabled =
+                          isUpdatingUser ||
+                          isLoadingUserDetails ||
+                          !canWrite('payment') ||
+                          (selectedMonthsForPayment.length === 0 && overrideTotal === '') ||
+                          Number.isNaN(finalAmount) ||
+                          finalAmount < 0;
+
+                        const handleSelectNextUnpaid = (count: number) => {
+                          if (!canWrite('payment')) {
+                            setStatusModal({ show: true, type: 'error', title: 'অনুমতি নেই', message: 'আপনার পেমেন্ট করার অনুমতি নেই।' });
+                            return;
+                          }
+                          const { months, startYear } = getNextUnpaidMonths(editPaidMonths, count);
+                          setSelectedMonthsForPayment(months);
+                          setSelectedYear(startYear);
+                        };
+
+                        return (
+                        <div className="space-y-4 sm:space-y-6 animate-in fade-in slide-in-from-bottom-2 duration-300">
+                           <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-800/40 border-slate-700/50' : 'bg-slate-50/50 border-slate-100'} p-3.5 sm:p-5 md:p-7 rounded-2xl sm:rounded-3xl border space-y-5 sm:space-y-7`}>
+                              <div className="flex flex-wrap items-center justify-between gap-2 px-0.5 sm:px-1">
+                                 <h4 className="text-[11px] font-black text-slate-400 uppercase tracking-wider sm:tracking-[0.2em] flex items-center gap-2">
+                                    <CreditCard size={16} className={madrasah?.theme === 'dark' ? 'text-emerald-400' : 'text-emerald-500'} /> Subscription & Billing
                                  </h4>
+                                 <span className={`px-3 py-1 rounded-full text-[11px] font-black font-noto ${madrasah?.theme === 'dark' ? 'bg-blue-500/15 text-blue-300 border border-blue-500/30' : 'bg-blue-50 text-blue-700 border border-blue-200'}`}>
+                                   নেট মাসিক রেট: {liveBilling.netMonthlyRate.toLocaleString('bn-BD')} ৳/মাস
+                                 </span>
                               </div>
-                              <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                                 <div className="space-y-2">
-                                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">System Type</label>
-                                    <select disabled={!canWrite('subscription')} className={`w-full h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white focus:bg-slate-800' : 'bg-white border-slate-200 text-slate-900 focus:bg-white'} border rounded-2xl px-5 font-black text-sm outline-none focus:border-blue-500 transition-all ${!canWrite('subscription') ? 'cursor-not-allowed opacity-85' : ''}`} value={editSubscriptionType} onChange={(e) => setEditSubscriptionType(e.target.value as any)}>
+
+                              {/* Status & Cycle Row */}
+                              <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 sm:gap-5">
+                                 <div className="space-y-1.5 sm:space-y-2">
+                                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider sm:tracking-widest px-1 sm:px-2">System Type</label>
+                                    <select disabled={!canWrite('subscription')} className={`w-full h-11 sm:h-12 md:h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white focus:bg-slate-800' : 'bg-white border-slate-200 text-slate-900 focus:bg-white'} border rounded-xl sm:rounded-2xl px-3.5 sm:px-5 font-black text-sm outline-none focus:border-blue-500 transition-all ${!canWrite('subscription') ? 'cursor-not-allowed opacity-85' : ''}`} value={editSubscriptionType} onChange={(e) => setEditSubscriptionType(e.target.value as any)}>
                                        <option value="monthly">Monthly Subscription</option>
                                        <option value="quarterly">Quarterly Subscription</option>
                                        <option value="yearly">Yearly Subscription</option>
                                        <option value="lifetime">Lifetime Access</option>
                                     </select>
                                  </div>
-                                 <div className="space-y-2">
-                                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">Portal Status</label>
-                                    <select disabled={!canWrite('subscription')} className={`w-full h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white focus:bg-slate-800' : 'bg-white border-slate-200 text-slate-900 focus:bg-white'} border rounded-2xl px-5 font-black text-sm outline-none focus:border-blue-500 transition-all ${!canWrite('subscription') ? 'cursor-not-allowed opacity-85' : ''}`} value={editStatus} onChange={(e) => setEditStatus(e.target.value as any)}>
+                                 <div className="space-y-1.5 sm:space-y-2">
+                                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider sm:tracking-widest px-1 sm:px-2">Portal Status</label>
+                                    <select disabled={!canWrite('subscription')} className={`w-full h-11 sm:h-12 md:h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white focus:bg-slate-800' : 'bg-white border-slate-200 text-slate-900 focus:bg-white'} border rounded-xl sm:rounded-2xl px-3.5 sm:px-5 font-black text-sm outline-none focus:border-blue-500 transition-all ${!canWrite('subscription') ? 'cursor-not-allowed opacity-85' : ''}`} value={editStatus} onChange={(e) => setEditStatus(e.target.value as any)}>
                                        <option value="active">Active</option>
                                        <option value="suspended">Suspended</option>
                                        <option value="trial">Trial Period</option>
                                     </select>
                                     {editStatus === 'trial' && selectedUser?.created_at && (
-                                      <p className="text-[9px] font-black text-amber-500 mt-2 px-2 uppercase tracking-tighter">
+                                      <p className="text-[9px] font-black text-amber-500 mt-1.5 px-1 sm:px-2 uppercase tracking-tighter">
                                         Trial expires 3 days after creation ({new Date(new Date(selectedUser.created_at).getTime() + 3 * 24 * 60 * 60 * 1000).toLocaleDateString()})
                                       </p>
                                     )}
                                  </div>
-                                 <div className="space-y-2">
-                                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">Subscription End</label>
-                                    <input type="date" readOnly={!canWrite('subscription')} className={`w-full h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white focus:bg-slate-800' : 'bg-white border-slate-200 text-slate-900 focus:bg-white'} border rounded-2xl px-5 font-black text-sm outline-none focus:border-blue-500 transition-all ${!canWrite('subscription') ? 'cursor-not-allowed opacity-85' : ''}`} value={editSubscriptionEnd} onChange={(e) => setEditSubscriptionEnd(e.target.value)} />
-                                 </div>
-                                 <div className="space-y-2">
-                                    <label className="text-[10px] font-black text-blue-500 uppercase tracking-widest px-2">Custom Monthly Rate (৳)</label>
-                                    <input 
-                                       type="number" 
-                                       readOnly={!canWrite('subscription')}
-                                       placeholder="Set Custom Rate"
-                                       className={`w-full h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white focus:bg-slate-800' : 'bg-white border-slate-200 text-slate-900 focus:bg-white'} border rounded-2xl px-5 font-black text-sm outline-none focus:border-blue-500 transition-all ${!canWrite('subscription') ? 'cursor-not-allowed opacity-85' : ''}`} 
-                                       value={editCustomSubscriptionFee} 
-                                       onChange={(e) => setEditCustomSubscriptionFee(e.target.value === '' ? '' : Number(e.target.value))} 
-                                    />
+                                 <div className="space-y-1.5 sm:space-y-2">
+                                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider sm:tracking-widest px-1 sm:px-2">Subscription End</label>
+                                    <input type="date" readOnly={!canWrite('subscription')} className={`w-full h-11 sm:h-12 md:h-14 ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white focus:bg-slate-800' : 'bg-white border-slate-200 text-slate-900 focus:bg-white'} border rounded-xl sm:rounded-2xl px-3.5 sm:px-5 font-black text-sm outline-none focus:border-blue-500 transition-all ${!canWrite('subscription') ? 'cursor-not-allowed opacity-85' : ''}`} value={editSubscriptionEnd} onChange={(e) => setEditSubscriptionEnd(e.target.value)} />
                                  </div>
                               </div>
 
-                              {/* Package Selection */}
+                              {/* Rate Mode Selector & Permanent Monthly Discount */}
+                              <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-900/70 border-slate-700/80' : 'bg-white border-slate-200/80'} p-3.5 sm:p-5 md:p-6 rounded-2xl sm:rounded-3xl border space-y-4 sm:space-y-5`}>
+                                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                    <div className="min-w-0">
+                                       <p className="text-[10px] font-black text-blue-500 uppercase tracking-wider sm:tracking-[0.2em]">Base Rate Mode</p>
+                                       <p className="text-xs font-bold text-slate-400 font-noto mt-0.5 leading-snug">
+                                          অটো (ছাত্র সংখ্যা / প্যাকেজ) অথবা স্থায়ী ফিক্সড রেট নির্বাচন করুন
+                                       </p>
+                                    </div>
+                                    <div className={`flex sm:inline-flex w-full sm:w-auto p-1 rounded-xl sm:rounded-2xl border ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700' : 'bg-slate-100 border-slate-200'}`}>
+                                       <button
+                                         type="button"
+                                         disabled={!canWrite('subscription')}
+                                         onClick={() => setEditRateMode('auto')}
+                                         className={`flex-1 sm:flex-none px-2.5 sm:px-4 py-2 rounded-lg sm:rounded-xl text-[11px] sm:text-xs font-black transition-all ${
+                                           editRateMode === 'auto'
+                                             ? 'bg-blue-600 text-white shadow-sm'
+                                             : (madrasah?.theme === 'dark' ? 'text-slate-400 hover:text-white' : 'text-slate-600 hover:text-slate-900')
+                                         } ${!canWrite('subscription') ? 'opacity-60 cursor-not-allowed' : ''}`}
+                                       >
+                                         Auto (Student / Package)
+                                       </button>
+                                       <button
+                                         type="button"
+                                         disabled={!canWrite('subscription')}
+                                         onClick={() => {
+                                           setEditRateMode('fixed');
+                                           if (editFixedBaseRate === '') {
+                                             setEditFixedBaseRate(liveBilling.baseRate || editPackageRate || 0);
+                                           }
+                                         }}
+                                         className={`flex-1 sm:flex-none px-2.5 sm:px-4 py-2 rounded-lg sm:rounded-xl text-[11px] sm:text-xs font-black transition-all ${
+                                           editRateMode === 'fixed'
+                                             ? 'bg-blue-600 text-white shadow-sm'
+                                             : (madrasah?.theme === 'dark' ? 'text-slate-400 hover:text-white' : 'text-slate-600 hover:text-slate-900')
+                                         } ${!canWrite('subscription') ? 'opacity-60 cursor-not-allowed' : ''}`}
+                                       >
+                                         Fixed Custom Rate
+                                       </button>
+                                    </div>
+                                 </div>
+
+                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 sm:gap-4">
+                                    {editRateMode === 'auto' ? (
+                                      <div className={`p-3.5 sm:p-4 rounded-xl sm:rounded-2xl border flex items-center justify-between gap-3 min-w-0 ${madrasah?.theme === 'dark' ? 'bg-blue-500/10 border-blue-500/25' : 'bg-[#EAF4FF] border-blue-200/80'}`}>
+                                         <div className="space-y-1 min-w-0">
+                                            <span className="text-[10px] font-black text-blue-600 dark:text-blue-400 uppercase tracking-wider sm:tracking-widest">Auto Live Rate</span>
+                                            <p className={`text-xs sm:text-sm font-black font-noto ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>
+                                               Auto: {userStats.students} জন → {liveBilling.autoBaseRate} ৳/মাস
+                                            </p>
+                                            <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 font-noto leading-snug">
+                                               {userStats.students > 200
+                                                 ? '২০০+ শিক্ষার্থী থাকায় প্রতি শিক্ষার্থী ১৳ হারে হিসাব হচ্ছে'
+                                                 : `২০০ এর কম শিক্ষার্থী থাকায় প্যাকেজ রেট (${editPackageRate || 0}৳) প্রযোজ্য`}
+                                            </p>
+                                         </div>
+                                         <div className="text-right shrink-0">
+                                            <span className="text-xl sm:text-2xl font-black text-blue-600 dark:text-blue-400">{liveBilling.autoBaseRate}৳</span>
+                                         </div>
+                                      </div>
+                                    ) : (
+                                      <div className="space-y-1.5 sm:space-y-2">
+                                         <div className="flex flex-wrap items-center justify-between gap-1 px-1">
+                                            <label className="text-[10px] font-black text-blue-600 dark:text-blue-400 uppercase tracking-wider sm:tracking-widest">Fixed Base Rate (৳/মাস)</label>
+                                            <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black font-noto ${madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-300 border border-slate-700' : 'bg-slate-100 text-slate-600 border border-slate-200'}`}>
+                                               বর্তমান ছাত্র: {userStats.students} জন
+                                            </span>
+                                         </div>
+                                         <input
+                                           type="number"
+                                           min={0}
+                                           readOnly={!canWrite('subscription')}
+                                           placeholder="যেমন: 400"
+                                           className={`w-full h-11 sm:h-12 ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white'} border-2 rounded-xl px-3.5 sm:px-4 font-black text-sm sm:text-base outline-none focus:border-blue-500 transition-all ${!canWrite('subscription') ? 'cursor-not-allowed opacity-85' : ''}`}
+                                           value={editFixedBaseRate}
+                                           onChange={(e) => setEditFixedBaseRate(e.target.value === '' ? '' : Math.max(0, Number(e.target.value)))}
+                                         />
+                                         <p className="text-[10px] font-bold text-slate-400 px-1 font-noto">
+                                            ছাত্র সংখ্যা ২০০+ হলেও এই ফিক্সড রেট অটো পরিবর্তন হবে না।
+                                         </p>
+                                      </div>
+                                    )}
+
+                                    <div className="space-y-1.5 sm:space-y-2">
+                                       <div className="flex items-center justify-between px-1">
+                                          <label className="text-[10px] font-black text-emerald-600 dark:text-emerald-400 uppercase tracking-normal sm:tracking-wider font-noto">স্থায়ী ডিসকাউন্ট (৳/মাস)</label>
+                                          <span className="text-[10px] font-bold text-slate-400">Recurring</span>
+                                       </div>
+                                       <input
+                                         type="number"
+                                         min={0}
+                                         readOnly={!canWrite('subscription')}
+                                         placeholder="0"
+                                         className={`w-full h-11 sm:h-12 ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white'} border-2 rounded-xl px-3.5 sm:px-4 font-black text-sm sm:text-base outline-none focus:border-emerald-500 transition-all ${!canWrite('subscription') ? 'cursor-not-allowed opacity-85' : ''}`}
+                                         value={editRecurringDiscount || ''}
+                                         onChange={(e) => setEditRecurringDiscount(Math.max(0, Number(e.target.value) || 0))}
+                                       />
+                                       <p className="text-[10px] font-bold text-slate-400 px-1 font-noto">
+                                          প্রতি মাসে স্থায়ীভাবে এই পরিমাণ টাকা বাদ যাবে।
+                                       </p>
+                                    </div>
+                                 </div>
+                              </div>
+
+                              {/* 3 Paid Add-ons Cards */}
                               <div className="space-y-3">
-                                 <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">Select Package</label>
+                                 <div className="flex flex-wrap items-center justify-between gap-2 px-0.5 sm:px-1">
+                                    <div className="min-w-0">
+                                       <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider sm:tracking-[0.2em]">Paid Add-ons (অ্যাড-অন সার্ভিস)</label>
+                                       <p className="text-[11px] font-bold text-slate-400 font-noto mt-0.5 leading-snug">
+                                          অন করলে মডিউল চালু হবে এবং ডিফল্ট ৫০৳/মাস যোগ হবে (ফ্রি বা কাস্টম রেট দেয়া যাবে)
+                                       </p>
+                                    </div>
+                                    {liveBilling.addonsTotal > 0 && (
+                                      <span className="px-3 py-1 rounded-full text-[11px] font-black bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 shrink-0">
+                                        +{liveBilling.addonsTotal}৳/মাস
+                                      </span>
+                                    )}
+                                 </div>
+                                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3 sm:gap-4">
+                                    {PAID_ADDON_DEFINITIONS.map((addon) => {
+                                      const isOn = isPaidAddonEnabled(addon.key, editModules);
+                                      const currentPrice =
+                                        editAddonPrices[addon.key] !== undefined
+                                          ? Math.max(0, Number(editAddonPrices[addon.key]))
+                                          : 0;
+                                      const isFree = currentPrice === 0;
+                                      const AddonIcon =
+                                        addon.key === 'public_website'
+                                          ? Globe
+                                          : addon.key === 'hostel_library'
+                                            ? Building2
+                                            : BookOpen;
+
+                                      const handleToggleAddon = () => {
+                                        if (!canWrite('subscription')) {
+                                          setStatusModal({ show: true, type: 'error', title: 'অনুমতি নেই', message: 'আপনার সাবস্ক্রিপশন পরিবর্তন করার অনুমতি নেই।' });
+                                          return;
+                                        }
+                                        const nextEnabled = !isOn;
+                                        setEditModules((prev) => applyPaidAddonToggleToModules(prev, addon.key, nextEnabled));
+                                        if (nextEnabled) {
+                                          setEditAddonPrices((prev) => ({
+                                            ...prev,
+                                            [addon.key]: prev[addon.key] !== undefined ? prev[addon.key] : addon.defaultPrice,
+                                          }));
+                                        }
+                                      };
+
+                                      return (
+                                        <div
+                                          key={addon.key}
+                                          className={`p-4 rounded-2xl border-2 transition-all flex flex-col justify-between gap-3 ${
+                                            isOn
+                                              ? (madrasah?.theme === 'dark'
+                                                  ? 'bg-blue-500/10 border-blue-500/50 shadow-sm'
+                                                  : 'bg-[#EAF4FF]/70 border-blue-400 shadow-sm')
+                                              : (madrasah?.theme === 'dark'
+                                                  ? 'bg-slate-900 border-slate-800'
+                                                  : 'bg-white border-slate-200')
+                                          }`}
+                                        >
+                                          <div className="flex items-start justify-between gap-2">
+                                            <div className="flex items-center gap-2.5 min-w-0">
+                                              <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                                                isOn
+                                                  ? 'bg-blue-600 text-white'
+                                                  : (madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-400' : 'bg-slate-100 text-slate-500')
+                                              }`}>
+                                                <AddonIcon size={17} />
+                                              </div>
+                                              <div className="min-w-0">
+                                                <p className={`text-xs font-black truncate ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>
+                                                  {addon.labelEn}
+                                                </p>
+                                                <p className="text-[11px] font-bold text-slate-400 font-noto truncate">
+                                                  {addon.labelBn}
+                                                </p>
+                                              </div>
+                                            </div>
+                                            <button
+                                              type="button"
+                                              onClick={handleToggleAddon}
+                                              aria-label={`Toggle ${addon.labelEn}`}
+                                              className={`shrink-0 transition-transform active:scale-95 ${!canWrite('subscription') ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
+                                            >
+                                              {isOn ? (
+                                                <ToggleRight size={30} className="text-blue-600 dark:text-blue-400" />
+                                              ) : (
+                                                <ToggleLeft size={30} className="text-slate-300 dark:text-slate-600" />
+                                              )}
+                                            </button>
+                                          </div>
+
+                                          {isOn ? (
+                                            <div className={`pt-2.5 border-t flex items-center justify-between gap-2 ${madrasah?.theme === 'dark' ? 'border-blue-500/20' : 'border-blue-200/70'}`}>
+                                              <button
+                                                type="button"
+                                                disabled={!canWrite('subscription')}
+                                                onClick={() =>
+                                                  setEditAddonPrices((prev) => ({
+                                                    ...prev,
+                                                    [addon.key]: isFree ? addon.defaultPrice : 0,
+                                                  }))
+                                                }
+                                                className={`px-2.5 py-1.5 rounded-xl text-[10px] font-black transition-all active:scale-95 ${
+                                                  isFree
+                                                    ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border border-emerald-500/30'
+                                                    : 'bg-blue-600 text-white shadow-sm'
+                                                }`}
+                                                title="Click to switch between 50৳ and Free (0৳)"
+                                              >
+                                                {isFree ? 'Free (0৳)' : `+${currentPrice}৳`}
+                                              </button>
+                                              <div className="flex items-center gap-1">
+                                                <input
+                                                  type="number"
+                                                  min={0}
+                                                  readOnly={!canWrite('subscription')}
+                                                  value={currentPrice}
+                                                  onChange={(e) =>
+                                                    setEditAddonPrices((prev) => ({
+                                                      ...prev,
+                                                      [addon.key]: Math.max(0, Number(e.target.value) || 0),
+                                                    }))
+                                                  }
+                                                  className={`w-16 h-8 rounded-lg px-2 text-right text-xs font-black outline-none border ${
+                                                    madrasah?.theme === 'dark'
+                                                      ? 'bg-slate-800 border-slate-700 text-white focus:border-blue-400'
+                                                      : 'bg-white border-slate-200 text-slate-900 focus:border-blue-500'
+                                                  }`}
+                                                />
+                                                <span className="text-[11px] font-black text-slate-400">৳</span>
+                                              </div>
+                                            </div>
+                                          ) : (
+                                            <div className="flex items-center justify-between text-[10px] font-bold text-slate-400 pt-1">
+                                              <span>Off</span>
+                                              <span>Default +{addon.defaultPrice}৳/মাস</span>
+                                            </div>
+                                          )}
+                                        </div>
+                                      );
+                                    })}
+                                 </div>
+                              </div>
+
+                              {/* Base Package Selection */}
+                              <div className="space-y-3">
+                                 <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">Base Package (প্যাকেজ নির্বাচন)</label>
                                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
                                     {packages.map(pkg => (
                                        <button 
@@ -6002,7 +6372,13 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                                              setEditPackageRate(pkg.rate);
                                              const pkgModules = getModulesForPackage(pkg.name, pkg.features);
                                              if (pkgModules) {
-                                               setEditModules(pkgModules);
+                                               setEditModules((prev) => {
+                                                 const preservedAddons: Record<string, boolean> = {};
+                                                 for (const k of PAID_ADDON_MODULE_KEYS) {
+                                                   preservedAddons[k] = Boolean(prev[k]);
+                                                 }
+                                                 return { ...pkgModules, ...preservedAddons };
+                                               });
                                              }
                                            } else {
                                              setStatusModal({ show: true, type: 'error', title: 'অনুমতি নেই', message: 'আপনার পেমেন্ট করার অনুমতি নেই।' });
@@ -6061,59 +6437,31 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                                     </div>
                                  </div>
 
-                                 {/* Quick Selection */}
+                                 {/* 1-Click Quick Unpaid Month Selectors */}
                                  <div className="flex flex-wrap items-center gap-2 px-1">
+                                    {[
+                                      { label: '+1 Month', count: 1 },
+                                      { label: '+3 Months', count: 3 },
+                                      { label: '+6 Months', count: 6 },
+                                      { label: '+1 Year', count: 12 },
+                                    ].map((preset) => (
+                                      <button
+                                        key={preset.count}
+                                        type="button"
+                                        onClick={() => handleSelectNextUnpaid(preset.count)}
+                                        className={`px-3.5 py-2 rounded-xl text-[11px] font-black uppercase tracking-wider border transition-all active:scale-95 ${
+                                          selectedMonthsForPayment.length === preset.count
+                                            ? 'bg-blue-600 text-white border-blue-600 shadow-md shadow-blue-500/20'
+                                            : (madrasah?.theme === 'dark'
+                                                ? 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
+                                                : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50')
+                                        } ${!canWrite('payment') ? 'opacity-50 cursor-not-allowed' : ''}`}
+                                      >
+                                        {preset.label}
+                                      </button>
+                                    ))}
                                     <button 
-                                      onClick={() => {
-                                        if (canWrite('payment')) {
-                                          const currentYear = new Date().getFullYear();
-                                          const currentMonth = (new Date().getMonth() + 1).toString().padStart(2, '0');
-                                          setSelectedMonthsForPayment([`${currentYear}-${currentMonth}`]);
-                                        } else {
-                                          setStatusModal({ show: true, type: 'error', title: 'অনুমতি নেই', message: 'আপনার পেমেন্ট করার অনুমতি নেই।' });
-                                        }
-                                      }}
-                                      className={`px-4 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest border transition-all active:scale-95 ${selectedMonthsForPayment.length === 1 ? 'bg-blue-500 text-white border-blue-500 shadow-md shadow-blue-500/20' : (madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-slate-400 hover:bg-slate-800' : 'bg-white border-slate-200 text-slate-500 hover:bg-slate-50')} ${!canWrite('payment') ? 'opacity-50 cursor-not-allowed' : ''}`}
-                                    >
-                                      Monthly
-                                    </button>
-                                    <button 
-                                      onClick={() => {
-                                        if (canWrite('payment')) {
-                                          const currentYear = new Date().getFullYear();
-                                          const currentMonth = new Date().getMonth(); // 0-indexed
-                                          const months = [];
-                                          for (let i = 0; i < 3; i++) {
-                                            const d = new Date(currentYear, currentMonth + i, 1);
-                                            months.push(`${d.getFullYear()}-${(d.getMonth() + 1).toString().padStart(2, '0')}`);
-                                          }
-                                          setSelectedMonthsForPayment(months);
-                                        } else {
-                                          setStatusModal({ show: true, type: 'error', title: 'অনুমতি নেই', message: 'আপনার পেমেন্ট করার অনুমতি নেই।' });
-                                        }
-                                      }}
-                                      className={`px-4 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest border transition-all active:scale-95 ${selectedMonthsForPayment.length === 3 ? 'bg-blue-500 text-white border-blue-500 shadow-md shadow-blue-500/20' : (madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-slate-400 hover:bg-slate-800' : 'bg-white border-slate-200 text-slate-500 hover:bg-slate-50')} ${!canWrite('payment') ? 'opacity-50 cursor-not-allowed' : ''}`}
-                                    >
-                                      Quarterly
-                                    </button>
-                                    <button 
-                                      onClick={() => {
-                                        if (canWrite('payment')) {
-                                          const currentYear = new Date().getFullYear();
-                                          const months = [];
-                                          for (let i = 1; i <= 12; i++) {
-                                            months.push(`${currentYear}-${i.toString().padStart(2, '0')}`);
-                                          }
-                                          setSelectedMonthsForPayment(months);
-                                        } else {
-                                          setStatusModal({ show: true, type: 'error', title: 'অনুমতি নেই', message: 'আপনার পেমেন্ট করার অনুমতি নেই।' });
-                                        }
-                                      }}
-                                      className={`px-4 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest border transition-all active:scale-95 ${selectedMonthsForPayment.length === 12 ? 'bg-blue-500 text-white border-blue-500 shadow-md shadow-blue-500/20' : (madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-slate-400 hover:bg-slate-800' : 'bg-white border-slate-200 text-slate-500 hover:bg-slate-50')} ${!canWrite('payment') ? 'opacity-50 cursor-not-allowed' : ''}`}
-                                    >
-                                      Yearly
-                                    </button>
-                                    <button 
+                                      type="button"
                                       onClick={() => {
                                         if (canWrite('payment')) {
                                           setSelectedMonthsForPayment([]);
@@ -6121,13 +6469,13 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                                           setStatusModal({ show: true, type: 'error', title: 'অনুমতি নেই', message: 'আপনার পেমেন্ট করার অনুমতি নেই।' });
                                         }
                                       }}
-                                      className={`px-4 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest border transition-all active:scale-95 ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-slate-400 hover:bg-slate-700' : 'bg-slate-100 border-slate-200 text-slate-500 hover:bg-slate-200'} ${!canWrite('payment') ? 'opacity-50 cursor-not-allowed' : ''}`}
+                                      className={`px-3.5 py-2 rounded-xl text-[11px] font-black uppercase tracking-wider border transition-all active:scale-95 ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-slate-400 hover:bg-slate-700' : 'bg-slate-100 border-slate-200 text-slate-500 hover:bg-slate-200'} ${!canWrite('payment') ? 'opacity-50 cursor-not-allowed' : ''}`}
                                     >
                                       Clear
                                     </button>
                                  </div>
 
-                                 <div className="grid grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3">
+                                 <div className="grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-6 gap-2 sm:gap-3">
                                     {[
                                       { label: 'জানুয়ারি', value: '01' },
                                       { label: 'ফেব্রুয়ারি', value: '02' },
@@ -6171,7 +6519,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                                               setStatusModal({ show: true, type: 'error', title: 'অনুমতি নেই', message: 'আপনার পেমেন্ট করার অনুমতি নেই।' });
                                             }
                                           }}
-                                          className={`p-4 rounded-2xl border text-[12px] font-black font-noto transition-all relative active:scale-95 ${isSelectedNow ? (madrasah?.theme === 'dark' ? 'bg-blue-500/20 border-blue-500/40 text-blue-400 shadow-lg shadow-blue-500/10' : 'bg-blue-50 border-blue-200 text-blue-700 shadow-lg shadow-blue-500/10') : (madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800 text-slate-400 hover:bg-slate-800' : 'bg-white border-slate-200 text-slate-500 hover:bg-slate-50')} ${!canWrite('payment') ? 'opacity-75 cursor-not-allowed' : ''}`}
+                                          className={`py-2.5 px-1.5 sm:p-3.5 rounded-xl sm:rounded-2xl border text-[11px] sm:text-xs font-black font-noto transition-all relative active:scale-95 ${isSelectedNow ? (madrasah?.theme === 'dark' ? 'bg-blue-500/20 border-blue-500/40 text-blue-400 shadow-lg shadow-blue-500/10' : 'bg-blue-50 border-blue-200 text-blue-700 shadow-lg shadow-blue-500/10') : (madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800 text-slate-400 hover:bg-slate-800' : 'bg-white border-slate-200 text-slate-500 hover:bg-slate-50')} ${!canWrite('payment') ? 'opacity-75 cursor-not-allowed' : ''}`}
                                         >
                                           {month.label}
                                           {isPaidHistory && (
@@ -6185,277 +6533,334 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                                  </div>
                               </div>
 
-                              {/* Price Calculation & Receive Payment */}
-                              {(() => {
-                                const effectiveMonthlyRate =
-                                  userStats.students > 200 ? userStats.students * 1 : Number(editPackageRate || 0);
-                                const baseAmount = effectiveMonthlyRate * selectedMonthsForPayment.length;
-                                const calculatedAmount = Math.floor(Math.max(0, baseAmount - Number(editDiscount || 0)));
-                                const finalAmount =
-                                  overrideTotal !== '' && !Number.isNaN(Number(overrideTotal))
-                                    ? Number(overrideTotal)
-                                    : calculatedAmount;
-                                const isReceivePaymentDisabled =
-                                  isUpdatingUser ||
-                                  isLoadingUserDetails ||
-                                  !canWrite('payment') ||
-                                  (selectedMonthsForPayment.length === 0 && overrideTotal === '') ||
-                                  Number.isNaN(finalAmount) ||
-                                  finalAmount < 0;
+                              {/* Clean Live Invoice Breakdown Card */}
+                              <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-900/80 border-blue-500/25' : 'bg-[#EAF4FF]/70 border-blue-200'} p-3.5 sm:p-5 md:p-7 rounded-2xl sm:rounded-3xl border space-y-4 sm:space-y-5`}>
+                                 <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <p className="text-[11px] font-black text-blue-600 dark:text-blue-400 uppercase tracking-wider sm:tracking-[0.2em]">Live Invoice Breakdown</p>
+                                    <span className={`px-2.5 sm:px-3 py-1 rounded-full text-[10px] sm:text-[11px] font-black font-noto ${madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-300' : 'bg-white text-slate-700 border border-blue-100'}`}>
+                                       ছাত্র: {userStats.students} জন • নির্বাচিত মাস: {selectedMonthsForPayment.length}টি
+                                    </span>
+                                 </div>
 
-                                return (
-                                  <>
-                                    <div className={`${madrasah?.theme === 'dark' ? 'bg-blue-500/10 border-blue-500/20' : 'bg-blue-50 border-blue-200'} p-6 md:p-8 rounded-[2rem] border space-y-6`}>
-                                       <div className="flex items-center justify-between">
-                                          <div className="space-y-1">
-                                             <p className="text-[10px] font-black text-blue-500 uppercase tracking-[0.2em]">Total Students</p>
-                                             <p className={`text-3xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>{userStats.students}</p>
-                                          </div>
-                                          <div className="text-right space-y-1">
-                                             <p className="text-[10px] font-black text-blue-500 uppercase tracking-[0.2em]">Months Selected</p>
-                                             <p className={`text-3xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>{selectedMonthsForPayment.length}</p>
-                                          </div>
-                                       </div>
-                                       
-                                       <div className={`pt-6 border-t ${madrasah?.theme === 'dark' ? 'border-blue-500/20' : 'border-blue-200'} flex items-center justify-between`}>
-                                          <div className="space-y-1">
-                                             <p className="text-[10px] font-black text-blue-500 uppercase tracking-[0.2em]">Package Rate</p>
-                                             <p className={`text-2xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>{effectiveMonthlyRate} ৳</p>
-                                          </div>
-                                          <div className="text-right space-y-1">
-                                             <p className="text-[10px] font-black text-blue-500 uppercase tracking-[0.2em]">Total Price</p>
-                                             <p className={`text-4xl font-black ${madrasah?.theme === 'dark' ? 'text-blue-400' : 'text-blue-600'}`}>
-                                                {finalAmount.toLocaleString('bn-BD')} ৳
-                                             </p>
-                                             {editDiscount > 0 && (
-                                               <p className="text-[10px] font-bold text-emerald-500">
-                                                 Discount: -{editDiscount.toLocaleString('bn-BD')} ৳
-                                               </p>
-                                             )}
-                                          </div>
-                                       </div>
-
-                                       <div className="mt-4 grid grid-cols-1 sm:grid-cols-3 gap-4">
-                                          <div>
-                                             <p className={`text-[10px] font-black uppercase tracking-widest mb-2 ${madrasah?.theme === 'dark' ? 'text-slate-400' : 'text-slate-500'}`}>Discount (৳)</p>
-                                             <input 
-                                               type="number" 
-                                               readOnly={!canWrite('payment')}
-                                               value={editDiscount || ''} 
-                                               onChange={(e) => {
-                                                 setEditDiscount(Number(e.target.value) || 0);
-                                                 setOverrideTotal('');
-                                               }}
-                                               placeholder="0"
-                                               className={`w-full h-12 rounded-xl px-4 font-black outline-none border-2 transition-all ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white focus:border-blue-500' : 'bg-slate-50 border-slate-100 text-slate-900 focus:border-blue-500'} ${!canWrite('payment') ? 'cursor-not-allowed opacity-85' : ''}`}
-                                             />
-                                          </div>
-                                          <div>
-                                             <p className={`text-[10px] font-black uppercase tracking-widest mb-2 ${madrasah?.theme === 'dark' ? 'text-slate-400' : 'text-slate-500'}`}>বকেয়া (Due ৳)</p>
-                                             <input 
-                                               type="number" 
-                                               readOnly={!canWrite('payment')}
-                                               value={editDueAmount || ''} 
-                                               onChange={(e) => setEditDueAmount(Number(e.target.value))}
-                                               placeholder="0"
-                                               className={`w-full h-12 rounded-xl px-4 font-black outline-none border-2 transition-all ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white focus:border-blue-500' : 'bg-slate-50 border-slate-100 text-slate-900 focus:border-blue-500'} ${!canWrite('payment') ? 'cursor-not-allowed opacity-85' : ''}`}
-                                             />
-                                          </div>
-                                          <div>
-                                             <p className={`text-[10px] font-black uppercase tracking-widest mb-2 ${madrasah?.theme === 'dark' ? 'text-slate-400' : 'text-slate-500'}`}>Custom Total (৳)</p>
-                                             <input 
-                                               type="number" 
-                                               readOnly={!canWrite('payment')}
-                                               value={overrideTotal} 
-                                               onChange={(e) => setOverrideTotal(e.target.value === '' ? '' : Number(e.target.value))}
-                                               placeholder="Auto"
-                                               className={`w-full h-12 rounded-xl px-4 font-black outline-none border-2 transition-all ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white focus:border-blue-500' : 'bg-slate-50 border-slate-100 text-slate-900 focus:border-blue-500'} ${!canWrite('payment') ? 'cursor-not-allowed opacity-85' : ''}`}
-                                             />
-                                          </div>
-                                       </div>
+                                 <div className={`space-y-2.5 p-3 sm:p-4 rounded-xl sm:rounded-2xl border ${madrasah?.theme === 'dark' ? 'bg-slate-950/60 border-slate-800' : 'bg-white border-blue-100/90'}`}>
+                                    <div className="flex items-center justify-between gap-2 text-xs sm:text-sm">
+                                       <span className="font-bold text-slate-500 dark:text-slate-400 font-noto min-w-0">
+                                          Base Rate ({liveBilling.rateMode === 'fixed' ? 'Fixed Custom' : `Auto • ${userStats.students > 200 ? `${userStats.students} জন` : (editPackageName || 'Package')}`})
+                                       </span>
+                                       <span className={`font-black shrink-0 ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>
+                                          {liveBilling.baseRate.toLocaleString('bn-BD')} ৳
+                                       </span>
                                     </div>
 
-                                    {/* Payment Button */}
-                                    <button 
-                                      onClick={async () => {
-                                        if (finalAmount < 0 || Number.isNaN(finalAmount)) {
-                                          setStatusModal({ show: true, type: 'error', title: 'ত্রুটি', message: 'পেমেন্ট অ্যামাউন্ট ০ এর কম হতে পারে না।' });
-                                          return;
+                                    <div className="flex items-start justify-between gap-2 sm:gap-3 text-xs sm:text-sm">
+                                       <div className="min-w-0">
+                                          <span className="font-bold text-slate-500 dark:text-slate-400">Active Add-ons</span>
+                                          {liveBilling.activeAddons.length > 0 ? (
+                                            <p className="text-[11px] font-bold text-blue-600 dark:text-blue-400 mt-0.5 break-words">
+                                              {liveBilling.activeAddons
+                                                .map((a) => `${a.labelEn}${a.isFree ? ' (Free)' : ` (+${a.price}৳)`}`)
+                                                .join(' + ')}
+                                            </p>
+                                          ) : (
+                                            <p className="text-[11px] font-semibold text-slate-400 mt-0.5">None</p>
+                                          )}
+                                       </div>
+                                       <span className={`font-black shrink-0 ${liveBilling.addonsTotal > 0 ? 'text-blue-600 dark:text-blue-400' : 'text-slate-400'}`}>
+                                          +{liveBilling.addonsTotal.toLocaleString('bn-BD')} ৳
+                                       </span>
+                                    </div>
+
+                                    {liveBilling.recurringDiscount > 0 && (
+                                      <div className="flex items-center justify-between gap-2 text-xs sm:text-sm">
+                                         <span className="font-bold text-emerald-600 dark:text-emerald-400 font-noto min-w-0">
+                                            Recurring Discount (স্থায়ী ডিসকাউন্ট)
+                                         </span>
+                                         <span className="font-black text-emerald-600 dark:text-emerald-400 shrink-0">
+                                            -{liveBilling.recurringDiscount.toLocaleString('bn-BD')} ৳
+                                         </span>
+                                      </div>
+                                    )}
+
+                                    <div className={`pt-2.5 border-t flex items-center justify-between gap-2 ${madrasah?.theme === 'dark' ? 'border-slate-800' : 'border-slate-100'}`}>
+                                       <span className={`text-xs sm:text-sm font-black font-noto min-w-0 ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>
+                                          Net Monthly Rate (নেট মাসিক রেট)
+                                       </span>
+                                       <span className="text-base sm:text-lg font-black text-blue-600 dark:text-blue-400 font-noto shrink-0">
+                                          {liveBilling.netMonthlyRate.toLocaleString('bn-BD')} ৳ / মাস
+                                       </span>
+                                    </div>
+
+                                    <div className={`pt-2.5 border-t flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${madrasah?.theme === 'dark' ? 'border-slate-800' : 'border-slate-100'}`}>
+                                       <div className="space-y-0.5 min-w-0">
+                                          <p className="text-xs font-bold text-slate-500 dark:text-slate-400 font-noto">
+                                             {liveBilling.netMonthlyRate.toLocaleString('bn-BD')} ৳ × {selectedMonthsForPayment.length} মাস = Subtotal {baseAmount.toLocaleString('bn-BD')} ৳
+                                          </p>
+                                          {editDiscount > 0 && (
+                                            <p className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
+                                              One-Time Extra Discount: -{editDiscount.toLocaleString('bn-BD')} ৳
+                                            </p>
+                                          )}
+                                          {overrideTotal !== '' && (
+                                            <p className="text-[11px] font-bold text-amber-600 dark:text-amber-400">
+                                              Custom Total Override Applied
+                                            </p>
+                                          )}
+                                       </div>
+                                       <div className="flex sm:block items-baseline justify-between sm:text-right shrink-0">
+                                          <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Payable Total</p>
+                                          <p className={`text-2xl sm:text-3xl font-black ${madrasah?.theme === 'dark' ? 'text-blue-400' : 'text-blue-600'}`}>
+                                             {finalAmount.toLocaleString('bn-BD')} ৳
+                                          </p>
+                                       </div>
+                                    </div>
+                                 </div>
+
+                                 {/* Compact One-Time Discount / Due / Custom Override Row */}
+                                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-3.5">
+                                    <div>
+                                       <p className={`text-[10px] font-black uppercase tracking-wider sm:tracking-widest mb-1.5 ${madrasah?.theme === 'dark' ? 'text-slate-400' : 'text-slate-500'}`}>One-Time Extra Discount (৳)</p>
+                                       <input 
+                                         type="number" 
+                                         min={0}
+                                         readOnly={!canWrite('payment')}
+                                         value={editDiscount || ''} 
+                                         onChange={(e) => {
+                                           setEditDiscount(Math.max(0, Number(e.target.value) || 0));
+                                           setOverrideTotal('');
+                                         }}
+                                         placeholder="0"
+                                         className={`w-full h-11 rounded-xl px-3.5 sm:px-4 font-black text-sm outline-none border-2 transition-all ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white focus:border-blue-500' : 'bg-white border-slate-200 text-slate-900 focus:border-blue-500'} ${!canWrite('payment') ? 'cursor-not-allowed opacity-85' : ''}`}
+                                       />
+                                    </div>
+                                    <div>
+                                       <p className={`text-[10px] font-black uppercase tracking-wider sm:tracking-widest mb-1.5 ${madrasah?.theme === 'dark' ? 'text-slate-400' : 'text-slate-500'}`}>বকেয়া (Due ৳)</p>
+                                       <input 
+                                         type="number" 
+                                         min={0}
+                                         readOnly={!canWrite('payment')}
+                                         value={editDueAmount || ''} 
+                                         onChange={(e) => setEditDueAmount(Math.max(0, Number(e.target.value) || 0))}
+                                         placeholder="0"
+                                         className={`w-full h-11 rounded-xl px-3.5 sm:px-4 font-black text-sm outline-none border-2 transition-all ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white focus:border-blue-500' : 'bg-white border-slate-200 text-slate-900 focus:border-blue-500'} ${!canWrite('payment') ? 'cursor-not-allowed opacity-85' : ''}`}
+                                       />
+                                    </div>
+                                    <div>
+                                       <p className={`text-[10px] font-black uppercase tracking-wider sm:tracking-widest mb-1.5 ${madrasah?.theme === 'dark' ? 'text-slate-400' : 'text-slate-500'}`}>Custom Total Override (৳)</p>
+                                       <input 
+                                         type="number" 
+                                         min={0}
+                                         readOnly={!canWrite('payment')}
+                                         value={overrideTotal} 
+                                         onChange={(e) => setOverrideTotal(e.target.value === '' ? '' : Number(e.target.value))}
+                                         placeholder="Auto"
+                                         className={`w-full h-11 rounded-xl px-3.5 sm:px-4 font-black text-sm outline-none border-2 transition-all ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white focus:border-blue-500' : 'bg-white border-slate-200 text-slate-900 focus:border-blue-500'} ${!canWrite('payment') ? 'cursor-not-allowed opacity-85' : ''}`}
+                                       />
+                                    </div>
+                                 </div>
+                              </div>
+
+                              {/* Payment Button */}
+                              <button 
+                                onClick={async () => {
+                                  if (finalAmount < 0 || Number.isNaN(finalAmount)) {
+                                    setStatusModal({ show: true, type: 'error', title: 'ত্রুটি', message: 'পেমেন্ট অ্যামাউন্ট ০ এর কম হতে পারে না।' });
+                                    return;
+                                  }
+                                  const monthsForReceipt = [...selectedMonthsForPayment];
+                                  const syncedModules = buildSyncedModules(editModules);
+                                  const billingPayloadForPayment = buildSubscriptionBillingConfigPayload({
+                                    rateMode: editRateMode,
+                                    fixedBaseRate: editFixedBaseRate,
+                                    recurringDiscount: editRecurringDiscount,
+                                    addonPrices: editAddonPrices,
+                                  });
+
+                                  setIsUpdatingUser(true);
+                                  try {
+                                    const { data: { session } } = await supabase.auth.getSession();
+
+                                    let currentConfig: any = {};
+                                    try {
+                                      currentConfig = typeof selectedUser.config_json === 'string'
+                                        ? JSON.parse(selectedUser.config_json)
+                                        : (selectedUser.config_json || {});
+                                    } catch {
+                                      currentConfig = {};
+                                    }
+                                    const latestConfig = typeof currentConfig === 'object' && currentConfig !== null ? currentConfig : {};
+
+                                    const res = await fetch('/api/admin', {
+                                      method: 'POST',
+                                      headers: {
+                                        'Content-Type': 'application/json',
+                                        'Authorization': `Bearer ${session?.access_token}`
+                                      },
+                                      body: JSON.stringify({
+                                        action: 'payment_update',
+                                        id: selectedUser.id,
+                                        amount: Number(finalAmount),
+                                        custom_subscription_fee: liveBilling.syncedCustomFeeValue,
+                                        description: `Subscription Payment (${editPackageName || (liveBilling.rateMode === 'fixed' ? 'Fixed Plan' : 'Auto Plan')})`,
+                                        metadata: {
+                                          months: monthsForReceipt,
+                                          package_name: editPackageName,
+                                          package_rate: editPackageRate,
+                                          subscription_type: editSubscriptionType,
+                                          rate_mode: liveBilling.rateMode,
+                                          base_rate: liveBilling.baseRate,
+                                          addons: liveBilling.activeAddons.map((a) => ({
+                                            key: a.key,
+                                            name: a.labelEn,
+                                            label_bn: a.labelBn,
+                                            price: a.price,
+                                          })),
+                                          addons_total: liveBilling.addonsTotal,
+                                          recurring_discount: liveBilling.recurringDiscount,
+                                          net_monthly_rate: liveBilling.netMonthlyRate,
+                                          discount: editDiscount,
+                                          base_amount: baseAmount,
+                                          due_amount: editDueAmount,
+                                          payment_method: 'Admin Direct'
+                                        },
+                                        updated_config: {
+                                          ...latestConfig,
+                                          modules: syncedModules,
+                                          subscription_billing: billingPayloadForPayment,
+                                          paid_months: Array.from(new Set([...editPaidMonths, ...monthsForReceipt])),
+                                          package_rate: editPackageRate,
+                                          package_name: editPackageName,
+                                          subscription_note: editSubscriptionNote,
+                                          due_amount: editDueAmount,
+                                          subscription_type: editSubscriptionType
                                         }
-                                        const monthsForReceipt = [...selectedMonthsForPayment];
-                                        const syncedModules = buildSyncedModules(editModules);
+                                      })
+                                    });
 
-                                        setIsUpdatingUser(true);
-                                        try {
-                                          const { data: { session } } = await supabase.auth.getSession();
+                                    const result = await res.json();
+                                    if (!res.ok || result.error) throw new Error(result.error || 'Payment update failed');
 
-                                          let currentConfig: any = {};
-                                          try {
-                                            currentConfig = typeof selectedUser.config_json === 'string'
-                                              ? JSON.parse(selectedUser.config_json)
-                                              : (selectedUser.config_json || {});
-                                          } catch {
-                                            currentConfig = {};
-                                          }
-                                          const latestConfig = typeof currentConfig === 'object' && currentConfig !== null ? currentConfig : {};
+                                    const serverInst = result.institution;
+                                    let serverCfg: any = null;
+                                    if (serverInst?.config_json) {
+                                      serverCfg = typeof serverInst.config_json === 'string'
+                                        ? (() => { try { return JSON.parse(serverInst.config_json); } catch { return null; } })()
+                                        : serverInst.config_json;
+                                    }
 
-                                          const res = await fetch('/api/admin', {
-                                            method: 'POST',
-                                            headers: {
-                                              'Content-Type': 'application/json',
-                                              'Authorization': `Bearer ${session?.access_token}`
-                                            },
-                                            body: JSON.stringify({
-                                              action: 'payment_update',
-                                              id: selectedUser.id,
-                                              amount: Number(finalAmount),
-                                              description: `Subscription Payment (${editPackageName})`,
-                                              metadata: {
-                                                months: monthsForReceipt,
-                                                package_name: editPackageName,
-                                                package_rate: editPackageRate,
-                                                subscription_type: editSubscriptionType,
-                                                discount: editDiscount,
-                                                base_amount: baseAmount,
-                                                due_amount: editDueAmount,
-                                                payment_method: 'Admin Direct'
-                                              },
-                                              updated_config: {
-                                                ...latestConfig,
-                                                modules: syncedModules,
-                                                paid_months: Array.from(new Set([...editPaidMonths, ...monthsForReceipt])),
-                                                package_rate: editPackageRate,
-                                                package_name: editPackageName,
-                                                subscription_note: editSubscriptionNote,
-                                                due_amount: editDueAmount,
-                                                subscription_type: editSubscriptionType
-                                              }
-                                            })
-                                          });
+                                    const mergedPaidMonths = Array.isArray(serverCfg?.paid_months)
+                                      ? serverCfg.paid_months
+                                      : Array.from(new Set([...editPaidMonths, ...monthsForReceipt])).sort();
 
-                                          const result = await res.json();
-                                          if (!res.ok || result.error) throw new Error(result.error || 'Payment update failed');
+                                    const effectiveConfig = serverCfg || {
+                                      ...latestConfig,
+                                      modules: syncedModules,
+                                      subscription_billing: billingPayloadForPayment,
+                                      paid_months: mergedPaidMonths,
+                                      package_rate: editPackageRate,
+                                      package_name: editPackageName,
+                                      subscription_note: editSubscriptionNote,
+                                      due_amount: editDueAmount,
+                                      subscription_type: editSubscriptionType
+                                    };
 
-                                          const serverInst = result.institution;
-                                          let serverCfg: any = null;
-                                          if (serverInst?.config_json) {
-                                            serverCfg = typeof serverInst.config_json === 'string'
-                                              ? (() => { try { return JSON.parse(serverInst.config_json); } catch { return null; } })()
-                                              : serverInst.config_json;
-                                          }
+                                    setEditPaidMonths(mergedPaidMonths);
+                                    setEditCustomSubscriptionFee(liveBilling.syncedCustomFeeValue ?? '');
+                                    setEditActive(true);
+                                    setEditStatus('active');
+                                    const finalEnd = result.subscription_end || serverInst?.subscription_end;
+                                    if (finalEnd) {
+                                      setEditSubscriptionEnd(String(finalEnd).split('T')[0]);
+                                    }
 
-                                          const mergedPaidMonths = Array.isArray(serverCfg?.paid_months)
-                                            ? serverCfg.paid_months
-                                            : Array.from(new Set([...editPaidMonths, ...monthsForReceipt])).sort();
+                                    setSelectedUser(prev => prev ? {
+                                      ...prev,
+                                      ...(serverInst || {}),
+                                      custom_subscription_fee: liveBilling.syncedCustomFeeValue as any,
+                                      is_active: true,
+                                      status: 'active',
+                                      student_count: prev.student_count,
+                                      class_count: prev.class_count,
+                                      teacher_count: prev.teacher_count,
+                                      sms_balance: prev.sms_balance,
+                                      balance: prev.balance,
+                                      ...(finalEnd ? { subscription_end: finalEnd } : {}),
+                                      config_json: effectiveConfig
+                                    } : prev);
 
-                                          const effectiveConfig = serverCfg || {
-                                            ...latestConfig,
-                                            modules: syncedModules,
-                                            paid_months: mergedPaidMonths,
-                                            package_rate: editPackageRate,
-                                            package_name: editPackageName,
-                                            subscription_note: editSubscriptionNote,
-                                            due_amount: editDueAmount,
-                                            subscription_type: editSubscriptionType
-                                          };
-
-                                          setEditPaidMonths(mergedPaidMonths);
-                                          setEditActive(true);
-                                          setEditStatus('active');
-                                          const finalEnd = result.subscription_end || serverInst?.subscription_end;
-                                          if (finalEnd) {
-                                            setEditSubscriptionEnd(String(finalEnd).split('T')[0]);
-                                          }
-
-                                          setSelectedUser(prev => prev ? {
-                                            ...prev,
+                                    setMadrasahs(prev => prev.map(m =>
+                                      m.id === selectedUser.id
+                                        ? {
+                                            ...m,
                                             ...(serverInst || {}),
+                                            custom_subscription_fee: liveBilling.syncedCustomFeeValue as any,
                                             is_active: true,
                                             status: 'active',
-                                            student_count: prev.student_count,
-                                            class_count: prev.class_count,
-                                            teacher_count: prev.teacher_count,
-                                            sms_balance: prev.sms_balance,
-                                            balance: prev.balance,
+                                            student_count: m.student_count,
+                                            class_count: m.class_count,
+                                            teacher_count: m.teacher_count,
+                                            sms_balance: m.sms_balance,
+                                            balance: m.balance,
                                             ...(finalEnd ? { subscription_end: finalEnd } : {}),
                                             config_json: effectiveConfig
-                                          } : prev);
-
-                                          setMadrasahs(prev => prev.map(m =>
-                                            m.id === selectedUser.id
-                                              ? {
-                                                  ...m,
-                                                  ...(serverInst || {}),
-                                                  is_active: true,
-                                                  status: 'active',
-                                                  student_count: m.student_count,
-                                                  class_count: m.class_count,
-                                                  teacher_count: m.teacher_count,
-                                                  sms_balance: m.sms_balance,
-                                                  balance: m.balance,
-                                                  ...(finalEnd ? { subscription_end: finalEnd } : {}),
-                                                  config_json: effectiveConfig
-                                                }
-                                              : m
-                                          ));
-
-                                          // Send Notification SMS
-                                          if (selectedUser.phone) {
-                                            const pkgName = getEnglishPkgName(editPackageName);
-                                            const monthRange = formatMonthsRange(monthsForReceipt);
-                                            const msg = `Assalamu Alaikum, Your payment for '${pkgName}' subscription ${monthRange ? '(' + monthRange + ') ' : ''}(${finalAmount}tk) has been received and approved. ${editDueAmount > 0 ? `Due Amount: ${editDueAmount}tk. ` : ''}Thank you.`;
-                                            smsApi.sendDirect(selectedUser.phone, msg, madrasah?.id).catch(err => console.error("SMS Send Error:", err));
                                           }
+                                        : m
+                                    ));
 
-                                          setSelectedMonthsForPayment([]);
-                                          setEditDiscount(0);
-                                          setOverrideTotal('');
-                                          clearAdminPanelCache();
-                                          requestManager.invalidate(`institution:${selectedUser.id}`);
-                                          setStatusModal({ show: true, type: 'success', title: 'সফল', message: 'পেমেন্ট রিসিভ করা হয়েছে এবং প্রোফাইল আপডেট হয়েছে।' });
+                                    // Send Notification SMS
+                                    if (selectedUser.phone) {
+                                      const pkgName = getEnglishPkgName(editPackageName);
+                                      const monthRange = formatMonthsRange(monthsForReceipt);
+                                      const msg = `Assalamu Alaikum, Your payment for '${pkgName}' subscription ${monthRange ? '(' + monthRange + ') ' : ''}(${finalAmount}tk) has been received and approved. ${editDueAmount > 0 ? `Due Amount: ${editDueAmount}tk. ` : ''}Thank you.`;
+                                      smsApi.sendDirect(selectedUser.phone, msg, madrasah?.id).catch(err => console.error("SMS Send Error:", err));
+                                    }
 
-                                          // Unconditionally refresh list, cache, and payment history
-                                          fetchPaymentHistory(selectedUser.id, historyFilterModule);
-                                          await initData(true, true);
-                                        } catch (err: any) {
-                                          setStatusModal({ show: true, type: 'error', title: 'ব্যর্থ', message: err.message });
-                                        } finally {
-                                          setIsUpdatingUser(false);
-                                        }
-                                      }}
-                                      disabled={isReceivePaymentDisabled}
-                                      className={`w-full h-16 rounded-2xl font-black text-sm uppercase tracking-widest transition-all flex items-center justify-center gap-3 ${isReceivePaymentDisabled ? (madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-500 cursor-not-allowed' : 'bg-slate-100 text-slate-400 cursor-not-allowed') : 'bg-emerald-500 text-white shadow-xl shadow-emerald-500/20 active:scale-95'}`}
-                                    >
-                                      <Banknote size={24} /> Receive Payment
-                                    </button>
-                                  </>
-                                );
-                              })()}
+                                    setSelectedMonthsForPayment([]);
+                                    setEditDiscount(0);
+                                    setOverrideTotal('');
+                                    clearAdminPanelCache();
+                                    requestManager.invalidate(`institution:${selectedUser.id}`);
+                                    setStatusModal({ show: true, type: 'success', title: 'সফল', message: 'পেমেন্ট রিসিভ করা হয়েছে এবং প্রোফাইল আপডেট হয়েছে।' });
 
-                                <div className="mt-8">
-                                  <label className={`block text-[10px] font-black uppercase tracking-[0.2em] mb-3 ${madrasah?.theme === 'dark' ? 'text-slate-400' : 'text-slate-500'}`}>সাবস্ক্রিপশন নোট (Subscription Note)</label>
-                                  <textarea 
-                                    readOnly={!canWrite('subscription')}
-                                    value={editSubscriptionNote}
-                                    onChange={(e) => setEditSubscriptionNote(e.target.value)}
-                                    placeholder="এখানে কিছু লিখে রাখুন..."
-                                    className={`w-full h-32 rounded-2xl border p-5 font-bold text-sm outline-none transition-all resize-none ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white focus:border-blue-500' : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white focus:border-blue-500'} ${!canWrite('subscription') ? 'cursor-not-allowed opacity-85' : ''}`}
-                                  />
-                                </div>
+                                    // Unconditionally refresh list, cache, and payment history
+                                    fetchPaymentHistory(selectedUser.id, historyFilterModule);
+                                    await initData(true, true);
+                                  } catch (err: any) {
+                                    setStatusModal({ show: true, type: 'error', title: 'ব্যর্থ', message: err.message });
+                                  } finally {
+                                    setIsUpdatingUser(false);
+                                  }
+                                }}
+                                disabled={isReceivePaymentDisabled}
+                                className={`w-full h-12 sm:h-14 md:h-16 rounded-xl sm:rounded-2xl font-black text-xs sm:text-sm uppercase tracking-wider sm:tracking-widest transition-all flex items-center justify-center gap-2.5 sm:gap-3 ${isReceivePaymentDisabled ? (madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-500 cursor-not-allowed' : 'bg-slate-100 text-slate-400 cursor-not-allowed') : 'bg-emerald-500 text-white shadow-xl shadow-emerald-500/20 active:scale-95'}`}
+                              >
+                                <Banknote size={20} className="sm:w-6 sm:h-6" /> Receive Payment
+                              </button>
+
+                              <div className="mt-5 sm:mt-8">
+                                <label className={`block text-[10px] font-black uppercase tracking-wider sm:tracking-[0.2em] mb-2 sm:mb-3 ${madrasah?.theme === 'dark' ? 'text-slate-400' : 'text-slate-500'}`}>সাবস্ক্রিপশন নোট (Subscription Note)</label>
+                                <textarea 
+                                  readOnly={!canWrite('subscription')}
+                                  value={editSubscriptionNote}
+                                  onChange={(e) => setEditSubscriptionNote(e.target.value)}
+                                  placeholder="এখানে কিছু লিখে রাখুন..."
+                                  className={`w-full h-24 sm:h-32 rounded-xl sm:rounded-2xl border p-3.5 sm:p-5 font-bold text-sm outline-none transition-all resize-none ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white focus:border-blue-500' : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white focus:border-blue-500'} ${!canWrite('subscription') ? 'cursor-not-allowed opacity-85' : ''}`}
+                                />
+                              </div>
                            </div>
                         </div>
-                      )}
+                        );
+                      })()}
 
                       {detailsTab === 'history' && (
-                        <div className="space-y-6 animate-in fade-in slide-in-from-bottom-2 duration-300">
-                           <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-800/40 border-slate-700/50' : 'bg-slate-50/50 border-slate-100'} p-6 md:p-8 rounded-[2.5rem] border space-y-8`}>
-                              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 px-1">
-                                 <div>
-                                   <h4 className="text-[11px] font-black text-slate-400 uppercase tracking-[0.2em] flex items-center gap-2">
-                                      <History size={16} className={madrasah?.theme === 'dark' ? 'text-blue-400' : 'text-blue-500'} /> লেনদেন ও রিচার্জ ইতিহাস (Transaction & Recharge History)
+                        <div className="space-y-4 sm:space-y-6 animate-in fade-in slide-in-from-bottom-2 duration-300">
+                           <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-800/40 border-slate-700/50' : 'bg-slate-50/50 border-slate-100'} p-3.5 sm:p-5 md:p-7 rounded-2xl sm:rounded-3xl border space-y-5 sm:space-y-7`}>
+                              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 px-0.5 sm:px-1">
+                                 <div className="min-w-0">
+                                   <h4 className="text-[11px] font-black text-slate-400 uppercase tracking-wider sm:tracking-[0.2em] flex items-center gap-2">
+                                      <History size={16} className={`shrink-0 ${madrasah?.theme === 'dark' ? 'text-blue-400' : 'text-blue-500'}`} /> <span className="break-words">লেনদেন ও রিচার্জ ইতিহাস (Transaction & Recharge History)</span>
                                    </h4>
                                  </div>
-                                 <div className="flex items-center gap-1.5 bg-slate-200/60 dark:bg-slate-900/60 p-1 rounded-xl">
+                                 <div className="flex flex-wrap items-center gap-1 sm:gap-1.5 bg-slate-200/60 dark:bg-slate-900/60 p-1 rounded-xl w-full sm:w-auto">
                                     {(['all', 'sms', 'voice', 'subscription'] as const).map(mod => (
                                       <button
                                         key={mod}
@@ -6464,7 +6869,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                                           setHistoryFilterModule(mod);
                                           if (selectedUser?.id) fetchPaymentHistory(selectedUser.id, mod);
                                         }}
-                                        className={`px-3 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider transition-all ${
+                                        className={`flex-1 sm:flex-none px-2.5 sm:px-3 py-1.5 sm:py-1 rounded-lg text-[10px] font-black uppercase tracking-normal sm:tracking-wider transition-all whitespace-nowrap ${
                                           historyFilterModule === mod 
                                             ? 'bg-blue-600 text-white shadow-md' 
                                             : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
@@ -6477,26 +6882,26 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                               </div>
 
                               {/* Historical Point-in-time Balance Resolver */}
-                              <div className={`p-4 rounded-2xl border ${madrasah?.theme === 'dark' ? 'bg-slate-900/80 border-slate-700' : 'bg-white border-blue-100 shadow-sm'} space-y-3`}>
+                              <div className={`p-3.5 sm:p-4 rounded-xl sm:rounded-2xl border ${madrasah?.theme === 'dark' ? 'bg-slate-900/80 border-slate-700' : 'bg-white border-blue-100 shadow-sm'} space-y-3`}>
                                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                                    <div>
-                                       <p className="text-[11px] font-black text-blue-600 uppercase tracking-widest flex items-center gap-1.5">
-                                          <Clock size={13} /> নির্দিষ্ট তারিখ ও সময়ে ব্যালেন্স কত ছিল? (Historical Balance Check)
+                                    <div className="min-w-0">
+                                       <p className="text-[11px] font-black text-blue-600 uppercase tracking-normal sm:tracking-wider flex items-start sm:items-center gap-1.5 leading-snug">
+                                          <Clock size={13} className="shrink-0 mt-0.5 sm:mt-0" /> <span>নির্দিষ্ট তারিখ ও সময়ে ব্যালেন্স কত ছিল? (Historical Balance Check)</span>
                                        </p>
-                                       <p className="text-[10px] font-bold text-slate-400 mt-0.5">যেকোনো তারিখ ও সময় সিলেক্ট করে ওই মুহূর্তে প্রতিষ্ঠানটির ব্যালেন্স কত ছিল তা যাচাই করুন</p>
+                                       <p className="text-[10px] font-bold text-slate-400 mt-0.5 leading-snug">যেকোনো তারিখ ও সময় সিলেক্ট করে ওই মুহূর্তে প্রতিষ্ঠানটির ব্যালেন্স কত ছিল তা যাচাই করুন</p>
                                     </div>
-                                    <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
+                                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto">
                                        <input
                                          type="datetime-local"
                                          value={auditDate}
                                          onChange={(e) => setAuditDate(e.target.value)}
-                                         className={`px-3 py-1.5 rounded-xl border text-xs font-bold outline-none ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-50 border-slate-200 text-slate-900'}`}
+                                         className={`w-full sm:w-auto h-10 sm:h-auto px-3 py-1.5 rounded-xl border text-xs font-bold outline-none ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-50 border-slate-200 text-slate-900'}`}
                                        />
                                        <button
                                          type="button"
                                          onClick={handleCheckHistoricalBalance}
                                          disabled={isCheckingAudit || !auditDate}
-                                         className="px-4 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-black uppercase tracking-wider disabled:opacity-50 transition-all flex items-center gap-1.5 shadow-md shadow-blue-500/20 active:scale-95 shrink-0"
+                                         className="w-full sm:w-auto h-10 sm:h-auto px-4 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-black uppercase tracking-wider disabled:opacity-50 transition-all flex items-center justify-center gap-1.5 shadow-md shadow-blue-500/20 active:scale-95 shrink-0"
                                        >
                                          {isCheckingAudit ? <Loader2 size={13} className="animate-spin" /> : 'চেক করুন'}
                                        </button>
@@ -6518,67 +6923,67 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                                          )}
                                       </div>
                                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                                         <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-700">
+                                         <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-700 min-w-0">
                                             <p className="text-[9px] font-bold text-slate-400">উক্ত তারিখ ও সময়ের ভয়েস ব্যালেন্স</p>
-                                            <p className="text-sm font-black text-emerald-600 mt-0.5">{auditResult.historical_voice_balance} ৳</p>
+                                            <p className="text-sm font-black text-emerald-600 mt-0.5 break-words">{auditResult.historical_voice_balance} ৳</p>
                                          </div>
-                                         <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-700">
+                                         <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-700 min-w-0">
                                             <p className="text-[9px] font-bold text-slate-400">উক্ত তারিখ ও সময়ের SMS ব্যালেন্স</p>
-                                            <p className="text-sm font-black text-blue-600 mt-0.5">{auditResult.historical_sms_balance} SMS</p>
+                                            <p className="text-sm font-black text-blue-600 mt-0.5 break-words">{auditResult.historical_sms_balance} SMS</p>
                                          </div>
-                                         <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-700">
+                                         <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-700 min-w-0">
                                             <p className="text-[9px] font-bold text-slate-400">বর্তমান ভয়েস ব্যালেন্স</p>
-                                            <p className="text-sm font-black text-slate-700 dark:text-slate-200 mt-0.5">{auditResult.current_voice_balance} ৳</p>
+                                            <p className="text-sm font-black text-slate-700 dark:text-slate-200 mt-0.5 break-words">{auditResult.current_voice_balance} ৳</p>
                                          </div>
-                                         <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-700">
+                                         <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-700 min-w-0">
                                             <p className="text-[9px] font-bold text-slate-400">বর্তমান SMS ব্যালেন্স</p>
-                                            <p className="text-sm font-black text-slate-700 dark:text-slate-200 mt-0.5">{auditResult.current_sms_balance} SMS</p>
+                                            <p className="text-sm font-black text-slate-700 dark:text-slate-200 mt-0.5 break-words">{auditResult.current_sms_balance} SMS</p>
                                          </div>
                                       </div>
                                    </div>
                                  )}
                               </div>
 
-                              <div className="overflow-y-auto custom-scrollbar max-h-[500px] pr-2">
+                              <div className="overflow-y-auto custom-scrollbar max-h-[500px] pr-1 sm:pr-2">
                                  {isLoadingHistory ? (
-                                   <div className="flex flex-col items-center justify-center py-12">
+                                   <div className="flex flex-col items-center justify-center py-10 sm:py-12">
                                       <Loader2 className="animate-spin text-blue-500 mb-4" size={32} />
                                       <p className={`text-sm font-bold ${madrasah?.theme === 'dark' ? 'text-slate-400' : 'text-slate-500'}`}>Loading history...</p>
                                    </div>
                                  ) : paymentHistory.length === 0 ? (
-                                   <div className="flex flex-col items-center justify-center py-12 text-center">
-                                      <div className={`w-16 h-16 rounded-full flex items-center justify-center mb-4 ${madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-500' : 'bg-slate-100 text-slate-400'}`}>
-                                         <History size={32} />
+                                   <div className="flex flex-col items-center justify-center py-10 sm:py-12 text-center">
+                                      <div className={`w-14 h-14 sm:w-16 sm:h-16 rounded-full flex items-center justify-center mb-3 sm:mb-4 ${madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-500' : 'bg-slate-100 text-slate-400'}`}>
+                                         <History size={28} />
                                       </div>
-                                      <h4 className={`text-lg font-black mb-1 ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>No Payments Found</h4>
-                                      <p className={`text-sm font-bold ${madrasah?.theme === 'dark' ? 'text-slate-400' : 'text-slate-500'}`}>এই প্রতিষ্ঠানের কোনো লেনদেনের ইতিহাস পাওয়া যায়নি।</p>
+                                      <h4 className={`text-base sm:text-lg font-black mb-1 ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>No Payments Found</h4>
+                                      <p className={`text-xs sm:text-sm font-bold ${madrasah?.theme === 'dark' ? 'text-slate-400' : 'text-slate-500'}`}>এই প্রতিষ্ঠানের কোনো লেনদেনের ইতিহাস পাওয়া যায়নি।</p>
                                    </div>
                                  ) : (
-                                   <div className="space-y-4">
+                                   <div className="space-y-3 sm:space-y-4">
                                       {paymentHistory.map((tr) => (
-                                        <div key={tr.id} className={`p-5 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700/50' : 'bg-slate-50 border-slate-100'}`}>
-                                           <div className="space-y-2">
-                                              <div className="flex items-center gap-2 flex-wrap">
-                                                 <span className={`text-[10px] font-black uppercase tracking-widest px-2 py-1 rounded-md ${tr.status === 'approved' ? 'bg-emerald-100 text-emerald-600' : tr.status === 'rejected' ? 'bg-red-100 text-red-600' : 'bg-amber-100 text-amber-600'}`}>
+                                        <div key={tr.id} className={`p-3.5 sm:p-5 rounded-xl sm:rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 min-w-0 ${madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700/50' : 'bg-slate-50 border-slate-100'}`}>
+                                           <div className="space-y-1.5 sm:space-y-2 min-w-0 flex-1">
+                                              <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
+                                                 <span className={`text-[10px] font-black uppercase tracking-wider px-2 py-0.5 sm:py-1 rounded-md ${tr.status === 'approved' ? 'bg-emerald-100 text-emerald-600' : tr.status === 'rejected' ? 'bg-red-100 text-red-600' : 'bg-amber-100 text-amber-600'}`}>
                                                     {tr.status}
                                                  </span>
                                                  {tr.module && (
-                                                   <span className="text-[10px] font-black uppercase tracking-widest px-2 py-1 rounded-md bg-blue-100 text-blue-700">
+                                                   <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 sm:py-1 rounded-md bg-blue-100 text-blue-700">
                                                       {tr.module}
                                                    </span>
                                                  )}
                                                  {tr.sms_count ? (
-                                                   <span className="text-[10px] font-black uppercase tracking-widest px-2 py-1 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-100">
+                                                   <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 sm:py-1 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-100">
                                                       {tr.sms_count} SMS
                                                    </span>
                                                  ) : null}
                                                  {tr.metadata?.balance_after !== undefined && (
-                                                   <span className="text-[10px] font-black px-2 py-1 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-100">
+                                                   <span className="text-[10px] font-black px-2 py-0.5 sm:py-1 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-100">
                                                       ব্যালেন্স: {tr.metadata.balance_after} ৳
                                                    </span>
                                                  )}
                                                  {tr.metadata?.sms_balance_after !== undefined && (
-                                                   <span className="text-[10px] font-black px-2 py-1 rounded-md bg-blue-50 text-blue-700 border border-blue-100">
+                                                   <span className="text-[10px] font-black px-2 py-0.5 sm:py-1 rounded-md bg-blue-50 text-blue-700 border border-blue-100">
                                                       SMS ব্যালেন্স: {tr.metadata.sms_balance_after}
                                                    </span>
                                                  )}
@@ -6586,24 +6991,24 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                                                     {new Date(tr.created_at).toLocaleDateString("bn-BD", { year: "numeric", month: "long", day: "numeric", hour: "2-digit", minute: "2-digit" })}
                                                  </span>
                                               </div>
-                                              <p className={`text-sm font-bold ${madrasah?.theme === "dark" ? "text-slate-300" : "text-slate-700"}`}>{tr.description}</p>
-                                              <p className={`text-[10px] font-mono ${madrasah?.theme === "dark" ? "text-slate-500" : "text-slate-400"}`}>ID: {tr.transaction_id} {tr.sender_phone && tr.sender_phone !== "Admin" && tr.sender_phone !== "SYSTEM" ? `| প্রেরক: ${tr.sender_phone}` : ""}</p>
+                                              <p className={`text-xs sm:text-sm font-bold break-words ${madrasah?.theme === "dark" ? "text-slate-300" : "text-slate-700"}`}>{tr.description}</p>
+                                              <p className={`text-[10px] font-mono break-all ${madrasah?.theme === "dark" ? "text-slate-500" : "text-slate-400"}`}>ID: {tr.transaction_id} {tr.sender_phone && tr.sender_phone !== "Admin" && tr.sender_phone !== "SYSTEM" ? `| প্রেরক: ${tr.sender_phone}` : ""}</p>
                                            </div>
-                                           <div className="flex items-center justify-between sm:flex-col sm:items-end gap-3 shrink-0">
-                                              <p className={`text-xl font-black ${madrasah?.theme === 'dark' ? 'text-emerald-400' : 'text-emerald-600'}`}>
+                                           <div className="flex items-center justify-between sm:flex-col sm:items-end gap-2 sm:gap-3 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-200/60 dark:border-slate-700/50">
+                                              <p className={`text-lg sm:text-xl font-black ${madrasah?.theme === 'dark' ? 'text-emerald-400' : 'text-emerald-600'}`}>
                                                  +{(Number(tr.amount || 0)).toLocaleString('bn-BD')} ৳
                                               </p>
                                               <div className="flex items-center gap-2">
                                                 <button 
                                                   onClick={(e) => handleDownloadReceipt(tr, e)}
-                                                  className="flex items-center gap-2 text-[10px] font-black uppercase tracking-widest text-blue-500 hover:text-blue-600 bg-blue-50 hover:bg-blue-100 px-3 py-1.5 rounded-lg transition-colors"
+                                                  className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider text-blue-500 hover:text-blue-600 bg-blue-50 hover:bg-blue-100 px-3 py-2 sm:py-1.5 rounded-lg transition-colors"
                                                 >
                                                   <Download size={14} /> Receipt
                                                 </button>
                                                 {canWrite('history') && (
                                                   <button 
                                                     onClick={(e) => handleDeleteHistory(tr, e)}
-                                                    className="flex items-center gap-2 text-[10px] font-black uppercase tracking-widest text-red-500 hover:text-red-700 bg-red-50 hover:bg-red-100 px-3 py-1.5 rounded-lg transition-colors"
+                                                    className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider text-red-500 hover:text-red-700 bg-red-50 hover:bg-red-100 px-3 py-2 sm:py-1.5 rounded-lg transition-colors"
                                                     title="Delete history"
                                                   >
                                                     <Trash2 size={14} />
@@ -6666,19 +7071,19 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                         <button
                           onClick={handleUserUpdate}
                           disabled={isUpdatingUser || isLoadingUserDetails || !canSaveCurrentTab()}
-                          className={`w-full h-16 ${
+                          className={`w-full h-12 sm:h-14 md:h-16 ${
                             isUpdatingUser || isLoadingUserDetails || !canSaveCurrentTab()
                               ? (madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-500 cursor-not-allowed' : 'bg-slate-200 text-slate-400 cursor-not-allowed')
                               : (madrasah?.theme === 'dark' ? 'bg-blue-500 hover:bg-blue-600 text-white shadow-xl shadow-blue-500/20 active:scale-95' : 'bg-blue-600 hover:bg-blue-700 text-white shadow-xl shadow-blue-500/20 active:scale-95')
-                          } font-black rounded-[2rem] transition-all flex items-center justify-center gap-3 text-lg mt-8`}
+                          } font-black rounded-2xl sm:rounded-[2rem] transition-all flex items-center justify-center gap-2.5 sm:gap-3 text-sm sm:text-base md:text-lg mt-5 sm:mt-8`}
                         >
                           {isUpdatingUser || isLoadingUserDetails ? (
                             <>
-                              <Loader2 className="animate-spin" size={24} />
+                              <Loader2 className="animate-spin" size={20} />
                               <span>{isLoadingUserDetails ? 'তথ্য লোড হচ্ছে...' : 'সংরক্ষণ হচ্ছে...'}</span>
                             </>
                           ) : (
-                            <><Save size={24} /> Save Profile Changes</>
+                            <><Save size={20} className="sm:w-6 sm:h-6" /> Save Profile Changes</>
                           )}
                         </button>
                       )}
@@ -6691,62 +7096,62 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
 
       {/* Create Institution Modal - PORTALED */}
       {showCreateModal && createPortal(
-        <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-xl z-[9999] flex items-center justify-center p-4 animate-in fade-in duration-300">
-          <div className="bg-white w-full max-w-sm max-h-[90vh] overflow-y-auto rounded-[2.5rem] p-8 shadow-2xl border border-slate-100 animate-in zoom-in-95 duration-200">
-            <div className="flex items-center justify-between mb-6">
-              <h3 className="text-xl font-black text-[#1E3A8A] font-noto">নতুন প্রতিষ্ঠান</h3>
-              <button onClick={() => setShowCreateModal(false)} className="w-10 h-10 bg-slate-50 rounded-full flex items-center justify-center text-slate-400 hover:bg-slate-100 transition-colors">
-                <X size={20} />
+        <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-xl z-[9999] flex items-center justify-center p-3 sm:p-4 animate-in fade-in duration-300">
+          <div className="bg-white w-full max-w-sm max-h-[90vh] overflow-y-auto rounded-3xl sm:rounded-[2.5rem] p-5 sm:p-7 shadow-2xl border border-slate-100 animate-in zoom-in-95 duration-200">
+            <div className="flex items-center justify-between mb-4 sm:mb-6">
+              <h3 className="text-lg sm:text-xl font-black text-[#1E3A8A] font-noto">নতুন প্রতিষ্ঠান</h3>
+              <button onClick={() => setShowCreateModal(false)} className="w-9 h-9 sm:w-10 sm:h-10 bg-slate-50 rounded-full flex items-center justify-center text-slate-400 hover:bg-slate-100 transition-colors">
+                <X size={18} />
               </button>
             </div>
 
             {createInstError && (
-              <div className="mb-4 p-3.5 rounded-2xl bg-red-50 border border-red-200 flex items-start gap-2.5 text-red-700">
+              <div className="mb-4 p-3 sm:p-3.5 rounded-2xl bg-red-50 border border-red-200 flex items-start gap-2.5 text-red-700">
                 <AlertCircle size={18} className="shrink-0 mt-0.5 text-red-500" />
                 <p className="text-xs font-bold font-noto leading-relaxed">{createInstError}</p>
               </div>
             )}
             
-            <div className="space-y-4">
-              <div className="space-y-2">
-                <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">প্রতিষ্ঠানের নাম</label>
+            <div className="space-y-3.5 sm:space-y-4">
+              <div className="space-y-1.5">
+                <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider sm:tracking-widest px-1 sm:px-2">প্রতিষ্ঠানের নাম</label>
                 <input 
                   type="text" 
-                  className="w-full h-14 bg-slate-50 border border-slate-100 rounded-2xl px-6 font-black text-[#1E3A8A] outline-none focus:border-[#2563EB]/20" 
+                  className="w-full h-11 sm:h-13 md:h-14 bg-slate-50 border border-slate-100 rounded-xl sm:rounded-2xl px-4 sm:px-5 font-black text-sm text-[#1E3A8A] outline-none focus:border-[#2563EB]/20" 
                   value={newInstName} 
                   onChange={(e) => { setNewInstName(e.target.value); if (createInstError) setCreateInstError(null); }} 
                   placeholder="Example Madrasah"
                 />
               </div>
               
-              <div className="space-y-2">
-                <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">মোবাইল নম্বর</label>
+              <div className="space-y-1.5">
+                <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider sm:tracking-widest px-1 sm:px-2">মোবাইল নম্বর</label>
                 <input 
                   type="tel" 
-                  className="w-full h-14 bg-slate-50 border border-slate-100 rounded-2xl px-6 font-black text-[#1E3A8A] outline-none focus:border-[#2563EB]/20" 
+                  className="w-full h-11 sm:h-13 md:h-14 bg-slate-50 border border-slate-100 rounded-xl sm:rounded-2xl px-4 sm:px-5 font-black text-sm text-[#1E3A8A] outline-none focus:border-[#2563EB]/20" 
                   value={newInstPhone} 
                   onChange={(e) => { setNewInstPhone(e.target.value); if (createInstError) setCreateInstError(null); }} 
                   placeholder="017..."
                 />
               </div>
 
-              <div className="space-y-2">
-                <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">ইমেইল</label>
+              <div className="space-y-1.5">
+                <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider sm:tracking-widest px-1 sm:px-2">ইমেইল</label>
                 <input 
                   type="email" 
-                  className="w-full h-14 bg-slate-50 border border-slate-100 rounded-2xl px-6 font-black text-[#1E3A8A] outline-none focus:border-[#2563EB]/20" 
+                  className="w-full h-11 sm:h-13 md:h-14 bg-slate-50 border border-slate-100 rounded-xl sm:rounded-2xl px-4 sm:px-5 font-black text-sm text-[#1E3A8A] outline-none focus:border-[#2563EB]/20" 
                   value={newInstEmail} 
                   onChange={(e) => { setNewInstEmail(e.target.value); if (createInstError) setCreateInstError(null); }} 
                   placeholder="admin@madrasah.com"
                 />
               </div>
 
-              <div className="space-y-2">
-                <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">পাসওয়ার্ড</label>
+              <div className="space-y-1.5">
+                <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider sm:tracking-widest px-1 sm:px-2">পাসওয়ার্ড</label>
                 <div className="relative">
                   <input 
                     type={showNewInstPassword ? "text" : "password"} 
-                    className="w-full h-14 bg-slate-50 border border-slate-100 rounded-2xl pl-6 pr-14 font-black text-[#1E3A8A] outline-none focus:border-[#2563EB]/20" 
+                    className="w-full h-11 sm:h-13 md:h-14 bg-slate-50 border border-slate-100 rounded-xl sm:rounded-2xl pl-4 sm:pl-5 pr-12 font-black text-sm text-[#1E3A8A] outline-none focus:border-[#2563EB]/20" 
                     value={newInstPassword} 
                     onChange={(e) => { setNewInstPassword(e.target.value); if (createInstError) setCreateInstError(null); }} 
                     placeholder="******"
@@ -6754,7 +7159,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                   <button
                     type="button"
                     onClick={() => setShowNewInstPassword(!showNewInstPassword)}
-                    className="absolute right-4 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 transition-colors p-2"
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 transition-colors p-2"
                     tabIndex={-1}
                   >
                     {showNewInstPassword ? <EyeOff size={18} /> : <Eye size={18} />}
@@ -6762,10 +7167,10 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                 </div>
               </div>
 
-              <div className="space-y-2">
-                <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">ধরণ</label>
+              <div className="space-y-1.5">
+                <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider sm:tracking-widest px-1 sm:px-2">ধরণ</label>
                 <select 
-                  className="w-full h-14 bg-slate-50 border border-slate-100 rounded-2xl px-6 font-black text-[#1E3A8A] outline-none focus:border-[#2563EB]/20"
+                  className="w-full h-11 sm:h-13 md:h-14 bg-slate-50 border border-slate-100 rounded-xl sm:rounded-2xl px-4 sm:px-5 font-black text-sm text-[#1E3A8A] outline-none focus:border-[#2563EB]/20"
                   value={newInstType}
                   onChange={(e) => setNewInstType(e.target.value as any)}
                 >
@@ -6776,10 +7181,10 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                 </select>
               </div>
 
-              <div className="space-y-2">
-                <label className="text-[10px] font-black text-emerald-600 uppercase tracking-widest px-2">অ্যাসাইনকৃত মার্কেটার (Assign Marketer)</label>
+              <div className="space-y-1.5">
+                <label className="text-[10px] font-black text-emerald-600 uppercase tracking-normal sm:tracking-wider px-1 sm:px-2">অ্যাসাইনকৃত মার্কেটার (Assign Marketer)</label>
                 <select 
-                  className="w-full h-14 bg-slate-50 border border-slate-100 rounded-2xl px-6 font-black text-[#1E3A8A] outline-none focus:border-[#2563EB]/20"
+                  className="w-full h-11 sm:h-13 md:h-14 bg-slate-50 border border-slate-100 rounded-xl sm:rounded-2xl px-4 sm:px-5 font-black text-sm text-[#1E3A8A] outline-none focus:border-[#2563EB]/20"
                   value={newInstMarketerId}
                   onChange={(e) => {
                     const val = e.target.value;
@@ -6806,15 +7211,15 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
               </div>
 
               {newInstMarketerId && (
-                <div className="space-y-2">
-                  <label className="text-[10px] font-black text-purple-600 uppercase tracking-widest px-2">
+                <div className="space-y-1.5">
+                  <label className="text-[10px] font-black text-purple-600 uppercase tracking-normal sm:tracking-wider px-1 sm:px-2">
                     মার্কেটার কমিশন পার্সেন্টেজ (%) — ১০০ টাকা সফটওয়্যার ফি বাদে
                   </label>
                   <input
                     type="number"
                     min={0}
                     max={100}
-                    className="w-full h-14 bg-slate-50 border border-slate-100 rounded-2xl px-6 font-black text-[#1E3A8A] outline-none focus:border-[#2563EB]/20"
+                    className="w-full h-11 sm:h-13 md:h-14 bg-slate-50 border border-slate-100 rounded-xl sm:rounded-2xl px-4 sm:px-5 font-black text-sm text-[#1E3A8A] outline-none focus:border-[#2563EB]/20"
                     value={newInstMarketerCommissionRate}
                     onChange={(e) => setNewInstMarketerCommissionRate(e.target.value === '' ? '' : Number(e.target.value))}
                     placeholder="যেমন: 30"
@@ -6825,7 +7230,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
               <button 
                 onClick={handleCreateInstitution} 
                 disabled={isCreatingInst}
-                className="w-full h-14 bg-[#2563EB] text-white font-black rounded-[1.5rem] mt-4 shadow-premium active:scale-95 transition-all flex items-center justify-center gap-2 disabled:opacity-70"
+                className="w-full h-12 sm:h-14 bg-[#2563EB] text-white font-black rounded-2xl mt-3 sm:mt-4 shadow-premium active:scale-95 transition-all flex items-center justify-center gap-2 disabled:opacity-70"
               >
                 {isCreatingInst ? <Loader2 className="animate-spin" /> : 'তৈরি করুন'}
               </button>
@@ -6837,17 +7242,17 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
 
       {/* Bulk Delete Modal - PORTALED */}
       {bulkDeleteTab && createPortal(
-        <div className="modal-overlay bg-slate-900/40 backdrop-blur-xl animate-in fade-in duration-300">
-           <div className="bg-white w-full max-w-sm rounded-[3rem] p-8 shadow-2xl text-center animate-in zoom-in-95 duration-500 border border-red-50">
-              <div className="w-16 h-16 bg-red-50 text-red-500 rounded-full flex items-center justify-center mx-auto mb-5 shadow-inner border border-red-100">
-                 <Trash2 size={32} />
+        <div className="modal-overlay bg-slate-900/40 backdrop-blur-xl animate-in fade-in duration-300 p-3 sm:p-4">
+           <div className="bg-white w-full max-w-sm rounded-3xl sm:rounded-[2.5rem] p-5 sm:p-7 shadow-2xl text-center animate-in zoom-in-95 duration-500 border border-red-50">
+              <div className="w-14 h-14 sm:w-16 sm:h-16 bg-red-50 text-red-500 rounded-full flex items-center justify-center mx-auto mb-4 sm:mb-5 shadow-inner border border-red-100">
+                 <Trash2 size={28} />
               </div>
-              <h3 className="text-xl font-black text-[#1E3A8A] font-noto tracking-tight">আপনি কি নিশ্চিত?</h3>
+              <h3 className="text-lg sm:text-xl font-black text-[#1E3A8A] font-noto tracking-tight">আপনি কি নিশ্চিত?</h3>
               <p className="text-[12px] font-bold text-slate-400 mt-2 font-noto leading-relaxed">
                  আপনি {bulkDeleteTab === 'sms' ? 'SMS' : bulkDeleteTab === 'voice' ? 'Voice' : 'Subscription'} এর <strong>সকল পেন্ডিং রিকোয়েস্ট</strong> একসাথে মুছে ফেলতে চাচ্ছেন। <br/> (এতে কোনো Cancel SMS পাঠানো হবে না)
               </p>
-              <div className="flex flex-col gap-2 mt-8">
-                 <button onClick={bulkDeleteTransactions} disabled={isBulkDeleting} className="w-full py-4 bg-red-500 text-white font-black rounded-full shadow-lg shadow-red-100 active:scale-95 transition-all flex items-center justify-center gap-2 text-xs uppercase tracking-widest">
+              <div className="flex flex-col gap-2 mt-6 sm:mt-8">
+                 <button onClick={bulkDeleteTransactions} disabled={isBulkDeleting} className="w-full py-3.5 sm:py-4 bg-red-500 text-white font-black rounded-full shadow-lg shadow-red-100 active:scale-95 transition-all flex items-center justify-center gap-2 text-xs uppercase tracking-widest">
                     {isBulkDeleting ? <Loader2 className="animate-spin" size={18} /> : 'হ্যাঁ, মুছে ফেলুন'}
                  </button>
                  <button onClick={() => setBulkDeleteTab(null)} disabled={isBulkDeleting} className="w-full py-3 bg-slate-50 text-slate-400 font-black rounded-full active:scale-95 transition-all text-[10px] uppercase tracking-widest">পিছনে যান</button>
@@ -6859,17 +7264,17 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
       
       {/* Reject Confirmation Modal - PORTALED */}
       {rejectConfirm && createPortal(
-        <div className="modal-overlay bg-slate-900/40 backdrop-blur-xl animate-in fade-in duration-300">
-           <div className="bg-white w-full max-w-sm rounded-[3rem] p-8 shadow-2xl text-center animate-in zoom-in-95 duration-500 border border-red-50">
-              <div className="w-16 h-16 bg-red-50 text-red-500 rounded-full flex items-center justify-center mx-auto mb-5 shadow-inner border border-red-100">
-                 <AlertTriangle size={32} />
+        <div className="modal-overlay bg-slate-900/40 backdrop-blur-xl animate-in fade-in duration-300 p-3 sm:p-4">
+           <div className="bg-white w-full max-w-sm rounded-3xl sm:rounded-[2.5rem] p-5 sm:p-7 shadow-2xl text-center animate-in zoom-in-95 duration-500 border border-red-50">
+              <div className="w-14 h-14 sm:w-16 sm:h-16 bg-red-50 text-red-500 rounded-full flex items-center justify-center mx-auto mb-4 sm:mb-5 shadow-inner border border-red-100">
+                 <AlertTriangle size={28} />
               </div>
-              <h3 className="text-xl font-black text-[#1E3A8A] font-noto tracking-tight">আপনি কি নিশ্চিত?</h3>
+              <h3 className="text-lg sm:text-xl font-black text-[#1E3A8A] font-noto tracking-tight">আপনি কি নিশ্চিত?</h3>
               <p className="text-[12px] font-bold text-slate-400 mt-2 font-noto leading-relaxed">
                  <span className="text-red-500">{rejectConfirm.institutions?.name}</span> এর <span className="text-slate-800">{rejectConfirm.amount} ৳</span> রিচার্জ রিকোয়েস্ট বাতিল করতে চাচ্ছেন।
               </p>
-              <div className="flex flex-col gap-2 mt-8">
-                 <button onClick={rejectTransaction} disabled={isRejecting} className="w-full py-4 bg-red-500 text-white font-black rounded-full shadow-lg shadow-red-100 active:scale-95 transition-all flex items-center justify-center gap-2 text-xs uppercase tracking-widest">
+              <div className="flex flex-col gap-2 mt-6 sm:mt-8">
+                 <button onClick={rejectTransaction} disabled={isRejecting} className="w-full py-3.5 sm:py-4 bg-red-500 text-white font-black rounded-full shadow-lg shadow-red-100 active:scale-95 transition-all flex items-center justify-center gap-2 text-xs uppercase tracking-widest">
                     {isRejecting ? <Loader2 className="animate-spin" size={18} /> : 'হ্যাঁ, বাতিল করুন'}
                  </button>
                  <button onClick={() => setRejectConfirm(null)} disabled={isRejecting} className="w-full py-3 bg-slate-50 text-slate-400 font-black rounded-full active:scale-95 transition-all text-[10px] uppercase tracking-widest">পিছনে যান</button>
@@ -6881,23 +7286,23 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
 
 
       {showConfirm.show && (
-          <div key="confirm-modal" className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xl animate-in fade-in duration-300">
-             <div className="bg-white w-full max-w-sm rounded-[3rem] p-8 shadow-2xl text-center animate-in zoom-in-95 duration-500 border border-amber-50 relative z-[10000]">
-                <div className="w-16 h-16 bg-amber-50 text-amber-500 rounded-full flex items-center justify-center mx-auto mb-5 shadow-inner border border-amber-100">
-                   <AlertCircle size={32} />
+          <div key="confirm-modal" className="fixed inset-0 z-[9999] flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-xl animate-in fade-in duration-300">
+             <div className="bg-white w-full max-w-sm rounded-3xl sm:rounded-[2.5rem] p-5 sm:p-7 shadow-2xl text-center animate-in zoom-in-95 duration-500 border border-amber-50 relative z-[10000]">
+                <div className="w-14 h-14 sm:w-16 sm:h-16 bg-amber-50 text-amber-500 rounded-full flex items-center justify-center mx-auto mb-4 sm:mb-5 shadow-inner border border-amber-100">
+                   <AlertCircle size={28} />
                 </div>
-                <h3 className="text-xl font-black text-[#1E3A8A] font-noto tracking-tight">{showConfirm.title}</h3>
-                <p className="text-[12px] font-bold text-slate-400 mt-2 font-noto leading-relaxed px-4">
+                <h3 className="text-lg sm:text-xl font-black text-[#1E3A8A] font-noto tracking-tight">{showConfirm.title}</h3>
+                <p className="text-[12px] font-bold text-slate-400 mt-2 font-noto leading-relaxed px-2 sm:px-4">
                    {showConfirm.message}
                 </p>
-                <div className="flex gap-3 mt-8">
-                   <button onClick={() => setShowConfirm({ ...showConfirm, show: false })} className="flex-1 py-4 bg-slate-50 text-slate-400 font-black rounded-full active:scale-95 transition-all text-[10px] uppercase tracking-widest">বাতিল</button>
+                <div className="flex gap-2.5 sm:gap-3 mt-6 sm:mt-8">
+                   <button onClick={() => setShowConfirm({ ...showConfirm, show: false })} className="flex-1 py-3.5 sm:py-4 bg-slate-50 text-slate-400 font-black rounded-full active:scale-95 transition-all text-[10px] uppercase tracking-widest">বাতিল</button>
                    <button 
                      onClick={() => {
                        setShowConfirm({ ...showConfirm, show: false });
                        showConfirm.onConfirm();
                      }} 
-                     className="flex-1 py-4 bg-red-500 text-white font-black rounded-full shadow-lg shadow-red-100 active:scale-95 transition-all text-[10px] uppercase tracking-widest"
+                     className="flex-1 py-3.5 sm:py-4 bg-red-500 text-white font-black rounded-full shadow-lg shadow-red-100 active:scale-95 transition-all text-[10px] uppercase tracking-widest"
                    >
                       নিশ্চিত করুন
                    </button>
@@ -6908,7 +7313,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
 
       <AnimatePresence>
         {commsModal.show && createPortal(
-          <div key="comms-modal" className="fixed inset-0 z-[5000] flex items-center justify-center p-4 sm:p-6 pb-28 sm:pb-4 pointer-events-auto">
+          <div key="comms-modal" className="fixed inset-0 z-[5000] flex items-center justify-center p-3 sm:p-6 pb-20 sm:pb-4 pointer-events-auto">
              <motion.div 
                initial={{ opacity: 0 }} 
                animate={{ opacity: 1 }} 
@@ -6920,25 +7325,25 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                initial={{ opacity: 0, scale: 0.9, y: 20 }}
                animate={{ opacity: 1, scale: 1, y: 0 }}
                exit={{ opacity: 0, scale: 0.9, y: 20 }}
-               className="relative bg-white w-full max-w-md max-h-[85vh] sm:max-h-[90vh] flex flex-col rounded-[2.5rem] sm:rounded-[3.5rem] shadow-2xl overflow-hidden z-[5010]"
+               className="relative bg-white w-full max-w-md max-h-[85vh] sm:max-h-[90vh] flex flex-col rounded-3xl sm:rounded-[2.5rem] shadow-2xl overflow-hidden z-[5010]"
              >
                 <div className="absolute top-0 left-0 w-full h-2 bg-gradient-to-r from-blue-500 to-indigo-600" />
                 
-                <div className="flex items-center justify-between p-6 sm:p-8 pb-4 sm:pb-6 shrink-0">
-                  <div className="pr-4">
-                    <h3 className="text-lg sm:text-xl font-black text-[#1E3A8A] font-noto tracking-tight">
+                <div className="flex items-center justify-between p-4 sm:p-6 md:p-7 pb-3 sm:pb-5 shrink-0">
+                  <div className="pr-3 min-w-0">
+                    <h3 className="text-base sm:text-xl font-black text-[#1E3A8A] font-noto tracking-tight truncate">
                       {commsModal.type === 'sms' ? 'এসএমএস পাঠান (SMS)' : 'ভয়েস কল (Voice)'}
                     </h3>
-                    <p className="text-[10px] sm:text-xs font-bold text-slate-400 uppercase tracking-widest mt-1">
+                    <p className="text-[10px] sm:text-xs font-bold text-slate-400 uppercase tracking-wider sm:tracking-widest mt-1 truncate">
                       {commsModal.institutions.length === 1 ? `প্রাপক: ${commsModal.institutions[0].name}` : `${commsModal.institutions.length}টি প্রতিষ্ঠান নির্বাচিত`}
                     </p>
                   </div>
-                  <button onClick={() => setCommsModal({ ...commsModal, show: false })} className="w-10 h-10 shrink-0 bg-slate-50 text-slate-400 rounded-full flex items-center justify-center hover:bg-slate-100 transition-colors">
-                    <X size={20} />
+                  <button onClick={() => setCommsModal({ ...commsModal, show: false })} className="w-9 h-9 sm:w-10 sm:h-10 shrink-0 bg-slate-50 text-slate-400 rounded-full flex items-center justify-center hover:bg-slate-100 transition-colors">
+                    <X size={18} />
                   </button>
                 </div>
 
-                <div className="overflow-y-auto px-6 sm:px-8 pb-6 flex-grow custom-scrollbar">
+                <div className="overflow-y-auto px-4 sm:px-6 md:px-7 pb-5 sm:pb-6 flex-grow custom-scrollbar">
                   {commsModal.type === 'sms' ? (
                     <div className="space-y-4">
                       {/* Target Selection for SMS */}
@@ -7064,19 +7469,19 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                   )}
                 </div>
 
-                <div className="p-6 sm:p-8 pt-4 sm:pt-6 bg-slate-50/50 border-t border-slate-100 flex gap-3 shrink-0">
+                <div className="p-4 sm:p-6 md:p-7 pt-3 sm:pt-5 bg-slate-50/50 border-t border-slate-100 flex gap-2.5 sm:gap-3 shrink-0">
                   <button 
                     onClick={() => setCommsModal({ ...commsModal, show: false })}
-                    className="flex-1 h-12 sm:h-14 bg-white border border-slate-200 text-slate-500 font-black rounded-full text-[10px] sm:text-xs uppercase tracking-widest hover:bg-slate-50 transition-colors"
+                    className="flex-1 h-11 sm:h-13 md:h-14 bg-white border border-slate-200 text-slate-500 font-black rounded-full text-[10px] sm:text-xs uppercase tracking-wider sm:tracking-widest hover:bg-slate-50 transition-colors"
                   >
                     বাতিল
                   </button>
                   <button 
                     onClick={handleSendSpecificComm}
                     disabled={isSendingComm || (commsModal.type === 'sms' ? !commMessage.trim() : !selectedCommVoiceId)}
-                    className="flex-[2] h-12 sm:h-14 bg-[#2563EB] text-white font-black rounded-full shadow-lg shadow-blue-100 disabled:opacity-50 active:scale-95 transition-all text-[10px] sm:text-xs uppercase tracking-widest flex items-center justify-center gap-2"
+                    className="flex-[2] h-11 sm:h-13 md:h-14 bg-[#2563EB] text-white font-black rounded-full shadow-lg shadow-blue-100 disabled:opacity-50 active:scale-95 transition-all text-[10px] sm:text-xs uppercase tracking-wider sm:tracking-widest flex items-center justify-center gap-2"
                   >
-                    {isSendingComm ? <Loader2 className="animate-spin" size={18} /> : <><Send size={16} /> পাঠাতে ক্লিক করুন</>}
+                    {isSendingComm ? <Loader2 className="animate-spin" size={18} /> : <><Send size={15} /> পাঠাতে ক্লিক করুন</>}
                   </button>
                 </div>
              </motion.div>
@@ -7087,12 +7492,12 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
 
       <AnimatePresence mode="wait">
         {showRefreshPopup && createPortal(
-          <div key="refresh-popup" className="fixed inset-0 z-[9999] flex items-center justify-center p-4 pointer-events-none">
+          <div key="refresh-popup" className="fixed inset-0 z-[9999] flex items-center justify-center p-3 sm:p-4 pointer-events-none">
             <motion.div 
               initial={{ opacity: 0, scale: 0.8, y: 20 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.8, y: -20 }}
-              className={`pointer-events-auto ${madrasah?.theme === 'dark' ? 'bg-slate-900/90 border-slate-700' : 'bg-white/90 border-blue-100'} backdrop-blur-xl border-2 p-8 rounded-[3rem] shadow-2xl flex flex-col items-center text-center max-w-xs w-full relative overflow-hidden`}
+              className={`pointer-events-auto ${madrasah?.theme === 'dark' ? 'bg-slate-900/90 border-slate-700' : 'bg-white/90 border-blue-100'} backdrop-blur-xl border-2 p-6 sm:p-8 rounded-3xl sm:rounded-[2.5rem] shadow-2xl flex flex-col items-center text-center max-w-xs w-full relative overflow-hidden`}
             >
               <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-blue-500 via-purple-500 to-emerald-500" />
               
@@ -7100,13 +7505,13 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                 initial={{ rotate: -90, scale: 0 }}
                 animate={{ rotate: 0, scale: 1 }}
                 transition={{ type: 'spring', damping: 12, stiffness: 200, delay: 0.1 }}
-                className={`w-20 h-20 rounded-full flex items-center justify-center mb-6 ${madrasah?.theme === 'dark' ? 'bg-blue-900/30 text-blue-400' : 'bg-blue-50 text-[#2563EB]'} shadow-inner`}
+                className={`w-16 h-16 sm:w-20 sm:h-20 rounded-full flex items-center justify-center mb-4 sm:mb-6 ${madrasah?.theme === 'dark' ? 'bg-blue-900/30 text-blue-400' : 'bg-blue-50 text-[#2563EB]'} shadow-inner`}
               >
-                <CheckCircle2 size={40} />
+                <CheckCircle2 size={34} className="sm:w-10 sm:h-10" />
               </motion.div>
               
-              <h3 className={`text-2xl font-black mb-2 ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E3A8A]'} font-noto`}>সফল হয়েছে!</h3>
-              <p className="text-slate-400 text-[10px] font-black uppercase tracking-widest leading-relaxed">
+              <h3 className={`text-xl sm:text-2xl font-black mb-2 ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E3A8A]'} font-noto`}>সফল হয়েছে!</h3>
+              <p className="text-slate-400 text-[10px] font-black uppercase tracking-wider sm:tracking-widest leading-relaxed">
                 সিস্টেম ডাটা সফলভাবে রিফ্রেশ করা হয়েছে।
               </p>
               
@@ -7124,7 +7529,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
 
       <AnimatePresence mode="wait">
         {showRechargeModal.show && createPortal(
-          <div key="recharge-modal" className="fixed inset-0 z-[2000] flex items-center justify-center p-4">
+          <div key="recharge-modal" className="fixed inset-0 z-[2000] flex items-center justify-center p-3 sm:p-4">
              <motion.div 
                initial={{ opacity: 0 }} 
                animate={{ opacity: 1 }} 
@@ -7134,57 +7539,57 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
              <motion.div 
                initial={{ opacity: 0, scale: 0.9, y: 20 }}
                animate={{ opacity: 1, scale: 1, y: 0 }}
-               className="relative bg-white w-full max-w-sm rounded-[3rem] p-8 shadow-2xl overflow-hidden"
+               className="relative bg-white w-full max-w-sm rounded-3xl sm:rounded-[2.5rem] p-5 sm:p-7 shadow-2xl overflow-hidden"
              >
-                <div className="text-center mb-6">
-                   <div className="w-16 h-16 bg-blue-50 text-blue-500 rounded-full flex items-center justify-center mx-auto mb-4">
-                      <Zap size={32} />
+                <div className="text-center mb-5 sm:mb-6">
+                   <div className="w-14 h-14 sm:w-16 sm:h-16 bg-blue-50 text-blue-500 rounded-full flex items-center justify-center mx-auto mb-3 sm:mb-4">
+                      <Zap size={28} />
                    </div>
-                   <h3 className="text-xl font-black text-[#1E3A8A] font-noto">Quick Assign Balance</h3>
-                   <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mt-1">{showRechargeModal.institution?.name}</p>
+                   <h3 className="text-lg sm:text-xl font-black text-[#1E3A8A] font-noto">Quick Assign Balance</h3>
+                   <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider sm:tracking-widest mt-1 truncate">{showRechargeModal.institution?.name}</p>
                 </div>
 
-                <div className="space-y-5">
+                <div className="space-y-4 sm:space-y-5">
                    <div>
-                      <label className="text-[10px] font-black text-emerald-500 uppercase tracking-widest px-2 mb-2 block">ভয়েস রিচার্জ (৳)</label>
+                      <label className="text-[10px] font-black text-emerald-500 uppercase tracking-wider sm:tracking-widest px-1 sm:px-2 mb-1.5 sm:mb-2 block">ভয়েস রিচার্জ (৳)</label>
                       <div className="relative">
                          <input 
                            type="number" 
                            placeholder="0.00"
-                           className="w-full h-14 bg-slate-50 border border-slate-100 rounded-2xl px-6 font-black text-slate-700 outline-none focus:border-emerald-200 transition-all"
+                           className="w-full h-12 sm:h-14 bg-slate-50 border border-slate-100 rounded-xl sm:rounded-2xl pl-4 sm:pl-5 pr-24 font-black text-sm text-slate-700 outline-none focus:border-emerald-200 transition-all"
                            value={rechargeAmount}
                            onChange={(e) => setRechargeAmount(e.target.value)}
                          />
                          <button 
                            onClick={() => handleQuickRecharge('voice')}
                            disabled={isProcessingRecharge || !rechargeAmount}
-                           className="absolute right-2 top-2 h-10 px-4 bg-emerald-500 text-white font-black rounded-xl text-[10px] uppercase active:scale-95 transition-all disabled:opacity-50"
+                           className="absolute right-1.5 sm:right-2 top-1.5 sm:top-2 h-9 sm:h-10 px-3.5 sm:px-4 bg-emerald-500 text-white font-black rounded-lg sm:rounded-xl text-[10px] uppercase active:scale-95 transition-all disabled:opacity-50"
                          >
                            Add ৳
                          </button>
                       </div>
                    </div>
 
-                   <div className="relative flex items-center py-2">
+                   <div className="relative flex items-center py-1 sm:py-2">
                       <div className="flex-grow border-t border-slate-100"></div>
                       <span className="flex-shrink mx-4 text-[10px] font-black text-slate-300">OR</span>
                       <div className="flex-grow border-t border-slate-100"></div>
                    </div>
 
                    <div>
-                      <label className="text-[10px] font-black text-blue-500 uppercase tracking-widest px-2 mb-2 block">SMS রিচার্জ (Count)</label>
+                      <label className="text-[10px] font-black text-blue-500 uppercase tracking-wider sm:tracking-widest px-1 sm:px-2 mb-1.5 sm:mb-2 block">SMS রিচার্জ (Count)</label>
                       <div className="relative">
                          <input 
                            type="number" 
                            placeholder="0"
-                           className="w-full h-14 bg-slate-50 border border-slate-100 rounded-2xl px-6 font-black text-slate-700 outline-none focus:border-blue-200 transition-all"
+                           className="w-full h-12 sm:h-14 bg-slate-50 border border-slate-100 rounded-xl sm:rounded-2xl pl-4 sm:pl-5 pr-28 font-black text-sm text-slate-700 outline-none focus:border-blue-200 transition-all"
                            value={rechargeSmsCount}
                            onChange={(e) => setRechargeSmsCount(e.target.value)}
                          />
                          <button 
                            onClick={() => handleQuickRecharge('sms')}
                            disabled={isProcessingRecharge || !rechargeSmsCount}
-                           className="absolute right-2 top-2 h-10 px-4 bg-blue-500 text-white font-black rounded-xl text-[10px] uppercase active:scale-95 transition-all disabled:opacity-50"
+                           className="absolute right-1.5 sm:right-2 top-1.5 sm:top-2 h-9 sm:h-10 px-3.5 sm:px-4 bg-blue-500 text-white font-black rounded-lg sm:rounded-xl text-[10px] uppercase active:scale-95 transition-all disabled:opacity-50"
                          >
                            Add SMS
                          </button>
@@ -7194,7 +7599,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                    <button 
                      onClick={() => setShowRechargeModal({ show: false, institution: null })}
                      disabled={isProcessingRecharge}
-                     className="w-full py-4 text-slate-400 font-bold text-[10px] uppercase tracking-widest hover:text-slate-600 transition-colors"
+                     className="w-full py-3.5 sm:py-4 text-slate-400 font-bold text-[10px] uppercase tracking-widest hover:text-slate-600 transition-colors"
                    >
                      Cancel
                    </button>

@@ -13,6 +13,7 @@ import { hasAdmissionFormAccess } from 'utils/packageUtils';
 import { BranchManagementModal } from '../components/branch/BranchManagementModal';
 import { BranchSwitcher } from '../components/branch/BranchSwitcher';
 import SubscriptionExpiryBanner from '../components/SubscriptionExpiryBanner';
+import { calculateSubscriptionBilling } from '../utils/subscriptionBilling';
 
 const compressAndResizeImage = (file: File, maxWidth = 300, maxHeight = 300): Promise<Blob> => {
   return new Promise((resolve, reject) => {
@@ -378,6 +379,8 @@ const Account: React.FC<AccountProps> = ({
       
       const parentInstId = (madrasah.config_json as any)?.parent_institution_id;
       const billingInstitutionId = parentInstId || madrasah.id;
+      const billingInstitutionConfig =
+        (parentInstId ? rootBillingInst?.config_json : undefined) ?? madrasah.config_json;
       const effectiveStudentsForRate =
         parentInstId && billingStudentCount !== null ? billingStudentCount : stats.students;
       const customFeeForBilling =
@@ -385,16 +388,19 @@ const Account: React.FC<AccountProps> = ({
         madrasah.custom_subscription_fee;
 
       const duration = selectedMonthsForPayment.length;
-      const customFeeNum = Number(customFeeForBilling || 0);
       const pkgRateNum = Number(selectedPackage?.rate || 0);
+      const billingBreakdown = calculateSubscriptionBilling({
+        studentCount: effectiveStudentsForRate,
+        packageRate: pkgRateNum,
+        customSubscriptionFee: customFeeForBilling,
+        configJson: billingInstitutionConfig,
+      });
       const effectiveRate =
-        customFeeNum > 0
-          ? customFeeNum
-          : pkgRateNum > 0
-            ? pkgRateNum
-            : effectiveStudentsForRate > 0
-              ? effectiveStudentsForRate * 1
-              : 0;
+        billingBreakdown.netMonthlyRate > 0
+          ? billingBreakdown.netMonthlyRate
+          : effectiveStudentsForRate > 0
+            ? effectiveStudentsForRate * 1
+            : 0;
       const amount = Math.round(effectiveRate * Math.max(1, duration));
 
       const { data, error } = await supabase.from('transactions').insert({
@@ -409,6 +415,17 @@ const Account: React.FC<AccountProps> = ({
           months: selectedMonthsForPayment,
           package_name: selectedPackage.name,
           subscription_type: subscriptionType,
+          rate_mode: billingBreakdown.rateMode,
+          base_rate: billingBreakdown.baseRate,
+          addons: billingBreakdown.activeAddons.map((a) => ({
+            key: a.key,
+            name: a.labelEn,
+            label_bn: a.labelBn,
+            price: a.price,
+          })),
+          addons_total: billingBreakdown.addonsTotal,
+          recurring_discount: billingBreakdown.recurringDiscount,
+          net_monthly_rate: effectiveRate,
           discount: 0,
           base_amount: amount,
           payment_method: paymentMethod
@@ -1237,15 +1254,18 @@ const Account: React.FC<AccountProps> = ({
       isChildBranchAccount && billingStudentCount !== null ? billingStudentCount : stats.students;
 
     const currentRate = Number(selectedPackage ? selectedPackage.rate : ((madrasah?.config_json as any)?.package_rate || 0));
-    const effectiveCustomFee = Number((billingInstitution?.custom_subscription_fee ?? madrasah.custom_subscription_fee) || 0);
+    const accountBilling = calculateSubscriptionBilling({
+      studentCount: effectiveBillingStudentCount,
+      packageRate: currentRate,
+      customSubscriptionFee: billingInstitution?.custom_subscription_fee ?? madrasah.custom_subscription_fee,
+      configJson: billingInstitution?.config_json ?? madrasah.config_json,
+    });
     const effectiveRate =
-      effectiveCustomFee > 0
-        ? effectiveCustomFee
-        : currentRate > 0
-          ? currentRate
-          : effectiveBillingStudentCount > 0
-            ? effectiveBillingStudentCount * 1
-            : 0;
+      accountBilling.netMonthlyRate > 0
+        ? accountBilling.netMonthlyRate
+        : effectiveBillingStudentCount > 0
+          ? effectiveBillingStudentCount * 1
+          : 0;
     const durationMonths = selectedMonths.length > 0 ? selectedMonths.length : (subscriptionType === 'monthly' ? 1 : subscriptionType === 'quarterly' ? 3 : 12);
     const calculatedFee = Math.round(effectiveRate * Math.max(1, durationMonths));
 
@@ -1378,9 +1398,9 @@ const Account: React.FC<AccountProps> = ({
                     </p>
                   </div>
                   <div className="space-y-0.5">
-                    <p className="text-[9px] font-bold text-slate-400 uppercase tracking-wider">{lang === 'bn' ? 'প্যাকেজ রেট' : 'Package Rate'}</p>
+                    <p className="text-[9px] font-bold text-slate-400 uppercase tracking-wider">{lang === 'bn' ? 'মাসিক ফি' : 'Monthly Rate'}</p>
                     <p className={`text-lg sm:text-xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E3A8A]'}`}>
-                      {(madrasah?.config_json as any)?.package_rate || 0} ৳
+                      {effectiveRate.toLocaleString()} ৳
                     </p>
                   </div>
                   <div className="space-y-0.5">
@@ -1390,6 +1410,34 @@ const Account: React.FC<AccountProps> = ({
                     </p>
                   </div>
                 </div>
+
+                {(accountBilling.activeAddons.length > 0 || accountBilling.recurringDiscount > 0 || accountBilling.rateMode === 'fixed') && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-2.5 border-t border-slate-700/10 dark:border-slate-700/40">
+                    <span className={`px-2 py-0.5 rounded-lg text-[10px] font-bold font-noto ${madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-300' : 'bg-slate-100 text-slate-600'}`}>
+                      {lang === 'bn'
+                        ? (accountBilling.rateMode === 'fixed' ? `ফিক্সড বেস: ${accountBilling.baseRate}৳` : `বেস ফি: ${accountBilling.baseRate}৳`)
+                        : (accountBilling.rateMode === 'fixed' ? `Fixed Base: ${accountBilling.baseRate}৳` : `Base: ${accountBilling.baseRate}৳`)}
+                    </span>
+                    {accountBilling.activeAddons.map((addon) => (
+                      <span
+                        key={addon.key}
+                        className={`px-2 py-0.5 rounded-lg text-[10px] font-bold font-noto ${
+                          addon.price > 0
+                            ? (madrasah?.theme === 'dark' ? 'bg-blue-500/15 text-blue-300' : 'bg-blue-50 text-blue-700')
+                            : (madrasah?.theme === 'dark' ? 'bg-emerald-500/15 text-emerald-300' : 'bg-emerald-50 text-emerald-700')
+                        }`}
+                      >
+                        {lang === 'bn' ? addon.labelBn : addon.labelEn}{' '}
+                        {addon.price > 0 ? `+${addon.price}৳` : (lang === 'bn' ? '(ফ্রি)' : '(Free)')}
+                      </span>
+                    ))}
+                    {accountBilling.recurringDiscount > 0 && (
+                      <span className={`px-2 py-0.5 rounded-lg text-[10px] font-bold font-noto ${madrasah?.theme === 'dark' ? 'bg-emerald-500/15 text-emerald-300' : 'bg-emerald-50 text-emerald-700'}`}>
+                        {lang === 'bn' ? `ডিসকাউন্ট -${accountBilling.recurringDiscount}৳` : `Discount -${accountBilling.recurringDiscount}৳`}
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -1534,6 +1582,17 @@ const Account: React.FC<AccountProps> = ({
                       package_name: selectedPackage?.name,
                       subscription_type: subscriptionType,
                       source: 'account_subscription_page',
+                      rate_mode: accountBilling.rateMode,
+                      base_rate: accountBilling.baseRate,
+                      addons: accountBilling.activeAddons.map((a) => ({
+                        key: a.key,
+                        name: a.labelEn,
+                        label_bn: a.labelBn,
+                        price: a.price,
+                      })),
+                      addons_total: accountBilling.addonsTotal,
+                      recurring_discount: accountBilling.recurringDiscount,
+                      net_monthly_rate: effectiveRate,
                       expected_amount: calculatedFee,
                       ...(isChildBranchAccount && billingInstitution?.id
                         ? { root_institution_id: billingInstitution.id, initiated_from_branch_id: madrasah?.id }
@@ -2542,31 +2601,74 @@ const Account: React.FC<AccountProps> = ({
                           {(madrasah?.config_json as any)?.subscription_type || 'Monthly'}
                         </p>
                       </div>
-                      <div className="space-y-0.5">
-                        <p className="text-[9px] sm:text-[10px] font-bold text-slate-400 uppercase tracking-wider">Package Rate</p>
-                        <p className={`text-xl sm:text-2xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E3A8A]'}`}>
-                          {(madrasah?.config_json as any)?.package_rate || 0} ৳
-                        </p>
-                      </div>
-                      <div className="space-y-0.5">
-                        <p className="text-[9px] sm:text-[10px] font-bold text-blue-500 uppercase tracking-wider">Total Cost</p>
-                        <p className={`text-xl sm:text-2xl font-black text-blue-600`}>
-                          {(() => {
-                            const customFeeNum = Number((rootBillingInst?.custom_subscription_fee ?? madrasah?.custom_subscription_fee) || 0);
-                            const pkgRateNum = Number((madrasah?.config_json as any)?.package_rate || 0);
-                            const monthlyRate =
-                              customFeeNum > 0
-                                ? customFeeNum
-                                : pkgRateNum > 0
-                                  ? pkgRateNum
-                                  : stats.students > 0
-                                    ? stats.students * 1
-                                    : 0;
-                            const cycleMonths = subscriptionType === 'monthly' ? 1 : subscriptionType === 'quarterly' ? 3 : 12;
-                            return Math.round(monthlyRate * cycleMonths).toLocaleString();
-                          })()} ৳
-                        </p>
-                      </div>
+                      {(() => {
+                        const parentInstIdForSummary = (madrasah?.config_json as any)?.parent_institution_id;
+                        const summaryStudents =
+                          parentInstIdForSummary && billingStudentCount !== null
+                            ? billingStudentCount
+                            : stats.students;
+                        const summaryBilling = calculateSubscriptionBilling({
+                          studentCount: summaryStudents,
+                          packageRate: Number((madrasah?.config_json as any)?.package_rate || 0),
+                          customSubscriptionFee:
+                            (parentInstIdForSummary ? rootBillingInst?.custom_subscription_fee : undefined) ??
+                            madrasah?.custom_subscription_fee,
+                          configJson:
+                            (parentInstIdForSummary ? rootBillingInst?.config_json : undefined) ??
+                            madrasah?.config_json,
+                        });
+                        const monthlyRate =
+                          summaryBilling.netMonthlyRate > 0
+                            ? summaryBilling.netMonthlyRate
+                            : summaryStudents > 0
+                              ? summaryStudents * 1
+                              : 0;
+                        const cycleMonths =
+                          subscriptionType === 'monthly' ? 1 : subscriptionType === 'quarterly' ? 3 : 12;
+                        const totalCost = Math.round(monthlyRate * cycleMonths);
+
+                        return (
+                          <>
+                            <div className="space-y-0.5">
+                              <p className="text-[9px] sm:text-[10px] font-bold text-slate-400 uppercase tracking-wider">Monthly Rate</p>
+                              <p className={`text-xl sm:text-2xl font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E3A8A]'}`}>
+                                {monthlyRate.toLocaleString()} ৳
+                              </p>
+                            </div>
+                            <div className="space-y-0.5">
+                              <p className="text-[9px] sm:text-[10px] font-bold text-blue-500 uppercase tracking-wider">Total Cost</p>
+                              <p className={`text-xl sm:text-2xl font-black text-blue-600`}>
+                                {totalCost.toLocaleString()} ৳
+                              </p>
+                            </div>
+                            {(summaryBilling.activeAddons.length > 0 || summaryBilling.recurringDiscount > 0) && (
+                              <div className="col-span-2 sm:col-span-4 flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-700/10 dark:border-slate-700/40">
+                                <span className={`px-2 py-0.5 rounded-lg text-[10px] font-bold font-noto ${madrasah?.theme === 'dark' ? 'bg-slate-800 text-slate-300' : 'bg-slate-100 text-slate-600'}`}>
+                                  {summaryBilling.rateMode === 'fixed' ? `Fixed Base: ${summaryBilling.baseRate}৳` : `Base: ${summaryBilling.baseRate}৳`}
+                                </span>
+                                {summaryBilling.activeAddons.map((addon) => (
+                                  <span
+                                    key={addon.key}
+                                    className={`px-2 py-0.5 rounded-lg text-[10px] font-bold font-noto ${
+                                      addon.price > 0
+                                        ? (madrasah?.theme === 'dark' ? 'bg-blue-500/15 text-blue-300' : 'bg-blue-50 text-blue-700')
+                                        : (madrasah?.theme === 'dark' ? 'bg-emerald-500/15 text-emerald-300' : 'bg-emerald-50 text-emerald-700')
+                                    }`}
+                                  >
+                                    {lang === 'bn' ? addon.labelBn : addon.labelEn}{' '}
+                                    {addon.price > 0 ? `+${addon.price}৳` : (lang === 'bn' ? '(ফ্রি)' : '(Free)')}
+                                  </span>
+                                ))}
+                                {summaryBilling.recurringDiscount > 0 && (
+                                  <span className={`px-2 py-0.5 rounded-lg text-[10px] font-bold font-noto ${madrasah?.theme === 'dark' ? 'bg-emerald-500/15 text-emerald-300' : 'bg-emerald-50 text-emerald-700'}`}>
+                                    Discount -{summaryBilling.recurringDiscount}৳
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </>
+                        );
+                      })()}
                     </div>
                   </div>
                 </div>

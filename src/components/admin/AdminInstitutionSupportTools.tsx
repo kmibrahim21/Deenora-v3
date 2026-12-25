@@ -599,13 +599,13 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
     : 'bg-white border-slate-200 text-slate-900 placeholder:text-slate-400';
 
   return (
-    <div className="space-y-6 animate-in fade-in slide-in-from-bottom-2 duration-300 font-noto">
+    <div className="space-y-4 sm:space-y-6 animate-in fade-in slide-in-from-bottom-2 duration-300 font-noto min-w-0">
       {/* Top Summary Strip */}
-      <div className={`p-5 rounded-[2rem] border ${cardSurface} flex flex-col sm:flex-row sm:items-center justify-between gap-4`}>
-        <div className="space-y-1">
+      <div className={`p-3.5 sm:p-5 rounded-2xl sm:rounded-3xl border ${cardSurface} flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 min-w-0`}>
+        <div className="space-y-1 min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
-            <span className="text-xs font-black uppercase tracking-widest text-blue-500 flex items-center gap-1.5">
-              <Sparkles size={15} /> প্রতিষ্ঠান সেটআপ ও সাপোর্ট টুলকিট
+            <span className="text-xs font-black uppercase tracking-normal sm:tracking-wider text-blue-500 flex items-center gap-1.5">
+              <Sparkles size={15} className="shrink-0" /> প্রতিষ্ঠান সেটআপ ও সাপোর্ট টুলকিট
             </span>
             {instituteCode && (
               <span className={`px-2.5 py-0.5 rounded-lg text-[10px] font-black font-mono ${isDark ? 'bg-slate-800 text-slate-300' : 'bg-white text-slate-600 border border-slate-200'}`}>
@@ -613,16 +613,16 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
               </span>
             )}
           </div>
-          <p className={`text-xs font-bold ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+          <p className={`text-xs font-bold leading-snug ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
             {lang === 'bn'
               ? `কাস্টমারের অ্যাকাউন্টে লগইন ছাড়াই শিক্ষাবর্ষ সেটআপ, Excel দিয়ে শিক্ষার্থী আপলোড/এক্সপোর্ট, ডুপ্লিকেট পরিষ্কার এবং পাসওয়ার্ড রিসেট করুন।`
               : `Manage academic years, import/export students via Excel, clean duplicates, and reset passwords directly.`}
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5 shrink-0 flex-wrap">
-          <div className={`px-3.5 py-2 rounded-xl border text-xs font-black flex items-center gap-2 ${innerCardSurface}`}>
-            <Users size={14} className="text-blue-500" />
+        <div className="flex items-center gap-2 sm:gap-2.5 shrink-0 flex-wrap">
+          <div className={`px-3 sm:px-3.5 py-2 rounded-xl border text-xs font-black flex items-center gap-1.5 sm:gap-2 ${innerCardSurface}`}>
+            <Users size={14} className="text-blue-500 shrink-0" />
             <span>মোট: {totalStudentsCount.toLocaleString('bn-BD')}</span>
             <span className="text-slate-400">/</span>
             <span className={studentLimit > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600'}>
@@ -633,7 +633,7 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
             type="button"
             onClick={fetchYearsAndMeta}
             disabled={loadingYears}
-            className={`px-3.5 py-2 rounded-xl border text-xs font-black flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer ${innerCardSurface}`}
+            className={`px-3 sm:px-3.5 py-2 rounded-xl border text-xs font-black flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer ${innerCardSurface}`}
           >
             <RefreshCw size={14} className={loadingYears ? 'animate-spin' : ''} />
             <span>রিফ্রেশ</span>
@@ -644,7 +644,7 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
       {/* Feedback Banner */}
       {banner && (
         <div
-          className={`p-4 rounded-2xl border flex items-start justify-between gap-3 animate-in fade-in duration-200 ${
+          className={`p-3.5 sm:p-4 rounded-xl sm:rounded-2xl border flex items-start justify-between gap-3 animate-in fade-in duration-200 ${
             banner.type === 'success'
               ? isDark
                 ? 'bg-emerald-950/40 border-emerald-800 text-emerald-300'
@@ -654,18 +654,18 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
                 : 'bg-rose-50 border-rose-200 text-rose-800'
           }`}
         >
-          <div className="flex items-start gap-2.5">
+          <div className="flex items-start gap-2.5 min-w-0">
             {banner.type === 'success' ? (
               <CheckCircle2 size={18} className="shrink-0 mt-0.5" />
             ) : (
               <AlertTriangle size={18} className="shrink-0 mt-0.5" />
             )}
-            <p className="text-xs font-black leading-relaxed">{banner.message}</p>
+            <p className="text-xs font-black leading-relaxed break-words">{banner.message}</p>
           </div>
           <button
             type="button"
             onClick={() => setBanner(null)}
-            className="p-1 rounded-lg hover:bg-black/10 transition-colors cursor-pointer"
+            className="p-1 rounded-lg hover:bg-black/10 transition-colors cursor-pointer shrink-0"
           >
             <X size={14} />
           </button>
@@ -673,17 +673,17 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
       )}
 
       {/* SECTION 1: Academic Years Manager */}
-      <div className={`p-5 md:p-7 rounded-[2.5rem] border space-y-5 ${cardSurface}`}>
+      <div className={`p-3.5 sm:p-5 md:p-7 rounded-2xl sm:rounded-3xl border space-y-4 sm:space-y-5 ${cardSurface}`}>
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-2xl bg-blue-600/10 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
-              <Calendar size={20} />
+          <div className="flex items-start sm:items-center gap-3 min-w-0">
+            <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl bg-blue-600/10 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+              <Calendar size={19} />
             </div>
-            <div>
-              <h4 className={`text-base font-black ${isDark ? 'text-white' : 'text-slate-900'}`}>
+            <div className="min-w-0">
+              <h4 className={`text-sm sm:text-base font-black ${isDark ? 'text-white' : 'text-slate-900'}`}>
                 ১. শিক্ষাবর্ষ ম্যানেজার (Academic Years)
               </h4>
-              <p className="text-[11px] font-bold text-slate-400">
+              <p className="text-[11px] font-bold text-slate-400 leading-snug">
                 প্রতিষ্ঠানের শিক্ষাবর্ষ তৈরি, সম্পাদনা এবং সক্রিয় শিক্ষাবর্ষ নির্বাচন করুন
               </p>
             </div>
@@ -693,7 +693,7 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
             <button
               type="button"
               onClick={openAddYearForm}
-              className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black flex items-center justify-center gap-2 shadow-md shadow-blue-600/20 active:scale-95 transition-all cursor-pointer shrink-0"
+              className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black flex items-center justify-center gap-2 shadow-md shadow-blue-600/20 active:scale-95 transition-all cursor-pointer shrink-0"
             >
               <Plus size={16} />
               <span>নতুন শিক্ষাবর্ষ যোগ করুন</span>
@@ -706,7 +706,7 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
           <form
             ref={yearFormRef as any}
             onSubmit={handleSaveYear}
-            className={`p-5 rounded-3xl border space-y-4 ${innerCardSurface} animate-in fade-in duration-200`}
+            className={`p-3.5 sm:p-5 rounded-2xl sm:rounded-3xl border space-y-4 ${innerCardSurface} animate-in fade-in duration-200`}
           >
             <div className="flex items-center justify-between">
               <h5 className={`text-sm font-black ${isDark ? 'text-white' : 'text-slate-800'}`}>
@@ -724,7 +724,7 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
               </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
               <div className="space-y-1.5">
                 <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider px-1">
                   শিক্ষাবর্ষের নাম *
@@ -735,7 +735,7 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
                   value={yearName}
                   onChange={(e) => setYearName(e.target.value)}
                   placeholder="যেমন: ২০২৬ বা 2026-2027"
-                  className={`w-full h-12 rounded-xl border px-4 text-sm font-black outline-none focus:border-blue-500 ${inputSurface}`}
+                  className={`w-full h-11 sm:h-12 rounded-xl border px-3.5 sm:px-4 text-sm font-black outline-none focus:border-blue-500 ${inputSurface}`}
                 />
               </div>
               <div className="space-y-1.5">
@@ -747,7 +747,7 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
                   required
                   value={startDate}
                   onChange={(e) => setStartDate(e.target.value)}
-                  className={`w-full h-12 rounded-xl border px-4 text-sm font-black outline-none focus:border-blue-500 ${inputSurface}`}
+                  className={`w-full h-11 sm:h-12 rounded-xl border px-3.5 sm:px-4 text-sm font-black outline-none focus:border-blue-500 ${inputSurface}`}
                 />
               </div>
               <div className="space-y-1.5">
@@ -759,7 +759,7 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
                   required
                   value={endDate}
                   onChange={(e) => setEndDate(e.target.value)}
-                  className={`w-full h-12 rounded-xl border px-4 text-sm font-black outline-none focus:border-blue-500 ${inputSurface}`}
+                  className={`w-full h-11 sm:h-12 rounded-xl border px-3.5 sm:px-4 text-sm font-black outline-none focus:border-blue-500 ${inputSurface}`}
                 />
               </div>
             </div>
@@ -903,13 +903,13 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
                       <div className={`space-y-2.5 pt-2 border-t ${
                         isActiveYr ? 'border-white/20' : 'border-slate-200/50 dark:border-slate-800'
                       }`}>
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           {yr.status !== 'active' && (
                             <button
                               type="button"
                               disabled={activatingYearId === yr.id || deletingYearId === yr.id}
                               onClick={() => handleActivateYear(yr)}
-                              className="flex-1 py-1.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                              className="flex-1 min-h-[38px] py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
                             >
                               {activatingYearId === yr.id ? (
                                 <Loader2 size={12} className="animate-spin" />
@@ -923,7 +923,7 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
                             type="button"
                             disabled={deletingYearId === yr.id}
                             onClick={() => openEditYearForm(yr)}
-                            className={`py-1.5 px-3 rounded-xl border text-[11px] font-black flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 ${
+                            className={`min-h-[38px] py-2 px-3 rounded-xl border text-[11px] font-black flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 ${
                               yr.status === 'active' ? 'flex-1' : ''
                             } ${
                               isActiveYr
@@ -940,7 +940,7 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
                             onClick={() =>
                               setConfirmDeleteYearId((prev) => (prev === yr.id ? null : yr.id))
                             }
-                            className={`py-1.5 px-3 rounded-xl border text-[11px] font-black flex items-center justify-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50 ${
+                            className={`min-h-[38px] py-2 px-3 rounded-xl border text-[11px] font-black flex items-center justify-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50 ${
                               isActiveYr
                                 ? 'bg-rose-500/90 hover:bg-rose-600 border-rose-400/50 text-white shadow-sm'
                                 : isDark
@@ -979,12 +979,12 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
                                   কোনো শিক্ষার্থী, ফি, লেজার বা হাজিরার তথ্য ডিলিট হবে না—সেগুলো নিরাপদে অবশিষ্ট সক্রিয় শিক্ষাবর্ষে (যদি থাকে) স্থানান্তরিত হবে।
                                 </p>
                               </div>
-                              <div className="flex items-center gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
                                 <button
                                   type="button"
                                   disabled={deletingYearId === yr.id}
                                   onClick={() => handleDeleteYear(yr)}
-                                  className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-black flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                                  className="px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-black flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                                 >
                                   {deletingYearId === yr.id ? (
                                     <Loader2 size={12} className="animate-spin" />
@@ -997,7 +997,7 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
                                   type="button"
                                   disabled={deletingYearId === yr.id}
                                   onClick={() => setConfirmDeleteYearId(null)}
-                                  className={`px-3 py-1.5 rounded-xl border text-[11px] font-black cursor-pointer disabled:opacity-50 ${inputSurface}`}
+                                  className={`px-3 py-2 rounded-xl border text-[11px] font-black cursor-pointer disabled:opacity-50 ${inputSurface}`}
                                 >
                                   বাতিল
                                 </button>
@@ -1022,45 +1022,45 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
       </div>
 
       {/* SECTION 2: Smart Excel Student Upload & Export */}
-      <div className={`p-5 md:p-7 rounded-[2.5rem] border space-y-5 ${cardSurface}`}>
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-2xl bg-emerald-600/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
-              <FileSpreadsheet size={20} />
+      <div className={`p-3.5 sm:p-5 md:p-7 rounded-2xl sm:rounded-3xl border space-y-4 sm:space-y-5 ${cardSurface}`}>
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 sm:gap-4">
+          <div className="flex items-start sm:items-center gap-3 min-w-0">
+            <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl bg-emerald-600/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+              <FileSpreadsheet size={19} />
             </div>
-            <div>
-              <h4 className={`text-base font-black ${isDark ? 'text-white' : 'text-slate-900'}`}>
+            <div className="min-w-0">
+              <h4 className={`text-sm sm:text-base font-black ${isDark ? 'text-white' : 'text-slate-900'}`}>
                 ২. স্মার্ট Excel শিক্ষার্থী আপলোড ও এক্সপোর্ট
               </h4>
-              <p className="text-[11px] font-bold text-slate-400">
+              <p className="text-[11px] font-bold text-slate-400 leading-snug">
                 বাংলা/ইংরেজি হেডার স্বয়ংক্রিয়ভাবে চিনে শ্রেণি তৈরি ও শিক্ষার্থী ইমপোর্ট করুন
               </p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2">
             <button
               type="button"
               onClick={() => downloadSampleStudentExcel(institution.name)}
-              className={`px-3.5 py-2 rounded-xl border text-xs font-black flex items-center gap-1.5 cursor-pointer active:scale-95 transition-all ${innerCardSurface}`}
+              className={`w-full sm:w-auto px-3.5 py-2.5 sm:py-2 rounded-xl border text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-all ${innerCardSurface}`}
             >
-              <Download size={14} className="text-blue-500" />
+              <Download size={14} className="text-blue-500 shrink-0" />
               <span>স্যাম্পল Excel ডাউনলোড</span>
             </button>
             <button
               type="button"
               onClick={handleExportStudentsExcel}
               disabled={exportingExcel}
-              className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer active:scale-95 transition-all disabled:opacity-50"
+              className="w-full sm:w-auto px-3.5 py-2.5 sm:py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-all disabled:opacity-50"
             >
-              {exportingExcel ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
+              {exportingExcel ? <Loader2 size={14} className="animate-spin shrink-0" /> : <Download size={14} className="shrink-0" />}
               <span>বর্তমান শিক্ষার্থীদের Excel ডাউনলোড</span>
             </button>
           </div>
         </div>
 
         {/* Target Academic Year Selector & Export Scope */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 sm:gap-4">
           <div className="space-y-1.5">
             <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider px-1">
               টার্গেট শিক্ষাবর্ষ (Target Academic Year)
@@ -1068,7 +1068,7 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
             <select
               value={targetYearId}
               onChange={(e) => setTargetYearId(e.target.value)}
-              className={`w-full h-12 rounded-xl border px-4 text-xs font-black outline-none focus:border-blue-500 ${inputSurface}`}
+              className={`w-full h-11 sm:h-12 rounded-xl border px-3.5 sm:px-4 text-xs font-black outline-none focus:border-blue-500 ${inputSurface}`}
             >
               {academicYears.length === 0 ? (
                 <option value="">কোনো শিক্ষাবর্ষ নেই (বছর ছাড়াই ইমপোর্ট হবে)</option>
@@ -1092,7 +1092,7 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
             <select
               value={exportYearScope}
               onChange={(e) => setExportYearScope(e.target.value)}
-              className={`w-full h-12 rounded-xl border px-4 text-xs font-black outline-none focus:border-blue-500 ${inputSurface}`}
+              className={`w-full h-11 sm:h-12 rounded-xl border px-3.5 sm:px-4 text-xs font-black outline-none focus:border-blue-500 ${inputSurface}`}
             >
               <option value="selected">নির্বাচিত শিক্ষাবর্ষের শিক্ষার্থী</option>
               <option value="all">সকল শিক্ষাবর্ষের সব শিক্ষার্থী</option>
@@ -1109,7 +1109,7 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
               <button
                 type="button"
                 onClick={openAddYearForm}
-                className="px-3 py-1.5 rounded-xl bg-amber-600 text-white text-[11px] font-black shrink-0 cursor-pointer"
+                className="px-3 py-2 sm:py-1.5 rounded-xl bg-amber-600 text-white text-[11px] font-black shrink-0 cursor-pointer w-full sm:w-auto"
               >
                 + শিক্ষাবর্ষ যোগ করুন
               </button>
@@ -1134,7 +1134,7 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
             onClick={() => {
               if (!importingExcel) fileInputRef.current?.click();
             }}
-            className={`p-6 rounded-3xl border-2 border-dashed flex flex-col items-center justify-center gap-2.5 text-center transition-all cursor-pointer ${
+            className={`p-4 sm:p-6 rounded-2xl sm:rounded-3xl border-2 border-dashed flex flex-col items-center justify-center gap-2 sm:gap-2.5 text-center transition-all cursor-pointer ${
               isDark
                 ? 'border-slate-600 bg-slate-900/50 hover:border-blue-500 text-slate-300'
                 : 'border-blue-200 bg-blue-50/40 hover:border-blue-400 text-blue-700'
@@ -1142,18 +1142,18 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
           >
             {importingExcel ? (
               <>
-                <Loader2 size={32} className="animate-spin text-blue-500" />
+                <Loader2 size={28} className="animate-spin text-blue-500" />
                 <p className="text-sm font-black">আপলোড হচ্ছে... ({importProgress}%)</p>
               </>
             ) : (
               <>
-                <Upload size={30} className="text-blue-500" />
-                <p className="text-sm font-black">
+                <Upload size={26} className="text-blue-500 sm:w-7 sm:h-7" />
+                <p className="text-xs sm:text-sm font-black break-words">
                   {selectedFileName
                     ? `নির্বাচিত ফাইল: ${selectedFileName} (পরিবর্তন করতে ক্লিক করুন)`
                     : 'Excel (.xlsx, .xls) অথবা CSV ফাইল নির্বাচন করুন'}
                 </p>
-                <p className="text-[11px] font-bold text-slate-400">
+                <p className="text-[11px] font-bold text-slate-400 leading-snug">
                   আবশ্যিক কলাম: Class / শ্রেণি, Student Name / শিক্ষার্থীর নাম, Phone 1 / মোবাইল (ঐচ্ছিক: Roll, Guardian Name, Phone 2, Section, Address, DOB, Biometric ID)
                 </p>
               </>
@@ -1167,7 +1167,7 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
 
         {/* Pre-Import Preview & Validation Table */}
         {parsedExcel && (
-          <div className={`p-5 rounded-3xl border space-y-4 ${innerCardSurface} animate-in fade-in duration-200`}>
+          <div className={`p-3.5 sm:p-5 rounded-2xl sm:rounded-3xl border space-y-4 ${innerCardSurface} animate-in fade-in duration-200 min-w-0`}>
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h5 className={`text-sm font-black ${isDark ? 'text-white' : 'text-slate-900'}`}>
@@ -1306,7 +1306,7 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
                 type="button"
                 disabled={importingExcel || parsedExcel.validRows.length === 0}
                 onClick={handleConfirmImport}
-                className="px-6 py-3 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black flex items-center justify-center gap-2 shadow-lg shadow-blue-600/20 active:scale-95 transition-all disabled:opacity-50 cursor-pointer"
+                className="w-full sm:w-auto px-5 sm:px-6 py-3 rounded-xl sm:rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black flex items-center justify-center gap-2 shadow-lg shadow-blue-600/20 active:scale-95 transition-all disabled:opacity-50 cursor-pointer"
               >
                 {importingExcel ? (
                   <>
@@ -1326,9 +1326,9 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
 
         {/* Post-Import Result Summary */}
         {importResult && (
-          <div className={`p-4 rounded-2xl border space-y-3 ${innerCardSurface}`}>
+          <div className={`p-3.5 sm:p-4 rounded-xl sm:rounded-2xl border space-y-3 ${innerCardSurface}`}>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-xs font-black text-emerald-600 dark:text-emerald-400">
+              <p className="text-xs font-black text-emerald-600 dark:text-emerald-400 leading-snug">
                 আপলোড সম্পন্ন: {importResult.insertedCount} জন যুক্ত হয়েছে • {importResult.createdClassesCount} টি শ্রেণি তৈরি হয়েছে • {importResult.skippedCount} টি বাদ পড়েছে
               </p>
               {importResult.skippedRows.length > 0 && (
@@ -1343,8 +1343,8 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
             </div>
 
             {showSkippedDetails && importResult.skippedRows.length > 0 && (
-              <div className="max-h-48 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 text-xs">
-                <table className="w-full text-left border-collapse">
+              <div className="max-h-48 overflow-x-auto overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 text-xs">
+                <table className="w-full text-left border-collapse min-w-[440px]">
                   <thead className={isDark ? 'bg-slate-800' : 'bg-slate-100'}>
                     <tr>
                       <th className="py-2 px-3 font-black">রো</th>
@@ -1371,18 +1371,18 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
       </div>
 
       {/* SECTION 3: Quick Support Tools (Duplicate Cleanup & Admin Password Reset) */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6">
         {/* Card A: Duplicate Student Cleanup */}
-        <div className={`p-5 md:p-6 rounded-[2.5rem] border space-y-4 ${cardSurface}`}>
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+        <div className={`p-3.5 sm:p-5 md:p-6 rounded-2xl sm:rounded-3xl border space-y-4 min-w-0 ${cardSurface}`}>
+          <div className="flex items-start sm:items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl sm:rounded-2xl bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
               <Trash2 size={18} />
             </div>
-            <div>
+            <div className="min-w-0">
               <h4 className={`text-sm font-black ${isDark ? 'text-white' : 'text-slate-900'}`}>
                 ৩ক. ডুপ্লিকেট শিক্ষার্থী পরিষ্কার করুন
               </h4>
-              <p className="text-[11px] font-bold text-slate-400">
+              <p className="text-[11px] font-bold text-slate-400 leading-snug">
                 ভুলক্রমে একাধিকবার আপলোড হওয়া একই রোল বা নাম+নম্বরের শিক্ষার্থী খুঁজুন ও নিরাপদে মুছুন
               </p>
             </div>
@@ -1426,8 +1426,8 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
 
               <div className="max-h-72 overflow-y-auto space-y-2.5 pr-1">
                 {dupGroups.map((g) => (
-                  <div key={g.key} className={`p-3.5 rounded-2xl border space-y-2 ${innerCardSurface}`}>
-                    <div className="flex items-center justify-between text-[11px] font-black text-slate-400">
+                  <div key={g.key} className={`p-3 sm:p-3.5 rounded-xl sm:rounded-2xl border space-y-2 ${innerCardSurface}`}>
+                    <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] font-black text-slate-400">
                       <span>{g.keep.class_name} • রোল: {g.keep.roll ?? '—'}</span>
                       <span className="text-amber-600">{g.reason}</span>
                     </div>
@@ -1474,7 +1474,7 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
                               <p className={`font-bold truncate ${isDark ? 'text-slate-200' : 'text-slate-800'}`}>
                                 {d.student_name} ({d.guardian_phone || 'ফোন নেই'})
                               </p>
-                              <p className="text-[10px] font-bold text-slate-400">
+                              <p className="text-[10px] font-bold text-slate-400 leading-snug">
                                 {hasLinkedData
                                   ? `⚠️ ডাটা যুক্ত: হাজিরা ${d.linked_attendance}, ফি ${d.linked_fees}, মার্কস ${d.linked_marks}`
                                   : 'নিরাপদ: কোনো ফি বা হাজিরার রেকর্ড নেই'}
@@ -1532,22 +1532,22 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
         </div>
 
         {/* Card B: Institution Admin Password Reset */}
-        <div className={`p-5 md:p-6 rounded-[2.5rem] border space-y-4 ${cardSurface}`}>
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+        <div className={`p-3.5 sm:p-5 md:p-6 rounded-2xl sm:rounded-3xl border space-y-4 min-w-0 ${cardSurface}`}>
+          <div className="flex items-start sm:items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl sm:rounded-2xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
               <KeyRound size={18} />
             </div>
-            <div>
+            <div className="min-w-0">
               <h4 className={`text-sm font-black ${isDark ? 'text-white' : 'text-slate-900'}`}>
                 ৩খ. প্রতিষ্ঠান এডমিনের পাসওয়ার্ড রিসেট
               </h4>
-              <p className="text-[11px] font-bold text-slate-400">
+              <p className="text-[11px] font-bold text-slate-400 leading-snug">
                 কাস্টমার পাসওয়ার্ড ভুলে গেলে এখান থেকেই নতুন পাসওয়ার্ড সেট করে দিন
               </p>
             </div>
           </div>
 
-          <div className={`p-3.5 rounded-2xl border text-xs ${innerCardSurface}`}>
+          <div className={`p-3.5 rounded-xl sm:rounded-2xl border text-xs ${innerCardSurface}`}>
             <span className="text-[10px] font-black text-slate-400 uppercase block">লগইন ইমেইল</span>
             <span className={`font-black font-mono break-all ${isDark ? 'text-slate-200' : 'text-slate-800'}`}>
               {institution.email || 'ইমেইল নির্ধারিত নেই'}
@@ -1555,7 +1555,7 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
           </div>
 
           {!canResetPassword ? (
-            <div className="p-3.5 rounded-2xl border border-amber-300/60 bg-amber-50/40 text-xs font-bold text-amber-700 flex items-center gap-2">
+            <div className="p-3.5 rounded-xl sm:rounded-2xl border border-amber-300/60 bg-amber-50/40 text-xs font-bold text-amber-700 flex items-center gap-2">
               <ShieldAlert size={16} className="shrink-0" />
               <span>আপনার পাসওয়ার্ড রিসেট করার অনুমতি নেই।</span>
             </div>
@@ -1574,7 +1574,7 @@ export const AdminInstitutionSupportTools: React.FC<AdminInstitutionSupportTools
                       setConfirmResetPassword(false);
                     }}
                     placeholder="নতুন পাসওয়ার্ড লিখুন..."
-                    className={`w-full h-12 rounded-xl border pl-4 pr-11 text-sm font-black outline-none focus:border-blue-500 ${inputSurface}`}
+                    className={`w-full h-11 sm:h-12 rounded-xl border pl-3.5 sm:pl-4 pr-11 text-sm font-black outline-none focus:border-blue-500 ${inputSurface}`}
                   />
                   <button
                     type="button"

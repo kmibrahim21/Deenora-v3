@@ -2278,6 +2278,13 @@ export default async function handler(req, res) {
         }
       }
 
+      if (
+        parsedUpdatedConfig.subscription_billing &&
+        typeof parsedUpdatedConfig.subscription_billing === 'object'
+      ) {
+        mergedConfig.subscription_billing = parsedUpdatedConfig.subscription_billing;
+      }
+
       delete mergedConfig.auto_deactivated_month;
       delete mergedConfig.auto_deactivated_at;
 
@@ -2290,6 +2297,13 @@ export default async function handler(req, res) {
         is_active: true,
         status: 'active'
       };
+      if (Object.prototype.hasOwnProperty.call(body, 'custom_subscription_fee')) {
+        const rawFee = body.custom_subscription_fee;
+        instUpdatePayload.custom_subscription_fee =
+          rawFee === null || rawFee === '' || rawFee === undefined
+            ? null
+            : Math.max(0, Number(rawFee) || 0);
+      }
       if (finalSubEnd) {
         instUpdatePayload.subscription_end = finalSubEnd;
       }
