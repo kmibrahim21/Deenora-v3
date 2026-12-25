@@ -1982,7 +1982,7 @@ const Attendance: React.FC<AttendanceProps> = ({
         
         payload.push(record);
 
-        if (existing) {
+        if (existing && existing.id && isUuid(String(existing.id))) {
           // Check if status or arrival time changed
           if (existing.status !== status || existing.arrival_time !== arrTime || existing.late_minutes !== mins) {
             updates.push({ ...record, id: existing.id });

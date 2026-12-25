@@ -9,6 +9,7 @@ import { FileText } from 'lucide-react';
 import { fetchAllPaginated } from '../../../../utils/paginatedQuery';
 import { resolvePassMark, getSubjectGradeAndPoint, getHighSchoolComponentFailureDetails, getOptionalBonusMarks } from '../../../../utils/resultCalculations';
 import { resolveExamStudents, isAcademicYearActive } from '../../../../utils/historicalExamStudents';
+import { fetchExamAttendanceStats } from '../../../../utils/examAttendanceStats';
 
 interface FinalResultsProps {
   lang: Language;
@@ -375,35 +376,21 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
         return;
       }
 
-      // Fetch class attendance stats
+      // Fetch class attendance stats via paginated student_id query (avoids 1,000-row cap)
       let attStatsMap: Record<string, string> = {};
       try {
         const studentIds = students.map((s: any) => s.id).filter(Boolean);
-        let attQuery = supabase
-          .from('attendance')
-          .select('student_id, status, date')
-          .eq('institution_id', madrasah.id);
-        if (studentIds.length > 0) {
-          attQuery = attQuery.in('student_id', studentIds);
-        } else if (result.class_id) {
-          attQuery = attQuery.eq('class_id', result.class_id);
-        }
-        const { data: attData } = await attQuery;
-        const stats: Record<string, { present: number, total: number }> = {};
-        (attData || []).forEach((record: any) => {
-          if (!record.student_id) return;
-          if (!stats[record.student_id]) stats[record.student_id] = { present: 0, total: 0 };
-          stats[record.student_id].total += 1;
-          const st = String(record.status || '').toLowerCase();
-          if (st === 'present' || st === 'late' || st === 'half_day') {
-            stats[record.student_id].present += (st === 'half_day' ? 0.5 : 1);
-          }
+        const matchesActiveYear = Boolean(resultYearId && activeYear?.id && String(resultYearId) === String(activeYear.id));
+        attStatsMap = await fetchExamAttendanceStats({
+          supabase,
+          institutionId: madrasah.id,
+          studentIds,
+          classId: result.class_id,
+          academicYearId: resultYearId,
+          startDate: matchesActiveYear ? activeYear?.start_date : null,
+          endDate: matchesActiveYear ? activeYear?.end_date : null,
+          includePercentSign: false,
         });
-        for (const [sId, stat] of Object.entries(stats)) {
-          if (stat.total > 0) {
-            attStatsMap[sId] = Math.round((stat.present / stat.total) * 100).toString();
-          }
-        }
       } catch (e) {
         console.error('Error fetching att stats in final results:', e);
       }
@@ -796,16 +783,27 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
           }
         });
 
+        let hasAttendanceRecord = false;
         if (foundManualExamAtt && examAttCount > 0) {
           studentAttVal = examAttSum / examAttCount;
-        } else if (attStatsMap[student.id]) {
+          hasAttendanceRecord = true;
+        } else if (attStatsMap[student.id] !== undefined) {
           studentAttVal = parseFloat(attStatsMap[student.id]) || 0;
-        } else if (student.attendance) {
+          hasAttendanceRecord = true;
+        } else if (
+          student.attendance !== undefined &&
+          student.attendance !== null &&
+          String(student.attendance).trim() !== '' &&
+          String(student.attendance).trim() !== 'N/A'
+        ) {
           studentAttVal = parseFloat(String(student.attendance).replace(/[^0-9.]/g, '')) || 0;
+          hasAttendanceRecord = true;
         }
 
         const parsedAtt = roundOne(studentAttVal);
-        const formattedAttDisplay = parsedAtt > 0 ? `${Number.isInteger(parsedAtt) ? parsedAtt : parsedAtt.toFixed(1)}%` : 'N/A';
+        const formattedAttDisplay = hasAttendanceRecord
+          ? `${Number.isInteger(parsedAtt) ? parsedAtt : parsedAtt.toFixed(1)}%`
+          : 'N/A';
 
         return {
           ...student,
@@ -1287,6 +1285,7 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
                     <th className="py-3 px-2 text-[10px] font-black text-blue-400 uppercase text-center align-middle whitespace-nowrap">Total</th>
                     <th className="py-3 px-2 text-[10px] font-black text-purple-400 uppercase text-center align-middle whitespace-nowrap">GPA</th>
                     <th className="py-3 px-2 text-[10px] font-black text-emerald-400 uppercase text-center align-middle whitespace-nowrap">Grade</th>
+                    <th className="py-3 px-2 text-[10px] font-black text-amber-500 uppercase text-center align-middle whitespace-nowrap">{lang === 'bn' ? 'উপস্থিতি' : 'Att.'}</th>
                     <th className="py-3 px-2 text-[10px] font-black text-slate-400 uppercase text-center align-middle whitespace-nowrap">Action</th>
                   </tr>
                 </thead>
@@ -1344,6 +1343,9 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
                       <td className={`py-3 px-2 text-center font-black whitespace-nowrap ${isDark ? 'text-blue-400' : 'text-[#2563EB]'} text-xs`}>{student.total}</td>
                       <td className={`py-3 px-2 text-center font-black whitespace-nowrap text-xs ${student.grade === 'F' ? 'text-red-600 dark:text-red-400' : 'text-purple-600'}`}>{student.gpa}</td>
                       <td className={`py-3 px-2 text-center font-black whitespace-nowrap text-xs ${student.grade === 'F' ? 'text-red-600 dark:text-red-400' : 'text-emerald-500'}`}>{student.grade}</td>
+                      <td className={`py-3 px-2 text-center font-black whitespace-nowrap text-xs ${student.attendance && student.attendance !== 'N/A' ? (isDark ? 'text-amber-400' : 'text-amber-600') : 'text-slate-400'}`}>
+                        {student.attendance && student.attendance !== 'N/A' ? student.attendance : '0%'}
+                      </td>
                       <td className="py-3 px-2 text-center">
                         <button 
                           onClick={() => {

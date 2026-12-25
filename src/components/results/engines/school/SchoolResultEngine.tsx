@@ -13,6 +13,7 @@ import { generateSeatPlanPDF, generateResultPDF, generateClassResultPDF, generat
 import { generateAdmitCardPDF } from '../../../../utils/admitCardGenerator';
 import { getComponentPassMark, resolvePassMark, hasHighSchoolComponentFailure, getHighSchoolComponentFailureDetails, getCombinedComponentFailureDetails, getSubjectGradeAndPoint, getOptionalBonusMarks } from '../../../../utils/resultCalculations';
 import { resolveExamStudents, isAcademicYearActive } from '../../../../utils/historicalExamStudents';
+import { fetchExamAttendanceStats } from '../../../../utils/examAttendanceStats';
 
 import ExamSettingsModal from '../../ExamSettingsModal';
 import { SmartDatePicker } from '../../../../components/common/SmartDatePicker';
@@ -232,70 +233,39 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
   const [previewScale, setPreviewScale] = useState<number>(1);
   const [userZoom, setUserZoom] = useState<number>(1);
 
-  const fetchClassAttendanceStats = async (classId: string) => {
+  const fetchClassAttendanceStats = async (
+    classId: string,
+    targetStudentIds?: string[],
+    targetAcademicYearId?: string | null
+  ) => {
     if (!madrasah) return {};
     try {
-      const startDate = activeYear?.start_date;
-      const endDate = activeYear?.end_date;
+      const resolvedStudentIds = (
+        targetStudentIds && targetStudentIds.length > 0
+          ? targetStudentIds
+          : (students || []).map((s: any) => s.id)
+      ).filter(Boolean);
 
-      const studentIds = (students || []).map((s: any) => s.id).filter(Boolean);
+      const resolvedYearId =
+        targetAcademicYearId ||
+        activeYear?.id ||
+        madrasah?.config_json?.active_academic_year_id ||
+        null;
 
-      let query = supabase
-        .from('attendance')
-        .select('student_id, status, date')
-        .eq('institution_id', madrasah.id);
+      const matchesActiveYear = Boolean(
+        resolvedYearId && activeYear?.id && String(resolvedYearId) === String(activeYear.id)
+      );
 
-      if (studentIds.length > 0) {
-        query = query.in('student_id', studentIds);
-      } else if (classId) {
-        query = query.eq('class_id', classId);
-      }
-
-      if (startDate && endDate && String(startDate).trim() !== '' && String(endDate).trim() !== '') {
-        query = query.gte('date', String(startDate).trim()).lte('date', String(endDate).trim());
-      }
-
-      const { data, error } = await query;
-      let records = data;
-
-      if (error || !records || records.length === 0) {
-        let fallbackQuery = supabase
-          .from('attendance')
-          .select('student_id, status, date')
-          .eq('institution_id', madrasah.id);
-
-        if (studentIds.length > 0) {
-          fallbackQuery = fallbackQuery.in('student_id', studentIds);
-        } else if (classId) {
-          fallbackQuery = fallbackQuery.eq('class_id', classId);
-        }
-
-        const { data: fallbackData } = await fallbackQuery;
-        if (fallbackData && fallbackData.length > 0) {
-          records = fallbackData;
-        }
-      }
-      
-      const stats: Record<string, { present: number, total: number }> = {};
-      (records || []).forEach((record: any) => {
-        if (!record.student_id) return;
-        if (!stats[record.student_id]) {
-          stats[record.student_id] = { present: 0, total: 0 };
-        }
-        stats[record.student_id].total += 1;
-        const st = String(record.status || '').toLowerCase();
-        if (st === 'present' || st === 'late' || st === 'half_day') {
-          stats[record.student_id].present += (st === 'half_day' ? 0.5 : 1);
-        }
+      return await fetchExamAttendanceStats({
+        supabase,
+        institutionId: madrasah.id,
+        studentIds: resolvedStudentIds,
+        classId,
+        academicYearId: resolvedYearId,
+        startDate: matchesActiveYear ? activeYear?.start_date : null,
+        endDate: matchesActiveYear ? activeYear?.end_date : null,
+        includePercentSign: true,
       });
-      
-      const percentages: Record<string, string> = {};
-      for (const [studentId, stat] of Object.entries(stats)) {
-        if (stat.total > 0) {
-          percentages[studentId] = Math.round((stat.present / stat.total) * 100).toString() + '%';
-        }
-      }
-      return percentages;
     } catch (err) {
       console.error('Error fetching attendance stats:', err);
       return {};
@@ -1329,23 +1299,26 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
       new Set<string>((marks || []).map((m: any) => String(m?.student_id || '')).filter(Boolean))
     );
 
-    // 2. Resolve students (current class roster + promoted historical students) and live attendance stats
+    // 2. Resolve students first, then fetch paginated live attendance stats strictly by resolved student_ids
     const manualAttendanceMap = (madrasah?.config_json as any)?.exam_manual_attendance?.[examId] || {};
-    const [stds, attStats] = await Promise.all([
-      resolveExamStudents({
-        supabase,
-        institutionId: madrasah.id,
-        classId,
-        className: resolvedClassName,
-        academicYearId: targetYearId,
-        isActiveYear: isAcademicYearActive(targetYearId, activeYear, configActiveYearId),
-        markStudentIds
-      }),
-      fetchClassAttendanceStats(classId).catch((e) => {
-        console.error('Error fetching attendance stats for mark entry:', e);
-        return {} as Record<string, string>;
-      })
-    ]);
+    const stds = await resolveExamStudents({
+      supabase,
+      institutionId: madrasah.id,
+      classId,
+      className: resolvedClassName,
+      academicYearId: targetYearId,
+      isActiveYear: isAcademicYearActive(targetYearId, activeYear, configActiveYearId),
+      markStudentIds
+    });
+
+    const attStats = await fetchClassAttendanceStats(
+      classId,
+      (stds || []).map((s: any) => s.id).filter(Boolean),
+      targetYearId
+    ).catch((e) => {
+      console.error('Error fetching attendance stats for mark entry:', e);
+      return {} as Record<string, string>;
+    });
 
     setClassAttStatsMap(attStats);
     if (stds) setStudents(stds);
@@ -1458,11 +1431,10 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
       const targetYearId = (examObj as any)?.academic_year_id || activeYear?.id || configActiveYearId || null;
       const resolvedClassName = examObj?.classes?.class_name || classes.find(c => c.id === classId)?.class_name || '';
 
-      // Fetch subjects, marks, and attendance stats first so promoted students in exam_marks are recovered
-      const [subsRes, marksRes, attStats] = await Promise.all([
+      // Fetch subjects & marks first so promoted students in exam_marks are recovered before attendance lookup
+      const [subsRes, marksRes] = await Promise.all([
         requestManager.cachedFetch('exam_subjects', (q: any) => q.select('*').eq('exam_id', examId), `exam_subjects:${examId}`),
-        requestManager.cachedFetchAll('exam_marks', (q: any) => q.eq('exam_id', examId).order('id', { ascending: true }), `exam_marks:${examId}`),
-        fetchClassAttendanceStats(classId)
+        requestManager.cachedFetchAll('exam_marks', (q: any) => q.eq('exam_id', examId).order('id', { ascending: true }), `exam_marks:${examId}`)
       ]);
 
       const subs = subsRes.data || [];
@@ -1485,6 +1457,12 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
       if (stds.length > 0) {
         setStudents(stds);
       }
+
+      const attStats = await fetchClassAttendanceStats(
+        classId,
+        stds.map((s: any) => s.id).filter(Boolean),
+        targetYearId
+      );
 
       const sortedRanked = stds.map(student => {
         const studentMarksForStudent = mks.filter(m => m.student_id === student.id);
@@ -1637,7 +1615,7 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
         } else if (attStats[student.id] !== undefined && String(attStats[student.id]).trim() !== '') {
           rawAtt = String(attStats[student.id]).trim();
         } else {
-          rawAtt = '0';
+          rawAtt = '';
         }
 
         const attVal = parseFloat(String(rawAtt).replace(/[^0-9.]/g, '')) || 0;
@@ -2590,7 +2568,16 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
         });
     }
 
-    const attStats = await fetchClassAttendanceStats(selectedExam.class_id);
+    const downloadTargetYearId =
+      (selectedExam as any)?.academic_year_id ||
+      activeYear?.id ||
+      madrasah?.config_json?.active_academic_year_id ||
+      null;
+    const attStats = await fetchClassAttendanceStats(
+      selectedExam.class_id,
+      activeStudents.map((s: any) => s.id).filter(Boolean),
+      downloadTargetYearId
+    );
     const manualAttMap = (madrasah?.config_json as any)?.exam_manual_attendance?.[selectedExam.id] || {};
 
     const enrichedMarksData = { ...marksData };
@@ -2757,7 +2744,6 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
           await fetchMarkEntryData(selectedExam.id, selectedExam.class_id);
       }
       
-      const attStats = await fetchClassAttendanceStats(selectedExam.class_id);
       const manualAttMap = (madrasah?.config_json as any)?.exam_manual_attendance?.[selectedExam.id] || {};
       
       // Always fetch fresh ranking to guarantee active merit mode is applied to PDF marksheets
@@ -2777,6 +2763,12 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
             isActiveYear: isAcademicYearActive(targetYearId, activeYear, configActiveYearId),
             markStudentIds: currentRanking.map((r: any) => String(r?.student_id || '')).filter(Boolean)
           });
+
+      const attStats = await fetchClassAttendanceStats(
+        selectedExam.class_id,
+        activeStudents.map((s: any) => s.id).filter(Boolean),
+        targetYearId
+      );
       
       const validStudents = currentRanking.filter((item: any) => activeStudents.find(st => st.id === item.student_id));
       
@@ -5254,7 +5246,7 @@ const previewLogoSize = isClassMode ? 'w-[68px] h-[68px]' : 'w-[88px] h-[88px]';
                                         Roll: {item.roll} | {item.total_marks} | {(() => {
                                             const avgValue = subjects.length > 0 ? (item.total_marks / subjects.length) : 0;
                                             return avgValue.toFixed(2);
-                                        })()}{item.raw_attendance ? ` | Att: ${item.raw_attendance}` : (item.attendance ? ` | Att: ${item.attendance}%` : '')}
+                                        })()}{item.raw_attendance ? ` | Att: ${item.raw_attendance}` : ' | Att: 0%'}
                                       </p>
                                   </div>
                               </div>
@@ -5266,8 +5258,9 @@ const previewLogoSize = isClassMode ? 'w-[68px] h-[68px]' : 'w-[88px] h-[88px]';
                                               if (selectedExam && madrasah) {
                                                 const studentObj = students.find(st => st.id === item.student_id);
                                                 const resultInfo = calculateStudentResult(item.student_id, subjects);
+                                                const singleTargetYearId = (selectedExam as any)?.academic_year_id || activeYear?.id || madrasah?.config_json?.active_academic_year_id || null;
                                                 
-                                                fetchClassAttendanceStats(selectedExam.class_id).then(async attStats => {
+                                                fetchClassAttendanceStats(selectedExam.class_id, [item.student_id], singleTargetYearId).then(async attStats => {
                                                   setIsDownloading(true);
                                                   setDownloadProgress(0);
                                                   try {

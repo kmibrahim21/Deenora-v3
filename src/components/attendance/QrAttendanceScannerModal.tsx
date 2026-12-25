@@ -716,7 +716,7 @@ export const QrAttendanceScannerModal: React.FC<QrAttendanceScannerModalProps> =
           academic_year_id: validatedYearId,
         };
 
-        if (item.existingId) {
+        if (item.existingId && UUID_REGEX.test(String(item.existingId))) {
           updates.push({ ...baseRecord, id: item.existingId });
         } else {
           inserts.push(baseRecord);

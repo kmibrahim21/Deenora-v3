@@ -14,23 +14,36 @@ const HIGH_PRESSURE_TABLES = [
   'exam_marks'
 ];
 
+const stripNullIdFromItem = (item: any) => {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
+  if ('id' in item && (item.id === null || item.id === undefined || item.id === '')) {
+    const { id: _omitted, ...rest } = item;
+    return rest;
+  }
+  return item;
+};
+
+const stripNullIds = (payload: any) =>
+  Array.isArray(payload) ? payload.map(stripNullIdFromItem) : stripNullIdFromItem(payload);
+
 export class SupabaseWrapper {
   static async safeInsert(table: string, payload: any, priority = 1) {
+    const cleanPayload = stripNullIds(payload);
     const isHighPressure = HIGH_PRESSURE_TABLES.includes(table);
 
     // If high pressure table OR offline, queue it
     if (isHighPressure || !navigator.onLine) {
       console.log(`[SupabaseWrapper] Queueing INSERT for ${table} (High Pressure: ${isHighPressure})`);
-      if (Array.isArray(payload)) {
-        for (const item of payload) {
+      if (Array.isArray(cleanPayload)) {
+        for (const item of cleanPayload) {
            await OfflineQueue.enqueue(table, 'INSERT', item, priority);
         }
-        return payload;
+        return cleanPayload;
       }
-      return await OfflineQueue.enqueue(table, 'INSERT', payload, priority);
+      return await OfflineQueue.enqueue(table, 'INSERT', cleanPayload, priority);
     }
 
-    const { data, error } = await supabase.from(table).insert(Array.isArray(payload) ? payload : [payload]).select();
+    const { data, error } = await supabase.from(table).insert(Array.isArray(cleanPayload) ? cleanPayload : [cleanPayload]).select();
     if (error) {
       console.error(`[SupabaseWrapper] Error inserting into ${table}`, error);
       throw error;
@@ -71,18 +84,19 @@ export class SupabaseWrapper {
   }
 
   static async safeUpsert(table: string, payload: any, priority = 1) {
+    const cleanPayload = stripNullIds(payload);
     const isHighPressure = HIGH_PRESSURE_TABLES.includes(table);
     if (isHighPressure || !navigator.onLine) {
       console.log(`[SupabaseWrapper] Queueing UPSERT for ${table} (High Pressure: ${isHighPressure})`);
-      if (Array.isArray(payload)) {
-        for (const item of payload) {
+      if (Array.isArray(cleanPayload)) {
+        for (const item of cleanPayload) {
            await OfflineQueue.enqueue(table, 'UPSERT', item, priority);
         }
-        return payload;
+        return cleanPayload;
       }
-      return await OfflineQueue.enqueue(table, 'UPSERT', payload, priority);
+      return await OfflineQueue.enqueue(table, 'UPSERT', cleanPayload, priority);
     }
-    const { data, error } = await supabase.from(table).upsert(payload).select();
+    const { data, error } = await supabase.from(table).upsert(cleanPayload).select();
     if (error) throw error;
     return data;
   }

@@ -65,14 +65,25 @@ export class SyncEngine {
       console.log(`[SyncEngine] Processing ${pending.length} of ${allPending.length} pending actions`);
 
       // 1. Group actions by table and type for batching
-      const groups: Record<string, { inserts: any[], updates: any[], deletes: any[] }> = {};
+      const groups: Record<string, { inserts: any[], upserts: any[], updates: any[], deletes: any[] }> = {};
       
       pending.forEach(action => {
         if (!groups[action.table]) {
-          groups[action.table] = { inserts: [], updates: [], deletes: [] };
+          groups[action.table] = { inserts: [], upserts: [], updates: [], deletes: [] };
         }
-        if (action.action === 'INSERT' || action.action === 'UPSERT') {
+        const hasValidId =
+          action.payload &&
+          action.payload.id !== null &&
+          action.payload.id !== undefined &&
+          action.payload.id !== '';
+        if (action.action === 'INSERT') {
           groups[action.table].inserts.push(action);
+        } else if (action.action === 'UPSERT') {
+          if (hasValidId) {
+            groups[action.table].upserts.push(action);
+          } else {
+            groups[action.table].inserts.push(action);
+          }
         } else if (action.action === 'UPDATE') {
           groups[action.table].updates.push(action);
         } else if (action.action === 'DELETE') {
@@ -82,11 +93,16 @@ export class SyncEngine {
 
       // 2. Process groups
       for (const table in groups) {
-        const { inserts, updates, deletes } = groups[table];
+        const { inserts, upserts, updates, deletes } = groups[table];
 
-        // Batch Inserts (Most effective IO reduction)
+        // Batch Inserts (never mix with id-bearing upserts to avoid PostgREST id: null padding)
         if (inserts.length > 0) {
-          await this.processBatch(table, 'UPSERT', inserts);
+          await this.processBatch(table, 'INSERT', inserts);
+        }
+
+        // Batch Upserts (only rows carrying an explicit non-null id)
+        if (upserts.length > 0) {
+          await this.processBatch(table, 'UPSERT', upserts);
         }
 
         // Updates (Harder to batch in one call unless using upsert with IDs)
@@ -116,14 +132,28 @@ export class SyncEngine {
     }
   }
 
-  private static async processBatch(table: string, type: 'UPSERT', actions: any[]) {
+  private static sanitizeInsertPayload(payload: any) {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return payload;
+    if ('id' in payload && (payload.id === null || payload.id === undefined || payload.id === '')) {
+      const { id: _omitted, ...rest } = payload;
+      return rest;
+    }
+    return payload;
+  }
+
+  private static async processBatch(table: string, type: 'INSERT' | 'UPSERT', actions: any[]) {
     // Process in chunks of BATCH_SIZE
     for (let i = 0; i < actions.length; i += this.BATCH_SIZE) {
       const chunk = actions.slice(i, i + this.BATCH_SIZE);
-      const payloads = chunk.map(a => a.payload);
+      const payloads = chunk.map(a =>
+        type === 'INSERT' ? this.sanitizeInsertPayload(a.payload) : a.payload
+      );
 
       try {
-        const { error } = await supabase.from(table).upsert(payloads, { onConflict: 'id' });
+        const { error } =
+          type === 'INSERT'
+            ? await supabase.from(table).insert(payloads)
+            : await supabase.from(table).upsert(payloads, { onConflict: 'id' });
         
         if (error) {
           if (error.code === '23505') {
@@ -165,8 +195,13 @@ export class SyncEngine {
     const { table, action: type, payload } = action;
 
     let query;
-    if (type === 'INSERT' || type === 'UPSERT') {
-      query = supabase.from(table).upsert([payload]);
+    if (type === 'INSERT') {
+      query = supabase.from(table).insert([this.sanitizeInsertPayload(payload)]);
+    } else if (type === 'UPSERT') {
+      const hasValidId = payload && payload.id !== null && payload.id !== undefined && payload.id !== '';
+      query = hasValidId
+        ? supabase.from(table).upsert([payload], { onConflict: 'id' })
+        : supabase.from(table).insert([this.sanitizeInsertPayload(payload)]);
     } else if (type === 'UPDATE') {
       const { id, ...updateData } = payload;
       try {
