@@ -195,7 +195,7 @@ export const CertificateTemplate: React.FC<CertificateTemplateProps> = ({
           lineHeight: isAr ? '1.35' : '1',
           unicodeBidi: forceLtr ? 'embed' : undefined,
           fontFamily: isAr
-            ? "'Amiri', 'Scheherazade New', 'Noto Naskh Arabic', 'SolaimanLipi', serif"
+            ? "'Amiri', 'Noto Naskh Arabic', 'Scheherazade New', 'SolaimanLipi', serif"
             : isBn
               ? "'SolaimanLipi', 'Noto Serif Bengali', 'Tiro Bangla', serif"
               : "'Playfair Display', 'SolaimanLipi', 'Noto Serif Bengali', 'Noto Sans Bengali', serif",
@@ -227,7 +227,7 @@ export const CertificateTemplate: React.FC<CertificateTemplateProps> = ({
       className="w-[1122px] h-[793px] bg-white relative flex flex-col overflow-hidden box-border"
       style={{
         fontFamily: isAr
-          ? "'Amiri', 'Scheherazade New', 'Noto Naskh Arabic', 'SolaimanLipi', serif"
+          ? "'Amiri', 'Noto Naskh Arabic', 'Scheherazade New', 'SolaimanLipi', serif"
           : isBn
             ? "'SolaimanLipi', 'Noto Sans Bengali', sans-serif"
             : "'Inter', 'SolaimanLipi', 'Noto Sans Bengali', sans-serif"
@@ -312,7 +312,7 @@ export const CertificateTemplate: React.FC<CertificateTemplateProps> = ({
           {isAr && (
             <p
               className="text-[19px] font-bold text-[#0f2c59] leading-none mb-1.5"
-              style={{ fontFamily: "'Aref Ruqaa', 'Amiri', 'Scheherazade New', serif" }}
+              style={{ fontFamily: "'Aref Ruqaa', 'Amiri', 'Noto Naskh Arabic', 'Scheherazade New', serif" }}
             >
               بِسْمِ اللّٰهِ الرَّحْمٰنِ الرَّحِيْمِ
             </p>
@@ -345,7 +345,7 @@ export const CertificateTemplate: React.FC<CertificateTemplateProps> = ({
               className={`font-bold text-[#0f2c59] ${isAr ? '' : 'tracking-tight'} drop-shadow-sm text-center leading-tight w-full max-w-[940px] px-2 ${madrasah?.logo_url ? 'mt-1' : (isAr ? 'mt-3' : 'mt-7')}`}
               style={{
                 fontFamily: isAr
-                  ? "'Aref Ruqaa', 'Amiri', 'Scheherazade New', serif"
+                  ? "'Aref Ruqaa', 'Amiri', 'Noto Naskh Arabic', 'Scheherazade New', serif"
                   : isBn
                     ? "'SolaimanLipi', 'Noto Serif Bengali', 'Tiro Bangla', serif"
                     : "'Playfair Display', 'SolaimanLipi', 'Noto Serif Bengali', serif",
@@ -363,7 +363,7 @@ export const CertificateTemplate: React.FC<CertificateTemplateProps> = ({
               className={`${isAr ? 'text-[17px]' : 'text-[16px] tracking-widest uppercase'} font-semibold text-[#8b1414] mt-1 text-center max-w-3xl`}
               style={{
                 fontFamily: isAr
-                  ? "'Amiri', 'Scheherazade New', 'Noto Naskh Arabic', serif"
+                  ? "'Amiri', 'Noto Naskh Arabic', 'Scheherazade New', 'SolaimanLipi', serif"
                   : isBn
                     ? "'SolaimanLipi', 'Noto Sans Bengali', sans-serif"
                     : "'Inter', 'SolaimanLipi', 'Noto Sans Bengali', sans-serif"
@@ -383,7 +383,7 @@ export const CertificateTemplate: React.FC<CertificateTemplateProps> = ({
                 className={`${isAr ? 'text-[30px] leading-snug' : 'text-[32px] tracking-[0.15em] leading-none uppercase'} font-black`}
                 style={{
                   fontFamily: isAr
-                    ? "'Aref Ruqaa', 'Amiri', 'Scheherazade New', serif"
+                    ? "'Aref Ruqaa', 'Amiri', 'Noto Naskh Arabic', 'Scheherazade New', serif"
                     : isBn
                       ? "'SolaimanLipi', 'Noto Serif Bengali', 'Tiro Bangla', serif"
                       : "'Playfair Display', 'SolaimanLipi', 'Noto Serif Bengali', serif"

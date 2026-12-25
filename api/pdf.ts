@@ -110,16 +110,26 @@ export default async function handler(req: Request, res: Response) {
     });
     const page = await browser.newPage();
     
-    // Set HTML content - using networkidle0 to ensure Tailwind CDN finishes injecting CSS
+    // Set HTML content - using networkidle0 to ensure Tailwind CDN and Google Fonts CSS finish loading
     await page.setContent(html, {
       waitUntil: 'networkidle0' as any,
     });
     try {
-      await page.evaluateHandle('document.fonts.ready');
+      await page.evaluate(async () => {
+        await document.fonts.ready;
+      });
     } catch (fontErr) {
       console.warn('Waiting for fonts failed:', fontErr);
     }
     await page.emulateMediaType('print');
+    try {
+      await page.evaluate(async () => {
+        await document.fonts.ready;
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      });
+    } catch (fontErr) {
+      console.warn('Waiting for print fonts failed:', fontErr);
+    }
     const pdfBuffer = await page.pdf({
       format: format as any,
       landscape: orientation === 'landscape',

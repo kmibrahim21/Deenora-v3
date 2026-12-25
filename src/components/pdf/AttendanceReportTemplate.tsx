@@ -276,6 +276,15 @@ export const AttendanceReportTemplate: React.FC<AttendanceReportTemplateProps> =
             })}
             
             <style>{`
+                ${!arefRuqaaFontBase64 ? `@import url('https://fonts.googleapis.com/css2?family=Aref+Ruqaa:wght@400;700&display=swap');` : ''}
+                ${!amiriFontBase64 ? `@import url('https://fonts.googleapis.com/css2?family=Amiri:ital,wght@0,400;0,700;1,400;1,700&display=swap');` : ''}
+                @import url('https://fonts.googleapis.com/css2?family=Scheherazade+New:wght@400;700&family=Noto+Naskh+Arabic:wght@400;700&display=swap');
+                @import url('https://fonts.googleapis.com/css2?family=El+Messiri:wght@400;500;600;700&display=swap');
+                @import url('https://fonts.googleapis.com/css2?family=Lateef:wght@200;300;400;500;600;700;800&display=swap');
+                @import url('https://fonts.googleapis.com/css2?family=Noto+Nastaliq+Urdu:wght@400;700&display=swap');
+                @import url('https://fonts.googleapis.com/css2?family=Tiro+Bangla&family=Noto+Serif+Bengali:wght@400;700;900&display=swap');
+                @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+Bengali:wght@400;700;900&display=swap');
+
                 ${uthmanTahaFontBase64 ? `
                 @font-face {
                     font-family: 'KFGQPC Uthman Taha Naskh';
@@ -347,7 +356,7 @@ export const AttendanceReportTemplate: React.FC<AttendanceReportTemplateProps> =
                     font-weight: normal;
                     font-style: normal;
                 }
-                ` : `@import url('https://fonts.googleapis.com/css2?family=Aref+Ruqaa:wght@400;700&display=swap');`}
+                ` : ''}
 
                 ${amiriFontBase64 ? `
                 @font-face {
@@ -356,14 +365,8 @@ export const AttendanceReportTemplate: React.FC<AttendanceReportTemplateProps> =
                     font-weight: normal;
                     font-style: normal;
                 }
-                ` : `@import url('https://fonts.googleapis.com/css2?family=Amiri:ital,wght@0,400;0,700;1,400;1,700&display=swap');`}
+                ` : ''}
 
-                @import url('https://fonts.googleapis.com/css2?family=Scheherazade+New:wght@400;700&family=Noto+Naskh+Arabic:wght@400;700&display=swap');
-                @import url('https://fonts.googleapis.com/css2?family=El+Messiri:wght@400;500;600;700&display=swap');
-                @import url('https://fonts.googleapis.com/css2?family=Lateef:wght@200;300;400;500;600;700;800&display=swap');
-                @import url('https://fonts.googleapis.com/css2?family=Noto+Nastaliq+Urdu:wght@400;700&display=swap');
-                @import url('https://fonts.googleapis.com/css2?family=Tiro+Bangla&family=Noto+Serif+Bengali:wght@400;700;900&display=swap');
-                @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+Bengali:wght@400;700;900&display=swap');
                 div, th, td { font-family: 'Noto Sans Bengali', "Inter", system-ui, sans-serif; }
             `}</style>
         </>

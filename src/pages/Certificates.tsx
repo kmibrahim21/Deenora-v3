@@ -405,6 +405,9 @@ const Certificates: React.FC<CertificatesProps> = ({ lang, madrasah, onBack, pro
           <meta charset="UTF-8">
           <meta name="viewport" content="width=device-width, initial-scale=1.0">
           <title>${safeStudentName}_Certificate</title>
+          <link rel="preconnect" href="https://fonts.googleapis.com">
+          <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+          <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Amiri:ital,wght@0,400;0,700;1,400&family=Aref+Ruqaa:wght@400;700&family=Charm:wght@400;700&family=Noto+Naskh+Arabic:wght@400;600;700&family=Noto+Serif+Bengali:wght@400;700;900&family=Noto+Sans+Bengali:wght@400;500;600;700;800&family=Scheherazade+New:wght@400;700&family=Tiro+Bangla:ital@0;1&family=Playfair+Display:ital,wght@0,400..900;1,400..900&family=Inter:wght@400;500;600;700&display=swap">
           <script src="https://cdn.tailwindcss.com"></script>
           <style>
             @font-face {
@@ -423,7 +426,6 @@ const Certificates: React.FC<CertificatesProps> = ({ lang, madrasah, onBack, pro
               font-style: normal;
               font-display: swap;
             }
-            @import url('https://fonts.googleapis.com/css2?family=Amiri:ital,wght@0,400;0,700;1,400&family=Aref+Ruqaa:wght@400;700&family=Charm:wght@400;700&family=Noto+Naskh+Arabic:wght@400;600;700&family=Noto+Serif+Bengali:wght@400;700;900&family=Noto+Sans+Bengali:wght@400;500;600;700;800&family=Scheherazade+New:wght@400;700&family=Tiro+Bangla:ital@0;1&family=Playfair+Display:ital,wght@0,400..900;1,400..900&family=Inter:wght@400;500;600;700&display=swap');
             @page {
               size: a4 landscape;
               margin: 0;
@@ -438,12 +440,14 @@ const Certificates: React.FC<CertificatesProps> = ({ lang, madrasah, onBack, pro
               display: flex;
               justify-content: center;
               align-items: center;
+              ${certLang === 'ar' ? "font-family: 'Amiri', 'Noto Naskh Arabic', 'Scheherazade New', serif;" : ''}
             }
             .cert-scale-wrapper {
               width: 1122px;
               height: 793px;
               box-sizing: border-box;
               overflow: hidden;
+              ${certLang === 'ar' ? "font-family: 'Amiri', 'Noto Naskh Arabic', 'Scheherazade New', serif;" : ''}
             }
           </style>
         </head>
@@ -527,10 +531,20 @@ const Certificates: React.FC<CertificatesProps> = ({ lang, madrasah, onBack, pro
           setTimeout(resolve, 800);
         });
 
-        // Wait for all fonts to be ready before rendering canvas
-        if ((document as any).fonts?.ready) {
+        // Wait for all fonts (especially Arabic webfonts) to be loaded before rendering canvas
+        if (typeof document !== 'undefined' && (document as any).fonts) {
           try {
-            await (document as any).fonts.ready;
+            if (certLang === 'ar' && typeof (document as any).fonts.load === 'function') {
+              await Promise.allSettled([
+                (document as any).fonts.load('16px "Amiri"'),
+                (document as any).fonts.load('700 16px "Amiri"'),
+                (document as any).fonts.load('16px "Noto Naskh Arabic"'),
+                (document as any).fonts.load('700 24px "Aref Ruqaa"'),
+              ]);
+            }
+            if ((document as any).fonts.ready) {
+              await (document as any).fonts.ready;
+            }
           } catch (e) {
             // ignore
           }
