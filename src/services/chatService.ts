@@ -416,7 +416,7 @@ export class ChatService {
           if (activeTeachers.length === 0) {
             const { data: profTeachers } = await supabase
               .from('profiles')
-              .select('id, full_name, role, photo_url')
+              .select('id, full_name, role')
               .eq('institution_id', institutionId)
               .in('role', ['teacher', 'staff']);
             if (profTeachers) {
@@ -425,7 +425,7 @@ export class ChatService {
                   id: pt.id,
                   name: pt.full_name,
                   designation: 'শিক্ষক',
-                  photo_url: pt.photo_url
+                  photo_url: undefined
                 });
               });
             }

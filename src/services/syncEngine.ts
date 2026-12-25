@@ -65,11 +65,11 @@ export class SyncEngine {
       console.log(`[SyncEngine] Processing ${pending.length} of ${allPending.length} pending actions`);
 
       // 1. Group actions by table and type for batching
-      const groups: Record<string, { inserts: any[], upserts: any[], updates: any[], deletes: any[] }> = {};
+      const groups: Record<string, { insertsWithId: any[], insertsWithoutId: any[], upserts: any[], updates: any[], deletes: any[] }> = {};
       
       pending.forEach(action => {
         if (!groups[action.table]) {
-          groups[action.table] = { inserts: [], upserts: [], updates: [], deletes: [] };
+          groups[action.table] = { insertsWithId: [], insertsWithoutId: [], upserts: [], updates: [], deletes: [] };
         }
         const hasValidId =
           action.payload &&
@@ -77,12 +77,16 @@ export class SyncEngine {
           action.payload.id !== undefined &&
           action.payload.id !== '';
         if (action.action === 'INSERT') {
-          groups[action.table].inserts.push(action);
+          if (hasValidId) {
+            groups[action.table].insertsWithId.push(action);
+          } else {
+            groups[action.table].insertsWithoutId.push(action);
+          }
         } else if (action.action === 'UPSERT') {
           if (hasValidId) {
             groups[action.table].upserts.push(action);
           } else {
-            groups[action.table].inserts.push(action);
+            groups[action.table].insertsWithoutId.push(action);
           }
         } else if (action.action === 'UPDATE') {
           groups[action.table].updates.push(action);
@@ -93,11 +97,16 @@ export class SyncEngine {
 
       // 2. Process groups
       for (const table in groups) {
-        const { inserts, upserts, updates, deletes } = groups[table];
+        const { insertsWithId, insertsWithoutId, upserts, updates, deletes } = groups[table];
 
-        // Batch Inserts (never mix with id-bearing upserts to avoid PostgREST id: null padding)
-        if (inserts.length > 0) {
-          await this.processBatch(table, 'INSERT', inserts);
+        // Batch Inserts WITHOUT id (never mix with id-bearing rows to avoid PostgREST id: null padding)
+        if (insertsWithoutId.length > 0) {
+          await this.processBatch(table, 'INSERT', insertsWithoutId);
+        }
+
+        // Batch Inserts WITH explicit id
+        if (insertsWithId.length > 0) {
+          await this.processBatch(table, 'INSERT', insertsWithId);
         }
 
         // Batch Upserts (only rows carrying an explicit non-null id)
@@ -131,6 +140,21 @@ export class SyncEngine {
       this.isSyncing = false;
     }
   }
+
+  private static TABLES_WITH_UPDATED_AT = new Set([
+    'device_tokens',
+    'messages',
+    'chat_conversations',
+    'chat_messages',
+    'question_papers',
+    'admission_inquiries',
+    'hostel_rooms',
+    'hostel_allocations',
+    'hostel_meal_attendance',
+    'teacher_payroll_adjustments',
+    'hifz_records',
+    'notifications',
+  ]);
 
   private static sanitizeInsertPayload(payload: any) {
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return payload;
@@ -205,11 +229,17 @@ export class SyncEngine {
     } else if (type === 'UPDATE') {
       const { id, ...updateData } = payload;
       try {
-        const { error } = await supabase.from(table).update({ ...updateData, updated_at: new Date().toISOString() }).eq('id', id);
+        const shouldIncludeUpdatedAt =
+          this.TABLES_WITH_UPDATED_AT.has(table) || Object.prototype.hasOwnProperty.call(updateData, 'updated_at');
+        const updateBody = shouldIncludeUpdatedAt
+          ? { ...updateData, updated_at: updateData.updated_at || new Date().toISOString() }
+          : updateData;
+        const { error } = await supabase.from(table).update(updateBody).eq('id', id);
         if (error) {
-          if (error.message?.includes('column "updated_at" of relation') || error.code === '42703') {
+          if (shouldIncludeUpdatedAt && (error.message?.includes('column "updated_at" of relation') || error.code === '42703')) {
              // Retry without updated_at
-             const { error: retryError } = await supabase.from(table).update(updateData).eq('id', id);
+             const { updated_at: _u, ...cleanUpdateData } = updateBody;
+             const { error: retryError } = await supabase.from(table).update(cleanUpdateData).eq('id', id);
              if (retryError) throw retryError;
           } else {
             throw error;

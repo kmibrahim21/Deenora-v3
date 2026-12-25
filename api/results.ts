@@ -27,11 +27,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       });
     }
 
-    // Basic UUID validation - make it slightly more lenient or log if it fails
+    const cleanStudentId = String(student_id).trim();
     const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-    if (!uuidRegex.test(String(student_id))) {
-      console.warn('API Warning: student_id is not a standard UUID format:', student_id);
-      // We will still try the query, but log the warning. Some systems might use different IDs.
+    if (!uuidRegex.test(cleanStudentId)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid student_id format'
+      });
     }
 
     const SUPABASE_URL = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
@@ -49,7 +51,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     };
 
     // 1. Get student to find institution_id
-    const studentRes = await fetch(`${SUPABASE_URL}/rest/v1/students?select=institution_id&id=eq.${student_id}`, { headers });
+    const studentRes = await fetch(`${SUPABASE_URL}/rest/v1/students?select=institution_id&id=eq.${cleanStudentId}`, { headers });
     if (!studentRes.ok) {
       const errTxt = await studentRes.text();
       console.error('Student lookup failed:', studentRes.status, errTxt);

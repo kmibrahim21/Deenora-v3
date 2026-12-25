@@ -562,9 +562,12 @@ export default async function handler(req, res) {
     const qRegNo = toEnDigits(rawRegNo);
     const qStudentId = String(student_id || req.query.student_id || url.searchParams.get('student_id') || '').trim();
 
-    if (!qPhone || (!qRegNo && !qStudentId)) {
-      console.warn('Parents API: Missing credentials', { qPhone, qRegNo, qStudentId });
-      return res.status(400).json({ error: 'Phone and Registration Number or Student ID are required' });
+    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const validStudentId = UUID_RE.test(qStudentId) ? qStudentId : '';
+
+    if (!qPhone || (!qRegNo && !validStudentId)) {
+      console.warn('Parents API: Missing or invalid credentials', { qPhone, qRegNo, qStudentId });
+      return res.status(400).json({ error: 'Phone and Registration Number or valid Student ID are required' });
     }
 
     console.log(`Parents API: Looking up student with Phone: ${qPhone}, Reg No: ${qRegNo}, Student ID: ${qStudentId}`);
@@ -577,7 +580,7 @@ export default async function handler(req, res) {
       .from('students')
       .select('*, institutions(*), classes(*)')
       .or(`guardian_phone.eq.${qPhone},guardian_phone_2.eq.${qPhone}`)
-      .eq(qRegNo ? 'registration_number' : 'id', qRegNo || qStudentId);
+      .eq(qRegNo ? 'registration_number' : 'id', qRegNo || validStudentId);
 
     if (studentError) {
       console.warn('Parents API: student query error:', studentError);
@@ -592,7 +595,7 @@ export default async function handler(req, res) {
         .from('students')
         .select('*, institutions(*), classes(*)')
         .or(`guardian_phone.ilike.%${last10},guardian_phone_2.ilike.%${last10}`)
-        .eq(qRegNo ? 'registration_number' : 'id', qRegNo || qStudentId);
+        .eq(qRegNo ? 'registration_number' : 'id', qRegNo || validStudentId);
       if (fallbackStudents && fallbackStudents.length > 0) {
         student = fallbackStudents[0];
       }

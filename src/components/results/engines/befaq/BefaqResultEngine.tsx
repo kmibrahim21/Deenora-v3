@@ -874,8 +874,12 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
   }, [madrasah?.id, selectedClassId, view, activeTab, activeYear?.id]);
 
   const fetchExams = async () => {
+    if (!madrasah?.id) {
+      setLoading(false);
+      return;
+    }
     const activeYearId = activeYear?.id || madrasah?.config_json?.active_academic_year_id;
-    let query = supabase.from('befaq_exams').select('*, classes(class_name)').eq('institution_id', madrasah?.id);
+    let query = supabase.from('befaq_exams').select('*, classes(class_name)').eq('institution_id', madrasah.id);
     
     if (activeYearId) {
       query = query.eq('academic_year_id', activeYearId);
@@ -895,7 +899,7 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
     // If the academic_year_id column does not exist in the database, fallback to querying without it
     if (error && error.message && error.message.includes('academic_year_id')) {
       console.warn('Querying befaq_exams failed with academic_year_id, retrying without academic_year_id filter...');
-      let fallbackQuery = supabase.from('befaq_exams').select('*, classes(class_name)').eq('institution_id', madrasah?.id);
+      let fallbackQuery = supabase.from('befaq_exams').select('*, classes(class_name)').eq('institution_id', madrasah.id);
       
       const yearStart = madrasah?.config_json?.academic_year_start;
       if (yearStart) {
@@ -921,9 +925,13 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
   };
 
   const fetchClasses = async () => {
+    if (!madrasah?.id) {
+      setLoading(false);
+      return;
+    }
     const { data } = await supabase.from('classes')
       .select('*')
-      .eq('institution_id', madrasah?.id)
+      .eq('institution_id', madrasah.id)
       .order('sort_order', { ascending: true });
     if (data) {
       let filteredClasses = data;
@@ -1673,18 +1681,20 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
             }
         });
 
-        const { data: instData } = await supabase.from('institutions').select('config_json').eq('id', madrasah?.id).single();
-        const updatedConfig = {
-            ...(instData?.config_json || madrasah?.config_json || {}),
-            exam_manual_attendance: {
-                ...((instData?.config_json || madrasah?.config_json)?.exam_manual_attendance || {}),
-                [examId]: examAttendance
-            }
-        };
+        if (madrasah?.id) {
+          const { data: instData } = await supabase.from('institutions').select('config_json').eq('id', madrasah.id).single();
+          const updatedConfig = {
+              ...(instData?.config_json || madrasah?.config_json || {}),
+              exam_manual_attendance: {
+                  ...((instData?.config_json || madrasah?.config_json)?.exam_manual_attendance || {}),
+                  [examId]: examAttendance
+              }
+          };
 
-        const { error: configError } = await supabase.from('institutions').update({ config_json: updatedConfig }).eq('id', madrasah?.id);
-        if (!configError && madrasah) {
-            madrasah.config_json = updatedConfig;
+          const { error: configError } = await supabase.from('institutions').update({ config_json: updatedConfig }).eq('id', madrasah.id);
+          if (!configError && madrasah) {
+              madrasah.config_json = updatedConfig;
+          }
         }
     } catch (err) {
         console.error("Error saving manual attendance in Befaq:", err);

@@ -1819,7 +1819,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
     }
     const { data } = await supabase
       .from('transactions')
-      .select('id, institution_id, amount, sms_count, type, module, status, description, transaction_id, payment_method, sender_phone, metadata, created_at, institutions(id, name, phone, sms_rate, balance, sms_balance, reve_client_id, custom_subscription_fee, reve_api_key, institute_code)')
+      .select('id, institution_id, amount, sms_count, type, module, status, description, transaction_id, sender_phone, metadata, created_at, institutions(id, name, phone, sms_rate, balance, sms_balance, reve_client_id, custom_subscription_fee, reve_api_key, institute_code)')
       .eq('status', 'pending')
       .order('created_at', { ascending: false });
     return enrichTransactionsWithCode(data || []);
@@ -1858,7 +1858,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
     thirtyDaysAgo.setHours(0, 0, 0, 0);
 
     let query = supabase.from('transactions')
-      .select('id, institution_id, amount, sms_count, type, module, status, description, transaction_id, payment_method, sender_phone, metadata, created_at, institutions(id, name, phone, sms_rate, balance, sms_balance, reve_client_id, custom_subscription_fee, reve_api_key, institute_code)')
+      .select('id, institution_id, amount, sms_count, type, module, status, description, transaction_id, sender_phone, metadata, created_at, institutions(id, name, phone, sms_rate, balance, sms_balance, reve_client_id, custom_subscription_fee, reve_api_key, institute_code)')
       .neq('status', 'pending')
       .gte('created_at', thirtyDaysAgo.toISOString())
       .order('created_at', { ascending: false })

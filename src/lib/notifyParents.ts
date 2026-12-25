@@ -45,13 +45,35 @@ export function pushToParents(opts: PushToParentsOptions): void {
 }
 
 let lastRegisterKey = '';
+const FCM_REG_CACHE_KEY = 'deenora_fcm_last_reg_v1';
+const FCM_REG_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+
+function isRecentlyRegistered(key: string): boolean {
+  if (key === lastRegisterKey) return true;
+  try {
+    const raw = localStorage.getItem(FCM_REG_CACHE_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw);
+    if (parsed?.key === key && typeof parsed?.ts === 'number' && Date.now() - parsed.ts < FCM_REG_TTL_MS) {
+      lastRegisterKey = key;
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
+function markRegistered(key: string): void {
+  lastRegisterKey = key;
+  try {
+    localStorage.setItem(FCM_REG_CACHE_KEY, JSON.stringify({ key, ts: Date.now() }));
+  } catch {}
+}
 
 /**
  * Register the Android WebView app's native FCM token, linked to the parent.
  * Call after parent login (ParentPortal). Re-sends whenever the
- * (token, phone, student_id) combination changes — e.g. first call happens
- * before guardian_phone loads, the later call with the phone goes through.
- * Retries a few times because the native token may not be ready on first call.
+ * (token, phone, student_id, user_id, institution_id, device_id) combination changes
+ * or after 24 hours have elapsed.
  */
 export function registerNativePushToken(
   student_id?: string,
@@ -96,8 +118,8 @@ export function registerNativePushToken(
       try {
         token = bridge.getFcmToken() || '';
       } catch {}
-      const key = `${token}|${guardian_phone || ''}|${student_id || ''}|${user_id || ''}|${device_id || ''}`;
-      if (token && key !== lastRegisterKey) {
+      const key = `${token}|${guardian_phone || ''}|${student_id || ''}|${user_id || ''}|${institution_id || ''}|${device_id || ''}`;
+      if (token && !isRecentlyRegistered(key)) {
         lastRegisterKey = key;
         fetch('/api/call?action=register_token', {
           method: 'POST',
@@ -111,10 +133,18 @@ export function registerNativePushToken(
             phone: guardian_phone || undefined,
             institution_id: institution_id || undefined,
           }),
-        }).catch(() => {
-          // allow retry on network failure
-          lastRegisterKey = '';
-        });
+        })
+          .then((res) => {
+            if (res.ok) {
+              markRegistered(key);
+            } else {
+              lastRegisterKey = '';
+            }
+          })
+          .catch(() => {
+            // allow retry on network failure
+            lastRegisterKey = '';
+          });
       } else if (!token && attempts < 5) {
         setTimeout(tryRegister, 2000);
       }

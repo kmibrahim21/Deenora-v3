@@ -1112,7 +1112,7 @@ export default async function handler(req, res) {
     }
 
     const txSelectProjection =
-      'id, institution_id, amount, sms_count, type, module, status, description, transaction_id, payment_method, sender_phone, metadata, created_at, institutions(id, name, phone, sms_rate, balance, sms_balance, reve_client_id, custom_subscription_fee, reve_api_key, institute_code)';
+      'id, institution_id, amount, sms_count, type, module, status, description, transaction_id, sender_phone, metadata, created_at, institutions(id, name, phone, sms_rate, balance, sms_balance, reve_client_id, custom_subscription_fee, reve_api_key, institute_code)';
 
     const attachInstituteCodes = async (rows: any[]) => {
       if (!rows || rows.length === 0) return [];
@@ -1147,7 +1147,10 @@ export default async function handler(req, res) {
         }
       }
       return rows.map((tr: any) => {
-        if (!tr?.institutions) return tr;
+        const derivedMethod = tr?.metadata?.payment_method || null;
+        if (!tr?.institutions) {
+          return { ...tr, payment_method: derivedMethod };
+        }
         const resolvedCode =
           tr.institutions.config_json?.institute_code ||
           tr.institutions.institute_code ||
@@ -1155,6 +1158,7 @@ export default async function handler(req, res) {
           '';
         return {
           ...tr,
+          payment_method: derivedMethod,
           institutions: {
             ...tr.institutions,
             ...(resolvedCode ? { config_json: { institute_code: resolvedCode } } : {})

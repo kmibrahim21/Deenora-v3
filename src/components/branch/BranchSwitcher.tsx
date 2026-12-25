@@ -3,7 +3,7 @@ import { Building2, ChevronDown, Check, Plus, ArrowRight, Loader2, Sparkles } fr
 import { Institution, Language } from 'types';
 import { BranchManagementModal } from './BranchManagementModal';
 import { useBackHandler } from '../../utils/backHandler';
-import { getAuthHeaders } from 'supabase';
+import { fetchBranchesCached, getCachedBranchesSync } from '../../utils/branchCache';
 
 interface BranchItem {
   id: string;
@@ -34,7 +34,10 @@ export const BranchSwitcher: React.FC<BranchSwitcherProps> = ({
   align = 'left'
 }) => {
   const [isOpen, setIsOpen] = useState(false);
-  const [branches, setBranches] = useState<BranchItem[]>([]);
+  const [branches, setBranches] = useState<BranchItem[]>(() => {
+    const cached = getCachedBranchesSync(madrasah?.id);
+    return Array.isArray(cached?.branches) ? cached.branches : [];
+  });
   const [loading, setLoading] = useState(false);
   const [showManageModal, setShowManageModal] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -57,21 +60,19 @@ export const BranchSwitcher: React.FC<BranchSwitcherProps> = ({
 
   const isDark = madrasah?.theme === 'dark';
 
-  const fetchBranches = async () => {
+  const fetchBranches = async (force = false) => {
     if (!madrasah?.id) return;
+    if (!force) {
+      const cached = getCachedBranchesSync(madrasah.id);
+      if (cached && Array.isArray(cached.branches)) {
+        setBranches(cached.branches);
+        return;
+      }
+    }
     setLoading(true);
     try {
-      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch('/api/branches', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          action: 'get-branches',
-          institutionId: madrasah.id
-        })
-      });
-      const data = await res.json();
-      if (res.ok && data.branches) {
+      const data = await fetchBranchesCached(madrasah.id, { force });
+      if (data && Array.isArray(data.branches)) {
         setBranches(data.branches);
       }
     } catch (e) {
@@ -82,7 +83,7 @@ export const BranchSwitcher: React.FC<BranchSwitcherProps> = ({
   };
 
   useEffect(() => {
-    fetchBranches();
+    fetchBranches(false);
   }, [madrasah?.id]);
 
   // Click outside listener

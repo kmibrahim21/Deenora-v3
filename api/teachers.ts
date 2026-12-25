@@ -8,6 +8,8 @@ const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MONTH_FILTER_RE = /^\d{4}(-\d{2})?(-\d{2})?$/;
 const SESSION_ID_RE = /^[a-zA-Z0-9_-]{1,40}$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const isUuid = (val: unknown): val is string => typeof val === 'string' && UUID_RE.test(val.trim());
 
 function parseJsonSafe(raw: any): Record<string, any> {
   if (!raw) return {};
@@ -249,8 +251,8 @@ export default async function handler(req, res) {
     }
 
     if (action === 'list' && req.method === 'GET') {
-      const institute_id = req.query.institute_id || url.searchParams.get('institute_id');
-      if (!institute_id) return res.status(400).json({ error: 'Institute ID is required' });
+      const institute_id = String(req.query.institute_id || url.searchParams.get('institute_id') || '').trim();
+      if (!isUuid(institute_id)) return res.status(400).json({ error: 'Valid Institute ID is required' });
       const { data: teachers, error } = await supabase.from('teachers').select('*').eq('institution_id', institute_id).order('created_at', { ascending: false });
       if (error) throw error;
       if (teachers && teachers.length > 0) {
@@ -288,7 +290,7 @@ export default async function handler(req, res) {
 
     if (action === 'create' && req.method === 'POST') {
       const { institute_id, name, phone, pin, designation, qualification, basic_salary, salary_type, per_class_rate, photo_url, permissions, address, join_date, leave_date, sort_order, teacher_id_number, biometric_id } = body;
-      if (!institute_id || !name || !phone || !pin) return res.status(400).json({ error: 'Required fields missing' });
+      if (!isUuid(institute_id) || !name || !phone || !pin) return res.status(400).json({ error: 'Required fields missing or invalid institute_id' });
       
       const normalizedSalaryType = salary_type === 'per_class' ? 'per_class' : 'monthly';
       const parsedPerClassRate = per_class_rate !== undefined && per_class_rate !== null && per_class_rate !== ''
@@ -364,7 +366,7 @@ export default async function handler(req, res) {
 
     if (action === 'update-pin' && req.method === 'POST') {
       const { id, pin } = body;
-      if (!id || !pin) return res.status(400).json({ error: 'ID and pin are required' });
+      if (!isUuid(id) || !pin) return res.status(400).json({ error: 'Valid ID and pin are required' });
       
       const { data: currentTeacher } = await supabase.from('teachers').select('permissions').eq('id', id).single();
       const currentPermissions = currentTeacher?.permissions || {};
@@ -391,7 +393,7 @@ export default async function handler(req, res) {
       const date = String(req.query.date || url.searchParams.get('date') || '').trim();
       const rawSession = req.query.session || url.searchParams.get('session') || '';
       const session = rawSession ? String(rawSession).trim() : '';
-      if (!institute_id || !date) return res.status(400).json({ error: 'Institute ID and date are required' });
+      if (!isUuid(institute_id) || !date) return res.status(400).json({ error: 'Valid Institute ID and date are required' });
       if (!DATE_RE.test(date)) return res.status(400).json({ error: 'Invalid date format (expected YYYY-MM-DD)' });
       
       const { data: instData, error: instError } = await supabase.from('institutions').select('config_json').eq('id', institute_id).single();
@@ -426,8 +428,8 @@ export default async function handler(req, res) {
 
     if (action === 'save-attendance' && req.method === 'POST') {
       const { institute_id, date, attendance, session } = body;
-      if (!institute_id || !date || !attendance || typeof attendance !== 'object' || Array.isArray(attendance)) {
-        return res.status(400).json({ error: 'Missing required fields' });
+      if (!isUuid(institute_id) || !date || !attendance || typeof attendance !== 'object' || Array.isArray(attendance)) {
+        return res.status(400).json({ error: 'Missing or invalid required fields' });
       }
       const cleanDate = String(date).trim();
       if (!DATE_RE.test(cleanDate)) {
@@ -569,7 +571,7 @@ export default async function handler(req, res) {
 
     if (action === 'save-teacher-sessions' && req.method === 'POST') {
       const { institute_id, sessions, enabled, teacher_assigned_sessions, attendance_settings } = body;
-      if (!institute_id) return res.status(400).json({ error: 'Institute ID is required' });
+      if (!isUuid(institute_id)) return res.status(400).json({ error: 'Valid Institute ID is required' });
 
       const authCheck = await authorizeInstitutionCaller(req, String(institute_id));
       if (!authCheck.ok) {
@@ -627,7 +629,7 @@ export default async function handler(req, res) {
     if (action === 'attendance-report' && req.method === 'GET') {
       const institute_id = String(req.query.institute_id || url.searchParams.get('institute_id') || '').trim();
       const month = String(req.query.month || url.searchParams.get('month') || '').trim(); // YYYY-MM or YYYY-MM-DD or YYYY
-      if (!institute_id) return res.status(400).json({ error: 'Institute ID is required' });
+      if (!isUuid(institute_id)) return res.status(400).json({ error: 'Valid Institute ID is required' });
       if (month && !MONTH_FILTER_RE.test(month)) {
         return res.status(400).json({ error: 'Invalid month filter format' });
       }
@@ -671,7 +673,7 @@ export default async function handler(req, res) {
 
     if (action === 'update' && req.method === 'PUT') {
       const { id, name, phone, pin, designation, qualification, basic_salary, salary_type, per_class_rate, photo_url, is_active, permissions, address, join_date, leave_date, sort_order, teacher_id_number, biometric_id } = body;
-      if (!id) return res.status(400).json({ error: 'Teacher ID is required' });
+      if (!isUuid(id)) return res.status(400).json({ error: 'Valid Teacher ID is required' });
       
       const cleanQualification = qualification !== undefined
         ? String(qualification).trim()
@@ -755,8 +757,8 @@ export default async function handler(req, res) {
     }
 
     if (action === 'delete' && req.method === 'DELETE') {
-      const id = req.query.id || url.searchParams.get('id') || body?.id;
-      if (!id) return res.status(400).json({ error: 'Teacher ID is required' });
+      const id = String(req.query.id || url.searchParams.get('id') || body?.id || '').trim();
+      if (!isUuid(id)) return res.status(400).json({ error: 'Valid Teacher ID is required' });
       
       console.log('Deleting teacher:', id);
       

@@ -13,6 +13,7 @@ import { ConsolidatedBranchDashboardModal } from 'components/branch/Consolidated
 import { toLocaleDigits } from 'components/pdf/ConsolidatedBranchPdfTemplate';
 import SubscriptionExpiryBanner from 'components/SubscriptionExpiryBanner';
 import { getTodayIsoDate, isCoachingInstitution, toBengaliDigits } from 'utils/coachingHelper';
+import { fetchBranchesCached } from 'utils/branchCache';
 
 const AttendanceAnalyticsDashboard = React.lazy(() => import('components/AttendanceAnalyticsDashboard'));
 const SmartFeeAnalytics = React.lazy(() => import('components/SmartFeeAnalytics'));
@@ -132,15 +133,8 @@ const Home: React.FC<HomeProps> = ({ onStudentClick, lang, dataVersion, triggerR
     }
     (async () => {
       try {
-        const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
-        const res = await fetch('/api/branches', {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({ action: 'get-branches', institutionId }),
-        });
-        if (!res.ok) return;
-        const data = await res.json();
-        if (cancelled) return;
+        const data = await fetchBranchesCached(institutionId);
+        if (cancelled || !data) return;
         const list = Array.isArray(data?.branches) ? data.branches : [];
         const childCount = list.filter((b: any) => !b.isMain && b.status !== 'deleted').length;
         if (childCount > 0) {
@@ -157,7 +151,7 @@ const Home: React.FC<HomeProps> = ({ onStudentClick, lang, dataVersion, triggerR
       }
     })();
     return () => { cancelled = true; };
-  }, [isMainCampusAccount, institutionId, dataVersion]);
+  }, [isMainCampusAccount, institutionId]);
 
   // Dynamic module configuration
   const modules = React.useMemo(() => {

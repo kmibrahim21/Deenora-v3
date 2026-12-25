@@ -236,7 +236,18 @@ export const CallProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       try {
         localStorage.setItem('deenora_fcm_token', token);
         const resolvedPhone = phone || (activeCallRef.current?.calleePhone) || (typeof window !== 'undefined' ? localStorage.getItem('parent_phone') : null);
-        await fetch('/api/call', {
+        const regKey = `${token}|${resolvedPhone || ''}`;
+        try {
+          const cachedRaw = localStorage.getItem('deenora_fcm_callctx_reg_v1');
+          if (cachedRaw) {
+            const cached = JSON.parse(cachedRaw);
+            if (cached?.key === regKey && typeof cached?.ts === 'number' && Date.now() - cached.ts < 24 * 60 * 60 * 1000) {
+              return;
+            }
+          }
+        } catch {}
+
+        const res = await fetch('/api/call', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -245,6 +256,11 @@ export const CallProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             phone: resolvedPhone || undefined,
           }),
         });
+        if (res.ok) {
+          try {
+            localStorage.setItem('deenora_fcm_callctx_reg_v1', JSON.stringify({ key: regKey, ts: Date.now() }));
+          } catch {}
+        }
       } catch (err) {
         console.warn('[CallContext] register_token error:', err);
       }

@@ -24,9 +24,13 @@ const QawmiResultEngine: React.FC<QawmiResultEngineProps> = ({ lang, madrasah, o
   }, [madrasah?.id]);
 
   const fetchClasses = async () => {
+    if (!madrasah?.id) {
+      setLoading(false);
+      return;
+    }
     const { data } = await supabase.from('classes')
       .select('*')
-      .eq('institution_id', madrasah?.id)
+      .eq('institution_id', madrasah.id)
       .order('sort_order', { ascending: true });
     if (data) {
       let filteredClasses = data;

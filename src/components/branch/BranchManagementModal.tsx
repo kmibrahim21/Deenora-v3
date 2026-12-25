@@ -5,6 +5,7 @@ import { Institution, Language } from 'types';
 import { BranchStudentTransferModal } from './BranchStudentTransferModal';
 import { ConsolidatedBranchDashboardModal } from './ConsolidatedBranchDashboardModal';
 import { getAuthHeaders } from 'supabase';
+import { fetchBranchesCached, invalidateBranchCache } from '../../utils/branchCache';
 
 interface BranchItem {
   id: string;
@@ -90,22 +91,13 @@ export const BranchManagementModal: React.FC<BranchManagementModalProps> = ({
     return cfg?.parent_institution_id || madrasah?.id || '';
   }, [madrasah]);
 
-  const fetchBranches = useCallback(async () => {
+  const fetchBranches = useCallback(async (force = false) => {
     if (!madrasah?.id) return;
     setLoading(true);
     setError('');
     try {
-      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch('/api/branches', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          action: 'get-branches',
-          institutionId: madrasah.id
-        })
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to fetch branches');
+      const data = await fetchBranchesCached(madrasah.id, { force });
+      if (!data || data.error) throw new Error(data?.error || 'Failed to fetch branches');
       setBranches(data.branches || []);
       if (data.branchLimit !== undefined) {
         setBranchLimit(Number(data.branchLimit));
@@ -170,6 +162,7 @@ export const BranchManagementModal: React.FC<BranchManagementModalProps> = ({
         }
         return b;
       }));
+      invalidateBranchCache();
 
       setTimeout(() => {
         setAllocatingBranch(null);
@@ -233,8 +226,9 @@ export const BranchManagementModal: React.FC<BranchManagementModalProps> = ({
       setPhone('');
       setEmail('');
       setShowAddForm(false);
-      // Refresh list
-      await fetchBranches();
+      // Invalidate shared cache and force refresh list
+      invalidateBranchCache();
+      await fetchBranches(true);
     } catch (err: any) {
       console.error('Error creating branch:', err);
       setError(err.message || 'শাখা তৈরিতে সমস্যা হয়েছে');
@@ -272,7 +266,8 @@ export const BranchManagementModal: React.FC<BranchManagementModalProps> = ({
         onSwitchBranch(rootInstitutionId);
       }
 
-      await fetchBranches();
+      invalidateBranchCache();
+      await fetchBranches(true);
     } catch (err: any) {
       console.error('Error deleting branch:', err);
       setError(err.message || 'শাখা মুছতে সমস্যা হয়েছে');

@@ -93,7 +93,8 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
   }, [viewResult]);
 
   const fetchClasses = async () => {
-    const { data } = await supabase.from('classes').select('*').eq('institution_id', madrasah?.id);
+    if (!madrasah?.id) return;
+    const { data } = await supabase.from('classes').select('*').eq('institution_id', madrasah.id);
     if (data) {
       let filteredClasses = data;
       if (profile?.role === 'teacher' && profile?.permissions?.allowed_classes && profile.permissions.allowed_classes.length > 0) {
@@ -104,11 +105,15 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
   };
 
   const fetchResults = async () => {
+    if (!madrasah?.id) {
+      setLoading(false);
+      return;
+    }
     try {
       const { data, error } = await supabase
         .from('institutions')
         .select('config_json')
-        .eq('id', madrasah?.id)
+        .eq('id', madrasah.id)
         .single();
         
       if (data && data.config_json && data.config_json.befaq_final_results) {
@@ -183,16 +188,18 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
     setResults(updated);
     
     // Save to DB
-    try {
-      const { data: instData } = await supabase.from('institutions').select('config_json').eq('id', madrasah?.id).single();
-      const currentConfig = instData?.config_json || madrasah?.config_json || {};
-      const newConfig = {
-        ...currentConfig,
-        befaq_final_results: updated,
-      };
-      await supabase.from('institutions').update({ config_json: newConfig }).eq('id', madrasah?.id);
-    } catch(err) {
-       console.error("Error saving befaq final results to db", err);
+    if (madrasah?.id) {
+      try {
+        const { data: instData } = await supabase.from('institutions').select('config_json').eq('id', madrasah.id).single();
+        const currentConfig = instData?.config_json || madrasah?.config_json || {};
+        const newConfig = {
+          ...currentConfig,
+          befaq_final_results: updated,
+        };
+        await supabase.from('institutions').update({ config_json: newConfig }).eq('id', madrasah.id);
+      } catch(err) {
+         console.error("Error saving befaq final results to db", err);
+      }
     }
 
     localStorage.setItem(`befaq_final_results_${madrasah?.id}`, JSON.stringify(updated));
@@ -213,16 +220,18 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
       const updated = results.filter(r => r.id !== id);
       setResults(updated);
       
-      try {
-        const { data: instData } = await supabase.from('institutions').select('config_json').eq('id', madrasah?.id).single();
-        const currentConfig = instData?.config_json || madrasah?.config_json || {};
-        const newConfig = {
-          ...currentConfig,
-          befaq_final_results: updated,
-        };
-        await supabase.from('institutions').update({ config_json: newConfig }).eq('id', madrasah?.id);
-      } catch(err) {
-         console.error("Error deleting befaq final result", err);
+      if (madrasah?.id) {
+        try {
+          const { data: instData } = await supabase.from('institutions').select('config_json').eq('id', madrasah.id).single();
+          const currentConfig = instData?.config_json || madrasah?.config_json || {};
+          const newConfig = {
+            ...currentConfig,
+            befaq_final_results: updated,
+          };
+          await supabase.from('institutions').update({ config_json: newConfig }).eq('id', madrasah.id);
+        } catch(err) {
+           console.error("Error deleting befaq final result", err);
+        }
       }
       
       localStorage.setItem(`befaq_final_results_${madrasah?.id}`, JSON.stringify(updated));

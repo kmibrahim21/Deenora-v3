@@ -619,22 +619,26 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
       const rootId = parseCfg(currentInst.config_json)?.parent_institution_id || currentInst.id;
 
-      // Fetch Root Institution
-      const { data: rootInst } = await supabase
-        .from('institutions')
-        .select('id, name, address, phone, contact_email, logo_url, institution_type, theme, status, is_active, config_json, created_at, sms_balance, balance, subscription_end')
-        .eq('id', rootId)
-        .single();
+      // Fetch Root Institution (reuse currentInst when already on main campus) and Child Branches in parallel
+      const [rootInst, childBranchesRes] = await Promise.all([
+        rootId === currentInst.id
+          ? Promise.resolve(currentInst)
+          : supabase
+              .from('institutions')
+              .select('id, name, address, phone, contact_email, logo_url, institution_type, theme, status, is_active, config_json, created_at, sms_balance, balance, subscription_end')
+              .eq('id', rootId)
+              .single()
+              .then((r: any) => r.data),
+        supabase
+          .from('institutions')
+          .select('id, name, address, phone, contact_email, logo_url, institution_type, theme, status, is_active, config_json, created_at, sms_balance, balance, subscription_end')
+          .filter('config_json->>parent_institution_id', 'eq', rootId)
+      ]);
+      const childBranches = childBranchesRes?.data || [];
 
       if (!rootInst) {
         return res.status(404).json({ error: 'Parent institution not found' });
       }
-
-      // Fetch Child Branches
-      const { data: childBranches } = await supabase
-        .from('institutions')
-        .select('id, name, address, phone, contact_email, logo_url, institution_type, theme, status, is_active, config_json, created_at, sms_balance, balance, subscription_end')
-        .filter('config_json->>parent_institution_id', 'eq', rootId);
 
       // Auto-heal any child branches that remain deactivated or in trial while the main account is active
       const rootCfg = parseCfg(rootInst.config_json);
@@ -679,19 +683,19 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
       const allIds = allBranchRecords.map(b => b.id);
 
-      // Fetch student counts
-      const { data: students } = await supabase
-        .from('students')
-        .select('institution_id')
-        .in('institution_id', allIds)
-        .neq('is_active', false);
-
-      // Fetch teacher counts
-      const { data: teachers } = await supabase
-        .from('teachers')
-        .select('institution_id')
-        .in('institution_id', allIds)
-        .eq('status', 'active');
+      // Fetch student and teacher counts in parallel
+      const [{ data: students }, { data: teachers }] = await Promise.all([
+        supabase
+          .from('students')
+          .select('institution_id')
+          .in('institution_id', allIds)
+          .neq('is_active', false),
+        supabase
+          .from('teachers')
+          .select('institution_id')
+          .in('institution_id', allIds)
+          .eq('status', 'active')
+      ]);
 
       const studentCountMap: Record<string, number> = {};
       const teacherCountMap: Record<string, number> = {};

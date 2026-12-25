@@ -2516,20 +2516,20 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
             }
         });
 
-        const { data: instData } = await supabase.from('institutions').select('config_json').eq('id', madrasah?.id).single();
-        const updatedConfig = {
-            ...(instData?.config_json || madrasah?.config_json || {}),
-            exam_manual_attendance: {
-                ...((instData?.config_json || madrasah?.config_json)?.exam_manual_attendance || {}),
-                [examId]: examAttendance
-            }
-        };
+        if (madrasah?.id) {
+          const { data: instData } = await supabase.from('institutions').select('config_json').eq('id', madrasah.id).single();
+          const updatedConfig = {
+              ...(instData?.config_json || madrasah?.config_json || {}),
+              exam_manual_attendance: {
+                  ...((instData?.config_json || madrasah?.config_json)?.exam_manual_attendance || {}),
+                  [examId]: examAttendance
+              }
+          };
 
-        const { error: configError } = await supabase.from('institutions').update({ config_json: updatedConfig }).eq('id', madrasah?.id);
-        if (configError) throw configError;
+          const { error: configError } = await supabase.from('institutions').update({ config_json: updatedConfig }).eq('id', madrasah.id);
+          if (configError) throw configError;
 
-        if (madrasah) {
-            madrasah.config_json = updatedConfig;
+          madrasah.config_json = updatedConfig;
         }
     } catch (err) {
         console.error("Error saving manual attendance to config:", err);

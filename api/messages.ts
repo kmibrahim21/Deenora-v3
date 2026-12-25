@@ -72,12 +72,12 @@ async function verifyMessageWriteAccess(
   const [{ data: callerProfile }, { data: callerInst }, { data: callerTeacher }] = await Promise.all([
     supabase.from('profiles').select('id, role, institution_id, permissions, full_name').eq('id', user.id).maybeSingle(),
     supabase.from('institutions').select('id, name, is_super_admin, config_json').eq('id', user.id).maybeSingle(),
-    supabase.from('teachers').select('id, name, institution_id, is_active').eq('id', user.id).maybeSingle()
+    supabase.from('teachers').select('id, teacher_name, institution_id, is_active').eq('id', user.id).maybeSingle()
   ]);
 
   const role = String(callerProfile?.role || user.app_metadata?.role || '').toLowerCase();
   const actorName = String(
-    callerProfile?.full_name || callerInst?.name || callerTeacher?.name || user.email || 'Admin'
+    callerProfile?.full_name || callerInst?.name || callerTeacher?.teacher_name || user.email || 'Admin'
   );
   const isSuperOrManager =
     superAdminEmails.includes(userEmail) ||

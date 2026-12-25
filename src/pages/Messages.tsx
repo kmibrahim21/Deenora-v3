@@ -264,12 +264,12 @@ export default function Messages({
     const targetClassObj = classes.find(c => c.class_name === classIdentifier || c.id === classIdentifier);
     const classId = targetClassObj?.id;
 
-    if (classId && isUUID(classId)) {
+    if (classId && isUUID(classId) && madrasah?.id && isUUID(madrasah.id)) {
       try {
         const { data, error } = await supabase
           .from('class_routines')
           .select('subject_name')
-          .eq('institution_id', madrasah?.id)
+          .eq('institution_id', madrasah.id)
           .eq('class_id', classId);
         
         if (!error && data && data.length > 0) {
@@ -1085,6 +1085,9 @@ export default function Messages({
       apiErrorMessage = apiErr?.message || 'API request failed';
     }
 
+    if (!madrasah?.id || !isUUID(madrasah.id)) {
+      throw new Error(apiErrorMessage || 'প্রতিষ্ঠানের তথ্য পাওয়া যায়নি।');
+    }
     // Fallback to direct authenticated Supabase update if the API route is transiently unavailable
     const stringified = typeof params.message === 'string' ? params.message : JSON.stringify(params.message);
     const { error: directErr } = await supabase
@@ -1097,7 +1100,7 @@ export default function Messages({
         updated_at: new Date().toISOString()
       })
       .eq('id', params.id)
-      .eq('institution_id', madrasah?.id);
+      .eq('institution_id', madrasah.id);
     if (directErr) {
       throw new Error(apiErrorMessage || directErr.message || 'আপডেট করতে সমস্যা হয়েছে।');
     }

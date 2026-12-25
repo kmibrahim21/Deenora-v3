@@ -251,29 +251,6 @@ const Certificates: React.FC<CertificatesProps> = ({ lang, madrasah, onBack, pro
   }, [selectedStudentId, selectedClassId, students, classes, selectedClassMap]);
 
   useEffect(() => {
-    const st = students.find(s => s.id === selectedStudentId);
-    if (!st) {
-      setArStudentName('');
-      setArFatherName('');
-      setArMotherName('');
-      setArClassName('');
-      setArAddress('');
-      return;
-    }
-    const extra = extractStudentExtraFields(st);
-    const resolvedFather = (extra.father_name || (st as any).father_name || '').trim();
-    const resolvedClass = selectedClassMap[selectedClassId] || classes.find(c => c.id === selectedClassId)?.class_name || '';
-    const rawGender = String((st as any).gender || '').toLowerCase().trim();
-    const detectedFemale = rawGender === 'female' || rawGender === 'f' || rawGender.includes('ছাত্রী') || rawGender.includes('মেয়ে') || rawGender.includes('girl');
-    setArabicGender(detectedFemale ? 'female' : 'male');
-    setArStudentName(st.student_name || '');
-    setArFatherName(resolvedFather);
-    setArMotherName(st.mother_name || '');
-    setArClassName(resolvedClass);
-    setArAddress(st.address || '');
-  }, [selectedStudentId, selectedClassId, students, classes, selectedClassMap]);
-
-  useEffect(() => {
     const updateScale = () => {
       if (previewContainerRef.current) {
         // Find the actual container width instead of assuming offsetWidth

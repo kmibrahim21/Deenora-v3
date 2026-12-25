@@ -27,11 +27,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       });
     }
 
-    // Basic UUID validation - make it slightly more lenient or log if it fails
+    const cleanStudentId = String(student_id).trim();
     const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-    if (!uuidRegex.test(String(student_id))) {
-      console.warn('API Warning: student_id is not a standard UUID format:', student_id);
-      // We will still try the query, but log the warning. Some systems might use different IDs.
+    if (!uuidRegex.test(cleanStudentId)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid student_id format'
+      });
     }
 
     const SUPABASE_URL = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
@@ -43,7 +45,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     // Fetch attendance from Supabase, order by date desc. Optimize select to prevent huge payloads
-    const url = `${SUPABASE_URL}/rest/v1/attendance?select=id,date,status,session,late_minutes&student_id=eq.${student_id}&order=date.desc&limit=100`;
+    const url = `${SUPABASE_URL}/rest/v1/attendance?select=id,date,status,session,late_minutes&student_id=eq.${cleanStudentId}&order=date.desc&limit=100`;
     const response = await fetch(url, {
       headers: {
         'apikey': SUPABASE_KEY,

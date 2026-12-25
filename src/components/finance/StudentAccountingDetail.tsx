@@ -670,16 +670,19 @@ const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ stude
       const isCurrentlyEnabled = setting ? setting.is_enabled : true;
       const newEnabledState = !isCurrentlyEnabled;
 
-      if (setting) {
+      if (setting && setting.id && !String(setting.id).startsWith('temp-')) {
         const { error } = await supabase.from('student_fee_settings').update({ is_enabled: newEnabledState }).eq('id', setting.id);
         if (error) throw error;
       } else {
-        const { error } = await supabase.from('student_fee_settings').insert({
-          institution_id: madrasah.id,
-          student_id: student.student_id,
-          fee_structure_id: feeStructureId,
-          is_enabled: newEnabledState
-        });
+        const { error } = await supabase.from('student_fee_settings').upsert(
+          {
+            institution_id: madrasah.id,
+            student_id: student.student_id,
+            fee_structure_id: feeStructureId,
+            is_enabled: newEnabledState
+          },
+          { onConflict: 'student_id,fee_structure_id' }
+        );
         if (error) throw error;
       }
       
@@ -726,17 +729,20 @@ const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ stude
       const setting = studentFeeSettings.find(s => s.fee_structure_id === feeStructureId);
       const customAmount = customAmountStr ? parseFloat(customAmountStr) : null;
 
-      if (setting) {
+      if (setting && setting.id && !String(setting.id).startsWith('temp-')) {
         const { error } = await supabase.from('student_fee_settings').update({ custom_amount: customAmount }).eq('id', setting.id);
         if (error) throw error;
       } else {
-        const { error } = await supabase.from('student_fee_settings').insert({
-          institution_id: madrasah.id,
-          student_id: student.student_id,
-          fee_structure_id: feeStructureId,
-          is_enabled: true,
-          custom_amount: customAmount
-        });
+        const { error } = await supabase.from('student_fee_settings').upsert(
+          {
+            institution_id: madrasah.id,
+            student_id: student.student_id,
+            fee_structure_id: feeStructureId,
+            is_enabled: true,
+            custom_amount: customAmount
+          },
+          { onConflict: 'student_id,fee_structure_id' }
+        );
         if (error) throw error;
       }
       

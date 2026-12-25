@@ -6,6 +6,7 @@ import { Profile, Institution, AcademicYear } from 'types';
 import { isValidUUID } from '../utils/validation';
 import { hardReload } from '../utils/reloadUtils';
 import { requestManager } from 'services/RequestManager';
+import { fetchBranchesCached } from '../utils/branchCache';
 
 const ARCHIVED_YEAR_SESSION_KEY = 'deenora_viewing_archived_year_id';
 const LEGACY_VIEWING_YEAR_KEY = 'selected_viewing_year';
@@ -303,16 +304,9 @@ export const useAuth = () => {
           // If client-side RLS query returned null for child branch, fetch via backend API fallback
           if (!singleInstitution && targetInstId !== finalProfile.institution_id) {
             try {
-              const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
-              const res = await fetch('/api/branches', {
-                method: 'POST',
-                headers,
-                body: JSON.stringify({ action: 'get-branches', institutionId: finalProfile.institution_id })
-              });
-              if (res.ok) {
-                const bData = await res.json();
-                if (bData.branches) {
-                  const found = bData.branches.find((b: any) => b.id === targetInstId);
+              const bData = await fetchBranchesCached(finalProfile.institution_id);
+              if (bData && bData.branches) {
+                const found = bData.branches.find((b: any) => b.id === targetInstId);
                   if (found) {
                     singleInstitution = {
                       id: found.id,
@@ -341,7 +335,6 @@ export const useAuth = () => {
                       created_at: found.created_at
                     };
                   }
-                }
               }
             } catch (err) {
               console.warn('API branch fallback error in useAuth:', err);

@@ -120,6 +120,24 @@ const fetchPromotionLogStudentIds = async (
   return Array.from(ids);
 };
 
+const EXAM_STUDENTS_TTL_MS = 3 * 60 * 1000; // 3 minutes
+const examStudentsCache = new Map<string, { data: any[]; expiresAt: number }>();
+const inFlightExamStudents = new Map<string, Promise<any[]>>();
+const classNameCache = new Map<string, string>();
+
+export function invalidateExamStudentsCache(institutionId?: string): void {
+  if (!institutionId) {
+    examStudentsCache.clear();
+    return;
+  }
+  const prefix = `${institutionId}|`;
+  for (const key of Array.from(examStudentsCache.keys())) {
+    if (key.startsWith(prefix)) {
+      examStudentsCache.delete(key);
+    }
+  }
+}
+
 /**
  * Resolves the roster of students belonging to a class for a given exam / academic year.
  * Includes currently assigned students AND historical students who were later promoted
@@ -139,159 +157,201 @@ export const resolveExamStudents = async ({
 }: ResolveExamStudentsParams): Promise<any[]> => {
   if (!supabase || !institutionId || !classId) return [];
 
-  // 1. Ensure we know the target class name for promotion_logs matching & historical stamping
-  let resolvedClassName = String(className || '').trim();
-  if (!resolvedClassName) {
-    try {
-      const { data: clsRow } = await supabase
-        .from('classes')
-        .select('class_name')
-        .eq('id', classId)
-        .eq('institution_id', institutionId)
-        .maybeSingle();
-      if (clsRow?.class_name) {
-        resolvedClassName = String(clsRow.class_name).trim();
-      }
-    } catch {
-      // Non-fatal fallback: keep resolvedClassName empty
-    }
+  const sortedMarkIds = Array.from(
+    new Set((markStudentIds || []).map((id) => String(id || '').trim()).filter(Boolean))
+  ).sort();
+  const cacheKey = `${institutionId}|${classId}|${academicYearId || ''}|${isActiveYear ? '1' : '0'}|${sortedMarkIds.join(',')}`;
+
+  const cached = examStudentsCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data;
   }
 
-  // 2. Direct roster query + promotion_logs lookup in parallel
-  const directQueryPromise = (async () => {
-    let query = supabase
-      .from('students')
-      .select('*')
-      .eq('institution_id', institutionId)
-      .eq('class_id', classId);
+  const pending = inFlightExamStudents.get(cacheKey);
+  if (pending) {
+    return pending;
+  }
 
-    if (academicYearId) {
-      if (isActiveYear === false) {
-        query = query.eq('academic_year_id', academicYearId);
-      } else {
-        query = query.or(`academic_year_id.eq.${academicYearId},academic_year_id.is.null`);
+  const runPromise = (async (): Promise<any[]> => {
+    // 1. Ensure we know the target class name for promotion_logs matching & historical stamping
+    let resolvedClassName = String(className || '').trim();
+    const classCacheKey = `${institutionId}|${classId}`;
+    if (!resolvedClassName && classNameCache.has(classCacheKey)) {
+      resolvedClassName = classNameCache.get(classCacheKey) || '';
+    }
+    if (!resolvedClassName) {
+      try {
+        const { data: clsRow } = await supabase
+          .from('classes')
+          .select('class_name')
+          .eq('id', classId)
+          .eq('institution_id', institutionId)
+          .maybeSingle();
+        if (clsRow?.class_name) {
+          resolvedClassName = String(clsRow.class_name).trim();
+          classNameCache.set(classCacheKey, resolvedClassName);
+        }
+      } catch {
+        // Non-fatal fallback: keep resolvedClassName empty
       }
+    } else {
+      classNameCache.set(classCacheKey, resolvedClassName);
     }
 
-    if (
-      isActiveYear !== false &&
-      (typeof window === 'undefined' || (window as any)._hasIsActive !== false)
-    ) {
-      query = query.eq('is_active', true);
-    }
-
-    const { data, error } = await query;
-    if (error && isMissingColumnError(error) && /is_active/i.test(String(error.message || ''))) {
-      let retryQuery = supabase
+    // 2. Direct roster query (and promotion_logs ONLY when viewing an archived/non-active year)
+    const directQueryPromise = (async () => {
+      let query = supabase
         .from('students')
         .select('*')
         .eq('institution_id', institutionId)
         .eq('class_id', classId);
+
       if (academicYearId) {
-        retryQuery =
-          isActiveYear === false
-            ? retryQuery.eq('academic_year_id', academicYearId)
-            : retryQuery.or(`academic_year_id.eq.${academicYearId},academic_year_id.is.null`);
+        if (isActiveYear === false) {
+          query = query.eq('academic_year_id', academicYearId);
+        } else {
+          query = query.or(`academic_year_id.eq.${academicYearId},academic_year_id.is.null`);
+        }
       }
-      const retryRes = await retryQuery;
-      return retryRes.data || [];
-    }
-    return data || [];
-  })();
 
-  const shouldQueryPromotionLogs = Boolean(academicYearId) || isActiveYear === false;
-  const promoIdsPromise = shouldQueryPromotionLogs
-    ? fetchPromotionLogStudentIds(
-        supabase,
-        institutionId,
-        classId,
-        resolvedClassName,
-        academicYearId
-      )
-    : Promise.resolve<string[]>([]);
+      if (
+        isActiveYear !== false &&
+        (typeof window === 'undefined' || (window as any)._hasIsActive !== false)
+      ) {
+        query = query.eq('is_active', true);
+      }
 
-  const [directStudents, promoStudentIds] = await Promise.all([
-    directQueryPromise,
-    promoIdsPromise,
-  ]);
-
-  // 3. Collect all unique students from direct query first
-  const studentMap = new Map<string, any>();
-  (directStudents || []).forEach((st: any) => {
-    if (st?.id) {
-      studentMap.set(String(st.id), st);
-    }
-  });
-
-  // 4. Identify historical student IDs missing from the direct query
-  const historicalIds = new Set<string>();
-  (markStudentIds || []).forEach((id) => {
-    if (id) historicalIds.add(String(id));
-  });
-  (promoStudentIds || []).forEach((id) => {
-    if (id) historicalIds.add(String(id));
-  });
-
-  const missingIds = Array.from(historicalIds).filter((id) => !studentMap.has(id));
-
-  // 5. Fetch missing historical students in safe chunks (regardless of current class/year/is_active)
-  if (missingIds.length > 0) {
-    const chunks: string[][] = [];
-    for (let i = 0; i < missingIds.length; i += CHUNK_SIZE) {
-      chunks.push(missingIds.slice(i, i + CHUNK_SIZE));
-    }
-
-    const chunkResults = await Promise.all(
-      chunks.map(async (chunk) => {
-        const { data, error } = await supabase
+      const { data, error } = await query;
+      if (error && isMissingColumnError(error) && /is_active/i.test(String(error.message || ''))) {
+        let retryQuery = supabase
           .from('students')
           .select('*')
           .eq('institution_id', institutionId)
-          .in('id', chunk);
-        if (error) {
-          console.warn('Error fetching historical students chunk:', error?.message || error);
-          return [];
+          .eq('class_id', classId);
+        if (academicYearId) {
+          retryQuery =
+            isActiveYear === false
+              ? retryQuery.eq('academic_year_id', academicYearId)
+              : retryQuery.or(`academic_year_id.eq.${academicYearId},academic_year_id.is.null`);
         }
-        return data || [];
-      })
-    );
+        const retryRes = await retryQuery;
+        return retryRes.data || [];
+      }
+      return data || [];
+    })();
 
-    chunkResults.flat().forEach((st: any) => {
-      if (st?.id && !studentMap.has(String(st.id))) {
+    // On active academic years, directStudents + markStudentIds already cover all participants;
+    // skip querying promotion_logs unless viewing an archived/historical year.
+    const shouldQueryPromotionLogs = isActiveYear === false;
+    const promoIdsPromise = shouldQueryPromotionLogs
+      ? fetchPromotionLogStudentIds(
+          supabase,
+          institutionId,
+          classId,
+          resolvedClassName,
+          academicYearId
+        )
+      : Promise.resolve<string[]>([]);
+
+    const [directStudents, promoStudentIds] = await Promise.all([
+      directQueryPromise,
+      promoIdsPromise,
+    ]);
+
+    // 3. Collect all unique students from direct query first
+    const studentMap = new Map<string, any>();
+    (directStudents || []).forEach((st: any) => {
+      if (st?.id) {
         studentMap.set(String(st.id), st);
       }
     });
-  }
 
-  // 6. Stamp historical class info & sort by numeric roll ascending (nulls last), then student_name
-  const finalStudents = Array.from(studentMap.values()).map((st: any) => {
-    const stamped: any = {
-      ...st,
-      class_id: classId,
-    };
-    if (resolvedClassName) {
-      stamped.class_name = resolvedClassName;
-      stamped.classes = {
-        ...(st.classes && typeof st.classes === 'object' ? st.classes : {}),
-        class_name: resolvedClassName,
+    // 4. Identify historical student IDs missing from the direct query
+    const historicalIds = new Set<string>();
+    sortedMarkIds.forEach((id) => {
+      if (id) historicalIds.add(id);
+    });
+    (promoStudentIds || []).forEach((id) => {
+      if (id) historicalIds.add(String(id));
+    });
+
+    const missingIds = Array.from(historicalIds).filter((id) => !studentMap.has(id));
+
+    // 5. Fetch missing historical students in safe chunks (regardless of current class/year/is_active)
+    if (missingIds.length > 0) {
+      const chunks: string[][] = [];
+      for (let i = 0; i < missingIds.length; i += CHUNK_SIZE) {
+        chunks.push(missingIds.slice(i, i + CHUNK_SIZE));
+      }
+
+      const chunkResults = await Promise.all(
+        chunks.map(async (chunk) => {
+          const { data, error } = await supabase
+            .from('students')
+            .select('*')
+            .eq('institution_id', institutionId)
+            .in('id', chunk);
+          if (error) {
+            console.warn('Error fetching historical students chunk:', error?.message || error);
+            return [];
+          }
+          return data || [];
+        })
+      );
+
+      chunkResults.flat().forEach((st: any) => {
+        if (st?.id && !studentMap.has(String(st.id))) {
+          studentMap.set(String(st.id), st);
+        }
+      });
+    }
+
+    // 6. Stamp historical class info & sort by numeric roll ascending (nulls last), then student_name
+    const finalStudents = Array.from(studentMap.values()).map((st: any) => {
+      const stamped: any = {
+        ...st,
+        class_id: classId,
       };
+      if (resolvedClassName) {
+        stamped.class_name = resolvedClassName;
+        stamped.classes = {
+          ...(st.classes && typeof st.classes === 'object' ? st.classes : {}),
+          class_name: resolvedClassName,
+        };
+      }
+      return stamped;
+    });
+
+    finalStudents.sort((a, b) => {
+      const rollA = parseRollSortValue(a?.roll);
+      const rollB = parseRollSortValue(b?.roll);
+      if (rollA !== rollB) return rollA - rollB;
+
+      const rawRollA = String(a?.roll ?? '').trim();
+      const rawRollB = String(b?.roll ?? '').trim();
+      if (rawRollA !== rawRollB) {
+        return rawRollA.localeCompare(rawRollB, undefined, { numeric: true });
+      }
+
+      return String(a?.student_name || '').localeCompare(String(b?.student_name || ''));
+    });
+
+    if (examStudentsCache.size > 100) {
+      const oldestKey = examStudentsCache.keys().next().value;
+      if (oldestKey) examStudentsCache.delete(oldestKey);
     }
-    return stamped;
-  });
+    examStudentsCache.set(cacheKey, {
+      data: finalStudents,
+      expiresAt: Date.now() + EXAM_STUDENTS_TTL_MS,
+    });
 
-  finalStudents.sort((a, b) => {
-    const rollA = parseRollSortValue(a?.roll);
-    const rollB = parseRollSortValue(b?.roll);
-    if (rollA !== rollB) return rollA - rollB;
+    return finalStudents;
+  })();
 
-    const rawRollA = String(a?.roll ?? '').trim();
-    const rawRollB = String(b?.roll ?? '').trim();
-    if (rawRollA !== rawRollB) {
-      return rawRollA.localeCompare(rawRollB, undefined, { numeric: true });
-    }
-
-    return String(a?.student_name || '').localeCompare(String(b?.student_name || ''));
-  });
-
-  return finalStudents;
+  inFlightExamStudents.set(cacheKey, runPromise);
+  try {
+    return await runPromise;
+  } finally {
+    inFlightExamStudents.delete(cacheKey);
+  }
 };

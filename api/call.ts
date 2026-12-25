@@ -5,6 +5,12 @@ import { notifySuperAdminPendingVoice } from '../lib/super-admin-push.js';
 // In-memory token cache fallback if table is not yet migrated in Supabase
 const memoryTokens: Record<string, { token: string; updatedAt: number }> = {};
 
+// Bounded warm-instance dedupe caches to prevent device_tokens DELETE/SELECT/UPSERT storms
+const RECENT_REG_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+const recentTokenRegistrations = new Map<string, number>();
+const lastTokenByDeviceId = new Map<string, string>();
+const MAX_TOKEN_CACHE_SIZE = 2000;
+
 // In-memory active call payload cache for killed-state notification taps
 const activeCallPayloads: Record<string, { payload: any; updatedAt: number }> = {};
 
@@ -284,10 +290,18 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return res.status(400).json({ success: false, message: 'FCM token is required' });
       }
 
+      const { device_id, device_name } = req.body || {};
+      const cleanPhoneForKey = phone ? String(phone).replace(/\D/g, '').slice(-10) : '';
+      const regFingerprint = `${token}|${cleanPhoneForKey}|${user_id || ''}|${student_id || ''}|${institution_id || ''}|${device_id || ''}`;
+      const lastPersistedAt = recentTokenRegistrations.get(regFingerprint);
+      const isDuplicateRegistration = Boolean(lastPersistedAt && Date.now() - lastPersistedAt < RECENT_REG_TTL_MS);
+
+      const previousPhoneToken = cleanPhoneForKey ? memoryTokens[`phone_${cleanPhoneForKey}`]?.token : undefined;
+      const previousDeviceToken = device_id ? lastTokenByDeviceId.get(String(device_id)) : undefined;
+
       // Store in memory cache
       if (phone) {
-        const cleanPhone = String(phone).replace(/\D/g, '').slice(-10);
-        memoryTokens[`phone_${cleanPhone}`] = { token, updatedAt: Date.now() };
+        memoryTokens[`phone_${cleanPhoneForKey}`] = { token, updatedAt: Date.now() };
       }
       if (student_id) {
         memoryTokens[`student_${student_id}`] = { token, updatedAt: Date.now() };
@@ -296,14 +310,20 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         memoryTokens[`user_${user_id}`] = { token, updatedAt: Date.now() };
       }
 
+      if (isDuplicateRegistration) {
+        return res.status(200).json({
+          success: true,
+          message: 'FCM Token registered successfully',
+          cached: true,
+        });
+      }
+
       // Try saving to Supabase device_tokens table if available.
       let dbDebug: any = null;
       if (SUPABASE_URL && SUPABASE_KEY) {
         try {
-          const { device_id, device_name } = req.body || {};
-
-          // Best-effort dedupe: same device er purono token row muche felo, upsert er age
-          if (device_id) {
+          // Only run DELETE dedupe when this device_id hasn't already registered the exact same token on this instance
+          if (device_id && previousDeviceToken !== token) {
             try {
               await fetch(
                 `${SUPABASE_URL}/rest/v1/device_tokens?device_id=eq.${encodeURIComponent(device_id)}&fcm_token=neq.${encodeURIComponent(token)}`,
@@ -345,10 +365,24 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           console.log('[Call API] device_tokens upsert:', dbRes.status, dbText.slice(0, 300));
           dbDebug = { status: dbRes.status, ok: dbRes.ok, body: dbText.slice(0, 300) };
 
-          // Auto-prune stale tokens if more than 5 devices registered for same phone number
-          if (phone) {
-            const cleanPhone = String(phone).replace(/\D/g, '').slice(-10);
-            fetch(`${SUPABASE_URL}/rest/v1/device_tokens?select=id,fcm_token&phone=ilike.*${cleanPhone}*&order=updated_at.desc`, {
+          if (dbRes.ok) {
+            if (recentTokenRegistrations.size >= MAX_TOKEN_CACHE_SIZE) {
+              const oldestKey = recentTokenRegistrations.keys().next().value;
+              if (oldestKey) recentTokenRegistrations.delete(oldestKey);
+            }
+            recentTokenRegistrations.set(regFingerprint, Date.now());
+            if (device_id) {
+              if (lastTokenByDeviceId.size >= MAX_TOKEN_CACHE_SIZE) {
+                const oldestDev = lastTokenByDeviceId.keys().next().value;
+                if (oldestDev) lastTokenByDeviceId.delete(oldestDev);
+              }
+              lastTokenByDeviceId.set(String(device_id), token);
+            }
+          }
+
+          // Auto-prune stale tokens ONLY when token actually changed for this phone (not on repeat pings)
+          if (cleanPhoneForKey && previousPhoneToken !== token) {
+            fetch(`${SUPABASE_URL}/rest/v1/device_tokens?select=id,fcm_token&phone=ilike.*${cleanPhoneForKey}*&order=updated_at.desc`, {
               headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${SUPABASE_KEY}` },
             }).then(r => r.json()).then(rows => {
               if (Array.isArray(rows) && rows.length > 5) {

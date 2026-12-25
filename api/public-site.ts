@@ -716,9 +716,9 @@ function resolveCanonicalInstitutionMeta(inst: any) {
 
 async function listPublicInstitutionsForSeo() {
   const colsWithCode =
-    'id, name, address, phone, contact_email, logo_url, institution_type, is_active, config_json, institute_code, updated_at, created_at';
+    'id, name, address, phone, contact_email, logo_url, institution_type, is_active, config_json, institute_code, created_at';
   const colsWithoutCode =
-    'id, name, address, phone, contact_email, logo_url, institution_type, is_active, config_json, updated_at, created_at';
+    'id, name, address, phone, contact_email, logo_url, institution_type, is_active, config_json, created_at';
   const colsMinimal =
     'id, name, address, phone, contact_email, logo_url, institution_type, is_active, config_json';
 
@@ -1531,22 +1531,25 @@ export default async function handler(req: any, res: any) {
       let matchedEngine: 'befaq' | 'school' | null = null;
       let examRecord: any = null;
 
+      const normalizeBefaqExam = (row: any) =>
+        row ? { ...row, class_id: row.class_id || row.marhala_id || null } : null;
+
       const fetchBefaqExam = async () => {
         const res1 = await supabase
           .from('befaq_exams')
-          .select('id, exam_name, exam_year, is_published, created_at, academic_year_id, class_id')
+          .select('id, exam_name, exam_year, is_published, created_at, academic_year_id, marhala_id')
           .eq('id', examId)
           .eq('institution_id', inst.id)
           .maybeSingle();
-        if (!res1.error) return res1.data;
+        if (!res1.error) return normalizeBefaqExam(res1.data);
         if (!isMissingColumnError(res1.error)) return null;
         const res2 = await supabase
           .from('befaq_exams')
-          .select('id, exam_name, exam_year, is_published, created_at, class_id')
+          .select('id, exam_name, exam_year, is_published, created_at, marhala_id')
           .eq('id', examId)
           .eq('institution_id', inst.id)
           .maybeSingle();
-        if (!res2.error) return res2.data;
+        if (!res2.error) return normalizeBefaqExam(res2.data);
         if (!isMissingColumnError(res2.error)) return null;
         const res3 = await supabase
           .from('befaq_exams')
@@ -1554,7 +1557,7 @@ export default async function handler(req: any, res: any) {
           .eq('id', examId)
           .eq('institution_id', inst.id)
           .maybeSingle();
-        return res3.data || null;
+        return normalizeBefaqExam(res3.data);
       };
 
       const fetchSchoolExam = async () => {
@@ -1640,40 +1643,18 @@ export default async function handler(req: any, res: any) {
         )
       );
 
-      // Fetch safe public student row by ID scoped strictly to inst.id (without filtering by current class_id)
+      // Fetch student row by ID in 1 query (strict safe-field whitelist is enforced when building JSON response)
       const fetchSafeStudentById = async (targetStudentId: string) => {
-        const r1 = await supabase
+        if (!targetStudentId || !UUID_REGEX.test(String(targetStudentId))) return null;
+        const { data, error } = await supabase
           .from('students')
-          .select(
-            'id, student_name, name_en, father_name, mother_name, roll, registration_number, date_of_birth, photo_url, notes, academic_year_id, class_id'
-          )
+          .select('*')
           .eq('institution_id', inst.id)
           .eq('id', targetStudentId)
           .limit(1)
           .maybeSingle();
-        if (!r1.error) return r1.data;
-        if (!isMissingColumnError(r1.error)) return null;
-
-        const r2 = await supabase
-          .from('students')
-          .select(
-            'id, student_name, name_en, mother_name, roll, photo_url, notes, academic_year_id, class_id'
-          )
-          .eq('institution_id', inst.id)
-          .eq('id', targetStudentId)
-          .limit(1)
-          .maybeSingle();
-        if (!r2.error) return r2.data;
-        if (!isMissingColumnError(r2.error)) return null;
-
-        const r3 = await supabase
-          .from('students')
-          .select('id, student_name, roll, notes, class_id')
-          .eq('institution_id', inst.id)
-          .eq('id', targetStudentId)
-          .limit(1)
-          .maybeSingle();
-        return r3.data || null;
+        if (error) return null;
+        return data || null;
       };
 
       // Helper to chunked-fetch minimal matching metadata for exam participants (strictly scoped to inst.id)
@@ -2327,6 +2308,7 @@ export default async function handler(req: any, res: any) {
           : '';
       const psCfg = cfg?.public_site && typeof cfg.public_site === 'object' ? cfg.public_site : {};
 
+      res.setHeader('Cache-Control', 'public, s-maxage=60, stale-while-revalidate=120');
       return res.status(200).json({
         student_name: sanitizeText(studentRow.student_name, 140),
         name_en: sanitizeText(studentRow.name_en, 140),
@@ -2375,9 +2357,7 @@ export default async function handler(req: any, res: any) {
     }
 
     // Default GET /api/public-site?code=<institute_code>
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
-    res.setHeader('CDN-Cache-Control', 'no-store');
-    res.setHeader('Vercel-CDN-Cache-Control', 'no-store');
+    res.setHeader('Cache-Control', 'public, s-maxage=60, stale-while-revalidate=120');
 
     const inst = await findActiveInstitution(code);
     if (!inst) {
@@ -2488,7 +2468,7 @@ export default async function handler(req: any, res: any) {
         ? (async () => {
             const r1 = await supabase
               .from('befaq_exams')
-              .select('id, exam_name, exam_year, created_at, is_published, class_id, academic_year_id')
+              .select('id, exam_name, exam_year, created_at, is_published, marhala_id, academic_year_id')
               .eq('institution_id', inst.id)
               .order('created_at', { ascending: false })
               .limit(200);
@@ -2496,7 +2476,7 @@ export default async function handler(req: any, res: any) {
             if (isMissingColumnError(r1.error)) {
               return supabase
                 .from('befaq_exams')
-                .select('id, exam_name, exam_year, created_at, is_published, class_id')
+                .select('id, exam_name, exam_year, created_at, is_published, marhala_id')
                 .eq('institution_id', inst.id)
                 .order('created_at', { ascending: false })
                 .limit(200);
@@ -2705,7 +2685,7 @@ export default async function handler(req: any, res: any) {
           exam_year:
             e.exam_year ||
             (e.exam_date ? String(e.exam_date).slice(0, 4) : e.created_at ? String(e.created_at).slice(0, 4) : ''),
-          class_id: e.class_id || null,
+          class_id: e.class_id || e.marhala_id || null,
           academic_year_id: ayId,
           academic_year_name: ayName,
         };

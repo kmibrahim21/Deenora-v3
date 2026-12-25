@@ -33,6 +33,10 @@ import { getSmsLengthInfo } from 'utils/smsUtils';
 import { QrAttendanceScannerModal } from '../components/attendance/QrAttendanceScannerModal';
 import { fetchBatchStudentIdsWithExtras, isCoachingInstitution } from '../utils/coachingHelper';
 import { fetchStudentsForAcademicYear } from '../utils/historicalYearStudents';
+import { invalidateExamAttendanceStatsCache } from '../utils/examAttendanceStats';
+
+const DAILY_ATT_CACHE_TTL_MS = 30 * 1000; // 30 seconds short cache for routine class switches
+const dailyAttendanceCache = new Map<string, { rows: any[]; expiresAt: number }>();
 
 const hydrateMissingAttendanceStudents = async (
   institutionId: string,
@@ -1064,8 +1068,8 @@ const Attendance: React.FC<AttendanceProps> = ({
     }
   }, [sessions, activeTab]);
 
-  const fetchStudents = async (cid: string) => {
-    if (!madrasah || !cid) return;
+  const fetchStudents = async (cid: string, forceRefresh = false) => {
+    if (!madrasah?.id || !cid) return;
     setLoading(true);
     setFetchError(null);
     try {
@@ -1178,39 +1182,51 @@ const Attendance: React.FC<AttendanceProps> = ({
       }
       setExtraBatchStudentIds(extraSet);
 
-      // Query attendance directly from Supabase (no 5-minute IndexedDB cache) so new biometric punches reflect immediately
-      await requestManager.invalidatePattern('attendance');
+      const dailyAttCacheKey = `${madrasah.id}|${cid}|${date}`;
+      const cachedDailyAtt = !forceRefresh ? dailyAttendanceCache.get(dailyAttCacheKey) : undefined;
+      let recordsToUse: any[] = [];
 
-      let attQuery = supabase
-        .from('attendance')
-        .select('*')
-        .eq('institution_id', madrasah.id)
-        .eq('date', date);
-      if (cid && cid !== 'all') {
-        attQuery = attQuery.eq('class_id', cid);
-      }
-
-      const { data: attData, error: attError } = await attQuery.order('created_at', { ascending: false });
-      
-      let recordsToUse: any[] = attData || [];
-      if (attError && isOnline) {
-        // Handle potential missing class_id column in attendance table
-        if (attError.code === 'PGRST204' || attError.message?.includes('class_id')) {
-          console.warn('Attendance table missing class_id column, falling back to global fetch');
-          const { data: fallbackAttData } = await supabase
-            .from('attendance')
-            .select('*')
-            .eq('institution_id', madrasah.id)
-            .eq('date', date)
-            .order('created_at', { ascending: false });
-          recordsToUse = fallbackAttData || [];
-          setExistingAttRecords(recordsToUse);
-        } else {
-          console.error('Attendance fetch error:', attError);
-        }
-      } else {
-        recordsToUse = attData || [];
+      if (cachedDailyAtt && cachedDailyAtt.expiresAt > Date.now()) {
+        recordsToUse = cachedDailyAtt.rows;
         setExistingAttRecords(recordsToUse);
+      } else {
+        // Only wipe shared RequestManager attendance caches when explicitly refreshing
+        if (forceRefresh) {
+          await requestManager.invalidatePattern('attendance');
+        }
+
+        let attQuery = supabase
+          .from('attendance')
+          .select('*')
+          .eq('institution_id', madrasah.id)
+          .eq('date', date);
+        if (cid && cid !== 'all') {
+          attQuery = attQuery.eq('class_id', cid);
+        }
+
+        const { data: attData, error: attError } = await attQuery.order('created_at', { ascending: false });
+
+        if (attError && isOnline) {
+          // Handle potential missing class_id column in attendance table
+          if (attError.code === 'PGRST204' || attError.message?.includes('class_id')) {
+            console.warn('Attendance table missing class_id column, falling back to global fetch');
+            const { data: fallbackAttData } = await supabase
+              .from('attendance')
+              .select('*')
+              .eq('institution_id', madrasah.id)
+              .eq('date', date)
+              .order('created_at', { ascending: false });
+            recordsToUse = fallbackAttData || [];
+            setExistingAttRecords(recordsToUse);
+            dailyAttendanceCache.set(dailyAttCacheKey, { rows: recordsToUse, expiresAt: Date.now() + DAILY_ATT_CACHE_TTL_MS });
+          } else {
+            console.error('Attendance fetch error:', attError);
+          }
+        } else {
+          recordsToUse = attData || [];
+          setExistingAttRecords(recordsToUse);
+          dailyAttendanceCache.set(dailyAttCacheKey, { rows: recordsToUse, expiresAt: Date.now() + DAILY_ATT_CACHE_TTL_MS });
+        }
       }
 
       // On archived years, also include any student who actually has attendance rows on this class/date
@@ -1263,6 +1279,10 @@ const Attendance: React.FC<AttendanceProps> = ({
   };
 
   const fetchReport = async (cid: string) => {
+    if (!madrasah?.id) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setFetchError(null);
     try {
@@ -1942,6 +1962,8 @@ const Attendance: React.FC<AttendanceProps> = ({
     setSaving(true);
     
     // Invalidate RequestManager pattern-based caches
+    dailyAttendanceCache.clear();
+    invalidateExamAttendanceStatsCache(madrasah.id);
     await requestManager.invalidatePattern(`attendance`);
     await requestManager.invalidatePattern(`fetch:attendance`);
     await requestManager.invalidatePattern(`stats:${madrasah.id}`);
@@ -2021,7 +2043,7 @@ const Attendance: React.FC<AttendanceProps> = ({
           if (existingIdx >= 0) {
             updated[existingIdx] = { ...updated[existingIdx], ...i };
           } else {
-            const tempId = i.id || (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : Math.random().toString());
+            const tempId = i.id || `temp_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
             updated.push({ ...i, id: tempId });
           }
         });
@@ -2032,7 +2054,7 @@ const Attendance: React.FC<AttendanceProps> = ({
       if (isOnline) {
         try {
           await SyncEngine.sync();
-          await fetchStudents(selectedClass.id);
+          await fetchStudents(selectedClass.id, true);
         } catch (syncErr) {
           console.error("Immediate sync error:", syncErr);
         }
@@ -2703,6 +2725,8 @@ const Attendance: React.FC<AttendanceProps> = ({
       }
 
       // Invalidate Pattern on settings change as it affects attendance logic
+      dailyAttendanceCache.clear();
+      invalidateExamAttendanceStatsCache(madrasah.id);
       await requestManager.invalidatePattern('institution');
       await requestManager.invalidatePattern('institutions');
       await requestManager.invalidatePattern('attendance');
@@ -2710,7 +2734,7 @@ const Attendance: React.FC<AttendanceProps> = ({
       await requestManager.invalidatePattern(`dashboard_`);
 
       if (selectedClass && selectedClass.id !== 'all') {
-        await fetchStudents(selectedClass.id);
+        await fetchStudents(selectedClass.id, true);
       }
       if (activeTab === 'report') {
         await fetchReport(selectedClass?.id || 'all');
@@ -2911,7 +2935,7 @@ const Attendance: React.FC<AttendanceProps> = ({
             <span className="absolute -top-1 -right-1 w-3 h-3 rounded-full bg-emerald-500 border-2 border-white dark:border-slate-900 animate-pulse"></span>
           </button>
           <button onClick={() => setShowSettingsModal(true)} title={lang === 'bn' ? 'সেশন সেটিংস' : 'Session Settings'} className={`w-10 h-10 rounded-xl flex items-center justify-center active:scale-95 transition-all ${isDark ? 'bg-slate-800 text-slate-400 border border-slate-700' : 'bg-slate-50 text-slate-400'}`}><Settings size={18} /></button>
-          <button onClick={() => selectedClass && (activeTab === 'daily' ? fetchStudents(selectedClass.id) : fetchReport(selectedClass.id))} className={`w-10 h-10 rounded-xl flex items-center justify-center active:scale-95 transition-all ${isDark ? 'bg-slate-800 text-slate-400 border border-slate-700' : 'bg-slate-50 text-slate-400'}`}><RefreshCw size={18} /></button>
+          <button onClick={() => selectedClass && (activeTab === 'daily' ? fetchStudents(selectedClass.id, true) : fetchReport(selectedClass.id))} className={`w-10 h-10 rounded-xl flex items-center justify-center active:scale-95 transition-all ${isDark ? 'bg-slate-800 text-slate-400 border border-slate-700' : 'bg-slate-50 text-slate-400'}`}><RefreshCw size={18} /></button>
         </div>
       </div>
 
@@ -5498,6 +5522,10 @@ const Attendance: React.FC<AttendanceProps> = ({
               : undefined
           }
           onAttendanceUpdated={async () => {
+            dailyAttendanceCache.clear();
+            if (madrasah?.id) {
+              invalidateExamAttendanceStatsCache(madrasah.id);
+            }
             await requestManager.invalidatePattern('attendance');
             await requestManager.invalidatePattern('fetch:attendance');
             if (madrasah?.id) {
@@ -5505,7 +5533,7 @@ const Attendance: React.FC<AttendanceProps> = ({
             }
             if (selectedClass) {
               if (activeTab === 'daily') {
-                await fetchStudents(selectedClass.id);
+                await fetchStudents(selectedClass.id, true);
               } else {
                 await fetchReport(selectedClass.id);
               }

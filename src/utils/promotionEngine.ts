@@ -159,23 +159,28 @@ export function evaluateStandardExamForStudent(params: {
         toSafeNumber(partnerSub.full_marks || 100);
       const combObtained = getEffectiveObtained(m1) + getEffectiveObtained(m2);
       const combPassMark =
-        resolvePassMark(sub.full_marks, sub.pass_marks) +
-        resolvePassMark(partnerSub.full_marks, partnerSub.pass_marks);
+        resolvePassMark(sub.pass_marks, toSafeNumber(sub.full_marks || 100)) +
+        resolvePassMark(partnerSub.pass_marks, toSafeNumber(partnerSub.full_marks || 100));
 
       const compFail = isHighSchool
-        ? getCombinedComponentFailureDetails([sub, partnerSub], [m1, m2])
-        : { hasAnyFailure: false };
+        ? getCombinedComponentFailureDetails(
+            [sub, partnerSub],
+            [
+              { cq: m1?.cq_marks, mcq: m1?.mcq_marks, practical: m1?.practical_marks },
+              { cq: m2?.cq_marks, mcq: m2?.mcq_marks, practical: m2?.practical_marks },
+            ]
+          )
+        : { anyFailed: false };
 
       const pct = combFull > 0 ? (combObtained / combFull) * 100 : 0;
-      const isSubFailed = compFail.hasAnyFailure || combObtained < combPassMark;
-      const gradeInfo = isSubFailed
-        ? { grade: "F", point: 0 }
-        : getSubjectGradeAndPoint(pct);
+      const isSubFailed = compFail.anyFailed || combObtained < combPassMark;
+      const gradeInfo = getSubjectGradeAndPoint(pct, !isSubFailed);
+      const gradePoint = isSubFailed ? 0 : (Number(gradeInfo.gpa) || 0);
 
       if (isOptional) {
         totalObtained += getOptionalBonusMarks(combObtained, combFull);
-        if (gradeInfo.point > 2) {
-          optionalPointBonus += gradeInfo.point - 2;
+        if (gradePoint > 2) {
+          optionalPointBonus += gradePoint - 2;
         }
       } else {
         totalObtained += combObtained;
@@ -184,7 +189,7 @@ export function evaluateStandardExamForStudent(params: {
         if (isSubFailed) {
           failedSubjects += 1;
         } else {
-          compulsoryPointSum += gradeInfo.point;
+          compulsoryPointSum += gradePoint;
         }
       }
       continue;
@@ -194,24 +199,27 @@ export function evaluateStandardExamForStudent(params: {
     const mark = marksBySubjectId.get(subId);
     const full = toSafeNumber(sub.full_marks || 100);
     const obtained = getEffectiveObtained(mark);
-    const passMark = resolvePassMark(sub.full_marks, sub.pass_marks);
+    const passMark = resolvePassMark(sub.pass_marks, full);
     const isOptional = Boolean(sub.is_optional);
 
     const compFail = isHighSchool
-      ? getHighSchoolComponentFailureDetails(sub, mark)
-      : { hasAnyFailure: false };
+      ? getHighSchoolComponentFailureDetails(sub, {
+          cq: mark?.cq_marks,
+          mcq: mark?.mcq_marks,
+          practical: mark?.practical_marks,
+        })
+      : { anyFailed: false };
 
     const pct = full > 0 ? (obtained / full) * 100 : 0;
-    const isSubFailed = compFail.hasAnyFailure || obtained < passMark;
-    const gradeInfo = isSubFailed
-      ? { grade: "F", point: 0 }
-      : getSubjectGradeAndPoint(pct);
+    const isSubFailed = compFail.anyFailed || obtained < passMark;
+    const gradeInfo = getSubjectGradeAndPoint(pct, !isSubFailed);
+    const gradePoint = isSubFailed ? 0 : (Number(gradeInfo.gpa) || 0);
 
     if (isOptional) {
       // Optional / 4th subject NEVER fails the student
       totalObtained += getOptionalBonusMarks(obtained, full);
-      if (gradeInfo.point > 2) {
-        optionalPointBonus += gradeInfo.point - 2;
+      if (gradePoint > 2) {
+        optionalPointBonus += gradePoint - 2;
       }
     } else {
       totalObtained += obtained;
@@ -220,7 +228,7 @@ export function evaluateStandardExamForStudent(params: {
       if (isSubFailed) {
         failedSubjects += 1;
       } else {
-        compulsoryPointSum += gradeInfo.point;
+        compulsoryPointSum += gradePoint;
       }
     }
   }

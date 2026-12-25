@@ -25,6 +25,7 @@ import {
 } from '../utils/coachingHelper';
 import { AdmissionInquiryManager } from '../components/coaching/AdmissionInquiryManager';
 import { fetchStudentsForAcademicYear } from '../utils/historicalYearStudents';
+import { fetchBranchesCached } from '../utils/branchCache';
 
 interface StudentsProps {
   selectedClass: Class;
@@ -100,17 +101,8 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
       return;
     }
     try {
-      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch('/api/branches', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          action: 'get-branches',
-          institutionId: effectiveInstitutionId
-        })
-      });
-      if (!res.ok) return;
-      const data = await res.json();
+      const data = await fetchBranchesCached(effectiveInstitutionId);
+      if (!data) return;
       const activeChildren: TransferBranchOption[] = (data.branches || [])
         .filter((b: any) => !b.isMain && b.status !== 'suspended' && b.is_active !== false)
         .map((b: any) => ({
