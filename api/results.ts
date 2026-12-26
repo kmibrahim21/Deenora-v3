@@ -1,11 +1,16 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
+import { getSupabaseAdmin } from '../lib/supabase-admin.js';
+import {
+  applyStrictCors,
+  verifySupabaseBearerUser,
+  authorizeUserForInstitution,
+} from '../lib/api-security.js';
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
-  res.setHeader('Access-Control-Allow-Credentials', 'true');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS,PATCH,DELETE,POST,PUT');
-  res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=60, stale-while-revalidate=120');
-  res.setHeader('Access-Control-Allow-Headers', 'X-CSRF-Token, X-Requested-With, Accept, Accept-Version, Content-Length, Content-MD5, Content-Type, Date, X-Api-Version');
+  applyStrictCors(req, res, 'GET,OPTIONS');
+  res.setHeader('Cache-Control', 'private, no-store, max-age=0');
 
   if (req.method === 'OPTIONS') {
     return res.status(200).end();
@@ -16,83 +21,97 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   try {
+    const supabase = getSupabaseAdmin();
+    const authRes = await verifySupabaseBearerUser(req, supabase);
+    if (!authRes.ok || !authRes.user) {
+      return res.status(401).json({ success: false, message: 'Unauthorized' });
+    }
+
     const student_id = req.query.student_id || req.query.studentId || req.query.student || req.query.id;
 
     if (!student_id) {
-      console.error('API Error: Missing student_id. Received query:', req.query);
-      return res.status(400).json({ 
-        success: false, 
+      return res.status(400).json({
+        success: false,
         message: 'Missing student_id query parameter',
-        received_params: req.query
       });
     }
 
     const cleanStudentId = String(student_id).trim();
-    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-    if (!uuidRegex.test(cleanStudentId)) {
+    if (!UUID_REGEX.test(cleanStudentId)) {
       return res.status(400).json({
         success: false,
-        message: 'Invalid student_id format'
+        message: 'Invalid student_id format',
       });
     }
 
-    const SUPABASE_URL = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
-    const SUPABASE_KEY = process.env.VITE_SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY;
+    // 1. Get student to find institution_id and verify caller belongs to it
+    const { data: studentData, error: studentErr } = await supabase
+      .from('students')
+      .select('institution_id')
+      .eq('id', cleanStudentId)
+      .maybeSingle();
 
-    if (!SUPABASE_URL || !SUPABASE_KEY) {
-      console.error('Missing Supabase configuration in environment variables.');
-      return res.status(500).json({ success: false, message: 'Server configuration error' });
+    if (studentErr) {
+      console.error('Student lookup failed in results API:', studentErr);
+      return res.status(500).json({ success: false, message: 'Database query failed' });
     }
 
-    const headers = {
-      'apikey': SUPABASE_KEY,
-      'Authorization': `Bearer ${SUPABASE_KEY}`,
-      'Content-Type': 'application/json'
-    };
-
-    // 1. Get student to find institution_id
-    const studentRes = await fetch(`${SUPABASE_URL}/rest/v1/students?select=institution_id&id=eq.${cleanStudentId}`, { headers });
-    if (!studentRes.ok) {
-      const errTxt = await studentRes.text();
-      console.error('Student lookup failed:', studentRes.status, errTxt);
-      return res.status(500).json({ success: false, message: `Student lookup failed (${studentRes.status})` });
-    }
-    const studentData = await studentRes.json();
-    if (!studentData || studentData.length === 0) {
+    if (!studentData) {
       return res.status(404).json({ success: false, message: 'Student not found' });
     }
-    const institution_id = studentData[0].institution_id;
+
+    const institution_id = studentData.institution_id;
+    const tenantAuth = await authorizeUserForInstitution(supabase, authRes.user, institution_id);
+    if (!tenantAuth.ok) {
+      return res.status(tenantAuth.status).json({ success: false, message: tenantAuth.error || 'Forbidden' });
+    }
 
     // 2. Get institution result config
-    const instRes = await fetch(`${SUPABASE_URL}/rest/v1/institutions?select=config_json&id=eq.${institution_id}`, { headers });
-    if (!instRes.ok) {
-        const errTxt = await instRes.text();
-        console.error('Institution lookup failed:', instRes.status, errTxt);
-        return res.status(500).json({ success: false, message: `Institution lookup failed (${instRes.status})` });
+    const { data: instData, error: instErr } = await supabase
+      .from('institutions')
+      .select('config_json')
+      .eq('id', institution_id)
+      .maybeSingle();
+
+    if (instErr) {
+      console.error('Institution lookup failed in results API:', instErr);
+      return res.status(500).json({ success: false, message: 'Database query failed' });
     }
-    const instData = await instRes.json();
-    const config = instData[0]?.config_json || {};
+
+    const config = typeof instData?.config_json === 'string'
+      ? (() => { try { return JSON.parse(instData.config_json); } catch { return {}; } })()
+      : (instData?.config_json || {});
     const engine = config.result_engine || 'school';
 
-    let results = [];
+    let results: any[] = [];
 
     // 3. Fetch based on engine
     if (engine === 'befaq') {
-      const marksRes = await fetch(`${SUPABASE_URL}/rest/v1/befaq_results?select=exam_id,subject_id,marks_obtained&student_id=eq.${student_id}&limit=500`, { headers });
-      if (marksRes.ok) {
-        const marks = await marksRes.json();
-        if (!Array.isArray(marks)) throw new Error('Invalid marks data received from database');
-        
-        // Also fetch subjects to join
-        const examIds = [...new Set(marks.map((m: any) => m.exam_id))];
+      const { data: marks, error: marksErr } = await supabase
+        .from('befaq_results')
+        .select('exam_id, subject_id, marks_obtained')
+        .eq('student_id', cleanStudentId)
+        .limit(500);
+
+      if (marksErr) {
+        console.error('Befaq marks lookup failed:', marksErr);
+        return res.status(500).json({ success: false, message: 'Database query failed' });
+      }
+
+      if (Array.isArray(marks)) {
+        const examIds = Array.from(new Set(marks.map((m: any) => m.exam_id).filter(Boolean)));
         let allSubjects: any[] = [];
         if (examIds.length > 0) {
-           const subRes = await fetch(`${SUPABASE_URL}/rest/v1/befaq_subjects?select=id,subject_name,passing_marks,total_marks&exam_id=in.(${examIds.join(',')})&limit=500`, { headers });
-           if (subRes.ok) allSubjects.push(...await subRes.json());
+          const { data: subData } = await supabase
+            .from('befaq_subjects')
+            .select('id, subject_name, passing_marks, total_marks')
+            .in('exam_id', examIds)
+            .limit(500);
+          if (Array.isArray(subData)) allSubjects = subData;
         }
 
         results = marks.map((m: any) => {
-          const subject = allSubjects.find(s => s.id === m.subject_id);
+          const subject = allSubjects.find((s) => s.id === m.subject_id);
           const isPass = m.marks_obtained >= (subject?.passing_marks || 0);
           return {
             exam_id: m.exam_id,
@@ -100,33 +119,49 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             marks_obtained: m.marks_obtained,
             total_marks: subject?.total_marks || 100,
             passing_marks: subject?.passing_marks || 33,
-            status: isPass ? 'Pass' : 'Fail'
+            status: isPass ? 'Pass' : 'Fail',
           };
         });
       }
     } else {
-      // School engine
-      const marksRes = await fetch(`${SUPABASE_URL}/rest/v1/exam_marks?select=exam_id,subject_id,marks_obtained&student_id=eq.${student_id}&limit=500`, { headers });
-      if (marksRes.ok) {
-        const marks = await marksRes.json();
-        if (!Array.isArray(marks)) throw new Error('Invalid marks data received from database');
-        
-        const examIds = [...new Set(marks.map((m: any) => m.exam_id))];
+      const { data: marks, error: marksErr } = await supabase
+        .from('exam_marks')
+        .select('exam_id, subject_id, marks_obtained')
+        .eq('student_id', cleanStudentId)
+        .limit(500);
+
+      if (marksErr) {
+        console.error('School marks lookup failed:', marksErr);
+        return res.status(500).json({ success: false, message: 'Database query failed' });
+      }
+
+      if (Array.isArray(marks)) {
+        const examIds = Array.from(new Set(marks.map((m: any) => m.exam_id).filter(Boolean)));
         let allSubjects: any[] = [];
         let allExams: any[] = [];
-        
+
         if (examIds.length > 0) {
-          const subRes = await fetch(`${SUPABASE_URL}/rest/v1/exam_subjects?select=id,subject_name,full_marks&exam_id=in.(${examIds.join(',')})&limit=500`, { headers });
-          if (subRes.ok) allSubjects.push(...await subRes.json());
-          
-          const exRes = await fetch(`${SUPABASE_URL}/rest/v1/exams?select=id,exam_name&id=in.(${examIds.join(',')})&limit=50`, { headers });
-          if (exRes.ok) allExams.push(...(await exRes.json()));
+          const [{ data: subData }, { data: exData }] = await Promise.all([
+            supabase
+              .from('exam_subjects')
+              .select('id, subject_name, full_marks')
+              .in('exam_id', examIds)
+              .limit(500),
+            supabase
+              .from('exams')
+              .select('id, exam_name')
+              .in('id', examIds)
+              .limit(50),
+          ]);
+          if (Array.isArray(subData)) allSubjects = subData;
+          if (Array.isArray(exData)) allExams = exData;
         }
 
         results = marks.map((m: any) => {
-          const subject = allSubjects.find(s => s.id === m.subject_id);
-          const exam = allExams.find(e => e.id === m.exam_id);
-          const percent = (m.marks_obtained / (subject?.full_marks || 100)) * 100;
+          const subject = allSubjects.find((s) => s.id === m.subject_id);
+          const exam = allExams.find((e) => e.id === m.exam_id);
+          const fullMarks = subject?.full_marks || 100;
+          const percent = (m.marks_obtained / fullMarks) * 100;
           let grade = 'F';
           if (percent >= 80) grade = 'A+';
           else if (percent >= 70) grade = 'A';
@@ -139,20 +174,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             exam: exam?.exam_name || 'Unknown',
             subject: subject?.subject_name || 'Unknown',
             marks_obtained: m.marks_obtained,
-            full_marks: subject?.full_marks || 100,
-            grade
+            full_marks: fullMarks,
+            grade,
           };
         });
       }
     }
 
-    return res.status(200).json({
-      success: true,
-      data: results
-    });
-
-  } catch (error: any) {
-    console.error('API Error:', error);
-    return res.status(500).json({ success: false, message: error.message || 'Internal Server Error' });
+    return res.status(200).json({ success: true, data: results });
+  } catch (error) {
+    console.error('Results API Error:', error);
+    return res.status(500).json({ success: false, message: 'Internal Server Error' });
   }
 }

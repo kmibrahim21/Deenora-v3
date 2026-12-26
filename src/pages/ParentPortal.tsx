@@ -891,13 +891,26 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
     };
   }, [triggerIncomingVoiceAlert]);
 
+  const getParentAuthHeaders = (extraHeaders: Record<string, string> = {}): Record<string, string> => {
+    const headers: Record<string, string> = { ...extraHeaders };
+    try {
+      const parentSession = JSON.parse(localStorage.getItem('parent_session') || '{}');
+      const token = typeof parentSession?.parent_token === 'string' ? parentSession.parent_token.trim() : '';
+      if (token) {
+        headers['Authorization'] = `Bearer ${token}`;
+        headers['x-parent-token'] = token;
+      }
+    } catch {}
+    return headers;
+  };
+
   const handleMarkAsRead = async (notifId: string) => {
     setAppNotifications(prev => prev.map(n => n.id === notifId ? { ...n, is_read: true } : n));
     try {
       await NotificationService.markAsRead([notifId]);
       fetch('/api/parents/mark_read', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getParentAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ notification_ids: [notifId] })
       }).catch(() => {});
     } catch (e) {
@@ -917,7 +930,7 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
       });
       fetch('/api/parents/mark_read', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getParentAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           guardian_phone: activePhone,
           student_id: activeStudentId,
@@ -1081,7 +1094,9 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
       if (sId) url += `&student_id=${encodeURIComponent(sId)}`;
       if (actualRegNo) url += `&reg_no=${encodeURIComponent(actualRegNo)}`;
 
-      const response = await fetch(url);
+      const response = await fetch(url, {
+        headers: getParentAuthHeaders()
+      });
       const data = await response.json();
 
       if (!response.ok) {
@@ -1103,6 +1118,7 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
           guardian_phone: data.student.guardian_phone || phone,
           registration_number: data.student.registration_number,
           institution_id: data.student.institution_id,
+          parent_token: data.parent_token || parentSession.parent_token || '',
           role: 'parent'
         }));
         registerNativePushToken(data.student.id, data.student.guardian_phone || phone, data.student.institution_id);
@@ -1124,6 +1140,7 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
   };
 
   const handleLogout = () => {
+    fetch('/api/parents/logout', { method: 'POST' }).catch(() => {});
     localStorage.removeItem('parent_session');
     hardReload();
   };
@@ -1162,7 +1179,7 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
     try {
       const response = await fetch('/api/parents?action=submit_feedback', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getParentAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           student_id: targetStudentId,
           institution_id: targetInstId,

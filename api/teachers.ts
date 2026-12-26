@@ -1,5 +1,14 @@
 
 import { getSupabaseAdmin } from '../lib/supabase-admin.js';
+import {
+  applyStrictCors,
+  getClientIp,
+  normalizePhoneDigits,
+  isLoginCoolingDown,
+  recordLoginFailure,
+  clearLoginFailures,
+  BRUTE_FORCE_BANGLA_MSG,
+} from '../lib/api-security.js';
 import * as crypto from 'crypto';
 
 const supabase = getSupabaseAdmin();
@@ -208,6 +217,13 @@ async function authorizeInstitutionCaller(
 }
 
 export default async function handler(req, res) {
+  applyStrictCors(req, res, 'GET,POST,PUT,DELETE,OPTIONS');
+  res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+
+  if (req.method === 'OPTIONS') {
+    return res.status(200).end();
+  }
+
   const url = new URL(req.url || '', `http://${req.headers.host || 'localhost'}`);
   let pathname = url.pathname;
   if (pathname.endsWith('/')) pathname = pathname.slice(0, -1);
@@ -244,7 +260,15 @@ export default async function handler(req, res) {
         return res.status(400).json({ error: 'Mobile and password are required' });
       }
 
+      const clientIp = getClientIp(req);
       const cleanMobile = String(mobile || '').trim();
+      const normMobileKey = normalizePhoneDigits(cleanMobile).slice(-10) || cleanMobile.toLowerCase();
+
+      const cooldown = isLoginCoolingDown(clientIp, normMobileKey, 'teacher_login');
+      if (cooldown.blocked) {
+        return res.status(429).json({ error: BRUTE_FORCE_BANGLA_MSG });
+      }
+
       const passwordHash = crypto.createHash('sha256').update(String(password).trim()).digest('hex');
 
       const { data: teacher, error } = await supabase.rpc('check_teacher_login', { 
@@ -254,8 +278,14 @@ export default async function handler(req, res) {
 
       if (error) throw error;
       if (!teacher || teacher.length === 0) {
+        const failState = recordLoginFailure(clientIp, normMobileKey, 'teacher_login');
+        if (failState.blocked) {
+          return res.status(429).json({ error: BRUTE_FORCE_BANGLA_MSG });
+        }
         return res.status(401).json({ error: 'Invalid mobile number or password' });
       }
+
+      clearLoginFailures(clientIp, normMobileKey, 'teacher_login');
       const teacherData = teacher[0];
       let parsedPermissions = teacherData.permissions || {};
       if (typeof teacherData.permissions === 'string') {

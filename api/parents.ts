@@ -8,8 +8,29 @@ import {
   getSubjectGradeAndPoint,
   getOptionalBonusMarks,
 } from '../src/utils/resultCalculations.js';
+import {
+  applyStrictCors,
+  getClientIp,
+  checkSlidingRateLimit,
+  resetSlidingRateLimit,
+  signParentToken,
+  verifyParentToken,
+  extractParentTokenFromReq,
+  setParentSessionCookie,
+  clearParentSessionCookie,
+  phonesEquivalent,
+  PARENT_RATE_LIMIT_BANGLA_MSG,
+  PARENT_RELOGIN_BANGLA_MSG,
+} from '../lib/api-security.js';
 
 const supabase = getSupabaseAdmin();
+
+const PARENT_LOGIN_FAIL_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
+const PARENT_LOGIN_MAX_FAILS_PER_IP = 10;
+const PARENT_LEGACY_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
+const PARENT_LEGACY_MAX_REQ_PER_IP = 8;
+const PARENT_AUTH_WINDOW_MS = 60 * 1000; // 1 minute
+const PARENT_AUTH_MAX_REQ_PER_MIN = 60;
 
 function roundTwo(val: number): number {
   return Math.round(val * 100) / 100;
@@ -412,6 +433,13 @@ function isFeedbackRecord(row: any, parsed?: Record<string, any>): boolean {
 }
 
 export default async function handler(req, res) {
+  applyStrictCors(req, res, 'GET,POST,OPTIONS');
+  res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+
+  if (req.method === 'OPTIONS') {
+    return res.status(200).end();
+  }
+
   const url = new URL(req.url || '', `http://${req.headers.host || 'localhost'}`);
   let pathname = url.pathname;
   if (pathname.endsWith('/')) pathname = pathname.slice(0, -1);
@@ -428,7 +456,15 @@ export default async function handler(req, res) {
 
   console.log(`Parents API: ${req.method} ${pathname} (action: ${action})`);
 
+  const clientIp = getClientIp(req);
+  const rawParentToken = extractParentTokenFromReq(req);
+  const verifiedParentToken = rawParentToken ? verifyParentToken(rawParentToken) : null;
+
   try {
+    if (action === 'logout') {
+      clearParentSessionCookie(res);
+      return res.status(200).json({ success: true });
+    }
     
     if (req.body && typeof req.body === 'string' && req.body.trim().startsWith('{')) {
       try { req.body = JSON.parse(req.body); } catch (e) {}
@@ -438,12 +474,46 @@ export default async function handler(req, res) {
 
     if (action === 'mark_notifications_read' || action === 'mark_read') {
       const { notification_ids, guardian_phone, student_id } = body;
+
+      if (verifiedParentToken) {
+        const tokRl = checkSlidingRateLimit(`parent_tok_rl:${verifiedParentToken.phone}:${clientIp}`, PARENT_AUTH_MAX_REQ_PER_MIN, PARENT_AUTH_WINDOW_MS);
+        if (!tokRl.allowed) {
+          return res.status(429).json({ error: PARENT_RATE_LIMIT_BANGLA_MSG });
+        }
+        if (student_id && !verifiedParentToken.student_ids.includes(String(student_id).trim())) {
+          return res.status(403).json({ error: 'অননুমোদিত অনুরোধ।' });
+        }
+        if (guardian_phone && !phonesEquivalent(String(guardian_phone), verifiedParentToken.phone)) {
+          return res.status(403).json({ error: 'অননুমোদিত অনুরোধ।' });
+        }
+      } else {
+        const legacyRl = checkSlidingRateLimit(`parent_legacy_ip:${clientIp}`, PARENT_LEGACY_MAX_REQ_PER_IP, PARENT_LEGACY_WINDOW_MS);
+        if (!legacyRl.allowed) {
+          return res.status(401).json({ error: PARENT_RELOGIN_BANGLA_MSG, code: 'SESSION_EXPIRED' });
+        }
+      }
+
       try {
         if (Array.isArray(notification_ids) && notification_ids.length > 0) {
-          await supabase
+          let q = supabase
             .from('app_notifications')
             .update({ is_read: true })
             .in('id', notification_ids);
+          if (verifiedParentToken) {
+            const scopeConds = verifiedParentToken.student_ids
+              .filter((id) => UUID_REGEX.test(id))
+              .map((id) => `student_id.eq.${id}`);
+            const last10 = verifiedParentToken.phone.slice(-10);
+            if (last10.length >= 10) scopeConds.push(`guardian_phone.ilike.%${last10}`);
+            if (scopeConds.length > 0) q = q.or(scopeConds.join(','));
+          } else if (student_id && UUID_REGEX.test(String(student_id).trim())) {
+            q = q.eq('student_id', String(student_id).trim());
+          } else if (guardian_phone) {
+            q = q.eq('guardian_phone', String(guardian_phone).trim());
+          } else {
+            return res.status(401).json({ error: PARENT_RELOGIN_BANGLA_MSG, code: 'SESSION_EXPIRED' });
+          }
+          await q;
         } else if (guardian_phone || student_id) {
           let q = supabase.from('app_notifications').update({ is_read: true }).eq('is_read', false);
           if (student_id) q = q.eq('student_id', student_id);
@@ -452,7 +522,7 @@ export default async function handler(req, res) {
         }
         return res.status(200).json({ success: true });
       } catch (markErr: any) {
-        return res.status(500).json({ error: markErr.message });
+        return res.status(500).json({ error: 'বিজ্ঞপ্তি আপডেট করতে সমস্যা হয়েছে।' });
       }
     }
 
@@ -468,6 +538,24 @@ export default async function handler(req, res) {
       const cleanSubject = sanitizeFeedbackText(body.subject, 140, false);
       const cleanDetails = sanitizeFeedbackText(body.details, 1500, true);
       const isAnonymous = Boolean(body.is_anonymous);
+
+      if (verifiedParentToken) {
+        const tokRl = checkSlidingRateLimit(`parent_tok_rl:${verifiedParentToken.phone}:${clientIp}`, PARENT_AUTH_MAX_REQ_PER_MIN, PARENT_AUTH_WINDOW_MS);
+        if (!tokRl.allowed) {
+          return res.status(429).json({ error: PARENT_RATE_LIMIT_BANGLA_MSG });
+        }
+        if (reqStudentId && !verifiedParentToken.student_ids.includes(reqStudentId)) {
+          return res.status(403).json({ error: 'অননুমোদিত অনুরোধ।' });
+        }
+        if (rawGuardianPhone && !phonesEquivalent(rawGuardianPhone, verifiedParentToken.phone)) {
+          return res.status(403).json({ error: 'অননুমোদিত অনুরোধ।' });
+        }
+      } else {
+        const legacyRl = checkSlidingRateLimit(`parent_legacy_ip:${clientIp}`, PARENT_LEGACY_MAX_REQ_PER_IP, PARENT_LEGACY_WINDOW_MS);
+        if (!legacyRl.allowed) {
+          return res.status(401).json({ error: PARENT_RELOGIN_BANGLA_MSG, code: 'SESSION_EXPIRED' });
+        }
+      }
 
       if (!UUID_REGEX.test(reqStudentId) || !UUID_REGEX.test(reqInstitutionId)) {
         return res.status(400).json({ error: 'শিক্ষার্থী বা প্রতিষ্ঠানের আইডি সঠিক নয়।' });
@@ -574,19 +662,63 @@ export default async function handler(req, res) {
     const { phone, reg_no, student_id } = body;
     const rawPhone = String(phone || req.query.phone || url.searchParams.get('phone') || '').trim();
     const rawRegNo = String(reg_no || req.query.reg_no || url.searchParams.get('reg_no') || '').trim();
-    const qPhone = toEnDigits(rawPhone);
+    const qPhone = toEnDigits(rawPhone || (action === 'data' && verifiedParentToken ? verifiedParentToken.phone : ''));
     const qRegNo = toEnDigits(rawRegNo);
-    const qStudentId = String(student_id || req.query.student_id || url.searchParams.get('student_id') || '').trim();
+    const qStudentId = String(
+      student_id ||
+      req.query.student_id ||
+      url.searchParams.get('student_id') ||
+      (action === 'data' && !rawRegNo && verifiedParentToken?.student_ids?.[0] ? verifiedParentToken.student_ids[0] : '')
+    ).trim();
 
     const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     const validStudentId = UUID_RE.test(qStudentId) ? qStudentId : '';
 
+    if (action === 'login') {
+      const loginRl = checkSlidingRateLimit(
+        `parent_login_fail_ip:${clientIp}`,
+        PARENT_LOGIN_MAX_FAILS_PER_IP,
+        PARENT_LOGIN_FAIL_WINDOW_MS,
+        false
+      );
+      if (!loginRl.allowed) {
+        return res.status(429).json({ error: PARENT_RATE_LIMIT_BANGLA_MSG });
+      }
+    } else if (action === 'data') {
+      if (verifiedParentToken) {
+        const tokRl = checkSlidingRateLimit(
+          `parent_tok_rl:${verifiedParentToken.phone}:${clientIp}`,
+          PARENT_AUTH_MAX_REQ_PER_MIN,
+          PARENT_AUTH_WINDOW_MS
+        );
+        if (!tokRl.allowed) {
+          return res.status(429).json({ error: PARENT_RATE_LIMIT_BANGLA_MSG });
+        }
+        if (rawPhone && !phonesEquivalent(qPhone, verifiedParentToken.phone)) {
+          return res.status(403).json({ error: PARENT_RELOGIN_BANGLA_MSG, code: 'SESSION_MISMATCH' });
+        }
+        if (validStudentId && !verifiedParentToken.student_ids.includes(validStudentId)) {
+          return res.status(403).json({ error: PARENT_RELOGIN_BANGLA_MSG, code: 'SESSION_MISMATCH' });
+        }
+      } else {
+        // Graceful migration window for already-logged-in parents without a token yet
+        const legacyRl = checkSlidingRateLimit(
+          `parent_legacy_ip:${clientIp}`,
+          PARENT_LEGACY_MAX_REQ_PER_IP,
+          PARENT_LEGACY_WINDOW_MS
+        );
+        if (!legacyRl.allowed) {
+          return res.status(401).json({ error: PARENT_RELOGIN_BANGLA_MSG, code: 'SESSION_EXPIRED' });
+        }
+      }
+    }
+
     if (!qPhone || (!qRegNo && !validStudentId)) {
-      console.warn('Parents API: Missing or invalid credentials', { qPhone, qRegNo, qStudentId });
+      console.warn('Parents API: Missing or invalid credentials', { hasPhone: Boolean(qPhone), hasRegNo: Boolean(qRegNo), hasStudentId: Boolean(validStudentId) });
       return res.status(400).json({ error: 'Phone and Registration Number or valid Student ID are required' });
     }
 
-    console.log(`Parents API: Looking up student with Phone: ${qPhone}, Reg No: ${qRegNo}, Student ID: ${qStudentId}`);
+    console.log(`Parents API: Looking up student (action: ${action})`);
 
     // Lookup student by student_id or credentials (registration_number, roll, or PIN)
     let student: any = null;
@@ -655,9 +787,24 @@ export default async function handler(req, res) {
     }
 
     if (!student) {
+      if (action === 'login') {
+        const failRl = checkSlidingRateLimit(
+          `parent_login_fail_ip:${clientIp}`,
+          PARENT_LOGIN_MAX_FAILS_PER_IP,
+          PARENT_LOGIN_FAIL_WINDOW_MS,
+          true
+        );
+        if (!failRl.allowed) {
+          return res.status(429).json({ error: PARENT_RATE_LIMIT_BANGLA_MSG });
+        }
+      }
       return res.status(404).json({ 
         error: 'প্রদত্ত মোবাইল নম্বর বা আইডি দিয়ে কোনো শিক্ষার্থী পাওয়া যায়নি। অনুগ্রহ করে সঠিক তথ্য দিন।' 
       });
+    }
+
+    if (action === 'login') {
+      resetSlidingRateLimit(`parent_login_fail_ip:${clientIp}`);
     }
 
     if (student.is_active === false) {
@@ -1639,7 +1786,18 @@ export default async function handler(req, res) {
         institutions: sanitizedInstitution,
       };
 
+      const authorizedStudentIds = Array.from(
+        new Set([student.id, ...(children || []).map((c: any) => c?.id)].filter(Boolean).map(String))
+      );
+      const parentToken = signParentToken({
+        phone: student.guardian_phone || qPhone,
+        institution_id: student.institution_id,
+        student_ids: authorizedStudentIds,
+      });
+      setParentSessionCookie(res, parentToken);
+
       return res.status(200).json({
+        parent_token: parentToken,
         student: sanitizedStudent,
         children,
         attendance: attendance || [],

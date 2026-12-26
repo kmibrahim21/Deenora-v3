@@ -1,11 +1,16 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
+import { getSupabaseAdmin } from '../lib/supabase-admin.js';
+import {
+  applyStrictCors,
+  verifySupabaseBearerUser,
+  authorizeUserForInstitution,
+} from '../lib/api-security.js';
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
-  res.setHeader('Access-Control-Allow-Credentials', 'true');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS,PATCH,DELETE,POST,PUT');
-  res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=60, stale-while-revalidate=120');
-  res.setHeader('Access-Control-Allow-Headers', 'X-CSRF-Token, X-Requested-With, Accept, Accept-Version, Content-Length, Content-MD5, Content-Type, Date, X-Api-Version');
+  applyStrictCors(req, res, 'GET,OPTIONS');
+  res.setHeader('Cache-Control', 'private, no-store, max-age=0');
 
   if (req.method === 'OPTIONS') {
     return res.status(200).end();
@@ -16,63 +21,68 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   try {
+    const supabase = getSupabaseAdmin();
+    const authRes = await verifySupabaseBearerUser(req, supabase);
+    if (!authRes.ok || !authRes.user) {
+      return res.status(401).json({ success: false, message: 'Unauthorized' });
+    }
+
     const student_id = req.query.student_id || req.query.studentId || req.query.student || req.query.id;
 
     if (!student_id) {
-      console.error('API Error: Missing student_id. Received query:', req.query);
-      return res.status(400).json({ 
-        success: false, 
+      return res.status(400).json({
+        success: false,
         message: 'Missing student_id query parameter',
-        received_params: req.query
       });
     }
 
     const cleanStudentId = String(student_id).trim();
-    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-    if (!uuidRegex.test(cleanStudentId)) {
+    if (!UUID_REGEX.test(cleanStudentId)) {
       return res.status(400).json({
         success: false,
-        message: 'Invalid student_id format'
+        message: 'Invalid student_id format',
       });
     }
 
-    const SUPABASE_URL = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
-    const SUPABASE_KEY = process.env.VITE_SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY;
+    // Verify target student exists and caller belongs to its institution
+    const { data: studentRow, error: studentErr } = await supabase
+      .from('students')
+      .select('id, institution_id')
+      .eq('id', cleanStudentId)
+      .maybeSingle();
 
-    if (!SUPABASE_URL || !SUPABASE_KEY) {
-      console.error('Missing Supabase configuration in environment variables.');
-      return res.status(500).json({ success: false, message: 'Server configuration error' });
+    if (studentErr) {
+      console.error('Student lookup error in attendance API:', studentErr);
+      return res.status(500).json({ success: false, message: 'Database query failed' });
     }
 
-    // Fetch attendance from Supabase, order by date desc. Optimize select to prevent huge payloads
-    const url = `${SUPABASE_URL}/rest/v1/attendance?select=id,date,status,session,late_minutes&student_id=eq.${cleanStudentId}&order=date.desc&limit=100`;
-    const response = await fetch(url, {
-      headers: {
-        'apikey': SUPABASE_KEY,
-        'Authorization': `Bearer ${SUPABASE_KEY}`,
-        'Content-Type': 'application/json'
-      }
-    });
-
-    if (!response.ok) {
-        const errorText = await response.text();
-        console.error('Supabase Attendance Query Error:', response.status, errorText);
-        return res.status(500).json({ 
-          success: false, 
-          message: `Database query failed (${response.status})`,
-          debug: process.env.NODE_ENV !== 'production' ? errorText : undefined
-        });
+    if (!studentRow) {
+      return res.status(404).json({ success: false, message: 'Student not found' });
     }
 
-    const data = await response.json();
+    const tenantAuth = await authorizeUserForInstitution(supabase, authRes.user, studentRow.institution_id);
+    if (!tenantAuth.ok) {
+      return res.status(tenantAuth.status).json({ success: false, message: tenantAuth.error || 'Forbidden' });
+    }
+
+    const { data, error: attErr } = await supabase
+      .from('attendance')
+      .select('id, date, status, session, late_minutes')
+      .eq('student_id', cleanStudentId)
+      .order('date', { ascending: false })
+      .limit(100);
+
+    if (attErr) {
+      console.error('Supabase Attendance Query Error:', attErr);
+      return res.status(500).json({ success: false, message: 'Database query failed' });
+    }
 
     return res.status(200).json({
       success: true,
-      data: Array.isArray(data) ? data : []
+      data: Array.isArray(data) ? data : [],
     });
-
-  } catch (error: any) {
-    console.error('API Error:', error);
-    return res.status(500).json({ success: false, message: error.message || 'Internal Server Error' });
+  } catch (error) {
+    console.error('Attendance API Error:', error);
+    return res.status(500).json({ success: false, message: 'Internal Server Error' });
   }
 }

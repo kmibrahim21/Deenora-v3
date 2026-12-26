@@ -408,6 +408,7 @@ const Auth: React.FC<AuthProps> = ({ lang }) => {
           guardian_phone: data.student.guardian_phone,
           registration_number: data.student.registration_number,
           institution_id: data.student.institution_id,
+          parent_token: data.parent_token || '',
           role: 'parent'
         }));
         if (data.institution?.name) {

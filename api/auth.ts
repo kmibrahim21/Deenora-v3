@@ -1,5 +1,12 @@
 import { VercelRequest, VercelResponse } from '@vercel/node';
 import { getSupabaseAdmin } from '../lib/supabase-admin.js';
+import {
+  applyStrictCors,
+  isLoginCoolingDown,
+  recordLoginFailure,
+  clearLoginFailures,
+  BRUTE_FORCE_BANGLA_MSG,
+} from '../lib/api-security.js';
 import * as crypto from 'crypto';
 import https from 'https';
 
@@ -291,6 +298,13 @@ async function findAdminAccountByPhone(inputPhone: string): Promise<AdminAccount
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
+  applyStrictCors(req, res, 'POST,OPTIONS');
+  res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+
+  if (req.method === 'OPTIONS') {
+    return res.status(200).end();
+  }
+
   const { action } = req.body || {};
   const supabase = getSupabaseAdmin();
 
@@ -441,7 +455,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(400).json({ error: 'ইমেইল এবং পাসওয়ার্ড দেওয়া আবশ্যক।' });
     }
 
+    const clientIp = getClientIp(req);
     const cleanEmail = String(email).trim().toLowerCase();
+
+    const cooldown = isLoginCoolingDown(clientIp, cleanEmail, 'auth_login');
+    if (cooldown.blocked) {
+      return res.status(429).json({ error: BRUTE_FORCE_BANGLA_MSG });
+    }
+
     const rawPassword = String(password);
     const normalizeShortAuthPassword = (raw: string) =>
       raw.length > 0 && raw.length < 6 ? `${raw}__dnra` : raw;
@@ -467,16 +488,22 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       }
 
       if (authError || !authData?.user) {
-        console.error('Server-side auth login error:', authError);
         const errMsg = authError?.message || '';
+        const failState = recordLoginFailure(clientIp, cleanEmail, 'auth_login');
+        if (failState.blocked) {
+          return res.status(429).json({ error: BRUTE_FORCE_BANGLA_MSG });
+        }
+        console.error('Server-side auth login error:', errMsg);
         if (errMsg.includes('Invalid login credentials')) {
           return res.status(400).json({ error: 'ভুল পাসওয়ার্ড অথবা ইমেইল দিয়েছেন।' });
         }
         if (errMsg.includes('Email not confirmed')) {
           return res.status(400).json({ error: 'ইমেইল এখনও ভেরিফাই করা হয়নি।' });
         }
-        return res.status(400).json({ error: authError?.message || 'লগইন ফেইল্ড হয়েছে।' });
+        return res.status(400).json({ error: 'লগইন ফেইল্ড হয়েছে।' });
       }
+
+      clearLoginFailures(clientIp, cleanEmail, 'auth_login');
 
       return res.status(200).json({
         success: true,
@@ -485,7 +512,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       });
     } catch (err: any) {
       console.error('Auth handler login exception:', err);
-      return res.status(500).json({ error: err.message || 'সার্ভারে সমস্যা হচ্ছে, অনুগ্রহ করে পরে চেষ্টা করুন।' });
+      return res.status(500).json({ error: 'সার্ভারে সমস্যা হচ্ছে, অনুগ্রহ করে পরে চেষ্টা করুন।' });
     }
   }
 

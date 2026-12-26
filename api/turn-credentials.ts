@@ -1,12 +1,11 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import crypto from 'node:crypto';
 import { getSupabaseAdmin } from '../lib/supabase-admin.js';
+import { applyStrictCors } from '../lib/api-security.js';
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
-  // CORS handling
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Parent-Phone');
+  applyStrictCors(req, res, 'GET, OPTIONS', 'Authorization, Content-Type, X-Parent-Phone');
+  res.setHeader('Cache-Control', 'private, no-store, max-age=0');
 
   if (req.method === 'OPTIONS') {
     return res.status(200).end();
