@@ -280,7 +280,7 @@ export function evaluateBefaqExamForStudent(params: {
       const full = toSafeNumber(m.full_marks || 100);
       totalObtained += obt;
       totalFull += full;
-      const pm = resolvePassMark(full, m.pass_marks);
+      const pm = resolvePassMark(m.pass_marks, full);
       if (obt < pm) failedSubjects += 1;
     });
     const percentage = totalFull > 0 ? (totalObtained / totalFull) * 100 : 0;
@@ -306,7 +306,7 @@ export function evaluateBefaqExamForStudent(params: {
     const mark = marksBySubjectId.get(String(sub.id));
     const full = toSafeNumber(sub.full_marks || 100);
     const obt = toSafeNumber(mark?.marks_obtained);
-    const passMark = resolvePassMark(full, sub.pass_marks);
+    const passMark = resolvePassMark(sub.pass_marks, full);
     const isOptional = Boolean(sub.is_optional);
 
     if (isOptional) {
@@ -432,21 +432,38 @@ export function assignMeritAndRolls<T extends Record<string, any>>(
   rows: T[],
   options: {
     rollMode: RollMode;
-    existingMaxRollByClass: Record<string, number>;
+    existingMaxRollByClass?: Record<string, number>;
+    occupiedRollsByClass?: Record<string, number[]>;
     isGradingSystem: boolean;
   },
 ): T[] {
-  const { rollMode, existingMaxRollByClass, isGradingSystem } = options;
+  const { rollMode, occupiedRollsByClass, isGradingSystem } = options;
 
-  // Group promoted students by target next_class_id (and graduated by current_class_id for merit badge display)
+  // Group selected promoted/retained students by target next_class_id
+  // and selected graduated students by current_class_id for merit badge display
   const promotedByTargetClass = new Map<string, number[]>();
+  const retainedByTargetClass = new Map<string, number[]>();
   const graduatedByCurrentClass = new Map<string, number[]>();
 
   rows.forEach((row, idx) => {
-    if (row.result_status === "promoted" && row.next_class_id && row.next_class_id !== "graduated") {
+    if (row.selected === false) return;
+
+    if (
+      row.result_status === "promoted" &&
+      row.next_class_id &&
+      row.next_class_id !== "graduated"
+    ) {
       const list = promotedByTargetClass.get(row.next_class_id) || [];
       list.push(idx);
       promotedByTargetClass.set(row.next_class_id, list);
+    } else if (
+      row.result_status === "retained" &&
+      row.next_class_id &&
+      row.next_class_id !== "graduated"
+    ) {
+      const list = retainedByTargetClass.get(row.next_class_id) || [];
+      list.push(idx);
+      retainedByTargetClass.set(row.next_class_id, list);
     } else if (row.result_status === "graduated" && row.current_class_id) {
       const list = graduatedByCurrentClass.get(row.current_class_id) || [];
       list.push(idx);
@@ -480,6 +497,15 @@ export function assignMeritAndRolls<T extends Record<string, any>>(
     return String(a.student_name || "").localeCompare(String(b.student_name || ""));
   };
 
+  const compareByExistingRoll = (idxA: number, idxB: number): number => {
+    const a = rows[idxA];
+    const b = rows[idxB];
+    const rollA = Number(normalizeDigitsToAscii(String(a.roll ?? ""))) || 999999;
+    const rollB = Number(normalizeDigitsToAscii(String(b.roll ?? ""))) || 999999;
+    if (rollA !== rollB) return rollA - rollB;
+    return String(a.student_name || "").localeCompare(String(b.student_name || ""));
+  };
+
   const nextRows = rows.map((row) => ({
     ...row,
     merit_position: null as number | null,
@@ -487,16 +513,54 @@ export function assignMeritAndRolls<T extends Record<string, any>>(
       row.roll !== undefined && row.roll !== null ? String(row.roll) : "",
   }));
 
-  promotedByTargetClass.forEach((indices, targetClassId) => {
-    const sorted = [...indices].sort(compareByMerit);
-    const baseOffset = existingMaxRollByClass[targetClassId] || 0;
-    sorted.forEach((rowIdx, rankIdx) => {
+  const targetClassIds = new Set<string>([
+    ...promotedByTargetClass.keys(),
+    ...retainedByTargetClass.keys(),
+  ]);
+
+  targetClassIds.forEach((targetClassId) => {
+    const usedRolls = new Set<number>();
+    const preOccupied = occupiedRollsByClass?.[targetClassId] || [];
+    preOccupied.forEach((r) => {
+      if (Number.isFinite(r) && r > 0) usedRolls.add(Math.trunc(r));
+    });
+
+    const pickNextAvailableRoll = (startAt = 1): number => {
+      let candidate = startAt > 0 ? startAt : 1;
+      while (usedRolls.has(candidate)) {
+        candidate += 1;
+      }
+      usedRolls.add(candidate);
+      return candidate;
+    };
+
+    // Priority 1: Selected incoming promoted students get merit rolls 1, 2, 3...
+    const promotedIndices = promotedByTargetClass.get(targetClassId) || [];
+    const sortedPromoted = [...promotedIndices].sort(compareByMerit);
+    let nextCandidate = 1;
+    sortedPromoted.forEach((rowIdx, rankIdx) => {
       const rank = rankIdx + 1;
       nextRows[rowIdx].merit_position = rank;
       if (rollMode === "merit_rank") {
-        nextRows[rowIdx].new_roll = String(baseOffset + rank);
+        const assigned = pickNextAvailableRoll(nextCandidate);
+        nextRows[rowIdx].new_roll = String(assigned);
+        nextCandidate = assigned + 1;
       }
     });
+
+    // Priority 2: Retained students staying in this class get subsequent unused rolls
+    // so they never steal Roll 1 from Merit #1 when rollMode === "merit_rank"
+    if (rollMode === "merit_rank") {
+      const retainedIndices = retainedByTargetClass.get(targetClassId) || [];
+      if (retainedIndices.length > 0 && sortedPromoted.length > 0) {
+        const sortedRetained = [...retainedIndices].sort(compareByExistingRoll);
+        sortedRetained.forEach((rowIdx) => {
+          const assigned = pickNextAvailableRoll(nextCandidate);
+          nextRows[rowIdx].new_roll = String(assigned);
+          nextCandidate = assigned + 1;
+        });
+      }
+    }
   });
 
   graduatedByCurrentClass.forEach((indices) => {

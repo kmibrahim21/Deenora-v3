@@ -30,11 +30,50 @@ const EPS_DEMO_SANDBOX_CREDS: EpsCredentials = {
 };
 
 function sanitizeCompact(val?: string | null): string {
-  return String(val || '').replace(/[\s\u00A0]+/g, '').trim();
+  return String(val || '')
+    .replace(/[\u200B-\u200D\uFEFF\s\u00A0]+/g, '')
+    .trim();
 }
 
 function sanitizePassword(val?: string | null): string {
-  return String(val || '').replace(/^\u00A0+|\u00A0+$/g, '').trim();
+  return String(val || '')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/^\u00A0+|\u00A0+$/g, '')
+    .trim();
+}
+
+function maskUserName(val?: string | null): string {
+  const clean = sanitizeCompact(val);
+  if (!clean) return '(empty)';
+  const atIdx = clean.indexOf('@');
+  if (atIdx > 1) {
+    return `${clean.slice(0, 2)}***${clean.slice(atIdx)}`;
+  }
+  if (clean.length <= 3) return '***';
+  return `${clean.slice(0, 2)}***${clean.slice(-1)}`;
+}
+
+interface EpsApiError extends Error {
+  isEpsAuthError?: boolean;
+  httpStatus?: number;
+  rawEpsMessage?: string;
+}
+
+function isAuthErrorPayload(status: number, message: string): boolean {
+  const msg = String(message || '').toLowerCase();
+  if (status === 401 || status === 403) return true;
+  return (
+    msg.includes('invalid login') ||
+    msg.includes('invalid credential') ||
+    msg.includes('invalid user') ||
+    msg.includes('invalid password') ||
+    msg.includes('unauthorized') ||
+    msg.includes('authentication failed') ||
+    msg.includes('account locked') ||
+    msg.includes('locked out') ||
+    msg.includes('invalid hash') ||
+    msg.includes('hash mismatch')
+  );
 }
 
 function parseConfigJson(cfg: any): Record<string, any> {
@@ -68,13 +107,13 @@ function encryptEpsVault(obj: EpsVaultData): string {
   return `v1:${iv.toString('hex')}:${authTag.toString('hex')}:${encrypted.toString('hex')}`;
 }
 
-function decryptEpsVault(cipherStr?: string | null): EpsVaultData {
+function decryptEpsVaultDetailed(cipherStr?: string | null): { data: EpsVaultData; decryptFailed: boolean } {
   if (!cipherStr || typeof cipherStr !== 'string' || !cipherStr.startsWith('v1:')) {
-    return {};
+    return { data: {}, decryptFailed: false };
   }
   try {
     const parts = cipherStr.split(':');
-    if (parts.length !== 4) return {};
+    if (parts.length !== 4) return { data: {}, decryptFailed: true };
     const [, ivHex, authTagHex, encryptedHex] = parts;
     const key = getVaultKey();
     const iv = Buffer.from(ivHex, 'hex');
@@ -84,11 +123,18 @@ function decryptEpsVault(cipherStr?: string | null): EpsVaultData {
     decipher.setAuthTag(authTag);
     const decrypted = Buffer.concat([decipher.update(encrypted), decipher.final()]).toString('utf8');
     const parsed = JSON.parse(decrypted);
-    return parsed && typeof parsed === 'object' ? parsed : {};
+    return {
+      data: parsed && typeof parsed === 'object' ? parsed : {},
+      decryptFailed: false,
+    };
   } catch (err) {
     console.warn('[EPS] Could not decrypt eps_vault:', (err as Error)?.message);
-    return {};
+    return { data: {}, decryptFailed: true };
   }
+}
+
+function decryptEpsVault(cipherStr?: string | null): EpsVaultData {
+  return decryptEpsVaultDetailed(cipherStr).data;
 }
 
 function hasCompleteCreds(c?: Partial<EpsCredentials> | null): c is EpsCredentials {
@@ -115,7 +161,13 @@ function normalizeCreds(c: Partial<EpsCredentials>): EpsCredentials {
 function resolveEpsCredentials(
   settings: any,
   envOverride?: 'live' | 'sandbox'
-): { env: 'live' | 'sandbox'; baseUrl: string; creds: EpsCredentials; source: 'vault' | 'env' | 'demo_sandbox' | 'missing' } {
+): {
+  env: 'live' | 'sandbox';
+  baseUrl: string;
+  creds: EpsCredentials;
+  source: 'vault' | 'env' | 'demo_sandbox' | 'missing';
+  vaultDecryptFailed: boolean;
+} {
   const providerCfg = parseConfigJson(settings?.sms_provider_config);
   const pgCfg = providerCfg.payment_gateway || {};
   const env: 'live' | 'sandbox' = envOverride === 'sandbox' || envOverride === 'live'
@@ -123,12 +175,12 @@ function resolveEpsCredentials(
     : (pgCfg.eps_environment === 'sandbox' ? 'sandbox' : 'live');
 
   const baseUrl = env === 'sandbox' ? EPS_SANDBOX_BASE_URL : EPS_LIVE_BASE_URL;
-  const vault = decryptEpsVault(providerCfg.eps_vault);
+  const { data: vault, decryptFailed: vaultDecryptFailed } = decryptEpsVaultDetailed(providerCfg.eps_vault);
 
   if (env === 'live') {
     const vaultLive = vault.live ? normalizeCreds(vault.live) : null;
     if (hasCompleteCreds(vaultLive)) {
-      return { env, baseUrl, creds: vaultLive, source: 'vault' };
+      return { env, baseUrl, creds: vaultLive, source: 'vault', vaultDecryptFailed };
     }
     const envLive: EpsCredentials = normalizeCreds({
       merchantId: process.env.EPS_MERCHANT_ID,
@@ -138,15 +190,15 @@ function resolveEpsCredentials(
       hashKey: process.env.EPS_HASH_KEY,
     });
     if (hasCompleteCreds(envLive)) {
-      return { env, baseUrl, creds: envLive, source: 'env' };
+      return { env, baseUrl, creds: envLive, source: 'env', vaultDecryptFailed };
     }
-    return { env, baseUrl, creds: envLive, source: 'missing' };
+    return { env, baseUrl, creds: envLive, source: 'missing', vaultDecryptFailed };
   }
 
   // Sandbox resolution
   const vaultSandbox = vault.sandbox ? normalizeCreds(vault.sandbox) : null;
   if (hasCompleteCreds(vaultSandbox)) {
-    return { env, baseUrl, creds: vaultSandbox, source: 'vault' };
+    return { env, baseUrl, creds: vaultSandbox, source: 'vault', vaultDecryptFailed };
   }
   const envSandbox: EpsCredentials = normalizeCreds({
     merchantId: process.env.EPS_SANDBOX_MERCHANT_ID,
@@ -156,9 +208,9 @@ function resolveEpsCredentials(
     hashKey: process.env.EPS_SANDBOX_HASH_KEY,
   });
   if (hasCompleteCreds(envSandbox)) {
-    return { env, baseUrl, creds: envSandbox, source: 'env' };
+    return { env, baseUrl, creds: envSandbox, source: 'env', vaultDecryptFailed };
   }
-  return { env, baseUrl, creds: normalizeCreds(EPS_DEMO_SANDBOX_CREDS), source: 'demo_sandbox' };
+  return { env, baseUrl, creds: normalizeCreds(EPS_DEMO_SANDBOX_CREDS), source: 'demo_sandbox', vaultDecryptFailed };
 }
 
 function generateEpsHash(value: string, hashKey: string): string {
@@ -222,7 +274,18 @@ async function getEpsToken(baseUrl: string, creds: EpsCredentials): Promise<{ to
 
   const token = data?.token || data?.Token;
   if (!res.ok || !token) {
-    throw new Error(data?.errorMessage || data?.ErrorMessage || data?.message || `EPS authentication failed (HTTP ${res.status})`);
+    const epsMessage = String(
+      data?.errorMessage ||
+      data?.ErrorMessage ||
+      data?.message ||
+      data?.Message ||
+      `EPS authentication failed (HTTP ${res.status})`
+    ).trim();
+    const err = new Error(epsMessage) as EpsApiError;
+    err.httpStatus = res.status;
+    err.rawEpsMessage = epsMessage;
+    err.isEpsAuthError = isAuthErrorPayload(res.status, epsMessage);
+    throw err;
   }
 
   return { token: String(token), expireDate: data?.expireDate || data?.ExpireDate };
@@ -870,6 +933,37 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const customerName = String(institution.name || 'Deenora Institution').trim().slice(0, 80);
       const customerAddress = String(institution.address || 'Dhaka, Bangladesh').trim().slice(0, 120);
 
+      // Authenticate with EPS BEFORE creating a pending transaction row so failed
+      // gateway auth (e.g. "Invalid login attempt") never pollutes recharge history.
+      let epsToken: string;
+      try {
+        const tokenData = await getEpsToken(resolved.baseUrl, resolved.creds);
+        epsToken = tokenData.token;
+      } catch (authErr: any) {
+        const rawMsg = String(authErr?.rawEpsMessage || authErr?.message || 'EPS authentication failed');
+        console.error('[EPS Initialize Auth Failed]', {
+          env: resolved.env,
+          source: resolved.source,
+          vaultDecryptFailed: resolved.vaultDecryptFailed,
+          userName: maskUserName(resolved.creds.userName),
+          httpStatus: authErr?.httpStatus,
+          error: rawMsg,
+        });
+        if (authErr?.isEpsAuthError) {
+          return res.status(502).json({
+            success: false,
+            code: 'EPS_GATEWAY_AUTH_FAILED',
+            error:
+              'অনলাইন পেমেন্ট গেটওয়ে (EPS) এই মুহূর্তে অথেন্টিকেশন সমস্যার কারণে সাময়িকভাবে বন্ধ আছে। আপনার Deenora অ্যাকাউন্ট লগইন ঠিক আছে—অনুগ্রহ করে সাপোর্ট/অ্যাডমিনের সাথে যোগাযোগ করুন অথবা কিছুক্ষণ পর আবার চেষ্টা করুন।',
+          });
+        }
+        return res.status(502).json({
+          success: false,
+          code: 'EPS_GATEWAY_UNAVAILABLE',
+          error: rawMsg || 'EPS পেমেন্ট গেটওয়েতে সংযোগ করা যায়নি। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।',
+        });
+      }
+
       const { data: insertedTrx, error: insertErr } = await supabase
         .from('transactions')
         .insert({
@@ -905,7 +999,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const dbTrxId = insertedTrx.id;
 
       try {
-        const { token } = await getEpsToken(resolved.baseUrl, resolved.creds);
+        const token = epsToken;
         const initHash = generateEpsHash(merchantTransactionId, resolved.creds.hashKey);
 
         const initPayload = {
@@ -1161,7 +1255,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         eps_configured: false,
         show_footer_banner: true,
       };
-      const vault = decryptEpsVault(providerCfg.eps_vault);
+      const { data: vault, decryptFailed: vaultDecryptFailed } = decryptEpsVaultDetailed(providerCfg.eps_vault);
 
       const envLiveReady = Boolean(
         sanitizeCompact(process.env.EPS_MERCHANT_ID) &&
@@ -1183,6 +1277,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
       return res.status(200).json({
         success: true,
+        vaultDecryptFailed,
         payment_gateway: {
           active_mode: pgCfg.active_mode === 'eps_api' ? 'eps_api' : 'semi_auto',
           eps_enabled: pgCfg.active_mode === 'eps_api',
@@ -1240,17 +1335,34 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const existingProviderCfg = parseConfigJson(existingSettings?.sms_provider_config);
       const existingVault = decryptEpsVault(existingProviderCfg.eps_vault);
 
+      const preserveBlank = body.preserve_missing_credentials !== false && body.clear_credentials !== true;
       const mergeCreds = (
         existing: Partial<EpsCredentials> | undefined,
         incoming: Partial<EpsCredentials> | undefined
       ): Partial<EpsCredentials> | undefined => {
         if (!incoming) return existing;
+        const incMerchant = incoming.merchantId !== undefined ? sanitizeCompact(incoming.merchantId) : undefined;
+        const incStore = incoming.storeId !== undefined ? sanitizeCompact(incoming.storeId) : undefined;
+        const incUser = incoming.userName !== undefined ? sanitizeCompact(incoming.userName) : undefined;
+        const incPass = sanitizePassword(incoming.password);
+        const incHash = sanitizeCompact(incoming.hashKey);
+        const hasNewSecret = Boolean(incPass || incHash);
+
         const next: Partial<EpsCredentials> = {
-          merchantId: incoming.merchantId !== undefined ? sanitizeCompact(incoming.merchantId) : sanitizeCompact(existing?.merchantId),
-          storeId: incoming.storeId !== undefined ? sanitizeCompact(incoming.storeId) : sanitizeCompact(existing?.storeId),
-          userName: incoming.userName !== undefined ? sanitizeCompact(incoming.userName) : sanitizeCompact(existing?.userName),
-          password: sanitizePassword(incoming.password) ? sanitizePassword(incoming.password) : sanitizePassword(existing?.password),
-          hashKey: sanitizeCompact(incoming.hashKey) ? sanitizeCompact(incoming.hashKey) : sanitizeCompact(existing?.hashKey),
+          merchantId:
+            incMerchant !== undefined && (incMerchant !== '' || (!preserveBlank || hasNewSecret))
+              ? incMerchant
+              : sanitizeCompact(existing?.merchantId),
+          storeId:
+            incStore !== undefined && (incStore !== '' || (!preserveBlank || hasNewSecret))
+              ? incStore
+              : sanitizeCompact(existing?.storeId),
+          userName:
+            incUser !== undefined && (incUser !== '' || (!preserveBlank || hasNewSecret))
+              ? incUser
+              : sanitizeCompact(existing?.userName),
+          password: incPass ? incPass : sanitizePassword(existing?.password),
+          hashKey: incHash ? incHash : sanitizeCompact(existing?.hashKey),
         };
         return next;
       };
@@ -1335,27 +1447,59 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         hashKey: sanitizeCompact(incomingCreds?.hashKey) || resolved.creds.hashKey,
       });
 
+      const hasFormOverride = Boolean(
+        sanitizeCompact(incomingCreds?.merchantId) ||
+        sanitizeCompact(incomingCreds?.storeId) ||
+        sanitizeCompact(incomingCreds?.userName) ||
+        sanitizePassword(incomingCreds?.password) ||
+        sanitizeCompact(incomingCreds?.hashKey)
+      );
+      const effectiveSource =
+        (sanitizePassword(incomingCreds?.password) || sanitizeCompact(incomingCreds?.hashKey))
+          ? 'form_override'
+          : (hasFormOverride && resolved.source === 'vault' ? 'vault' : resolved.source);
+
       if (!mergedCreds.userName || !mergedCreds.password || !mergedCreds.hashKey) {
         return res.status(400).json({
           success: false,
           environment: targetEnv,
+          source: effectiveSource,
+          vaultDecryptFailed: resolved.vaultDecryptFailed,
           message: `EPS ${targetEnv.toUpperCase()} ক্রেডেনশিয়াল (User Name, Password, Hash Key) সম্পূর্ণ নয়।`,
         });
       }
+
+      const sourceLabelMap: Record<string, string> = {
+        vault: 'Encrypted Vault',
+        env: 'Vercel Env Vars',
+        demo_sandbox: 'EPS Demo Sandbox',
+        form_override: 'Form Input',
+        missing: 'Missing',
+      };
+      const sourceLabel = sourceLabelMap[effectiveSource] || effectiveSource;
 
       try {
         const tokenRes = await getEpsToken(resolved.baseUrl, mergedCreds);
         return res.status(200).json({
           success: true,
           environment: targetEnv,
+          source: effectiveSource,
+          vaultDecryptFailed: resolved.vaultDecryptFailed,
           expireDate: tokenRes.expireDate || null,
-          message: `EPS ${targetEnv.toUpperCase()} API কানেকশন সফল হয়েছে!`,
+          message: `EPS ${targetEnv.toUpperCase()} API কানেকশন সফল হয়েছে! (Source: ${sourceLabel})`,
         });
       } catch (testErr: any) {
+        const rawMsg = String(testErr?.rawEpsMessage || testErr?.message || 'EPS API কানেকশন ব্যর্থ হয়েছে।');
+        const isAuth = Boolean(testErr?.isEpsAuthError);
+        const hint = isAuth
+          ? ` — [${targetEnv.toUpperCase()} | ${sourceLabel}] চেক করুন: (১) User Name/Password সঠিক কিনা, (২) Live ও Sandbox ক্রেডেনশিয়াল মিশে গেছে কিনা, (৩) Password/Hash Key একসাথে আপডেট হয়েছে কিনা, (৪) EPS পোর্টালে অ্যাকাউন্ট লক আছে কিনা।`
+          : '';
         return res.status(400).json({
           success: false,
           environment: targetEnv,
-          message: testErr?.message || 'EPS API কানেকশন ব্যর্থ হয়েছে।',
+          source: effectiveSource,
+          vaultDecryptFailed: resolved.vaultDecryptFailed,
+          message: `${rawMsg}${hint}`,
         });
       }
     }

@@ -242,8 +242,12 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
 
   // Roll Number Assignment Mode: keep old rolls vs auto-assign by merit rank
   const [rollMode, setRollMode] = useState<RollMode>("keep_old");
+  const userOverrodeRollModeToKeepOldRef = React.useRef(false);
   const [existingMaxRollByClass, setExistingMaxRollByClass] = useState<
     Record<string, number>
+  >({});
+  const [occupiedRollsByClass, setOccupiedRollsByClass] = useState<
+    Record<string, number[]>
   >({});
 
   // Map: classId -> { nextClassId, examId, passMark }
@@ -621,24 +625,42 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
   }, [filteredPreviewData]);
 
   const togglePreviewRowSelected = (originalIndex: number) => {
-    setPreviewData((prev) =>
-      prev.map((row, i) =>
+    setPreviewData((prev) => {
+      const updated = prev.map((row, i) =>
         i === originalIndex ? { ...row, selected: row.selected === false } : row,
-      ),
-    );
+      );
+      return rollMode === "merit_rank"
+        ? assignMeritAndRolls(updated, {
+            rollMode: "merit_rank",
+            existingMaxRollByClass,
+            occupiedRollsByClass,
+            isGradingSystem,
+          })
+        : updated;
+    });
   };
 
   const toggleAllFilteredPreview = () => {
     const targetState = !allFilteredPreviewSelected;
     const indexSet = new Set(filteredPreviewData.map((x) => x.originalIndex));
-    setPreviewData((prev) =>
-      prev.map((row, i) => (indexSet.has(i) ? { ...row, selected: targetState } : row)),
-    );
+    setPreviewData((prev) => {
+      const updated = prev.map((row, i) =>
+        indexSet.has(i) ? { ...row, selected: targetState } : row,
+      );
+      return rollMode === "merit_rank"
+        ? assignMeritAndRolls(updated, {
+            rollMode: "merit_rank",
+            existingMaxRollByClass,
+            occupiedRollsByClass,
+            isGradingSystem,
+          })
+        : updated;
+    });
   };
 
   const updatePreviewRowNextClass = (originalIndex: number, nextClassId: string) => {
-    setPreviewData((prev) =>
-      prev.map((row, i) => {
+    setPreviewData((prev) => {
+      const updated = prev.map((row, i) => {
         if (i !== originalIndex) return row;
         const nextClassName = resolveNextClassName(nextClassId, row.current_class_name);
         const resultStatus =
@@ -656,8 +678,16 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
             ? { new_roll: row.roll !== undefined && row.roll !== null ? String(row.roll) : "" }
             : {}),
         };
-      }),
-    );
+      });
+      return rollMode === "merit_rank"
+        ? assignMeritAndRolls(updated, {
+            rollMode: "merit_rank",
+            existingMaxRollByClass,
+            occupiedRollsByClass,
+            isGradingSystem,
+          })
+        : updated;
+    });
   };
 
   const updatePreviewRowNewRoll = (originalIndex: number, value: string) => {
@@ -1927,6 +1957,25 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
         );
       }
 
+      // Compute exact rolls already occupied by active non-moving students inside target academic year
+      const movingIdSet = new Set(sourceStudents.map((s: any) => String(s.id)));
+      const occupiedRollsMap: Record<string, number[]> = {};
+      safeAllStudents.forEach((s: any) => {
+        if (
+          s.is_active !== false &&
+          s.academic_year_id === selectedTargetYear.id &&
+          s.class_id &&
+          !movingIdSet.has(String(s.id))
+        ) {
+          const parsed = parseInt(normalizeDigitsToAscii(String(s.roll ?? "")).trim(), 10);
+          if (Number.isFinite(parsed) && parsed > 0) {
+            if (!occupiedRollsMap[s.class_id]) occupiedRollsMap[s.class_id] = [];
+            occupiedRollsMap[s.class_id].push(parsed);
+          }
+        }
+      });
+      setOccupiedRollsByClass(occupiedRollsMap);
+
       if (sourceStudents.length === 0) {
         if (
           (candidateStudents.length > 0 && promotedToTargetSet.size > 0) ||
@@ -2267,6 +2316,7 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
       const rankedPromotions = assignMeritAndRolls(rawPromotions, {
         rollMode,
         existingMaxRollByClass: maxRollMap,
+        occupiedRollsByClass: occupiedRollsMap,
         isGradingSystem,
       });
 
@@ -2455,8 +2505,9 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
         next_class_name: p.next_class_name,
       }));
 
+      let graduatedMarked = false;
       const markGraduatedStudents = async () => {
-        if (graduatedPromotions.length === 0) return;
+        if (graduatedMarked || graduatedPromotions.length === 0) return;
         const noteText =
           lang === "bn"
             ? `বিদায়ী শিক্ষার্থী (${promoYearName})`
@@ -2465,7 +2516,7 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
         for (const promo of graduatedPromotions) {
           const { error: gradErr } = await supabase
             .from("students")
-            .update({ is_active: false, notes: noteText })
+            .update({ is_active: false, roll: null, notes: noteText })
             .eq("id", promo.student_id)
             .eq("institution_id", institution.id);
 
@@ -2475,11 +2526,12 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
           ) {
             await supabase
               .from("students")
-              .update({ notes: noteText })
+              .update({ roll: null, notes: noteText })
               .eq("id", promo.student_id)
               .eq("institution_id", institution.id);
           }
         }
+        graduatedMarked = true;
       };
 
       const parseFinalRoll = (promo: any): number | null => {
@@ -2497,60 +2549,136 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
       };
 
       const movingStudentIds = new Set(validPromotions.map((p) => String(p.student_id)));
+      const graduatedStudentIds = new Set(
+        graduatedPromotions.map((p) => String(p.student_id)),
+      );
       const targetClassIds = Array.from(
         new Set(validPromotions.map((p) => String(p.next_class_id || "")).filter(Boolean)),
       );
 
-      // Compute collision-free final rolls per target class against non-moving students already in target class
+      // Sort validPromotions so incoming promoted students ordered by merit_position (1, 2, 3...)
+      // are allocated rolls BEFORE retained students.
+      const sortedValidPromotions = [...validPromotions].sort((a, b) => {
+        const rankGroup = (p: any) => (p.result_status === "promoted" ? 0 : 1);
+        const gDiff = rankGroup(a) - rankGroup(b);
+        if (gDiff !== 0) return gDiff;
+        if (a.merit_position && b.merit_position) {
+          return Number(a.merit_position) - Number(b.merit_position);
+        }
+        const rA = parseExistingRoll(a) ?? 999999;
+        const rB = parseExistingRoll(b) ?? 999999;
+        return rA - rB;
+      });
+
+      // Compute collision-free final rolls per target class against active non-moving students.
+      // Exclude moving & graduated students, and collect inactive legacy students whose rolls
+      // conflict with needed rolls so we clear those inactive rolls to null BEFORE Pass 2.
       const resolvedRollMap = new Map<string, number>();
+      const inactiveIdsToClearRoll = new Set<string>();
       let hasAnyRollCollision = false;
 
       if (targetClassIds.length > 0) {
         const occupiedByClass = new Map<string, Set<number>>();
+        const inactiveByClassRoll = new Map<string, Map<number, string[]>>();
         try {
-          const { data: targetOccupants } = await supabase
+          let targetOccupants: any[] | null = null;
+          const occRes = await supabase
             .from("students")
-            .select("id, class_id, roll")
+            .select("id, class_id, roll, is_active")
             .eq("institution_id", institution.id)
             .in("class_id", targetClassIds);
 
+          if (occRes.error && isMissingColumnErr(occRes.error)) {
+            const legacyOccRes = await supabase
+              .from("students")
+              .select("id, class_id, roll")
+              .eq("institution_id", institution.id)
+              .in("class_id", targetClassIds);
+            targetOccupants = legacyOccRes.data || [];
+          } else {
+            targetOccupants = occRes.data || [];
+          }
+
           (targetOccupants || []).forEach((st: any) => {
-            if (!st?.id || movingStudentIds.has(String(st.id))) return;
+            const sid = String(st?.id || "");
+            if (!sid || movingStudentIds.has(sid) || graduatedStudentIds.has(sid)) return;
             const cid = String(st.class_id || "");
             const rNum = parseInt(normalizeDigitsToAscii(String(st.roll ?? "")).trim(), 10);
-            if (cid && Number.isFinite(rNum) && rNum > 0) {
-              if (!occupiedByClass.has(cid)) occupiedByClass.set(cid, new Set<number>());
-              occupiedByClass.get(cid)!.add(rNum);
+            if (!cid || !Number.isFinite(rNum) || rNum <= 0) return;
+
+            if (st.is_active === false) {
+              if (!inactiveByClassRoll.has(cid)) {
+                inactiveByClassRoll.set(cid, new Map<number, string[]>());
+              }
+              const rollMap = inactiveByClassRoll.get(cid)!;
+              const ids = rollMap.get(rNum) || [];
+              ids.push(sid);
+              rollMap.set(rNum, ids);
+              return;
             }
+
+            if (!occupiedByClass.has(cid)) occupiedByClass.set(cid, new Set<number>());
+            occupiedByClass.get(cid)!.add(rNum);
           });
         } catch (occErr) {
           console.warn("Could not pre-check target class rolls:", occErr);
         }
 
-        validPromotions.forEach((promo) => {
+        sortedValidPromotions.forEach((promo) => {
           const cid = String(promo.next_class_id || "");
           if (!occupiedByClass.has(cid)) occupiedByClass.set(cid, new Set<number>());
           const used = occupiedByClass.get(cid)!;
           const desired = parseFinalRoll(promo) ?? parseExistingRoll(promo);
 
+          let chosenRoll: number;
           if (desired !== null && !used.has(desired)) {
-            used.add(desired);
-            resolvedRollMap.set(String(promo.student_id), desired);
+            chosenRoll = desired;
           } else {
             hasAnyRollCollision = true;
-            let candidate = desired !== null && desired > 0 ? desired : 1;
+            let candidate =
+              rollMode === "merit_rank"
+                ? 1
+                : desired !== null && desired > 0
+                  ? desired
+                  : 1;
             while (used.has(candidate)) {
               candidate += 1;
             }
-            used.add(candidate);
-            resolvedRollMap.set(String(promo.student_id), candidate);
+            chosenRoll = candidate;
+          }
+
+          used.add(chosenRoll);
+          resolvedRollMap.set(String(promo.student_id), chosenRoll);
+
+          const blockingInactiveIds = inactiveByClassRoll.get(cid)?.get(chosenRoll);
+          if (blockingInactiveIds && blockingInactiveIds.length > 0) {
+            blockingInactiveIds.forEach((id) => inactiveIdsToClearRoll.add(id));
           }
         });
       }
 
+      const clearConflictingInactiveRolls = async () => {
+        const ids = Array.from(inactiveIdsToClearRoll);
+        if (ids.length === 0) return;
+        const chunkSize = 10;
+        for (let i = 0; i < ids.length; i += chunkSize) {
+          const chunk = ids.slice(i, i + chunkSize);
+          await Promise.all(
+            chunk.map((inactiveId) =>
+              supabase
+                .from("students")
+                .update({ roll: null })
+                .eq("id", inactiveId)
+                .eq("institution_id", institution.id),
+            ),
+          );
+        }
+      };
+
       const needsRollUpdate =
         rollMode === "merit_rank" ||
         hasAnyRollCollision ||
+        inactiveIdsToClearRoll.size > 0 ||
         validPromotions.some((p) => {
           const nextR = normalizeDigitsToAscii(String(p.new_roll ?? "")).trim();
           const oldR = normalizeDigitsToAscii(String(p.roll ?? "")).trim();
@@ -2653,8 +2781,9 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
           );
         }
 
-        await updateStudentsDirect(newYearId);
         await markGraduatedStudents();
+        await clearConflictingInactiveRolls();
+        await updateStudentsDirect(newYearId);
         await insertPromotionLogs(activePreviewItems, newYearId);
 
         setExecutingLog((prev) => [
@@ -2708,6 +2837,10 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
           ]);
         }
       } else {
+        // Free graduated and conflicting inactive students' rolls BEFORE Pass 1 / RPC / Pass 2
+        await markGraduatedStudents();
+        await clearConflictingInactiveRolls();
+
         // Class-wise promotion path: shift temporary rolls first if roll updates are requested so RPC never hits 23505
         if (needsRollUpdate) {
           setExecutingLog((prev) => [
@@ -2765,9 +2898,6 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
             ]);
             await applyFinalRollsPass2();
           }
-
-          // Mark graduated students inactive so they don't appear in the new year's attendance or fees
-          await markGraduatedStudents();
 
           setExecutingLog((prev) => [
             ...prev,
@@ -2839,11 +2969,10 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
               : `New academic year "${promoYearName}" created and activated.`,
           ]);
 
-          // Update promoted students' BOTH class_id AND academic_year_id
+          // Update promoted students' BOTH class_id AND academic_year_id (graduated/inactive rolls already cleared above)
           await updateStudentsDirect(newYearId);
 
-          // Handle graduated students & audit logs
-          await markGraduatedStudents();
+          // Record audit logs
           await insertPromotionLogs(activePreviewItems, newYearId);
 
           // Update institution config_json with active_academic_year_id & academic_year_start
@@ -4048,7 +4177,10 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <button
                   type="button"
-                  onClick={() => setRollMode("keep_old")}
+                  onClick={() => {
+                    userOverrodeRollModeToKeepOldRef.current = true;
+                    setRollMode("keep_old");
+                  }}
                   className={`p-3.5 rounded-xl border-2 text-left transition-all cursor-pointer ${
                     rollMode === "keep_old"
                       ? isDark
@@ -4076,7 +4208,10 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
 
                 <button
                   type="button"
-                  onClick={() => setRollMode("merit_rank")}
+                  onClick={() => {
+                    userOverrodeRollModeToKeepOldRef.current = false;
+                    setRollMode("merit_rank");
+                  }}
                   className={`p-3.5 rounded-xl border-2 text-left transition-all cursor-pointer ${
                     rollMode === "merit_rank"
                       ? isDark
@@ -4193,15 +4328,19 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
                             : "bg-white border-slate-200 text-slate-700"
                         }`}
                         value={promotionMap[cls.id]?.examId || ""}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          const nextExamId = e.target.value;
+                          if (nextExamId && !userOverrodeRollModeToKeepOldRef.current) {
+                            setRollMode("merit_rank");
+                          }
                           setPromotionMap({
                             ...promotionMap,
                             [cls.id]: {
                               ...promotionMap[cls.id],
-                              examId: e.target.value,
+                              examId: nextExamId,
                             },
-                          })
-                        }
+                          });
+                        }}
                       >
                         <option value="">
                           {lang === "bn"
@@ -4734,7 +4873,11 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
                                   : "bg-slate-50 border-slate-200 text-slate-700"
                               }`}
                               value={promotionMap[cls.id]?.examId || ""}
-                              onChange={(e) =>
+                              onChange={(e) => {
+                                const nextExamId = e.target.value;
+                                if (nextExamId && !userOverrodeRollModeToKeepOldRef.current) {
+                                  setRollMode("merit_rank");
+                                }
                                 setPromotionMap((prev) => ({
                                   ...prev,
                                   [cls.id]: {
@@ -4743,10 +4886,10 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
                                       examId: "",
                                       passMark: 33,
                                     }),
-                                    examId: e.target.value,
+                                    examId: nextExamId,
                                   },
-                                }))
-                              }
+                                }));
+                              }}
                             >
                               <option value="">
                                 {lang === "bn"
@@ -5043,11 +5186,13 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    userOverrodeRollModeToKeepOldRef.current = true;
                     setRollMode("keep_old");
                     setPreviewData((prev) =>
                       assignMeritAndRolls(prev, {
                         rollMode: "keep_old",
                         existingMaxRollByClass,
+                        occupiedRollsByClass,
                         isGradingSystem,
                       }),
                     );
@@ -5065,11 +5210,13 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    userOverrodeRollModeToKeepOldRef.current = false;
                     setRollMode("merit_rank");
                     setPreviewData((prev) =>
                       assignMeritAndRolls(prev, {
                         rollMode: "merit_rank",
                         existingMaxRollByClass,
+                        occupiedRollsByClass,
                         isGradingSystem,
                       }),
                     );

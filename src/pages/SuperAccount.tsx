@@ -113,6 +113,9 @@ const SuperAccount: React.FC<SuperAccountProps> = ({ lang, setLang, setView, onL
     demoFallbackReady: true
   });
   const [loadingEpsConfig, setLoadingEpsConfig] = useState(false);
+  const [epsConfigLoaded, setEpsConfigLoaded] = useState(false);
+  const [epsConfigError, setEpsConfigError] = useState<string | null>(null);
+  const [epsVaultDecryptFailed, setEpsVaultDecryptFailed] = useState(false);
   const [testingEps, setTestingEps] = useState(false);
   const [epsTestResult, setEpsTestResult] = useState<{ success: boolean; message: string; expireDate?: string | null } | null>(null);
   const [showEpsPassword, setShowEpsPassword] = useState(false);
@@ -1049,66 +1052,84 @@ const SuperAccount: React.FC<SuperAccountProps> = ({ lang, setLang, setView, onL
     } catch (err: any) { alert(err.message); } finally { setSaving(false); }
   };
 
+  const getFreshEpsAccessToken = async (): Promise<string> => {
+    let { data: { session } } = await supabase.auth.getSession();
+    if (session?.expires_at && session.expires_at * 1000 < Date.now() + 60_000) {
+      const { data: refreshed } = await supabase.auth.refreshSession();
+      if (refreshed?.session) session = refreshed.session;
+    }
+    if (!session?.access_token) {
+      throw new Error('সেশন মেয়াদোত্তীর্ণ হয়েছে। অনুগ্রহ করে পুনরায় লগইন করুন।');
+    }
+    return session.access_token;
+  };
+
   const fetchEpsAdminConfig = async () => {
     setLoadingEpsConfig(true);
+    setEpsConfigError(null);
     setEpsTestResult(null);
     try {
-      const { data: { session } } = await supabase.auth.getSession();
+      const accessToken = await getFreshEpsAccessToken();
       const res = await fetch('/api/eps', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${session?.access_token}`
+          'Authorization': `Bearer ${accessToken}`
         },
         body: JSON.stringify({ action: 'get_admin_config' })
       });
       const result = await res.json();
-      if (res.ok && result.success) {
-        if (result.payment_gateway) {
-          setPaymentGateway({
-            active_mode: result.payment_gateway.active_mode === 'eps_api' ? 'eps_api' : 'semi_auto',
-            eps_enabled: result.payment_gateway.active_mode === 'eps_api',
-            semi_auto_enabled: result.payment_gateway.active_mode !== 'eps_api',
-            eps_environment: result.payment_gateway.eps_environment === 'sandbox' ? 'sandbox' : 'live',
-            eps_configured: Boolean(result.payment_gateway.eps_configured)
-          });
-        }
-        if (result.credentials?.live) {
-          setEpsLiveCreds({
-            merchantId: result.credentials.live.merchantId || '',
-            storeId: result.credentials.live.storeId || '',
-            userName: result.credentials.live.userName || '',
-            password: '',
-            hashKey: '',
-            hasPassword: Boolean(result.credentials.live.hasPassword),
-            hasHashKey: Boolean(result.credentials.live.hasHashKey),
-            vaultReady: Boolean(result.credentials.live.vaultReady),
-            usingEnvVars: Boolean(result.credentials.live.usingEnvVars)
-          });
-        }
-        if (result.credentials?.sandbox) {
-          setEpsSandboxCreds({
-            merchantId: result.credentials.sandbox.merchantId || '',
-            storeId: result.credentials.sandbox.storeId || '',
-            userName: result.credentials.sandbox.userName || '',
-            password: '',
-            hashKey: '',
-            hasPassword: Boolean(result.credentials.sandbox.hasPassword),
-            hasHashKey: Boolean(result.credentials.sandbox.hasHashKey),
-            vaultReady: Boolean(result.credentials.sandbox.vaultReady),
-            usingEnvVars: Boolean(result.credentials.sandbox.usingEnvVars),
-            demoFallbackReady: true
-          });
-        }
-        setGlobalSettings(prev => ({
-          ...prev,
-          bkash_number: result.bkash_number ?? prev.bkash_number,
-          nagad_number: result.nagad_number ?? prev.nagad_number,
-          support_number: result.support_number ?? prev.support_number
-        }));
+      if (!res.ok || !result.success) {
+        throw new Error(result?.error || 'EPS কনফিগারেশন লোড করা যায়নি।');
       }
-    } catch (err) {
+      setEpsVaultDecryptFailed(Boolean(result.vaultDecryptFailed));
+      setEpsConfigLoaded(true);
+      if (result.payment_gateway) {
+        setPaymentGateway({
+          active_mode: result.payment_gateway.active_mode === 'eps_api' ? 'eps_api' : 'semi_auto',
+          eps_enabled: result.payment_gateway.active_mode === 'eps_api',
+          semi_auto_enabled: result.payment_gateway.active_mode !== 'eps_api',
+          eps_environment: result.payment_gateway.eps_environment === 'sandbox' ? 'sandbox' : 'live',
+          eps_configured: Boolean(result.payment_gateway.eps_configured)
+        });
+      }
+      if (result.credentials?.live) {
+        setEpsLiveCreds({
+          merchantId: result.credentials.live.merchantId || '',
+          storeId: result.credentials.live.storeId || '',
+          userName: result.credentials.live.userName || '',
+          password: '',
+          hashKey: '',
+          hasPassword: Boolean(result.credentials.live.hasPassword),
+          hasHashKey: Boolean(result.credentials.live.hasHashKey),
+          vaultReady: Boolean(result.credentials.live.vaultReady),
+          usingEnvVars: Boolean(result.credentials.live.usingEnvVars)
+        });
+      }
+      if (result.credentials?.sandbox) {
+        setEpsSandboxCreds({
+          merchantId: result.credentials.sandbox.merchantId || '',
+          storeId: result.credentials.sandbox.storeId || '',
+          userName: result.credentials.sandbox.userName || '',
+          password: '',
+          hashKey: '',
+          hasPassword: Boolean(result.credentials.sandbox.hasPassword),
+          hasHashKey: Boolean(result.credentials.sandbox.hasHashKey),
+          vaultReady: Boolean(result.credentials.sandbox.vaultReady),
+          usingEnvVars: Boolean(result.credentials.sandbox.usingEnvVars),
+          demoFallbackReady: true
+        });
+      }
+      setGlobalSettings(prev => ({
+        ...prev,
+        bkash_number: result.bkash_number ?? prev.bkash_number,
+        nagad_number: result.nagad_number ?? prev.nagad_number,
+        support_number: result.support_number ?? prev.support_number
+      }));
+    } catch (err: any) {
       console.error('Failed to fetch EPS admin config:', err);
+      setEpsConfigLoaded(false);
+      setEpsConfigError(err?.message || 'EPS কনফিগারেশন লোড করা যায়নি।');
     } finally {
       setLoadingEpsConfig(false);
     }
@@ -1133,14 +1154,14 @@ const SuperAccount: React.FC<SuperAccountProps> = ({ lang, setLang, setView, onL
     setTestingEps(true);
     setEpsTestResult(null);
     try {
-      const { data: { session } } = await supabase.auth.getSession();
+      const accessToken = await getFreshEpsAccessToken();
       const activeEnv = paymentGateway.eps_environment === 'sandbox' ? 'sandbox' : 'live';
       const activeForm = activeEnv === 'sandbox' ? epsSandboxCreds : epsLiveCreds;
       const res = await fetch('/api/eps', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${session?.access_token}`
+          'Authorization': `Bearer ${accessToken}`
         },
         body: JSON.stringify({
           action: 'test_connection',
@@ -1171,37 +1192,43 @@ const SuperAccount: React.FC<SuperAccountProps> = ({ lang, setLang, setView, onL
   };
 
   const handleSavePayment = async () => {
+    if (loadingEpsConfig) return;
     setSaving(true);
     try {
-      const { data: { session } } = await supabase.auth.getSession();
+      const accessToken = await getFreshEpsAccessToken();
+      const payload: Record<string, any> = {
+        action: 'save_config',
+        active_mode: paymentGateway.active_mode,
+        eps_environment: paymentGateway.eps_environment,
+        preserve_missing_credentials: true,
+        bkash_number: (globalSettings.bkash_number || '').trim(),
+        nagad_number: (globalSettings.nagad_number || '').trim(),
+        support_number: (globalSettings.support_number || '').trim()
+      };
+      // Only send credential objects if existing config loaded cleanly, preventing accidental blank overwrites.
+      if (epsConfigLoaded) {
+        payload.live_credentials = {
+          merchantId: epsLiveCreds.merchantId,
+          storeId: epsLiveCreds.storeId,
+          userName: epsLiveCreds.userName,
+          password: epsLiveCreds.password || undefined,
+          hashKey: epsLiveCreds.hashKey || undefined
+        };
+        payload.sandbox_credentials = {
+          merchantId: epsSandboxCreds.merchantId,
+          storeId: epsSandboxCreds.storeId,
+          userName: epsSandboxCreds.userName,
+          password: epsSandboxCreds.password || undefined,
+          hashKey: epsSandboxCreds.hashKey || undefined
+        };
+      }
       const res = await fetch('/api/eps', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${session?.access_token}`
+          'Authorization': `Bearer ${accessToken}`
         },
-        body: JSON.stringify({
-          action: 'save_config',
-          active_mode: paymentGateway.active_mode,
-          eps_environment: paymentGateway.eps_environment,
-          live_credentials: {
-            merchantId: epsLiveCreds.merchantId,
-            storeId: epsLiveCreds.storeId,
-            userName: epsLiveCreds.userName,
-            password: epsLiveCreds.password || undefined,
-            hashKey: epsLiveCreds.hashKey || undefined
-          },
-          sandbox_credentials: {
-            merchantId: epsSandboxCreds.merchantId,
-            storeId: epsSandboxCreds.storeId,
-            userName: epsSandboxCreds.userName,
-            password: epsSandboxCreds.password || undefined,
-            hashKey: epsSandboxCreds.hashKey || undefined
-          },
-          bkash_number: (globalSettings.bkash_number || '').trim(),
-          nagad_number: (globalSettings.nagad_number || '').trim(),
-          support_number: (globalSettings.support_number || '').trim()
-        })
+        body: JSON.stringify(payload)
       });
 
       const result = await res.json();
@@ -3652,6 +3679,17 @@ const SuperAccount: React.FC<SuperAccountProps> = ({ lang, setLang, setView, onL
                    </div>
                  )}
 
+                 {!loadingEpsConfig && (epsConfigError || epsVaultDecryptFailed) && (
+                   <div className="p-3 rounded-2xl border border-amber-300 bg-amber-50 dark:bg-amber-950/40 dark:border-amber-700 text-amber-800 dark:text-amber-200 text-[11px] font-bold font-noto flex items-start gap-2">
+                     <AlertCircle size={15} className="shrink-0 mt-0.5" />
+                     <span>
+                       {epsVaultDecryptFailed
+                         ? 'সংরক্ষিত EPS ক্রেডেনশিয়াল (Vault) ডিক্রিপ্ট করা যায়নি। অনুগ্রহ করে EPS User Name, Password এবং Hash Key পুনরায় দিয়ে Save করুন।'
+                         : `${epsConfigError} — সংরক্ষিত ক্রেডেনশিয়াল সুরক্ষিত রাখতে সেগুলো আপডেট করা হবে না।`}
+                     </span>
+                   </div>
+                 )}
+
                  {/* Top Section: Mutually Exclusive ON/OFF Gateway Switches */}
                  <div className="space-y-2.5">
                     <div className="flex items-center justify-between px-1">
@@ -3857,6 +3895,10 @@ const SuperAccount: React.FC<SuperAccountProps> = ({ lang, setLang, setView, onL
                             <label className="text-[9px] font-black text-slate-400 uppercase px-1">User Name</label>
                             <input
                               type="text"
+                              name={`eps_merchant_user_${paymentGateway.eps_environment}`}
+                              autoComplete="off"
+                              data-lpignore="true"
+                              data-1p-ignore="true"
                               className={`w-full h-10 rounded-xl px-3 font-bold text-[11px] outline-none border ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-200 text-slate-800'}`}
                               value={activeCreds.userName}
                               onChange={(e) => updateActiveCreds({ userName: e.target.value })}
@@ -3870,6 +3912,10 @@ const SuperAccount: React.FC<SuperAccountProps> = ({ lang, setLang, setView, onL
                               <div className="relative">
                                 <input
                                   type={showEpsPassword ? 'text' : 'password'}
+                                  name={`eps_merchant_pass_${paymentGateway.eps_environment}`}
+                                  autoComplete="new-password"
+                                  data-lpignore="true"
+                                  data-1p-ignore="true"
                                   className={`w-full h-10 rounded-xl pl-3 pr-9 font-bold text-[11px] outline-none border ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-200 text-slate-800'}`}
                                   value={activeCreds.password}
                                   onChange={(e) => updateActiveCreds({ password: e.target.value })}
@@ -3889,6 +3935,10 @@ const SuperAccount: React.FC<SuperAccountProps> = ({ lang, setLang, setView, onL
                               <div className="relative">
                                 <input
                                   type={showEpsHashKey ? 'text' : 'password'}
+                                  name={`eps_merchant_hash_${paymentGateway.eps_environment}`}
+                                  autoComplete="new-password"
+                                  data-lpignore="true"
+                                  data-1p-ignore="true"
                                   className={`w-full h-10 rounded-xl pl-3 pr-9 font-bold text-[11px] outline-none border ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-200 text-slate-800'}`}
                                   value={activeCreds.hashKey}
                                   onChange={(e) => updateActiveCreds({ hashKey: e.target.value })}
@@ -3904,6 +3954,9 @@ const SuperAccount: React.FC<SuperAccountProps> = ({ lang, setLang, setView, onL
                               </div>
                             </div>
                           </div>
+                          <p className="text-[9.5px] font-bold text-slate-400 font-noto px-1 leading-relaxed">
+                            Live ও Sandbox ক্রেডেনশিয়াল আলাদা। সেভ করার আগে অবশ্যই Test EPS API বাটনে চেক করুন।
+                          </p>
 
                           {/* Test Connection Button */}
                           <button
@@ -3960,7 +4013,7 @@ const SuperAccount: React.FC<SuperAccountProps> = ({ lang, setLang, setView, onL
                  </div>
 
                  <div className="pt-1">
-                    <button onClick={handleSavePayment} disabled={saving} className="relative w-full h-14 bg-[#2563EB] text-white font-black rounded-full shadow-premium active:scale-95 transition-all flex items-center justify-center gap-3 border border-white/20 text-[12px] uppercase tracking-[0.2em]">
+                    <button onClick={handleSavePayment} disabled={saving || loadingEpsConfig} className="relative w-full h-14 bg-[#2563EB] text-white font-black rounded-full shadow-premium active:scale-95 transition-all flex items-center justify-center gap-3 border border-white/20 text-[12px] uppercase tracking-[0.2em] disabled:opacity-60">
                        {saving ? <Loader2 className="animate-spin" size={20} /> : <>Save Settings</>}
                     </button>
                  </div>
