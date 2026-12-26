@@ -9,7 +9,7 @@ import { DetailedFinalMarksheetTemplate } from '../components/pdf/DetailedFinalM
 import { PremiumResultSheetTemplate } from '../components/pdf/PremiumResultSheetTemplate';
 import { ClassResultTemplate } from '../components/pdf/ClassResultTemplate';
 import { ClassFeeReportTemplate } from '../components/pdf/ClassFeeReportTemplate';
-import { FeeReceiptTemplate } from '../components/pdf/FeeReceiptTemplate';
+import { FeeReceiptTemplate, ThermalFeeReceiptTemplate } from '../components/pdf/FeeReceiptTemplate';
 import { FinalResultTemplate } from '../components/pdf/FinalResultTemplate';
 import { SeatPlanTemplate } from '../components/pdf/SeatPlanTemplate';
 import { AttendanceReportTemplate } from '../components/pdf/AttendanceReportTemplate';
@@ -1559,17 +1559,14 @@ export const generateFeeReceiptPDF_Universal = async (
     voucherNo?: string | null
 ) => {
     onProgress?.(10);
-    const container = document.createElement('div');
-    container.style.position = 'absolute';
-    container.style.left = '-9999px';
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    const resolvedVoucherNo = (voucherNo || student?.voucher_no || '').trim();
+    const preparedMadrasah = await prepareMarksheetMadrasah(madrasah);
+    const resolvedVoucherNo = String(voucherNo || student?.voucher_no || '').trim();
     const receiptId = resolvedVoucherNo ? `#${resolvedVoucherNo}` : `#REC-${Date.now().toString().slice(-6)}`;
-    
+
     // Paper size from config
-    const paperSize = (madrasah?.config_json as any)?.features?.printer_paper_size || 'A4';
-    
+    const paperSize = (preparedMadrasah?.config_json as any)?.features?.printer_paper_size || 'A4';
+    const isThermalPrint = isPrintMode && (paperSize === '58mm' || paperSize === '80mm');
+
     // Convert strict YYYY-MM string to month name (and format YYYY-MM-DD dates cleanly without breaking hyphenated labels like "One-Time Fee")
     let displayMonth = month;
     const trimmedMonth = (month || '').trim();
@@ -1578,7 +1575,7 @@ export const generateFeeReceiptPDF_Universal = async (
         const monthIndex = parseInt(monthNum, 10) - 1;
         const monthNamesBn = ['জানুয়ারি', 'ফেব্রুয়ারি', 'মার্চ', 'এপ্রিল', 'মে', 'জুন', 'জুলাই', 'আগস্ট', 'সেপ্টেম্বর', 'অক্টোবর', 'নভেম্বর', 'ডিসেম্বর'];
         const monthNamesEn = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-        
+
         if (monthIndex >= 0 && monthIndex < 12) {
             if (lang === 'bn') {
                 displayMonth = `${monthNamesBn[monthIndex]}, ${year.replace(/\d/g, d => '০১২৩৪৫৬৭৮৯'[parseInt(d, 10)])}`;
@@ -1598,158 +1595,300 @@ export const generateFeeReceiptPDF_Universal = async (
     }
 
     const resolvedReceiptTitle = receiptTitle || student?.receipt_title;
-    
-    await new Promise<void>((resolve) => {
-        root.render(
-            <FeeReceiptTemplate
-                student={student}
-                month={displayMonth}
-                madrasah={madrasah}
-                lang={lang}
-                receiptId={receiptId}
-                receiptTitle={resolvedReceiptTitle}
-                voucherNo={resolvedVoucherNo || undefined}
-            />
-        );
-        setTimeout(resolve, 500);
-    });
-    onProgress?.(40);
+    const safeStudentFile = String(student?.student_name || 'Student').replace(/[\/\\:*?"<>|]/g, '-').trim();
+    const safeMonthFile = String(month || 'Receipt').replace(/[\/\\:*?"<>|]/g, '-').trim();
+    const receiptFileName = `Receipt-${safeStudentFile}-${safeMonthFile}.pdf`;
 
-    const receiptEl = container.firstElementChild as HTMLElement;
-    
-    let doc: jsPDF;
-    let imgData: string;
-    
-    if (isPrintMode && (paperSize === '58mm' || paperSize === '80mm')) {
-        // Thermal printing logic
-        const widthMm = paperSize === '58mm' ? 58 : 80;
-        const pixelWidth = widthMm * 3.78; // approx mm to px
-        
-        // Measure the height dynamically based on content
-        receiptEl.style.width = `${pixelWidth}px`;
-        receiptEl.style.height = 'auto';
-        const heightPx = receiptEl.offsetHeight;
-        const heightMm = heightPx / 3.78;
-        
-        imgData = await toPng(receiptEl, {
-            pixelRatio: 3,
+    const widthPx = isThermalPrint ? (paperSize === '58mm' ? 219 : 302) : 794;
+    const container = document.createElement('div');
+    container.style.position = 'fixed';
+    container.style.left = '-9999px';
+    container.style.top = '0';
+    container.style.width = `${widthPx}px`;
+    container.style.background = '#ffffff';
+    container.style.zIndex = '-1';
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    const captureReceiptElement = async (
+        el: HTMLElement,
+        targetWidth: number,
+        targetHeight: number,
+        pixelRatio: number
+    ): Promise<string> => {
+        const captureOpts = {
+            pixelRatio,
             backgroundColor: '#ffffff',
-            width: pixelWidth,
-            height: heightPx,
+            width: targetWidth,
+            height: targetHeight,
+            skipFonts: true,
+            fontEmbedCSS: solaimanLipiFontEmbedCSS,
+            imagePlaceholder: TRANSPARENT_PNG_PLACEHOLDER,
+            style: {
+                boxShadow: 'none',
+                transform: 'scale(1)',
+                transformOrigin: 'top left',
+            },
+        };
+        try {
+            return await toPng(el, captureOpts);
+        } catch (pngErr) {
+            console.warn('Receipt toPng failed, falling back to toJpeg:', pngErr);
+            return await toJpeg(el, {
+                ...captureOpts,
+                pixelRatio: Math.min(pixelRatio, 2),
+                quality: 0.94,
+            });
+        }
+    };
+
+    try {
+        await new Promise<void>((resolve) => {
+            root.render(
+                <div id="fee-receipt-wrapper" style={{ width: `${widthPx}px`, background: '#ffffff' }}>
+                    {isThermalPrint ? (
+                        <ThermalFeeReceiptTemplate
+                            student={student}
+                            month={displayMonth}
+                            madrasah={preparedMadrasah}
+                            lang={lang}
+                            receiptId={receiptId}
+                            receiptTitle={resolvedReceiptTitle}
+                            voucherNo={resolvedVoucherNo || undefined}
+                            paperSize={paperSize === '80mm' ? '80mm' : '58mm'}
+                        />
+                    ) : (
+                        <FeeReceiptTemplate
+                            student={student}
+                            month={displayMonth}
+                            madrasah={preparedMadrasah}
+                            lang={lang}
+                            receiptId={receiptId}
+                            receiptTitle={resolvedReceiptTitle}
+                            voucherNo={resolvedVoucherNo || undefined}
+                        />
+                    )}
+                </div>
+            );
+            setTimeout(resolve, 300);
         });
-        
-        doc = new jsPDF({
-            orientation: 'p',
-            unit: 'mm',
-            format: [widthMm, heightMm],
-            putOnlyUsedFonts: true
-        });
-        doc.addImage(imgData, 'PNG', 0, 0, widthMm, heightMm, undefined, 'MEDIUM');
-    } else {
-        // Standard A4 PDF Download - High contrast lossless PNG rendering
-        imgData = await toPng(receiptEl, {
-            pixelRatio: 2.5,
-            backgroundColor: '#ffffff',
-            width: 794,
-            height: 1123,
-        });
-        
-        doc = new jsPDF('p', 'mm', 'a4');
-        const pageWidth = doc.internal.pageSize.getWidth();
-        const pageHeight = doc.internal.pageSize.getHeight();
-        doc.addImage(imgData, 'PNG', 0, 0, pageWidth, pageHeight, undefined, 'MEDIUM');
-    }
-    
-    onProgress?.(80);
-    
-    if (isPrintMode) {
-        onProgress?.(90);
-        
-        // Android Native Bridge Detection
-        const deenoraPrint = (window as any).DeenoraPrint;
-        if (deenoraPrint && typeof deenoraPrint.printPdf === 'function') {
-            const pdfBase64 = doc.output('datauristring').split(',')[1];
-            try {
-                deenoraPrint.printPdf(pdfBase64, `Receipt_${student.student_name}.pdf`);
-            } catch (e) {
-                console.error("Native print failed", e);
+        await waitForElementReady(container, 350);
+        onProgress?.(40);
+
+        const wrapper = container.querySelector('#fee-receipt-wrapper') as HTMLElement | null;
+        let receiptEl = (wrapper?.firstElementChild || container.firstElementChild) as HTMLElement | null;
+        if (!receiptEl) {
+            throw new Error('Fee receipt template element not found.');
+        }
+
+        // If stacked dual-copy exceeds A4 height (e.g. many admission fee items), switch to 1 copy per page cleanly
+        const needsSeparatePages = !isThermalPrint && receiptEl.scrollHeight > 1130;
+        if (needsSeparatePages) {
+            await new Promise<void>((resolve) => {
+                root.render(
+                    <div id="fee-receipt-wrapper" style={{ width: '794px', background: '#ffffff' }}>
+                        <div className="receipt-pdf-page" style={{ pageBreakAfter: 'always', breakAfter: 'page' }}>
+                            <FeeReceiptTemplate
+                                student={student}
+                                month={displayMonth}
+                                madrasah={preparedMadrasah}
+                                lang={lang}
+                                receiptId={receiptId}
+                                receiptTitle={resolvedReceiptTitle}
+                                voucherNo={resolvedVoucherNo || undefined}
+                                singleCopyMode="office"
+                            />
+                        </div>
+                        <div className="receipt-pdf-page">
+                            <FeeReceiptTemplate
+                                student={student}
+                                month={displayMonth}
+                                madrasah={preparedMadrasah}
+                                lang={lang}
+                                receiptId={receiptId}
+                                receiptTitle={resolvedReceiptTitle}
+                                voucherNo={resolvedVoucherNo || undefined}
+                                singleCopyMode="student"
+                            />
+                        </div>
+                    </div>
+                );
+                setTimeout(resolve, 250);
+            });
+            await waitForElementReady(container, 300);
+        }
+
+        // Server-side vector PDF for downloads (uses data_hash caching under fee_receipt_v2)
+        if (!isPrintMode && !isThermalPrint) {
+            const activeWrapper = container.querySelector('#fee-receipt-wrapper');
+            if (activeWrapper) {
+                try {
+                    const safeEntityId = `rcpt_${(resolvedVoucherNo || student?.student_id || student?.id || 'entry')}_${safeMonthFile}`
+                        .replace(/[^a-zA-Z0-9_-]/g, '_')
+                        .slice(0, 80);
+                    const fullHtml = wrapHtmlForPdf(activeWrapper.innerHTML, receiptFileName, 'portrait');
+                    const serverSuccess = await downloadServerPdf({
+                        html: fullHtml,
+                        format: 'a4',
+                        orientation: 'portrait',
+                        entity_type: 'fee_receipt_v2',
+                        entity_id: safeEntityId,
+                        filename: receiptFileName
+                    });
+                    if (serverSuccess) {
+                        onProgress?.(100);
+                        return;
+                    }
+                } catch (serverErr) {
+                    console.warn('Server fee receipt PDF failed, using client fallback:', serverErr);
+                }
+            }
+        }
+
+        let doc: jsPDF;
+        let imgData = '';
+
+        if (isThermalPrint) {
+            const widthMm = paperSize === '58mm' ? 58 : 80;
+            const heightPx = Math.max(120, Math.ceil(receiptEl.scrollHeight || receiptEl.offsetHeight || 200));
+            const heightMm = (heightPx * widthMm) / widthPx;
+
+            imgData = await captureReceiptElement(receiptEl, widthPx, heightPx, 3);
+            doc = new jsPDF({
+                orientation: 'p',
+                unit: 'mm',
+                format: [widthMm, heightMm],
+                putOnlyUsedFonts: true
+            });
+            addCapturedImageToPdf(doc, imgData, 0, 0, widthMm, heightMm);
+        } else if (needsSeparatePages) {
+            const activeWrapper = container.querySelector('#fee-receipt-wrapper');
+            const pageNodes = activeWrapper
+                ? (Array.from(activeWrapper.querySelectorAll('.receipt-pdf-page')) as HTMLElement[])
+                : [];
+            doc = new jsPDF('p', 'mm', 'a4');
+            const pageWidth = doc.internal.pageSize.getWidth();
+            const pageHeight = doc.internal.pageSize.getHeight();
+
+            for (let i = 0; i < pageNodes.length; i++) {
+                const pageNode = pageNodes[i];
+                const nodeHeight = Math.max(580, Math.ceil(pageNode.scrollHeight || 580));
+                const pageImg = await captureReceiptElement(pageNode, 794, nodeHeight, 2.2);
+                if (i === 0) imgData = pageImg;
+                if (i > 0) doc.addPage();
+                const naturalHeightMm = (nodeHeight * pageWidth) / 794;
+                const drawScale = naturalHeightMm > pageHeight ? pageHeight / naturalHeightMm : 1;
+                const drawWidth = pageWidth * drawScale;
+                const drawHeight = naturalHeightMm * drawScale;
+                const offsetX = (pageWidth - drawWidth) / 2;
+                addCapturedImageToPdf(doc, pageImg, offsetX, 0, drawWidth, drawHeight);
             }
         } else {
-            // Standard Web Print Fallback directly using the main window
-            // We inject the image into the DOM and hide everything else using print CSS
-            // This avoids issues on mobile browsers where iframe.print() prints the main window anyway.
-            const printWrapper = document.createElement('div');
-            printWrapper.className = 'fee-receipt-native-print';
-            
-            const printImg = document.createElement('img');
-            printImg.src = imgData;
-            printImg.style.width = '100%';
-            if (paperSize === '58mm') {
-                printImg.style.maxWidth = '58mm';
-            } else if (paperSize === '80mm') {
-                printImg.style.maxWidth = '80mm';
-            } else {
-                printImg.style.maxWidth = '210mm';
-            }
-            printImg.style.height = 'auto';
-            printImg.style.margin = '0 auto';
-            printImg.style.display = 'block';
-            printWrapper.appendChild(printImg);
-            
-            const style = document.createElement('style');
-            style.innerHTML = `
-                @media print {
-                    /* Hide everything in the body EXCEPT our print wrapper */
-                    body > *:not(.fee-receipt-native-print) {
-                        display: none !important;
-                    }
-                    html, body {
-                        background: white !important;
-                        margin: 0 !important;
-                        padding: 0 !important;
-                        height: auto !important;
-                    }
-                    .fee-receipt-native-print {
-                        display: block !important;
-                        width: 100% !important;
-                        margin: 0 !important;
-                        padding: 0 !important;
-                        position: static !important;
-                    }
-                    @page { 
-                        margin: ${paperSize === '58mm' || paperSize === '80mm' ? '0' : '0.5cm'}; 
-                        ${paperSize === '58mm' ? 'size: 58mm auto;' : paperSize === '80mm' ? 'size: 80mm auto;' : 'size: portrait;'}
-                    }
-                }
-            `;
-            
-            document.body.appendChild(printWrapper);
-            document.head.appendChild(style);
-            
-            // Allow the DOM to update and the image to render before calling print
-            await new Promise(r => setTimeout(r, 200));
-            
-            window.print();
-            
-            // Cleanup after print dialog closes
-            setTimeout(() => {
-                if (document.body.contains(printWrapper)) {
-                    document.body.removeChild(printWrapper);
-                }
-                if (document.head.contains(style)) {
-                    document.head.removeChild(style);
-                }
-            }, 1000);
+            const activeWrapper = container.querySelector('#fee-receipt-wrapper');
+            receiptEl = (activeWrapper?.firstElementChild || container.firstElementChild) as HTMLElement;
+            const naturalHeight = Math.max(1123, Math.ceil(receiptEl.scrollHeight || 1123));
+            imgData = await captureReceiptElement(receiptEl, 794, naturalHeight, 2.5);
+
+            doc = new jsPDF('p', 'mm', 'a4');
+            const pageWidth = doc.internal.pageSize.getWidth();
+            const pageHeight = doc.internal.pageSize.getHeight();
+            const naturalHeightMm = (naturalHeight * pageWidth) / 794;
+            const drawScale = naturalHeightMm > pageHeight ? pageHeight / naturalHeightMm : 1;
+            const drawWidth = pageWidth * drawScale;
+            const drawHeight = naturalHeightMm * drawScale;
+            const offsetX = (pageWidth - drawWidth) / 2;
+            addCapturedImageToPdf(doc, imgData, offsetX, 0, drawWidth, drawHeight);
         }
-    } else {
-        const safeMonthFile = (month || 'Receipt').replace(/[\/\\:*?"<>|]/g, '-').trim();
-        await saveJsPdf(doc, `Receipt-${student.student_name}-${safeMonthFile}.pdf`);
+
+        onProgress?.(80);
+
+        if (isPrintMode) {
+            onProgress?.(90);
+
+            // Android Native Bridge Detection
+            const deenoraPrint = (window as any).DeenoraPrint;
+            if (deenoraPrint && typeof deenoraPrint.printPdf === 'function') {
+                const pdfBase64 = doc.output('datauristring').split(',')[1];
+                try {
+                    deenoraPrint.printPdf(pdfBase64, receiptFileName);
+                } catch (e) {
+                    console.error("Native print failed", e);
+                }
+            } else {
+                // Standard Web Print Fallback directly using the main window
+                const printWrapper = document.createElement('div');
+                printWrapper.className = 'fee-receipt-native-print';
+
+                const printImg = document.createElement('img');
+                printImg.src = imgData;
+                printImg.style.width = '100%';
+                if (paperSize === '58mm') {
+                    printImg.style.maxWidth = '58mm';
+                } else if (paperSize === '80mm') {
+                    printImg.style.maxWidth = '80mm';
+                } else {
+                    printImg.style.maxWidth = '210mm';
+                }
+                printImg.style.height = 'auto';
+                printImg.style.margin = '0 auto';
+                printImg.style.display = 'block';
+                printWrapper.appendChild(printImg);
+
+                const style = document.createElement('style');
+                style.innerHTML = `
+                    @media print {
+                        body > *:not(.fee-receipt-native-print) {
+                            display: none !important;
+                        }
+                        html, body {
+                            background: white !important;
+                            margin: 0 !important;
+                            padding: 0 !important;
+                            height: auto !important;
+                        }
+                        .fee-receipt-native-print {
+                            display: block !important;
+                            width: 100% !important;
+                            margin: 0 !important;
+                            padding: 0 !important;
+                            position: static !important;
+                        }
+                        @page {
+                            margin: ${paperSize === '58mm' || paperSize === '80mm' ? '0' : '0.5cm'};
+                            ${paperSize === '58mm' ? 'size: 58mm auto;' : paperSize === '80mm' ? 'size: 80mm auto;' : 'size: portrait;'}
+                        }
+                    }
+                `;
+
+                document.body.appendChild(printWrapper);
+                document.head.appendChild(style);
+
+                await new Promise(r => setTimeout(r, 200));
+                window.print();
+
+                setTimeout(() => {
+                    if (document.body.contains(printWrapper)) {
+                        document.body.removeChild(printWrapper);
+                    }
+                    if (document.head.contains(style)) {
+                        document.head.removeChild(style);
+                    }
+                }, 1000);
+            }
+        } else {
+            await saveJsPdf(doc, receiptFileName);
+        }
+
+        onProgress?.(95);
+    } finally {
+        try {
+            root.unmount();
+        } catch {}
+        if (container.parentNode) {
+            document.body.removeChild(container);
+        }
+        onProgress?.(100);
     }
-    
-    onProgress?.(95);
-    root.unmount();
-    document.body.removeChild(container);
-    onProgress?.(100);
 };
 
 // --- INCOME / EXPENSE VOUCHER PDF GENERATOR ---
@@ -3211,14 +3350,16 @@ export const generateMonthlyPayrollSheetPDF = async (
     container.style.position = 'fixed';
     container.style.left = '-9999px';
     container.style.top = '0';
+    container.style.width = '1123px';
     container.style.background = '#ffffff';
+    container.style.zIndex = '-1';
     document.body.appendChild(container);
     const root = createRoot(container);
 
     try {
         await new Promise<void>((resolve) => {
             root.render(
-                <div id="payroll-sheet-wrapper">
+                <div id="payroll-sheet-wrapper" style={{ width: '1123px', background: '#ffffff' }}>
                     {pages.map((p, idx) => (
                         <MonthlyPayrollSheetPageTemplate
                             key={idx}
@@ -3238,8 +3379,9 @@ export const generateMonthlyPayrollSheetPDF = async (
                     ))}
                 </div>
             );
-            setTimeout(resolve, 600);
+            setTimeout(resolve, 350);
         });
+        await waitForElementReady(container, 350);
 
         const doc = new jsPDF('l', 'mm', 'a4');
         const pageWidth = doc.internal.pageSize.getWidth();
@@ -3250,8 +3392,8 @@ export const generateMonthlyPayrollSheetPDF = async (
 
         for (let i = 0; i < pageEls.length; i++) {
             const pageEl = pageEls[i];
-            const naturalHeight = Math.max(794, pageEl.scrollHeight);
-            const imgData = await toJpeg(pageEl, {
+            const naturalHeight = Math.max(794, Math.ceil(pageEl.scrollHeight || 794));
+            const captureOpts = {
                 pixelRatio: 2,
                 quality: 0.92,
                 backgroundColor: '#ffffff',
@@ -3259,11 +3401,26 @@ export const generateMonthlyPayrollSheetPDF = async (
                 height: naturalHeight,
                 skipFonts: true,
                 fontEmbedCSS: solaimanLipiFontEmbedCSS,
-            });
+                imagePlaceholder: TRANSPARENT_PNG_PLACEHOLDER,
+                style: {
+                    boxShadow: 'none',
+                    transform: 'scale(1)',
+                    transformOrigin: 'top left',
+                },
+            };
+            let imgData: string;
+            try {
+                imgData = await toJpeg(pageEl, captureOpts);
+            } catch {
+                imgData = await toPng(pageEl, { ...captureOpts, pixelRatio: 1.8 });
+            }
             if (i > 0) doc.addPage();
             const renderedHeightMm = (naturalHeight * pageWidth) / 1123;
-            const drawHeight = Math.min(pageHeight, renderedHeightMm);
-            doc.addImage(imgData, 'JPEG', 0, 0, pageWidth, drawHeight, undefined, 'FAST');
+            const drawScale = renderedHeightMm > pageHeight ? pageHeight / renderedHeightMm : 1;
+            const drawWidth = pageWidth * drawScale;
+            const drawHeight = renderedHeightMm * drawScale;
+            const offsetX = (pageWidth - drawWidth) / 2;
+            addCapturedImageToPdf(doc, imgData, offsetX, 0, drawWidth, drawHeight);
         }
 
         const safeName = (madrasah?.name || 'Deenora').replace(/[^a-zA-Z0-9_\u0980-\u09FF-]/g, '_');
@@ -3295,14 +3452,19 @@ export const generateTeacherPayslipPDF = async (
     container.style.position = 'fixed';
     container.style.left = '-9999px';
     container.style.top = '0';
+    container.style.width = '794px';
     container.style.background = '#ffffff';
+    container.style.zIndex = '-1';
     document.body.appendChild(container);
     const root = createRoot(container);
+
+    const safeTeacher = (row.teacherName || 'Teacher').replace(/[^a-zA-Z0-9_\u0980-\u09FF-]/g, '_');
+    const payslipFileName = `Payslip_${safeTeacher}_${monthStr}.pdf`;
 
     try {
         await new Promise<void>((resolve) => {
             root.render(
-                <div id="teacher-payslip-wrapper">
+                <div id="teacher-payslip-wrapper" style={{ width: '794px', background: '#ffffff' }}>
                     <TeacherPayslipTemplate
                         madrasah={madrasah}
                         monthStr={monthStr}
@@ -3314,44 +3476,84 @@ export const generateTeacherPayslipPDF = async (
                     />
                 </div>
             );
-            setTimeout(resolve, 600);
+            setTimeout(resolve, 350);
         });
+        await waitForElementReady(container, 350);
 
         const wrapper = container.querySelector('#teacher-payslip-wrapper');
+        if (wrapper) {
+            try {
+                const safeEntityId = `payslip_${(row.teacherId || 'teacher').replace(/[^a-zA-Z0-9_-]/g, '_')}_${monthStr.replace(/[^0-9-]/g, '')}`;
+                const fullHtml = wrapHtmlForPdf(wrapper.innerHTML, payslipFileName, 'portrait');
+                const serverSuccess = await downloadServerPdf({
+                    html: fullHtml,
+                    format: 'a4',
+                    orientation: 'portrait',
+                    entity_type: 'teacher_payslip_v2',
+                    entity_id: safeEntityId,
+                    filename: payslipFileName
+                });
+                if (serverSuccess) {
+                    return;
+                }
+            } catch (serverErr) {
+                console.warn('Server teacher payslip PDF failed, using client fallback:', serverErr);
+            }
+        }
+
         const pageEl = wrapper?.firstElementChild as HTMLElement | null;
         if (!pageEl) throw new Error('Payslip template failed to render');
 
-        const naturalHeight = Math.max(1123, pageEl.scrollHeight);
-        const imgData = await toJpeg(pageEl, {
+        const naturalHeight = Math.max(1123, Math.ceil(pageEl.scrollHeight || 1123));
+        const captureOpts = {
             pixelRatio: 2,
-            quality: 0.92,
+            quality: 0.94,
             backgroundColor: '#ffffff',
             width: 794,
             height: naturalHeight,
             skipFonts: true,
             fontEmbedCSS: solaimanLipiFontEmbedCSS,
-        });
+            imagePlaceholder: TRANSPARENT_PNG_PLACEHOLDER,
+            style: {
+                boxShadow: 'none',
+                transform: 'scale(1)',
+                transformOrigin: 'top left',
+            },
+        };
+        let imgData: string;
+        try {
+            imgData = await toPng(pageEl, captureOpts);
+        } catch {
+            imgData = await toJpeg(pageEl, captureOpts);
+        }
 
         const doc = new jsPDF('p', 'mm', 'a4');
         const pageWidth = doc.internal.pageSize.getWidth();
         const pageHeight = doc.internal.pageSize.getHeight();
         const renderedHeightMm = (naturalHeight * pageWidth) / 794;
 
-        let heightLeft = renderedHeightMm;
-        let position = 0;
-
-        doc.addImage(imgData, 'JPEG', 0, position, pageWidth, renderedHeightMm, undefined, 'FAST');
-        heightLeft -= pageHeight;
-
-        while (heightLeft > 2) {
-            position -= pageHeight;
-            doc.addPage();
-            doc.addImage(imgData, 'JPEG', 0, position, pageWidth, renderedHeightMm, undefined, 'FAST');
+        // Avoid slicing table rows/signatures in half for mild overflow (up to 1.28x A4 height)
+        if (renderedHeightMm <= pageHeight * 1.28) {
+            const drawScale = renderedHeightMm > pageHeight ? pageHeight / renderedHeightMm : 1;
+            const drawWidth = pageWidth * drawScale;
+            const drawHeight = renderedHeightMm * drawScale;
+            const offsetX = (pageWidth - drawWidth) / 2;
+            addCapturedImageToPdf(doc, imgData, offsetX, 0, drawWidth, drawHeight);
+        } else {
+            let heightLeft = renderedHeightMm;
+            let position = 0;
+            addCapturedImageToPdf(doc, imgData, 0, position, pageWidth, renderedHeightMm);
             heightLeft -= pageHeight;
+
+            while (heightLeft > 2) {
+                position -= pageHeight;
+                doc.addPage();
+                addCapturedImageToPdf(doc, imgData, 0, position, pageWidth, renderedHeightMm);
+                heightLeft -= pageHeight;
+            }
         }
 
-        const safeTeacher = (row.teacherName || 'Teacher').replace(/[^a-zA-Z0-9_\u0980-\u09FF-]/g, '_');
-        await saveJsPdf(doc, `Payslip_${safeTeacher}_${monthStr}.pdf`);
+        await saveJsPdf(doc, payslipFileName);
     } finally {
         try {
             root.unmount();

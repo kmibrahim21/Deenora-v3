@@ -8,20 +8,7 @@ import {
   getWorkingDaysBasisLabel,
   toLocaleDigits,
 } from '../../utils/payrollCalculator';
-import { solaimanLipiBase64 } from '../../utils/fonts';
-
-const PAYROLL_FONT_CSS = `
-  @font-face {
-    font-family: 'SolaimanLipi';
-    src: url('data:font/ttf;base64,${solaimanLipiBase64}') format('truetype');
-    font-weight: normal;
-    font-style: normal;
-  }
-  .payroll-pdf-root, .payroll-pdf-root * {
-    font-family: 'SolaimanLipi', 'Noto Sans Bengali', 'Hind Siliguri', sans-serif !important;
-    font-variant-numeric: tabular-nums;
-  }
-`;
+const PAYROLL_FONT_STACK = "'SolaimanLipi', 'Noto Sans Bengali', 'Hind Siliguri', sans-serif";
 
 export interface MonthlyPayrollSheetPageProps {
   madrasah: Institution | null;
@@ -79,39 +66,45 @@ export const MonthlyPayrollSheetPageTemplate: React.FC<MonthlyPayrollSheetPagePr
 
   return (
     <div
-      className="payroll-pdf-root bg-white text-slate-900 relative flex flex-col justify-between"
-      style={{ width: '1123px', minHeight: '794px', padding: '28px 32px', boxSizing: 'border-box' }}
+      className="payroll-pdf-root font-solaiman bg-white text-slate-900 relative flex flex-col justify-between"
+      style={{
+        width: '1123px',
+        minHeight: '794px',
+        padding: '28px 32px',
+        boxSizing: 'border-box',
+        fontFamily: PAYROLL_FONT_STACK,
+        fontVariantNumeric: 'tabular-nums',
+        lineHeight: 1.4,
+      }}
     >
-      <style>{PAYROLL_FONT_CSS}</style>
-
       <div>
         {/* Top Institutional Header */}
-        <div className="flex items-center justify-between border-b-2 border-slate-800 pb-3 mb-4">
-          <div className="flex items-center gap-3.5">
+        <div className="flex items-start justify-between gap-4 border-b-2 border-slate-800 pb-3 mb-4">
+          <div className="flex items-center gap-3.5 min-w-0 flex-1">
             {logoDataUrl && (
               <img
                 src={logoDataUrl}
                 alt="Logo"
                 style={{ width: '56px', height: '56px', objectFit: 'contain' }}
-                className="rounded-lg border border-slate-200 p-0.5 bg-white"
+                className="rounded-lg border border-slate-200 p-0.5 bg-white shrink-0"
               />
             )}
-            <div>
-              <h1 className="text-[22px] font-bold text-slate-900 leading-tight">
+            <div className="min-w-0 flex-1">
+              <h1 className="text-[22px] font-bold text-slate-900 leading-snug break-words">
                 {madrasah?.name || (isBn ? 'শিক্ষা প্রতিষ্ঠান' : 'Institution')}
               </h1>
               {(madrasah?.address || madrasah?.phone) && (
-                <p className="text-[11px] text-slate-600 mt-0.5">
+                <p className="text-[11px] text-slate-600 mt-0.5 leading-snug break-words">
                   {[madrasah?.address, madrasah?.phone ? `${isBn ? 'ফোন' : 'Phone'}: ${toLocaleDigits(madrasah.phone, lang)}` : '']
                     .filter(Boolean)
                     .join('  •  ')}
                 </p>
               )}
-              <p className="text-[10px] text-slate-500 mt-0.5">{ruleText}</p>
+              <p className="text-[10px] text-slate-500 mt-0.5 leading-snug break-words">{ruleText}</p>
             </div>
           </div>
 
-          <div className="text-right">
+          <div className="text-right shrink-0">
             <div className="inline-block px-3.5 py-1.5 rounded-lg bg-slate-900 text-white text-[13px] font-bold">
               {isBn ? 'মাসিক শিক্ষক বেতন শীট' : 'Monthly Teacher Salary Sheet'}
             </div>
@@ -175,7 +168,7 @@ export const MonthlyPayrollSheetPageTemplate: React.FC<MonthlyPayrollSheetPagePr
         )}
 
         {/* Consolidated Salary Table */}
-        <table className="w-full border-collapse border border-slate-300 text-[11px]">
+        <table className="w-full table-fixed border-collapse border border-slate-300 text-[11px]">
           <thead>
             <tr className="bg-slate-800 text-white">
               <th className="border border-slate-600 py-2 px-1.5 text-center w-[34px]">
@@ -222,9 +215,9 @@ export const MonthlyPayrollSheetPageTemplate: React.FC<MonthlyPayrollSheetPagePr
                   <td className="border border-slate-300 py-2 px-1.5 text-center font-bold text-slate-600">
                     {toLocaleDigits(sl, lang)}
                   </td>
-                  <td className="border border-slate-300 py-2 px-2">
-                    <div className="font-bold text-slate-900 leading-snug">{row.teacherName}</div>
-                    <div className="text-[10px] text-slate-500 leading-tight">
+                  <td className="border border-slate-300 py-2 px-2 break-words align-middle">
+                    <div className="font-bold text-slate-900 leading-snug break-words">{row.teacherName}</div>
+                    <div className="text-[10px] text-slate-500 leading-snug break-words">
                       {row.designation || (isBn ? 'শিক্ষক' : 'Teacher')}
                     </div>
                   </td>
@@ -406,32 +399,38 @@ export const TeacherPayslipTemplate: React.FC<TeacherPayslipTemplateProps> = ({
 
   return (
     <div
-      className="payroll-pdf-root bg-white text-slate-900 flex flex-col justify-between"
-      style={{ width: '794px', minHeight: '1123px', padding: '40px 44px', boxSizing: 'border-box' }}
+      className="payroll-pdf-root font-solaiman bg-white text-slate-900 flex flex-col justify-between"
+      style={{
+        width: '794px',
+        minHeight: '1116px',
+        padding: '36px 40px',
+        boxSizing: 'border-box',
+        fontFamily: PAYROLL_FONT_STACK,
+        fontVariantNumeric: 'tabular-nums',
+        lineHeight: 1.4,
+      }}
     >
-      <style>{PAYROLL_FONT_CSS}</style>
-
       <div>
         {/* Outer Frame Accent */}
-        <div className="border-b-2 border-slate-900 pb-5 mb-6 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-4">
+        <div className="border-b-2 border-slate-900 pb-4 mb-5 flex items-start justify-between gap-4">
+          <div className="flex items-center gap-4 min-w-0 flex-1">
             {logoDataUrl && (
               <img
                 src={logoDataUrl}
                 alt="Logo"
                 style={{ width: '64px', height: '64px', objectFit: 'contain' }}
-                className="rounded-xl border border-slate-200 p-1 bg-white"
+                className="rounded-xl border border-slate-200 p-1 bg-white shrink-0"
               />
             )}
-            <div>
-              <h1 className="text-[24px] font-bold text-slate-900 leading-tight">
+            <div className="min-w-0 flex-1">
+              <h1 className="text-[22px] font-bold text-slate-900 leading-snug break-words">
                 {madrasah?.name || (isBn ? 'শিক্ষা প্রতিষ্ঠান' : 'Institution')}
               </h1>
               {madrasah?.address && (
-                <p className="text-[12px] text-slate-600 mt-0.5">{madrasah.address}</p>
+                <p className="text-[11.5px] text-slate-600 mt-0.5 leading-snug break-words">{madrasah.address}</p>
               )}
               {madrasah?.phone && (
-                <p className="text-[11px] text-slate-500 mt-0.5">
+                <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">
                   {isBn ? 'ফোন' : 'Phone'}: {toLocaleDigits(madrasah.phone, lang)}
                 </p>
               )}
@@ -439,11 +438,11 @@ export const TeacherPayslipTemplate: React.FC<TeacherPayslipTemplateProps> = ({
           </div>
 
           <div className="text-right shrink-0">
-            <div className="inline-block px-4 py-1.5 rounded-lg bg-slate-900 text-white text-[14px] font-bold tracking-wide">
+            <div className="inline-block px-4 py-1.5 rounded-lg bg-slate-900 text-white text-[13px] font-bold whitespace-nowrap">
               {isBn ? 'বেতন রসিদ (পে-স্লিপ)' : 'SALARY PAYSLIP'}
             </div>
             <div className="text-[13px] font-bold text-blue-800 mt-2">{monthLabel}</div>
-            <div className="text-[10px] text-slate-500 mt-0.5">
+            <div className="text-[10px] text-slate-500 mt-0.5 break-all">
               {isBn ? 'রসিদ নং' : 'Slip No'}: {slipNo}
             </div>
             <div className="text-[10px] text-slate-500">
@@ -453,39 +452,39 @@ export const TeacherPayslipTemplate: React.FC<TeacherPayslipTemplateProps> = ({
         </div>
 
         {/* Teacher Metadata Card */}
-        <div className="grid grid-cols-2 gap-4 bg-slate-50 border border-slate-200 rounded-xl p-4 mb-6 text-[12px]">
-          <div className="space-y-1.5">
-            <div className="flex justify-between gap-2">
-              <span className="text-slate-500">{isBn ? 'শিক্ষকের নাম:' : 'Teacher Name:'}</span>
-              <span className="font-bold text-slate-900">{row.teacherName}</span>
+        <div className="grid grid-cols-2 gap-4 bg-slate-50 border border-slate-200 rounded-xl p-4 mb-5 text-[12px]">
+          <div className="space-y-2 min-w-0">
+            <div className="flex justify-between items-start gap-2 min-w-0">
+              <span className="text-slate-500 shrink-0">{isBn ? 'শিক্ষকের নাম:' : 'Teacher Name:'}</span>
+              <span className="font-bold text-slate-900 text-right min-w-0 break-words">{row.teacherName}</span>
             </div>
-            <div className="flex justify-between gap-2">
-              <span className="text-slate-500">{isBn ? 'পদবি:' : 'Designation:'}</span>
-              <span className="font-bold text-slate-800">
+            <div className="flex justify-between items-start gap-2 min-w-0">
+              <span className="text-slate-500 shrink-0">{isBn ? 'পদবি:' : 'Designation:'}</span>
+              <span className="font-bold text-slate-800 text-right min-w-0 break-words">
                 {row.designation || (isBn ? 'শিক্ষক' : 'Teacher')}
               </span>
             </div>
-            <div className="flex justify-between gap-2">
-              <span className="text-slate-500">{isBn ? 'মোবাইল:' : 'Phone:'}</span>
-              <span className="font-bold text-slate-800">
+            <div className="flex justify-between items-start gap-2 min-w-0">
+              <span className="text-slate-500 shrink-0">{isBn ? 'মোবাইল:' : 'Phone:'}</span>
+              <span className="font-bold text-slate-800 text-right min-w-0 break-words">
                 {row.phone ? toLocaleDigits(row.phone, lang) : '—'}
               </span>
             </div>
           </div>
-          <div className="space-y-1.5 border-l border-slate-200 pl-4">
-            <div className="flex justify-between gap-2">
-              <span className="text-slate-500">{isBn ? 'বেতন মাস:' : 'Salary Month:'}</span>
-              <span className="font-bold text-blue-800">{monthLabel}</span>
+          <div className="space-y-2 border-l border-slate-200 pl-4 min-w-0">
+            <div className="flex justify-between items-start gap-2 min-w-0">
+              <span className="text-slate-500 shrink-0">{isBn ? 'বেতন মাস:' : 'Salary Month:'}</span>
+              <span className="font-bold text-blue-800 text-right min-w-0 break-words">{monthLabel}</span>
             </div>
-            <div className="flex justify-between gap-2">
-              <span className="text-slate-500">{isBn ? 'হিসাব ভিত্তি:' : 'Working Basis:'}</span>
-              <span className="font-bold text-slate-800">
+            <div className="flex justify-between items-start gap-2 min-w-0">
+              <span className="text-slate-500 shrink-0">{isBn ? 'হিসাব ভিত্তি:' : 'Working Basis:'}</span>
+              <span className="font-bold text-slate-800 text-right shrink-0">
                 {toLocaleDigits(row.attendance.basisDays, lang)} {isBn ? 'দিন' : 'Days'}
               </span>
             </div>
-            <div className="flex justify-between items-center gap-2">
-              <span className="text-slate-500">{isBn ? 'অবস্থা:' : 'Status:'}</span>
-              <span className={`px-2.5 py-0.5 rounded-md border text-[11px] font-bold ${statusClasses}`}>
+            <div className="flex justify-between items-center gap-2 min-w-0">
+              <span className="text-slate-500 shrink-0">{isBn ? 'অবস্থা:' : 'Status:'}</span>
+              <span className={`px-2.5 py-0.5 rounded-md border text-[11px] font-bold whitespace-nowrap ${statusClasses}`}>
                 {statusLabel}
               </span>
             </div>
@@ -532,31 +531,31 @@ export const TeacherPayslipTemplate: React.FC<TeacherPayslipTemplateProps> = ({
         </div>
 
         {/* Earnings vs Deductions Table */}
-        <div className="grid grid-cols-2 gap-4 mb-6">
+        <div className="grid grid-cols-2 gap-4 mb-5 items-stretch">
           {/* Earnings */}
-          <div className="border border-slate-300 rounded-xl overflow-hidden">
+          <div className="border border-slate-300 rounded-xl overflow-hidden flex flex-col h-full">
             <div className="bg-emerald-700 text-white px-4 py-2 text-[12px] font-bold">
               {isBn ? 'আয় ও ভাতা সমূহ (Earnings)' : 'Earnings & Additions'}
             </div>
-            <table className="w-full text-[12px]">
+            <table className="w-full table-fixed text-[12px] flex-1">
               <tbody>
                 <tr className="border-b border-slate-200">
-                  <td className="py-2.5 px-4 text-slate-700">{isBn ? 'মূল বেতন (Basic)' : 'Basic Salary'}</td>
-                  <td className="py-2.5 px-4 text-right font-bold">৳{formatMoney(row.basicSalary, lang)}</td>
+                  <td className="w-[62%] py-2.5 px-3 text-slate-700 break-words">{isBn ? 'মূল বেতন (Basic)' : 'Basic Salary'}</td>
+                  <td className="w-[38%] py-2.5 px-3 text-right font-bold whitespace-nowrap">৳{formatMoney(row.basicSalary, lang)}</td>
                 </tr>
                 <tr className="border-b border-slate-200">
-                  <td className="py-2.5 px-4 text-slate-700">{isBn ? 'বোনাস / অতিরিক্ত ভাতা' : 'Bonus / Allowance'}</td>
-                  <td className="py-2.5 px-4 text-right font-bold text-blue-700">
+                  <td className="py-2.5 px-3 text-slate-700 break-words">{isBn ? 'বোনাস / অতিরিক্ত ভাতা' : 'Bonus / Allowance'}</td>
+                  <td className="py-2.5 px-3 text-right font-bold text-blue-700 whitespace-nowrap">
                     ৳{formatMoney(row.bonusAmount, lang)}
                   </td>
                 </tr>
                 <tr className="border-b border-slate-200">
-                  <td className="py-2.5 px-4 text-slate-400">&nbsp;</td>
-                  <td className="py-2.5 px-4 text-right text-slate-400">&nbsp;</td>
+                  <td className="py-2.5 px-3 text-slate-400">&nbsp;</td>
+                  <td className="py-2.5 px-3 text-right text-slate-400">&nbsp;</td>
                 </tr>
                 <tr className="bg-emerald-50 font-bold">
-                  <td className="py-2.5 px-4 text-emerald-900">{isBn ? 'মোট আয়' : 'Gross Earnings'}</td>
-                  <td className="py-2.5 px-4 text-right text-emerald-900">
+                  <td className="py-2.5 px-3 text-emerald-900">{isBn ? 'মোট আয়' : 'Gross Earnings'}</td>
+                  <td className="py-2.5 px-3 text-right text-emerald-900 whitespace-nowrap">
                     ৳{formatMoney(totalEarnings, lang)}
                   </td>
                 </tr>
@@ -565,14 +564,14 @@ export const TeacherPayslipTemplate: React.FC<TeacherPayslipTemplateProps> = ({
           </div>
 
           {/* Deductions */}
-          <div className="border border-slate-300 rounded-xl overflow-hidden">
+          <div className="border border-slate-300 rounded-xl overflow-hidden flex flex-col h-full">
             <div className="bg-rose-700 text-white px-4 py-2 text-[12px] font-bold">
               {isBn ? 'কর্তন সমূহ (Deductions)' : 'Deductions'}
             </div>
-            <table className="w-full text-[12px]">
+            <table className="w-full table-fixed text-[12px] flex-1">
               <tbody>
                 <tr className="border-b border-slate-200">
-                  <td className="py-2.5 px-4 text-slate-700">
+                  <td className="w-[62%] py-2.5 px-3 text-slate-700 break-words">
                     {isBn ? 'হাজিরা / অনুপস্থিতি কর্তন' : 'Attendance Deduction'}
                     {row.hasAttendanceDeductionOverride && (
                       <span className="text-[10px] text-slate-500 ml-1">
@@ -580,25 +579,25 @@ export const TeacherPayslipTemplate: React.FC<TeacherPayslipTemplateProps> = ({
                       </span>
                     )}
                   </td>
-                  <td className="py-2.5 px-4 text-right font-bold text-rose-700">
+                  <td className="w-[38%] py-2.5 px-3 text-right font-bold text-rose-700 whitespace-nowrap">
                     ৳{formatMoney(row.attendanceDeduction, lang)}
                   </td>
                 </tr>
                 <tr className="border-b border-slate-200">
-                  <td className="py-2.5 px-4 text-slate-700">{isBn ? 'অগ্রিম কর্তন (Advance)' : 'Advance Deduction'}</td>
-                  <td className="py-2.5 px-4 text-right font-bold text-rose-700">
+                  <td className="py-2.5 px-3 text-slate-700 break-words">{isBn ? 'অগ্রিম কর্তন (Advance)' : 'Advance Deduction'}</td>
+                  <td className="py-2.5 px-3 text-right font-bold text-rose-700 whitespace-nowrap">
                     ৳{formatMoney(row.advanceDeduction, lang)}
                   </td>
                 </tr>
                 <tr className="border-b border-slate-200">
-                  <td className="py-2.5 px-4 text-slate-700">{isBn ? 'অন্যান্য কর্তন' : 'Other Deduction'}</td>
-                  <td className="py-2.5 px-4 text-right font-bold text-rose-700">
+                  <td className="py-2.5 px-3 text-slate-700 break-words">{isBn ? 'অন্যান্য কর্তন' : 'Other Deduction'}</td>
+                  <td className="py-2.5 px-3 text-right font-bold text-rose-700 whitespace-nowrap">
                     ৳{formatMoney(row.otherDeduction, lang)}
                   </td>
                 </tr>
                 <tr className="bg-rose-50 font-bold">
-                  <td className="py-2.5 px-4 text-rose-900">{isBn ? 'মোট কর্তন' : 'Total Deductions'}</td>
-                  <td className="py-2.5 px-4 text-right text-rose-900">
+                  <td className="py-2.5 px-3 text-rose-900">{isBn ? 'মোট কর্তন' : 'Total Deductions'}</td>
+                  <td className="py-2.5 px-3 text-right text-rose-900 whitespace-nowrap">
                     ৳{formatMoney(totalDeductions, lang)}
                   </td>
                 </tr>
@@ -651,10 +650,10 @@ export const TeacherPayslipTemplate: React.FC<TeacherPayslipTemplateProps> = ({
                 : 'No payment transactions recorded for this month yet.'}
             </div>
           ) : (
-            <table className="w-full border-collapse border border-slate-300 text-[11px]">
+            <table className="w-full table-fixed border-collapse border border-slate-300 text-[11px]">
               <thead>
                 <tr className="bg-slate-100 text-slate-700">
-                  <th className="border border-slate-300 py-2 px-3 text-center w-[46px]">
+                  <th className="border border-slate-300 py-2 px-2 text-center w-[46px]">
                     {isBn ? 'নং' : 'SL'}
                   </th>
                   <th className="border border-slate-300 py-2 px-3 text-left w-[120px]">
@@ -671,10 +670,10 @@ export const TeacherPayslipTemplate: React.FC<TeacherPayslipTemplateProps> = ({
               <tbody>
                 {row.transactions.map((tx, idx) => (
                   <tr key={tx.id || idx}>
-                    <td className="border border-slate-300 py-2 px-3 text-center">
+                    <td className="border border-slate-300 py-2 px-2 text-center align-top">
                       {toLocaleDigits(idx + 1, lang)}
                     </td>
-                    <td className="border border-slate-300 py-2 px-3">
+                    <td className="border border-slate-300 py-2 px-3 align-top whitespace-nowrap">
                       {toLocaleDigits(
                         new Date(tx.transaction_date).toLocaleDateString(
                           isBn ? 'bn-BD' : 'en-GB',
@@ -683,10 +682,10 @@ export const TeacherPayslipTemplate: React.FC<TeacherPayslipTemplateProps> = ({
                         lang
                       )}
                     </td>
-                    <td className="border border-slate-300 py-2 px-3 text-slate-700">
+                    <td className="border border-slate-300 py-2 px-3 text-slate-700 break-words align-top">
                       {tx.description.replace(/\[ID:[^\]]+\]/g, '').trim()}
                     </td>
-                    <td className="border border-slate-300 py-2 px-3 text-right font-bold text-emerald-700">
+                    <td className="border border-slate-300 py-2 px-3 text-right font-bold text-emerald-700 whitespace-nowrap align-top">
                       ৳{formatMoney(tx.amount, lang)}
                     </td>
                   </tr>
