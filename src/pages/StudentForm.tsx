@@ -131,6 +131,80 @@ const StudentForm: React.FC<StudentFormProps> = ({
     setConfirmArchivedAdmission(false);
   }, [isViewingArchivedYear, viewedAcademicYear?.id]);
 
+  // Detect if editing a student who has already been promoted to the active academic year
+  // while viewing an archived year so we NEVER overwrite their active-year class/roll/year.
+  const [promotedActiveEnrollment, setPromotedActiveEnrollment] = useState<{
+    class_id: string;
+    roll: number | null;
+    academic_year_id: string;
+    sub_class_id?: string | null;
+    section?: string | null;
+  } | null>(() => {
+    if (
+      isEditing &&
+      isViewingArchivedYear &&
+      realActiveAcademicYear?.id &&
+      student?.academic_year_id === realActiveAcademicYear.id
+    ) {
+      return {
+        class_id: student.class_id,
+        roll: student.roll ?? null,
+        academic_year_id: student.academic_year_id,
+        sub_class_id: student.sub_class_id ?? null,
+        section: student.section ?? null,
+      };
+    }
+    return null;
+  });
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!isEditing || !isViewingArchivedYear || !student?.id || !realActiveAcademicYear?.id) {
+      setPromotedActiveEnrollment(null);
+      return;
+    }
+
+    if (student.academic_year_id === realActiveAcademicYear.id) {
+      setPromotedActiveEnrollment({
+        class_id: student.class_id,
+        roll: student.roll ?? null,
+        academic_year_id: student.academic_year_id,
+        sub_class_id: student.sub_class_id ?? null,
+        section: student.section ?? null,
+      });
+    }
+
+    if (navigator.onLine) {
+      (async () => {
+        try {
+          const { data: liveRow } = await supabase
+            .from('students')
+            .select('academic_year_id, class_id, roll, sub_class_id, section')
+            .eq('id', student.id)
+            .maybeSingle();
+          if (cancelled || !liveRow) return;
+          if (liveRow.academic_year_id === realActiveAcademicYear.id) {
+            setPromotedActiveEnrollment({
+              class_id: liveRow.class_id,
+              roll: liveRow.roll ?? null,
+              academic_year_id: liveRow.academic_year_id,
+              sub_class_id: liveRow.sub_class_id ?? null,
+              section: liveRow.section ?? null,
+            });
+          } else {
+            setPromotedActiveEnrollment(null);
+          }
+        } catch {
+          // Keep initial detection if offline/network error
+        }
+      })();
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isEditing, isViewingArchivedYear, student?.id, student?.academic_year_id, realActiveAcademicYear?.id]);
+
   const [name, setName] = useState(student?.student_name || '');
   const [nameEn, setNameEn] = useState(student?.name_en || '');
   const [registrationNumber, setRegistrationNumber] = useState(student?.registration_number || '');
@@ -518,6 +592,10 @@ const StudentForm: React.FC<StudentFormProps> = ({
     isViewingArchivedYear &&
     (!realActiveAcademicYear?.id || selectedAcademicYearId !== realActiveAcademicYear.id);
 
+  const isEditingPromotedStudent = Boolean(
+    isEditing && isViewingArchivedYear && promotedActiveEnrollment
+  );
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isGuardedArchivedAdmission && !confirmArchivedAdmission) {
@@ -657,6 +735,37 @@ const StudentForm: React.FC<StudentFormProps> = ({
           }
         : {};
 
+      // Re-verify live active enrollment right before saving if editing from an archived year view
+      // so fast clicks before the mount check completes can NEVER overwrite active-year class/roll/year.
+      let effectivePromotedEnrollment = isEditingPromotedStudent ? promotedActiveEnrollment : null;
+      if (
+        !effectivePromotedEnrollment &&
+        isEditing &&
+        isViewingArchivedYear &&
+        student?.id &&
+        realActiveAcademicYear?.id &&
+        navigator.onLine
+      ) {
+        try {
+          const { data: liveRow } = await supabase
+            .from('students')
+            .select('academic_year_id, class_id, roll, sub_class_id, section')
+            .eq('id', student.id)
+            .maybeSingle();
+          if (liveRow && liveRow.academic_year_id === realActiveAcademicYear.id) {
+            effectivePromotedEnrollment = {
+              class_id: liveRow.class_id,
+              roll: liveRow.roll ?? null,
+              academic_year_id: liveRow.academic_year_id,
+              sub_class_id: liveRow.sub_class_id ?? null,
+              section: liveRow.section ?? null,
+            };
+          }
+        } catch {
+          // Proceed carefully with existing payload if lookup fails
+        }
+      }
+
       const payload: any = {
         student_name: name.trim(),
         name_en: nameEn.trim() || null,
@@ -664,17 +773,29 @@ const StudentForm: React.FC<StudentFormProps> = ({
         biometric_id: biometricId.trim() || null,
         guardian_name: guardianName.trim() || fatherName.trim() || '',
         mother_name: motherName.trim() || null,
-        roll: englishRoll ? parseInt(englishRoll) : null,
+        roll: effectivePromotedEnrollment
+          ? effectivePromotedEnrollment.roll
+          : (englishRoll ? parseInt(englishRoll) : null),
         date_of_birth: dob || null,
         blood_group: bloodGroup || null,
         guardian_phone: phone.trim(),
         guardian_phone_2: phone2.trim() || null,
         address: address.trim() || null,
-        class_id: classId,
-        ...((window as any)._hasSubClassId !== false ? { sub_class_id: (subClassId && subClassId !== classId) ? subClassId : null } : {}),
-        section: section.trim() || null,
+        class_id: effectivePromotedEnrollment ? effectivePromotedEnrollment.class_id : classId,
+        ...((window as any)._hasSubClassId !== false
+          ? {
+              sub_class_id: effectivePromotedEnrollment
+                ? (effectivePromotedEnrollment.sub_class_id ?? null)
+                : ((subClassId && subClassId !== classId) ? subClassId : null),
+            }
+          : {}),
+        section: effectivePromotedEnrollment
+          ? (effectivePromotedEnrollment.section ?? null)
+          : (section.trim() || null),
         institution_id: madrasah.id,
-        academic_year_id: (targetAcademicYearId && isValidUUID(targetAcademicYearId)) ? targetAcademicYearId : null,
+        academic_year_id: effectivePromotedEnrollment
+          ? effectivePromotedEnrollment.academic_year_id
+          : ((targetAcademicYearId && isValidUUID(targetAcademicYearId)) ? targetAcademicYearId : null),
         notes: packedNotes || null,
         ...extraFields,
         ...coachingPayload
@@ -689,7 +810,7 @@ const StudentForm: React.FC<StudentFormProps> = ({
       ];
 
       // Pre-check (class_id, roll) uniqueness before writing to avoid 23505 Postgres constraint errors
-      if (navigator.onLine && classId && currentPayload.roll !== null && !Number.isNaN(currentPayload.roll)) {
+      if (!effectivePromotedEnrollment && navigator.onLine && classId && currentPayload.roll !== null && !Number.isNaN(currentPayload.roll)) {
         let rollCheckQuery = supabase
           .from('students')
           .select('id, student_name')
@@ -1089,6 +1210,28 @@ const StudentForm: React.FC<StudentFormProps> = ({
         </div>
       )}
 
+      {isEditingPromotedStudent && (
+        <div className={`p-4 sm:p-5 rounded-[2rem] border-2 ${isDark ? 'bg-amber-950/35 border-amber-500/40 text-amber-200' : 'bg-amber-50 border-amber-300 text-amber-950'}`}>
+          <div className="flex items-start gap-3">
+            <div className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${isDark ? 'bg-amber-500/20 text-amber-400' : 'bg-amber-100 text-amber-600'}`}>
+              <AlertCircle size={20} />
+            </div>
+            <div className="space-y-1">
+              <p className="text-xs sm:text-sm font-black font-noto leading-snug">
+                {lang === 'bn'
+                  ? 'এই শিক্ষার্থী ইতিমধ্যেই বর্তমান শিক্ষাবর্ষে প্রমোট হয়েছে — ব্যক্তিগত তথ্য নিরাপদে আপডেট হবে, বর্তমান শিক্ষাবর্ষের ক্লাস/রোল অপরিবর্তিত থাকবে'
+                  : 'This student has already been promoted to the active academic year — personal details will update safely, while their current active-year class, roll, and session remain unchanged.'}
+              </p>
+              <p className={`text-[11px] font-bold font-noto ${isDark ? 'text-amber-300/80' : 'text-amber-800/80'}`}>
+                {lang === 'bn'
+                  ? `নাম, পিতা/মাতার নাম, জন্মতারিখ, ঠিকানা, ফোন, ছবি ও অন্যান্য তথ্য পরিবর্তন করতে পারবেন। (${realActiveAcademicYear?.year_name || 'বর্তমান'} শিক্ষাবর্ষের ক্লাস ও রোল সুরক্ষিত থাকবে)`
+                  : `You can safely edit name, parent details, DOB, address, phone, photo, and notes. Their ${realActiveAcademicYear?.year_name || 'active'} class and roll are locked for safety.`}
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
       <form onSubmit={handleSubmit} className="space-y-5">
         {/* Form Container */}
         <div className={`${isDark ? 'bg-slate-800 border-slate-700 shadow-none' : 'bg-white border-slate-100 shadow-[0_30px_80px_-20px_rgba(0,0,0,0.08)]'} p-6 rounded-[2.5rem] border space-y-6`}>
@@ -1422,7 +1565,8 @@ const StudentForm: React.FC<StudentFormProps> = ({
                   </label>
                   <div className="relative">
                     <select 
-                      className={`w-full h-[54px] px-4 pr-10 ${isDark ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500 focus:border-blue-500' : 'bg-slate-50 border-slate-100 text-[#1E293B] focus:border-[#2563EB]'} border-2 rounded-[1.2rem] outline-none font-black text-sm focus:bg-transparent focus:ring-4 focus:ring-[#2563EB]/5 transition-all shadow-sm appearance-none cursor-pointer`}
+                      disabled={isEditingPromotedStudent}
+                      className={`w-full h-[54px] px-4 pr-10 ${isDark ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500 focus:border-blue-500' : 'bg-slate-50 border-slate-100 text-[#1E293B] focus:border-[#2563EB]'} border-2 rounded-[1.2rem] outline-none font-black text-sm focus:bg-transparent focus:ring-4 focus:ring-[#2563EB]/5 transition-all shadow-sm appearance-none ${isEditingPromotedStudent ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
                       value={selectedAcademicYearId} 
                       onChange={(e) => setSelectedAcademicYearId(e.target.value)}
                     >
@@ -1450,7 +1594,8 @@ const StudentForm: React.FC<StudentFormProps> = ({
                   inputMode="numeric"
                   pattern="[0-9০-৯]*"
                   placeholder="00"
-                  className={`w-full h-[54px] px-4 ${isDark ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500 focus:border-blue-500' : 'bg-slate-50 border-slate-100 text-[#1E293B] focus:border-[#2563EB]'} border-2 rounded-[1.2rem] font-black text-lg outline-none text-center focus:bg-transparent focus:ring-4 focus:ring-[#2563EB]/5 transition-all shadow-sm`} 
+                  disabled={isEditingPromotedStudent}
+                  className={`w-full h-[54px] px-4 ${isDark ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500 focus:border-blue-500' : 'bg-slate-50 border-slate-100 text-[#1E293B] focus:border-[#2563EB]'} border-2 rounded-[1.2rem] font-black text-lg outline-none text-center focus:bg-transparent focus:ring-4 focus:ring-[#2563EB]/5 transition-all shadow-sm ${isEditingPromotedStudent ? 'opacity-60 cursor-not-allowed' : ''}`} 
                   value={roll} 
                   onChange={(e) => setRoll(e.target.value)} 
                 />
@@ -1463,8 +1608,9 @@ const StudentForm: React.FC<StudentFormProps> = ({
                 </label>
                 <input 
                   type="text" 
+                  disabled={isEditingPromotedStudent}
                   placeholder={lang === 'bn' ? 'উদা: ক শাখা / বিজ্ঞান' : 'e.g. Sec A / Science'}
-                  className={`w-full h-[54px] px-5 ${isDark ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500 focus:border-blue-500' : 'bg-slate-50 border-slate-100 text-[#1E293B] focus:border-[#2563EB]'} border-2 rounded-[1.2rem] outline-none font-black text-sm focus:bg-transparent focus:ring-4 focus:ring-[#2563EB]/5 transition-all shadow-sm`} 
+                  className={`w-full h-[54px] px-5 ${isDark ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500 focus:border-blue-500' : 'bg-slate-50 border-slate-100 text-[#1E293B] focus:border-[#2563EB]'} border-2 rounded-[1.2rem] outline-none font-black text-sm focus:bg-transparent focus:ring-4 focus:ring-[#2563EB]/5 transition-all shadow-sm ${isEditingPromotedStudent ? 'opacity-60 cursor-not-allowed' : ''}`} 
                   value={section} 
                   onChange={(e) => setSection(e.target.value)} 
                 />
@@ -1478,8 +1624,8 @@ const StudentForm: React.FC<StudentFormProps> = ({
                     : (lang === 'bn' ? 'মূল শ্রেণি' : 'Main Class')}
                 </label>
                 <div 
-                  onClick={() => setShowClassModal(true)} 
-                  className={`w-full h-[54px] px-4 ${isDark ? 'bg-slate-900 border-slate-700 hover:border-blue-500/50' : 'bg-slate-50 border-slate-100 hover:border-[#2563EB]/30'} border-2 rounded-[1.2rem] flex items-center justify-between cursor-pointer active:scale-[0.98] transition-all shadow-sm group`}
+                  onClick={() => { if (!isEditingPromotedStudent) setShowClassModal(true); }} 
+                  className={`w-full h-[54px] px-4 ${isDark ? 'bg-slate-900 border-slate-700 hover:border-blue-500/50' : 'bg-slate-50 border-slate-100 hover:border-[#2563EB]/30'} border-2 rounded-[1.2rem] flex items-center justify-between transition-all shadow-sm group ${isEditingPromotedStudent ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer active:scale-[0.98]'}`}
                 >
                   <span className={`font-black ${isDark ? 'text-white' : 'text-[#1E293B]'} truncate text-sm leading-none font-noto`}>{getSelectedClassName()}</span>
                   <ChevronDown size={16} className="text-[#2563EB] shrink-0 group-hover:translate-y-0.5 transition-transform" />

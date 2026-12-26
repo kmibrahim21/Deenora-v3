@@ -35,8 +35,11 @@ import { sortMadrasahClasses } from 'pages/Classes';
 
 const Certificates: React.FC<CertificatesProps> = ({ lang, madrasah, onBack, profile, activeYear }) => {
   const [classes, setClasses] = useState<Class[]>([]);
+  const [academicYears, setAcademicYears] = useState<any[]>([]);
+  const [selectedYearId, setSelectedYearId] = useState<string>(activeYear?.id || '');
   const [students, setStudents] = useState<Student[]>([]);
   const [selectedClassMap, setSelectedClassMap] = useState<Record<string, string>>({});
+  const prevActiveYearIdRef = useRef<string>(activeYear?.id || '');
   
   const isMadrasahAccount = madrasah?.institution_type === 'madrasah';
   const [certLang, setCertLang] = useState<'bn' | 'en' | 'ar'>('bn');
@@ -120,6 +123,17 @@ const Certificates: React.FC<CertificatesProps> = ({ lang, madrasah, onBack, pro
   };
 
   useEffect(() => {
+    const nextActiveId = activeYear?.id || '';
+    if (nextActiveId && (!selectedYearId || prevActiveYearIdRef.current !== nextActiveId)) {
+      setSelectedYearId(nextActiveId);
+      prevActiveYearIdRef.current = nextActiveId;
+    }
+  }, [activeYear?.id]);
+
+  const selectedYearObj =
+    academicYears.find((y: any) => y.id === selectedYearId) || activeYear || null;
+
+  useEffect(() => {
     fetchClasses();
   }, [madrasah]);
 
@@ -129,7 +143,7 @@ const Certificates: React.FC<CertificatesProps> = ({ lang, madrasah, onBack, pro
     } else {
       setStudents([]);
     }
-  }, [selectedClassId, activeYear?.id]);
+  }, [selectedClassId, selectedYearId, selectedYearObj?.status]);
 
   useEffect(() => {
     if (!selectedStudentId || !selectedClassId || !madrasah) {
@@ -141,15 +155,36 @@ const Certificates: React.FC<CertificatesProps> = ({ lang, madrasah, onBack, pro
     const fetchStudentGpa = async () => {
       try {
         setGpa('');
-        const { data: latestExam } = await supabase
-          .from('exams')
-          .select('*')
-          .eq('institution_id', madrasah.id)
-          .eq('class_id', selectedClassId)
-          .order('exam_date', { ascending: false, nullsFirst: false })
-          .order('created_at', { ascending: false })
-          .limit(1)
-          .maybeSingle();
+        const targetYearId =
+          selectedYearObj?.id || activeYear?.id || (madrasah?.config_json as any)?.active_academic_year_id || null;
+
+        let latestExam: any = null;
+        if (targetYearId) {
+          const { data: yearExam } = await supabase
+            .from('exams')
+            .select('*')
+            .eq('institution_id', madrasah.id)
+            .eq('class_id', selectedClassId)
+            .eq('academic_year_id', targetYearId)
+            .order('exam_date', { ascending: false, nullsFirst: false })
+            .order('created_at', { ascending: false })
+            .limit(1)
+            .maybeSingle();
+          latestExam = yearExam;
+        }
+
+        if (!latestExam) {
+          const { data: fallbackExam } = await supabase
+            .from('exams')
+            .select('*')
+            .eq('institution_id', madrasah.id)
+            .eq('class_id', selectedClassId)
+            .order('exam_date', { ascending: false, nullsFirst: false })
+            .order('created_at', { ascending: false })
+            .limit(1)
+            .maybeSingle();
+          latestExam = fallbackExam;
+        }
 
         if (!latestExam || cancelled) return;
 
@@ -225,7 +260,7 @@ const Certificates: React.FC<CertificatesProps> = ({ lang, madrasah, onBack, pro
     return () => {
       cancelled = true;
     };
-  }, [selectedStudentId, selectedClassId, madrasah]);
+  }, [selectedStudentId, selectedClassId, selectedYearId, madrasah]);
 
   useEffect(() => {
     const st = students.find(s => s.id === selectedStudentId);
@@ -280,19 +315,40 @@ const Certificates: React.FC<CertificatesProps> = ({ lang, madrasah, onBack, pro
     if (!madrasah) return;
     setLoadingConfig(true);
     try {
-      const { data, error } = await requestManager.cachedFetch(
-        'classes',
-        (q) => q.select('*').eq('institution_id', madrasah.id).order('sort_order', { ascending: true }),
-        `classes:${madrasah.id}`,
-        30 * 60 * 1000 // 30 mins
-      );
+      const [classesRes, yearsRes] = await Promise.all([
+        requestManager.cachedFetch(
+          'classes',
+          (q) => q.select('*').eq('institution_id', madrasah.id).order('sort_order', { ascending: true }),
+          `classes:${madrasah.id}`,
+          30 * 60 * 1000 // 30 mins
+        ),
+        requestManager.cachedFetch(
+          'academic_years',
+          (q) => q.select('*').eq('institution_id', madrasah.id).order('year_name', { ascending: false }),
+          `academic_years:${madrasah.id}`,
+          30 * 60 * 1000 // 30 mins
+        )
+      ]);
 
-      if (error) throw error;
-      const sortedClasses = sortMadrasahClasses(data || []);
+      if (classesRes.error) throw classesRes.error;
+      const sortedClasses = sortMadrasahClasses(classesRes.data || []);
       setClasses(sortedClasses);
       const map: Record<string, string> = {};
       sortedClasses.forEach((c: Class) => map[c.id] = c.class_name);
       setSelectedClassMap(map);
+
+      if (!yearsRes.error && Array.isArray(yearsRes.data)) {
+        setAcademicYears(yearsRes.data);
+        if (!selectedYearId && yearsRes.data.length > 0) {
+          const defaultYr =
+            (activeYear?.id && yearsRes.data.find((y: any) => y.id === activeYear.id)) ||
+            yearsRes.data.find((y: any) => y.status === 'active') ||
+            yearsRes.data[0];
+          if (defaultYr?.id) {
+            setSelectedYearId(defaultYr.id);
+          }
+        }
+      }
     } catch (err: any) {
       console.error('Error fetching classes:', err);
     } finally {
@@ -304,8 +360,9 @@ const Certificates: React.FC<CertificatesProps> = ({ lang, madrasah, onBack, pro
     if (!madrasah) return;
     setLoadingStudents(true);
     try {
-      const targetYearId = activeYear?.id || (madrasah?.config_json as any)?.active_academic_year_id;
-      const isAdvanceOrHistorical = Boolean(activeYear && activeYear.status !== 'active');
+      const yearObj = academicYears.find((y: any) => y.id === selectedYearId) || activeYear || null;
+      const targetYearId = yearObj?.id || selectedYearId || (madrasah?.config_json as any)?.active_academic_year_id;
+      const isAdvanceOrHistorical = Boolean(yearObj && yearObj.status !== 'active');
 
       let resolvedList: any[] = [];
       if (isAdvanceOrHistorical) {
@@ -655,6 +712,28 @@ const Certificates: React.FC<CertificatesProps> = ({ lang, madrasah, onBack, pro
                 )}
               </div>
             </div>
+
+            {/* Academic Year Selection */}
+            {academicYears.length > 0 && (
+              <div>
+                <label className="block text-xs font-black text-slate-400 uppercase tracking-widest mb-3 pl-1">
+                  {lang === 'bn' ? 'শিক্ষাবর্ষ (Academic Year)' : 'Academic Year'}
+                </label>
+                <select
+                  value={selectedYearId}
+                  onChange={(e) => setSelectedYearId(e.target.value)}
+                  className="w-full bg-slate-50 border border-slate-200 text-slate-700 text-sm font-bold rounded-2xl px-4 py-4 focus:outline-none focus:ring-2 focus:ring-amber-500 focus:border-amber-500 appearance-none"
+                >
+                  {academicYears.map((yr: any) => (
+                    <option key={yr.id} value={yr.id}>
+                      {yr.year_name} {yr.status === 'active'
+                        ? (lang === 'bn' ? '— (বর্তমান সক্রিয়)' : '— (Active)')
+                        : (lang === 'bn' ? '— (আর্কাইভ / অন্যান্য)' : '— (Archived / Other)')}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             {/* Class Selection */}
             <div>

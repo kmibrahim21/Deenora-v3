@@ -17,7 +17,8 @@ import {
   AlertCircle,
   Loader2,
   Globe,
-  RefreshCw
+  RefreshCw,
+  WifiOff
 } from "lucide-react";
 import { useGlobalUpdate } from "hooks/useGlobalUpdate";
 import { useGlobalNotifications } from "hooks/useGlobalNotifications";
@@ -908,7 +909,57 @@ const AuthenticatedApp: React.FC = () => {
       </div>
     );
 
-  if (authError)
+  if (authError) {
+    const authErrorLower = authError.toLowerCase();
+    const isNetworkAuthError =
+      authErrorLower.includes('timeout') ||
+      authErrorLower.includes('সংযোগ') ||
+      authErrorLower.includes('ইন্টারনেট') ||
+      authErrorLower.includes('network') ||
+      authErrorLower.includes('connection');
+
+    if (isNetworkAuthError) {
+      return (
+        <div className="min-h-screen flex flex-col items-center justify-center bg-[#0F172A] p-6 sm:p-10 text-center text-white font-noto">
+          <div className="w-full max-w-md bg-slate-900/90 border border-amber-500/30 rounded-3xl p-8 shadow-2xl flex flex-col items-center">
+            <div className="w-20 h-20 rounded-full bg-amber-500/15 border border-amber-400/30 flex items-center justify-center mb-6">
+              <WifiOff size={40} className="text-amber-400" />
+            </div>
+            <h1 className="text-2xl sm:text-3xl font-black mb-3 text-white">
+              নেটওয়ার্ক সংযোগে সমস্যা
+            </h1>
+            <p className="text-base text-slate-300 leading-relaxed mb-8">
+              ইন্টারনেট ধীরগতির হওয়ায় সার্ভার থেকে তথ্য আসতে দেরি হচ্ছে। অনুগ্রহ করে পুনরায় চেষ্টা করুন।
+            </p>
+            <div className="flex flex-col gap-3 w-full max-w-xs">
+              <button
+                onClick={hardReload}
+                className="min-h-[48px] px-8 py-3.5 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-full font-black shadow-lg active:scale-95 transition-all w-full flex items-center justify-center gap-2"
+              >
+                <RefreshCw size={18} />
+                পুনরায় চেষ্টা করুন
+              </button>
+              <button
+                onClick={handleLogout}
+                className="min-h-[48px] px-8 py-3.5 bg-slate-800 hover:bg-slate-700 text-white rounded-full font-black shadow-md active:scale-95 transition-all w-full border border-slate-700"
+              >
+                লগ আউট করুন
+              </button>
+              <button
+                onClick={() => {
+                  localStorage.clear();
+                  hardReload();
+                }}
+                className="min-h-[48px] px-8 py-3.5 bg-transparent hover:bg-slate-800/60 text-slate-400 hover:text-slate-200 rounded-full font-bold active:scale-95 transition-all w-full border border-slate-700/60"
+              >
+                ক্যাশ ক্লিয়ার করুন
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div className="min-h-screen flex flex-col items-center justify-center bg-red-500 p-10 text-center text-white font-noto">
         <ShieldAlert size={80} className="mb-6 animate-bounce" />
@@ -939,6 +990,7 @@ const AuthenticatedApp: React.FC = () => {
         </div>
       </div>
     );
+  }
 
   if (!session && !madrasah) return (
     <Suspense
@@ -1224,7 +1276,7 @@ const AuthenticatedApp: React.FC = () => {
             dataVersion={dataVersion}
             triggerRefresh={triggerRefresh}
             readOnly={
-              isHistoricalMode || (
+              isArchivedReadOnly || (
                 role !== "madrasah_admin" &&
                 role !== "super_admin" &&
                 !profile?.permissions?.can_manage_classes
@@ -1260,9 +1312,9 @@ const AuthenticatedApp: React.FC = () => {
             triggerRefresh={triggerRefresh}
             selectedYear={selectedYear}
             activeYear={activeYear}
-            readOnly={isHistoricalMode}
+            readOnly={isArchivedReadOnly}
             canAdd={
-              !isHistoricalMode && (
+              !isArchivedReadOnly && (
                 role === "madrasah_admin" ||
                 role === "super_admin" ||
                 !!profile?.permissions?.can_manage_students
@@ -1322,7 +1374,7 @@ const AuthenticatedApp: React.FC = () => {
             onBack={() => handleBack(selectedClass ? "students" : "classes")}
             lang={lang}
             readOnly={
-              isHistoricalMode || (
+              isArchivedReadOnly || (
                 role !== "madrasah_admin" &&
                 role !== "super_admin" &&
                 !profile?.permissions?.can_manage_students
@@ -1891,7 +1943,7 @@ const AuthenticatedApp: React.FC = () => {
             lang={lang}
             madrasah={madrasah}
             readOnly={
-              isHistoricalMode || (
+              isArchivedReadOnly || (
                 role !== "madrasah_admin" &&
                 role !== "super_admin" &&
                 !profile?.permissions?.can_manage_students

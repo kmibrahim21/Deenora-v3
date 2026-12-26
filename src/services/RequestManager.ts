@@ -299,9 +299,10 @@ class RequestManager {
   }
 
   private async revalidateFetch(key: string, table: string, queryBuilder: (q: any) => any) {
-    const timeout = new Promise((_, reject) => 
-      setTimeout(() => reject(new Error('Request Timeout')), 15000)
-    );
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise((_, reject) => {
+      timeoutId = setTimeout(() => reject(new Error('Request Timeout')), 25000);
+    });
 
     try {
       if (!this.isOnline) throw new Error('Offline');
@@ -330,6 +331,8 @@ class RequestManager {
       const cached = this.cache.get(key);
       if (cached) return { data: cached.data, error: null, count: cached.count };
       return { data: null, error: error as any, count: 0 };
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
     }
   }
 

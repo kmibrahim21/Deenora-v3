@@ -175,7 +175,7 @@ export const useAuth = () => {
     }
   };
 
-  const fetchUserProfile = async (userId: string, email?: string, retryCount = 0) => {
+  const fetchUserProfile = async (userId: string, email?: string, retryCount = 0, isBackgroundRefresh = false) => {
     if (!isValidUUID(userId)) {
       setLoading(false);
       return;
@@ -490,20 +490,49 @@ export const useAuth = () => {
       }
     } catch (err: any) {
       const errorMessage = (err?.message || '').toLowerCase();
-      const isNetworkError = 
-        errorMessage.includes('fetch') || 
+      const isNetworkError =
+        errorMessage.includes('timeout') ||
+        errorMessage.includes('timed out') ||
+        errorMessage.includes('abort') ||
+        errorMessage.includes('fetch') ||
         errorMessage.includes('network') ||
         errorMessage.includes('load') ||
         err?.name === 'TypeError' ||
-        err?.code === 'PGRST301' || // Network/timeout
+        err?.name === 'AbortError' ||
+        err?.code === 'PGRST301' ||
         !navigator.onLine;
 
-      // Retry logic for network errors - increased to 4 retries (Total 5 attempts)
+      const cachedMadrasah = OfflineService.getCache('profile');
+      const cachedProfile = OfflineService.getCache('user_profile');
+      const hasMatchingCachedUser = Boolean(
+        cachedMadrasah && cachedProfile && (!cachedProfile.id || cachedProfile.id === userId)
+      );
+
+      // On first timeout/network error, immediately enter app using cached data and refresh silently in background
+      if (isNetworkError && retryCount === 0 && !isBackgroundRefresh && hasMatchingCachedUser) {
+        console.log("Slow network/timeout detected, hydrating immediately from offline cache and refreshing in background...");
+        setMadrasah(cachedMadrasah);
+        setProfile(cachedProfile);
+        setAuthError(null);
+        setLoading(false);
+        setTimeout(() => {
+          fetchUserProfile(userId, email, 1, true).catch(() => {});
+        }, 5000);
+        return;
+      }
+
+      // Skip blocking retries / fatal error UI for silent background refreshes
+      if (isBackgroundRefresh && isNetworkError) {
+        console.log("Silent background profile refresh skipped due to slow network/timeout.");
+        return;
+      }
+
+      // Retry logic for network errors - up to 4 retries (Total 5 attempts)
       if (isNetworkError && retryCount < 4) {
         const delay = (retryCount + 1) * 2000;
         console.log(`Network error detected, retrying in ${delay/1000} seconds (Attempt ${retryCount + 1}/5)...`);
         await new Promise(resolve => setTimeout(resolve, delay));
-        return fetchUserProfile(userId, email, retryCount + 1);
+        return fetchUserProfile(userId, email, retryCount + 1, isBackgroundRefresh);
       }
 
       console.error("fetchUserProfile error details:", {
@@ -540,33 +569,40 @@ export const useAuth = () => {
           is_super_admin: true,
           created_at: new Date().toISOString()
         } as Institution);
+        setAuthError(null);
         setLoading(false);
         return;
       }
 
-      // Try to load from cache if network fails
-      const cachedMadrasah = OfflineService.getCache('profile');
-      const cachedProfile = OfflineService.getCache('user_profile');
-      
-      if (cachedMadrasah || cachedProfile) {
+      // Try to load from cache if network fails after retries
+      const validCachedProfile = cachedProfile && (!cachedProfile.id || cachedProfile.id === userId) ? cachedProfile : null;
+      const validCachedMadrasah = validCachedProfile ? cachedMadrasah : null;
+      if (validCachedMadrasah || validCachedProfile) {
         console.log("Network error, using cached auth data...");
-        if (cachedMadrasah) setMadrasah(cachedMadrasah);
-        if (cachedProfile) setProfile(cachedProfile);
+        if (validCachedMadrasah) setMadrasah(validCachedMadrasah);
+        if (validCachedProfile) setProfile(validCachedProfile);
         
         // If we have cached data, don't show a fatal auth error for network issues
         if (isNetworkError) {
+          setAuthError(null);
           setLoading(false);
           return;
         }
       }
 
+      if (isBackgroundRefresh) {
+        return;
+      }
+
       if (isNetworkError) {
-        setAuthError("সার্ভারের সাথে সংযোগ করা যাচ্ছে না! দয়া করে আপনার ইন্টারনেট কানেকশন চেক করুন এবং পুনরায় চেষ্টা করুন। (Connection failed - please check your internet and reload)");
+        setAuthError("ইন্টারনেট ধীরগতির হওয়ায় সার্ভার থেকে তথ্য আসতে দেরি হচ্ছে। অনুগ্রহ করে পুনরায় চেষ্টা করুন। (Request Timeout / Connection failed)");
       } else {
         setAuthError(err.message || "An unknown authentication error occurred.");
       }
     } finally {
-      setLoading(false);
+      if (!isBackgroundRefresh) {
+        setLoading(false);
+      }
     }
   };
 

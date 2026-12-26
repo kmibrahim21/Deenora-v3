@@ -558,7 +558,7 @@ const Layout: React.FC<LayoutProps> = ({
                 {lang === 'bn' ? (
                   <>
                     <p>
-                      • আনলক করলে আপনি {selectedYear.year_name} শিক্ষাবর্ষের বকেয়া ফি আদায়, আয়-ব্যয় এন্ট্রি, হাজিরা এবং পরীক্ষার নম্বর সংশোধন করতে পারবেন।
+                      • আনলক করলে আপনি {selectedYear.year_name} শিক্ষাবর্ষের শিক্ষার্থীর তথ্য, বকেয়া ফি আদায়, আয়-ব্যয় এন্ট্রি, হাজিরা এবং পরীক্ষার নম্বর সংশোধন করতে পারবেন।
                     </p>
                     <p>
                       • প্রমোট হওয়া শিক্ষার্থীদের বর্তমান সক্রিয় শিক্ষাবর্ষের ({activeYear?.year_name || 'বর্তমান'}) ক্লাস বা রোল অপরিবর্তিত ও নিরাপদ থাকবে।
@@ -570,7 +570,7 @@ const Layout: React.FC<LayoutProps> = ({
                 ) : (
                   <>
                     <p>
-                      • Unlocking allows you to collect due fees, record ledger entries, update attendance, and correct exam marks for {selectedYear.year_name}.
+                      • Unlocking allows you to edit student info, collect due fees, record ledger entries, update attendance, and correct exam marks for {selectedYear.year_name}.
                     </p>
                     <p>
                       • Promoted students&apos; current active academic year ({activeYear?.year_name || 'Active'}) class and roll assignments remain completely safe and unchanged.
