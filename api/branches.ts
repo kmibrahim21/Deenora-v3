@@ -839,6 +839,32 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           ...(public_site_patch && typeof public_site_patch === 'object' ? public_site_patch : {}),
         };
 
+        // Preserve and sanitize online_payment cleanly during atomic merge
+        if (public_site_patch && typeof public_site_patch === 'object' && 'online_payment' in public_site_patch) {
+          const rawOp = (public_site_patch as any).online_payment;
+          if (rawOp && typeof rawOp === 'object') {
+            const validType = (v: any) => {
+              const s = String(v || '').trim().toLowerCase();
+              return s === 'merchant' || s === 'agent' ? s : 'personal';
+            };
+            mergedPublicSite.online_payment = {
+              enabled: Boolean(rawOp.enabled),
+              title: String(rawOp.title || '').trim().slice(0, 140),
+              instruction: String(rawOp.instruction || '').trim().slice(0, 400),
+              enable_trx_form: Boolean(rawOp.enable_trx_form),
+              bkash_number: String(rawOp.bkash_number || '').trim().slice(0, 30),
+              bkash_type: validType(rawOp.bkash_type),
+              nagad_number: String(rawOp.nagad_number || '').trim().slice(0, 30),
+              nagad_type: validType(rawOp.nagad_type),
+              rocket_number: String(rawOp.rocket_number || '').trim().slice(0, 30),
+              rocket_type: validType(rawOp.rocket_type),
+              bank_details: String(rawOp.bank_details || '').trim().slice(0, 600),
+            };
+          }
+        } else if (latestPublicSite.online_payment !== undefined) {
+          mergedPublicSite.online_payment = latestPublicSite.online_payment;
+        }
+
         if (Array.isArray(public_site_notices)) {
           mergedPublicSite.notices = public_site_notices;
         }
@@ -871,6 +897,60 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       }
 
       return res.status(200).json({ success: true, institution: data });
+    }
+
+    // LIST PUBLIC ONLINE PAYMENT CONFIRMATIONS (__PUBLIC_PAYMENT__)
+    if (action === 'list-public-payments') {
+      const institutionId = String(req.body?.institutionId || req.query?.institutionId || '').trim();
+      if (!institutionId || !/^[0-9a-fA-F-]{32,36}$/.test(institutionId)) {
+        return res.status(400).json({ error: 'Valid institutionId is required' });
+      }
+      const authCheck = await verifyInstitutionAccess(req, supabase, institutionId);
+      if (!authCheck.ok) {
+        return res.status(authCheck.status).json({ error: authCheck.error });
+      }
+
+      const { data, error } = await supabase
+        .from('messages')
+        .select('id, institution_id, title, message, sender_name, created_at')
+        .eq('institution_id', institutionId)
+        .eq('class_name', '__PUBLIC_PAYMENT__')
+        .order('created_at', { ascending: false })
+        .limit(50);
+
+      if (error) {
+        console.error('Error listing public payments:', error);
+        return res.status(500).json({ error: 'পেমেন্ট তালিকা লোড করা যায়নি।' });
+      }
+
+      return res.status(200).json({ success: true, data: data || [] });
+    }
+
+    // DELETE PUBLIC ONLINE PAYMENT CONFIRMATION (__PUBLIC_PAYMENT__)
+    if (action === 'delete-public-payment') {
+      const institutionId = String(req.body?.institutionId || '').trim();
+      const messageId = String(req.body?.messageId || '').trim();
+      if (!institutionId || !/^[0-9a-fA-F-]{32,36}$/.test(institutionId) || !messageId) {
+        return res.status(400).json({ error: 'Valid institutionId and messageId are required' });
+      }
+      const authCheck = await verifyInstitutionAccess(req, supabase, institutionId);
+      if (!authCheck.ok) {
+        return res.status(authCheck.status).json({ error: authCheck.error });
+      }
+
+      const { error } = await supabase
+        .from('messages')
+        .delete()
+        .eq('id', messageId)
+        .eq('institution_id', institutionId)
+        .eq('class_name', '__PUBLIC_PAYMENT__');
+
+      if (error) {
+        console.error('Error deleting public payment:', error);
+        return res.status(500).json({ error: 'পেমেন্ট তথ্য মুছে ফেলা যায়নি।' });
+      }
+
+      return res.status(200).json({ success: true });
     }
 
     // UPDATE INSTITUTION THEME (Branch or Main)

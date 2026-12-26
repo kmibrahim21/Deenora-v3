@@ -1353,6 +1353,113 @@ const ProfileSettings: React.FC<Props> = ({ madrasah, lang, onBack, onProfileUpd
     }
   };
 
+  const handleDeleteSignature = async () => {
+    if (!madrasah || !signatureUrl) return;
+
+    const confirmDelete = window.confirm(
+      lang === 'bn'
+        ? 'আপনি কি নিশ্চিত যে আপনি ডিজিটাল স্বাক্ষরটি ডিলিট করতে চান?'
+        : 'Are you sure you want to delete the digital signature?'
+    );
+    if (!confirmDelete) return;
+
+    setSaving(true);
+    try {
+      // 1. Remove from storage if stored in madrasah-assets bucket
+      if (signatureUrl.includes('madrasah-assets/')) {
+        try {
+          const filePath = signatureUrl.split('madrasah-assets/').pop()?.split('?')[0];
+          if (filePath) {
+            await supabase.storage.from('madrasah-assets').remove([decodeURIComponent(filePath)]);
+          }
+        } catch (e) {
+          console.error('Error removing signature file from storage', e);
+        }
+      }
+
+      // 2. Update local state immediately
+      setSignatureUrl('');
+
+      // 3. Fetch latest config_json and remove signature_url
+      const { data: currentData } = await supabase
+        .from('institutions')
+        .select('config_json')
+        .eq('id', madrasah.id)
+        .single();
+      const currentConfig =
+        (typeof currentData?.config_json === 'string'
+          ? JSON.parse(currentData.config_json)
+          : currentData?.config_json) ||
+        (typeof madrasah.config_json === 'string'
+          ? JSON.parse(madrasah.config_json)
+          : madrasah.config_json) ||
+        {};
+
+      const updatedConfig = { ...currentConfig };
+      delete updatedConfig.signature_url;
+
+      let updatedViaApi = false;
+      try {
+        const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+        const apiRes = await fetch('/api/branches', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            action: 'update-settings',
+            institutionId: madrasah.id,
+            config_json: updatedConfig,
+          }),
+        });
+        if (apiRes.ok) {
+          updatedViaApi = true;
+        }
+      } catch (apiErr) {
+        console.warn('API update-settings failed for delete signature, falling back to direct update:', apiErr);
+      }
+
+      if (!updatedViaApi) {
+        const { error } = await supabase
+          .from('institutions')
+          .update({ config_json: updatedConfig })
+          .eq('id', madrasah.id);
+
+        if (error) throw error;
+      }
+
+      // 4. Update local cache and invalidate institution cache
+      try {
+        const { OfflineService } = await import('../services/OfflineService');
+        const cachedMadrasah = OfflineService.getCache('profile');
+        if (cachedMadrasah && cachedMadrasah.id === madrasah.id) {
+          OfflineService.setCache('profile', { ...cachedMadrasah, config_json: updatedConfig });
+        }
+      } catch (e) {
+        console.warn('OfflineService cache update skipped:', e);
+      }
+
+      requestManager.invalidatePattern(`institution:${madrasah.id}`);
+      requestManager.invalidatePattern('institution');
+
+      if (onProfileUpdate) onProfileUpdate();
+      setStatusModal({
+        show: true,
+        type: 'success',
+        title: lang === 'bn' ? 'সাফল্য' : 'Success',
+        message: lang === 'bn' ? 'ডিজিটাল স্বাক্ষর ডিলিট করা হয়েছে' : 'Digital signature deleted successfully',
+      });
+    } catch (err: any) {
+      console.error('Error deleting signature:', err);
+      setStatusModal({
+        show: true,
+        type: 'error',
+        title: lang === 'bn' ? 'ত্রুটি' : 'Error',
+        message: err?.message || (lang === 'bn' ? 'স্বাক্ষর ডিলিট করতে সমস্যা হয়েছে' : 'Failed to delete signature'),
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <div className={`flex-1 flex flex-col h-[calc(100vh-60px)] md:h-screen w-full relative overflow-hidden ${isDark ? 'bg-[#0f172a] text-white' : 'bg-[#F8FAFC] text-slate-900'}`}>
       {/* Header */}
@@ -2777,22 +2884,70 @@ const ProfileSettings: React.FC<Props> = ({ madrasah, lang, onBack, onProfileUpd
               </div>
 
               <div className="flex flex-col md:flex-row items-center gap-8">
-                 <div className={`w-full md:w-64 aspect-video rounded-3xl border-2 border-dashed flex flex-col items-center justify-center relative group transition-all duration-500 overflow-hidden ${isDark ? 'bg-slate-800/50 border-slate-700 hover:border-emerald-500/30' : 'bg-slate-50 border-slate-200 hover:border-emerald-500/30'}`}>
-                    {signatureUrl ? (
-                      <div className="p-4 w-full h-full flex items-center justify-center">
-                        <img src={signatureUrl} alt="Signature" className="max-w-full max-h-full object-contain filter " crossOrigin="anonymous" style={{ height: `${signatureHeight * 1.8}px` }} />
-                      </div>
-                    ) : (
-                      <div className="text-slate-300 flex flex-col items-center gap-2">
-                        <Edit3 size={32} className="opacity-20" />
-                        <span className="text-[10px] font-black uppercase tracking-widest opacity-40">No Signature</span>
-                      </div>
-                    )}
-                    <label className="absolute inset-0 bg-emerald-500/80 flex flex-col items-center justify-center opacity-0 group-hover:opacity-100 transition-all duration-300 cursor-pointer backdrop-blur-sm">
-                      <Upload className="text-white mb-1" size={24} />
-                      <span className="text-[10px] text-white font-black uppercase tracking-widest">{lang === 'bn' ? 'পরিবর্তন' : 'Change'}</span>
-                      <input type="file" accept="image/*" className="hidden" onChange={(e) => handlePhotoUpload(e, 'signature')} disabled={saving} />
-                    </label>
+                 <div className="w-full md:w-64 shrink-0 space-y-3">
+                   <div className={`w-full aspect-video rounded-3xl border-2 border-dashed flex flex-col items-center justify-center relative group transition-all duration-500 overflow-hidden ${isDark ? 'bg-slate-800/50 border-slate-700 hover:border-emerald-500/30' : 'bg-slate-50 border-slate-200 hover:border-emerald-500/30'}`}>
+                      {signatureUrl ? (
+                        <div className="p-4 w-full h-full flex items-center justify-center">
+                          <img src={signatureUrl} alt="Signature" className="max-w-full max-h-full object-contain filter " crossOrigin="anonymous" style={{ height: `${signatureHeight * 1.8}px` }} />
+                        </div>
+                      ) : (
+                        <div className="text-slate-300 flex flex-col items-center gap-2">
+                          <Edit3 size={32} className="opacity-20" />
+                          <span className="text-[10px] font-black uppercase tracking-widest opacity-40">No Signature</span>
+                        </div>
+                      )}
+                      <label className="absolute inset-0 bg-emerald-500/80 flex flex-col items-center justify-center opacity-0 group-hover:opacity-100 transition-all duration-300 cursor-pointer backdrop-blur-sm">
+                        <Upload className="text-white mb-1" size={24} />
+                        <span className="text-[10px] text-white font-black uppercase tracking-widest">{lang === 'bn' ? 'পরিবর্তন' : 'Change'}</span>
+                        <input type="file" accept="image/*" className="hidden" onChange={(e) => handlePhotoUpload(e, 'signature')} disabled={saving} />
+                      </label>
+                   </div>
+
+                   {signatureUrl ? (
+                     <div className="grid grid-cols-2 gap-2">
+                       <label
+                         className={`h-10 px-3 rounded-xl border text-xs font-black flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                           saving
+                             ? 'opacity-50 pointer-events-none'
+                             : isDark
+                               ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/20'
+                               : 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100'
+                         }`}
+                       >
+                         <Upload size={14} className="shrink-0" />
+                         <span className="truncate">{lang === 'bn' ? 'পরিবর্তন করুন' : 'Change'}</span>
+                         <input type="file" accept="image/*" className="hidden" onChange={(e) => handlePhotoUpload(e, 'signature')} disabled={saving} />
+                       </label>
+
+                       <button
+                         type="button"
+                         onClick={handleDeleteSignature}
+                         disabled={saving}
+                         className={`h-10 px-3 rounded-xl border text-xs font-black flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-50 ${
+                           isDark
+                             ? 'bg-rose-500/10 border-rose-500/30 text-rose-400 hover:bg-rose-500/20'
+                             : 'bg-rose-50 border-rose-200 text-rose-600 hover:bg-rose-100'
+                         }`}
+                       >
+                         <Trash2 size={14} className="shrink-0" />
+                         <span className="truncate">{lang === 'bn' ? 'স্বাক্ষর মুছুন' : 'Delete Signature'}</span>
+                       </button>
+                     </div>
+                   ) : (
+                     <label
+                       className={`w-full h-10 px-4 rounded-xl border text-xs font-black flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                         saving
+                           ? 'opacity-50 pointer-events-none'
+                           : isDark
+                             ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/20'
+                             : 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100'
+                       }`}
+                     >
+                       <Upload size={14} className="shrink-0" />
+                       <span>{lang === 'bn' ? 'স্বাক্ষর আপলোড করুন' : 'Upload Signature'}</span>
+                       <input type="file" accept="image/*" className="hidden" onChange={(e) => handlePhotoUpload(e, 'signature')} disabled={saving} />
+                     </label>
+                   )}
                  </div>
 
                  <div className="flex-1 w-full space-y-6">

@@ -5003,7 +5003,14 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
                 };
 
                 const filtered = notices.filter(n => {
-                  if (String(n.class_name || '').trim() === '__PARENT_FEEDBACK__' || String((n as any).target_class || '').trim() === '__PARENT_FEEDBACK__') {
+                  const rawCls = String(n.class_name || '').trim();
+                  const rawTargetCls = String((n as any).target_class || '').trim();
+                  if (
+                    rawCls === '__PARENT_FEEDBACK__' ||
+                    rawTargetCls === '__PARENT_FEEDBACK__' ||
+                    rawCls === '__PUBLIC_PAYMENT__' ||
+                    rawTargetCls === '__PUBLIC_PAYMENT__'
+                  ) {
                     return false;
                   }
                   let parsed: any = {};
@@ -5017,7 +5024,7 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
                     parsed = { desc: n.message };
                   }
 
-                  if (parsed?.type === 'parent_feedback') return false;
+                  if (parsed?.type === 'parent_feedback' || parsed?.type === 'public_payment_notice') return false;
                   if (parsed?.status === 'draft') return false;
 
                   const msgClass = (n.class_name || '').trim();

@@ -491,8 +491,10 @@ export default function Messages({
   const filterVisibleMessages = (rows: any[] | null | undefined) => {
     const list = Array.isArray(rows) ? rows : [];
     return list.filter((row: any) => {
+      const cls = String(row?.class_name || '').trim();
+      if (cls === '__PUBLIC_PAYMENT__') return false;
       if (canManageFeedback) return true;
-      return String(row?.class_name || '').trim() !== '__PARENT_FEEDBACK__';
+      return cls !== '__PARENT_FEEDBACK__';
     });
   };
 
@@ -1717,7 +1719,12 @@ export default function Messages({
     String(m?.target_class || '').trim() === '__PARENT_FEEDBACK__' ||
     m?.parsedMessage?.type === 'parent_feedback';
 
-  const nonFeedbackMessages = parsedMessages.filter(m => !isFeedbackMessage(m));
+  const isPublicPaymentMessage = (m: any) =>
+    String(m?.class_name || '').trim() === '__PUBLIC_PAYMENT__' ||
+    String(m?.target_class || '').trim() === '__PUBLIC_PAYMENT__' ||
+    m?.parsedMessage?.type === 'public_payment_notice';
+
+  const nonFeedbackMessages = parsedMessages.filter(m => !isFeedbackMessage(m) && !isPublicPaymentMessage(m));
   const feedbackList = canManageFeedback ? parsedMessages.filter(isFeedbackMessage) : [];
   const pendingFeedbackCount = feedbackList.filter(
     f => (f.parsedMessage?.status || 'pending') === 'pending'

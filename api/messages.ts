@@ -341,9 +341,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     let resultList = (Array.isArray(data) ? data : []).filter((item: any) => {
-      if (String(item?.class_name || '').trim() === '__PARENT_FEEDBACK__') return false;
+      const cls = String(item?.class_name || '').trim();
+      if (cls === '__PARENT_FEEDBACK__' || cls === '__PUBLIC_PAYMENT__') return false;
       const payload = parseFeedbackJson(item?.message);
-      if (payload?.type === 'parent_feedback') return false;
+      if (payload?.type === 'parent_feedback' || payload?.type === 'public_payment_notice') return false;
       return true;
     });
 

@@ -37,7 +37,10 @@ import {
   Quote,
   Search,
   ShieldCheck,
+  Smartphone,
   Upload,
+  Wallet,
+  Landmark,
 } from 'lucide-react';
 import { supabase, getAuthHeaders } from 'supabase';
 import { Institution, Language } from 'types';
@@ -54,6 +57,112 @@ export type PublicSiteThemePreset =
   | 'academic_vibrant';
 
 export type PublicResultSearchMode = 'roll' | 'reg_no' | 'reg_or_phone';
+
+export type PublicPaymentAccountType = 'personal' | 'merchant' | 'agent';
+
+export interface PublicOnlinePaymentConfig {
+  enabled: boolean;
+  title?: string;
+  instruction?: string;
+  enable_trx_form?: boolean;
+  bkash_number?: string;
+  bkash_type?: PublicPaymentAccountType;
+  nagad_number?: string;
+  nagad_type?: PublicPaymentAccountType;
+  rocket_number?: string;
+  rocket_type?: PublicPaymentAccountType;
+  bank_details?: string;
+}
+
+interface PublicPaymentSubmissionRow {
+  id: string;
+  title?: string;
+  message?: string;
+  sender_name?: string;
+  created_at?: string;
+  parsed: {
+    payer_name: string;
+    payer_phone: string;
+    method: string;
+    amount: number;
+    purpose: string;
+    trx_id: string;
+    student_note: string;
+    submitted_at?: string;
+  };
+}
+
+const DEFAULT_ONLINE_PAYMENT_TITLE = 'অনলাইন পেমেন্ট / দান ও অনুদান';
+
+function normalizePaymentAccountType(raw: any): PublicPaymentAccountType {
+  const s = String(raw || '').trim().toLowerCase();
+  return s === 'merchant' || s === 'agent' ? s : 'personal';
+}
+
+function createDefaultOnlinePayment(): PublicOnlinePaymentConfig {
+  return {
+    enabled: false,
+    title: DEFAULT_ONLINE_PAYMENT_TITLE,
+    instruction: '',
+    enable_trx_form: false,
+    bkash_number: '',
+    bkash_type: 'personal',
+    nagad_number: '',
+    nagad_type: 'personal',
+    rocket_number: '',
+    rocket_type: 'personal',
+    bank_details: '',
+  };
+}
+
+function extractOnlinePaymentConfig(raw: any): PublicOnlinePaymentConfig {
+  if (!raw || typeof raw !== 'object') return createDefaultOnlinePayment();
+  return {
+    enabled: Boolean(raw.enabled),
+    title: typeof raw.title === 'string' && raw.title.trim() ? raw.title : DEFAULT_ONLINE_PAYMENT_TITLE,
+    instruction: typeof raw.instruction === 'string' ? raw.instruction : '',
+    enable_trx_form: Boolean(raw.enable_trx_form),
+    bkash_number: typeof raw.bkash_number === 'string' ? raw.bkash_number : '',
+    bkash_type: normalizePaymentAccountType(raw.bkash_type),
+    nagad_number: typeof raw.nagad_number === 'string' ? raw.nagad_number : '',
+    nagad_type: normalizePaymentAccountType(raw.nagad_type),
+    rocket_number: typeof raw.rocket_number === 'string' ? raw.rocket_number : '',
+    rocket_type: normalizePaymentAccountType(raw.rocket_type),
+    bank_details: typeof raw.bank_details === 'string' ? raw.bank_details : '',
+  };
+}
+
+function parsePublicPaymentSubmissionRow(row: any): PublicPaymentSubmissionRow {
+  let obj: any = {};
+  if (row?.message) {
+    if (typeof row.message === 'string') {
+      try {
+        obj = JSON.parse(row.message) || {};
+      } catch {
+        obj = {};
+      }
+    } else if (typeof row.message === 'object') {
+      obj = row.message;
+    }
+  }
+  return {
+    id: String(row?.id || ''),
+    title: typeof row?.title === 'string' ? row.title : '',
+    message: typeof row?.message === 'string' ? row.message : '',
+    sender_name: typeof row?.sender_name === 'string' ? row.sender_name : '',
+    created_at: typeof row?.created_at === 'string' ? row.created_at : '',
+    parsed: {
+      payer_name: String(obj.payer_name || row?.sender_name || 'অজানা প্রেরক').trim(),
+      payer_phone: String(obj.payer_phone || '').trim(),
+      method: String(obj.method || 'Online').trim(),
+      amount: Number(obj.amount) || 0,
+      purpose: String(obj.purpose || 'অনলাইন পেমেন্ট').trim(),
+      trx_id: String(obj.trx_id || '').trim(),
+      student_note: String(obj.student_note || '').trim(),
+      submitted_at: typeof obj.submitted_at === 'string' ? obj.submitted_at : row?.created_at,
+    },
+  };
+}
 
 interface PublicSiteNoticeItem {
   id: string;
@@ -84,6 +193,7 @@ interface PublicSiteFormState {
   show_student_count: boolean;
   show_teachers: boolean;
   result_search_mode: PublicResultSearchMode;
+  online_payment: PublicOnlinePaymentConfig;
 }
 
 function resolveResultSearchMode(raw: any): PublicResultSearchMode {
@@ -128,6 +238,7 @@ function createDefaultForm(institutionType?: string): PublicSiteFormState {
     show_student_count: true,
     show_teachers: true,
     result_search_mode: 'roll',
+    online_payment: createDefaultOnlinePayment(),
   };
 }
 
@@ -175,6 +286,7 @@ function extractPublicSiteForm(rawConfig: any, institutionType?: string): Public
     show_student_count: ps.show_student_count !== false,
     show_teachers: ps.show_teachers !== false,
     result_search_mode: resolveResultSearchMode(ps.result_search_mode),
+    online_payment: extractOnlinePaymentConfig(ps.online_payment),
   };
 }
 
@@ -693,10 +805,96 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
   const [showSeoGuide, setShowSeoGuide] = useState<boolean>(true);
   const [uploadingTarget, setUploadingTarget] = useState<'hero' | 'principal' | 'gallery' | null>(null);
 
+  // Public Online Payment Confirmation Submissions (__PUBLIC_PAYMENT__ in messages table)
+  const [publicPayments, setPublicPayments] = useState<PublicPaymentSubmissionRow[]>([]);
+  const [loadingPublicPayments, setLoadingPublicPayments] = useState<boolean>(false);
+  const [deletingPaymentId, setDeletingPaymentId] = useState<string | null>(null);
+  const [confirmDeletePaymentId, setConfirmDeletePaymentId] = useState<string | null>(null);
+  const [copiedTrxId, setCopiedTrxId] = useState<string | null>(null);
+
+  const fetchPublicPayments = useCallback(async () => {
+    if (!madrasah?.id) return;
+    setLoadingPublicPayments(true);
+    try {
+      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+      const apiRes = await fetch('/api/branches', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          action: 'list-public-payments',
+          institutionId: madrasah.id,
+        }),
+      });
+      if (apiRes.ok) {
+        const apiJson = await apiRes.json().catch(() => null);
+        if (Array.isArray(apiJson?.data)) {
+          setPublicPayments(apiJson.data.map(parsePublicPaymentSubmissionRow));
+          return;
+        }
+      }
+      // Fallback: direct Supabase read
+      const { data } = await supabase
+        .from('messages')
+        .select('id, institution_id, title, message, sender_name, created_at')
+        .eq('institution_id', madrasah.id)
+        .eq('class_name', '__PUBLIC_PAYMENT__')
+        .order('created_at', { ascending: false })
+        .limit(50);
+      setPublicPayments((data || []).map(parsePublicPaymentSubmissionRow));
+    } catch {
+      // Non-fatal
+    } finally {
+      setLoadingPublicPayments(false);
+    }
+  }, [madrasah?.id]);
+
+  const handleDeletePublicPayment = async (messageId: string) => {
+    if (!madrasah?.id || !messageId) return;
+    setDeletingPaymentId(messageId);
+    try {
+      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+      const apiRes = await fetch('/api/branches', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          action: 'delete-public-payment',
+          institutionId: madrasah.id,
+          messageId,
+        }),
+      });
+      if (!apiRes.ok) {
+        const { error } = await supabase
+          .from('messages')
+          .delete()
+          .eq('id', messageId)
+          .eq('institution_id', madrasah.id)
+          .eq('class_name', '__PUBLIC_PAYMENT__');
+        if (error) throw error;
+      }
+      setPublicPayments((prev) => prev.filter((item) => item.id !== messageId));
+      setConfirmDeletePaymentId(null);
+      showNotice(
+        isBn ? 'পেমেন্ট কনফার্মেশন মুছে ফেলা হয়েছে।' : 'Payment confirmation deleted.',
+        'success'
+      );
+    } catch {
+      showNotice(
+        isBn ? 'পেমেন্ট তথ্য মুছে ফেলা যায়নি।' : 'Failed to delete payment confirmation.',
+        'error'
+      );
+    } finally {
+      setDeletingPaymentId(null);
+    }
+  };
+
   useEffect(() => {
     setSiteForm(extractPublicSiteForm(madrasah?.config_json, instType));
     setWebsiteNotices(extractPublicSiteNotices(madrasah?.config_json));
   }, [madrasah?.id, madrasah?.config_json, instType]);
+
+  useEffect(() => {
+    fetchPublicPayments();
+  }, [fetchPublicPayments]);
 
   useEffect(() => {
     if (!madrasah?.id) return;
@@ -931,6 +1129,21 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
         show_student_count: Boolean(nextFields.show_student_count),
         show_teachers: Boolean(nextFields.show_teachers),
         result_search_mode: resolveResultSearchMode(nextFields.result_search_mode),
+        online_payment: {
+          enabled: Boolean(nextFields.online_payment?.enabled),
+          title:
+            (nextFields.online_payment?.title || '').trim().slice(0, 140) ||
+            DEFAULT_ONLINE_PAYMENT_TITLE,
+          instruction: (nextFields.online_payment?.instruction || '').trim().slice(0, 400),
+          enable_trx_form: Boolean(nextFields.online_payment?.enable_trx_form),
+          bkash_number: (nextFields.online_payment?.bkash_number || '').trim().slice(0, 30),
+          bkash_type: normalizePaymentAccountType(nextFields.online_payment?.bkash_type),
+          nagad_number: (nextFields.online_payment?.nagad_number || '').trim().slice(0, 30),
+          nagad_type: normalizePaymentAccountType(nextFields.online_payment?.nagad_type),
+          rocket_number: (nextFields.online_payment?.rocket_number || '').trim().slice(0, 30),
+          rocket_type: normalizePaymentAccountType(nextFields.online_payment?.rocket_type),
+          bank_details: (nextFields.online_payment?.bank_details || '').trim().slice(0, 600),
+        },
       };
 
       const publicSitePatch: Record<string, any> = onlyTheme
@@ -2919,6 +3132,353 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
               </div>
             </div>
 
+            {/* Online Payment System Section */}
+            <div
+              className={`p-3.5 sm:p-5 md:p-6 rounded-2xl sm:rounded-3xl border space-y-4 ${
+                isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200/90 shadow-xs'
+              }`}
+            >
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200/80 dark:border-emerald-800/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                    <Wallet size={18} />
+                  </div>
+                  <div className="min-w-0">
+                    <h4 className={`text-sm sm:text-base font-black ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                      {isBn ? 'অনলাইন পেমেন্ট সিস্টেম (Online Payment)' : 'Online Payment System'}
+                    </h4>
+                    <p className="text-[11px] sm:text-xs font-medium text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+                      {isBn
+                        ? 'পাবলিক ওয়েবসাইটে বিকাশ, নগদ, রকেট বা ব্যাংক একাউন্ট দেখিয়ে সহজেই বেতন, ভর্তি ফি বা দান-অনুদান গ্রহণ করুন।'
+                        : 'Display bKash, Nagad, Rocket, or Bank account details on your public website for tuition fees and donations.'}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Main Toggle */}
+              <label
+                className={`flex items-start justify-between gap-3 p-3.5 sm:p-4 rounded-2xl border cursor-pointer transition-colors ${
+                  siteForm.online_payment.enabled
+                    ? isDark
+                      ? 'bg-emerald-950/30 border-emerald-700/70'
+                      : 'bg-emerald-50/70 border-emerald-300/80'
+                    : isDark
+                      ? 'bg-slate-950/60 border-slate-800 hover:border-slate-700'
+                      : 'bg-slate-50/70 border-slate-200/80 hover:border-blue-200'
+                }`}
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className={`text-xs sm:text-sm font-black ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>
+                    {isBn ? 'পাবলিক ওয়েবসাইটে অনলাইন পেমেন্ট দেখান' : 'Show Online Payment on Public Website'}
+                  </div>
+                  <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 leading-relaxed">
+                    {isBn
+                      ? 'চালু থাকলে ওয়েবসাইটে পেমেন্ট সেকশন প্রদর্শিত হবে। বন্ধ থাকলে ওয়েবসাইটে কোনো পরিবর্তন হবে না।'
+                      : 'When enabled, the Online Payment section appears on your public site.'}
+                  </p>
+                </div>
+                <div className="relative inline-flex items-center shrink-0 mt-0.5">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(siteForm.online_payment.enabled)}
+                    onChange={(e) =>
+                      setSiteForm((prev) => ({
+                        ...prev,
+                        online_payment: { ...prev.online_payment, enabled: e.target.checked },
+                      }))
+                    }
+                    className="sr-only peer"
+                  />
+                  <div className="w-11 h-6 bg-slate-300 dark:bg-slate-700 rounded-full peer peer-checked:bg-emerald-600 after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:after:translate-x-5" />
+                </div>
+              </label>
+
+              {siteForm.online_payment.enabled && (
+                <div className="space-y-4 pt-1">
+                  {/* Title & Instruction */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                    <div className="space-y-1.5">
+                      <label className={`text-xs font-black block ${isDark ? 'text-slate-200' : 'text-slate-700'}`}>
+                        {isBn ? 'সেকশন শিরোনাম (Title)' : 'Section Title'}
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={140}
+                        value={siteForm.online_payment.title || ''}
+                        onChange={(e) =>
+                          setSiteForm((prev) => ({
+                            ...prev,
+                            online_payment: { ...prev.online_payment, title: e.target.value },
+                          }))
+                        }
+                        placeholder="অনলাইন পেমেন্ট / দান ও অনুদান"
+                        className={`w-full h-11 px-3.5 rounded-xl border text-xs sm:text-sm font-bold outline-none transition-all ${
+                          isDark
+                            ? 'bg-slate-950 border-slate-800 text-white focus:border-emerald-500'
+                            : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white focus:border-[#2563EB]'
+                        }`}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <label className={`text-xs font-black block ${isDark ? 'text-slate-200' : 'text-slate-700'}`}>
+                        {isBn ? 'সংক্ষিপ্ত নির্দেশনা (Instruction - ঐচ্ছিক)' : 'Short Instruction (Optional)'}
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={400}
+                        value={siteForm.online_payment.instruction || ''}
+                        onChange={(e) =>
+                          setSiteForm((prev) => ({
+                            ...prev,
+                            online_payment: { ...prev.online_payment, instruction: e.target.value },
+                          }))
+                        }
+                        placeholder={isBn ? 'যেমন: টাকা পাঠানোর আগে নাম্বার ভালো করে যাচাই করুন।' : 'e.g., Please verify the number before sending.'}
+                        className={`w-full h-11 px-3.5 rounded-xl border text-xs sm:text-sm font-bold outline-none transition-all ${
+                          isDark
+                            ? 'bg-slate-950 border-slate-800 text-white focus:border-emerald-500'
+                            : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white focus:border-[#2563EB]'
+                        }`}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Payment Numbers Grid */}
+                  <div className="space-y-2.5">
+                    <div className={`text-xs font-black ${isDark ? 'text-slate-200' : 'text-slate-700'}`}>
+                      {isBn ? 'পেমেন্ট নাম্বারসমূহ' : 'Payment Numbers'}
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                      {/* bKash */}
+                      <div
+                        className={`p-3.5 rounded-2xl border space-y-2.5 ${
+                          isDark ? 'bg-slate-950/70 border-slate-800' : 'bg-rose-50/40 border-rose-200/70'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-black text-[#E2136E]">
+                            <Smartphone size={14} />
+                            bKash (বিকাশ)
+                          </span>
+                          <select
+                            value={siteForm.online_payment.bkash_type || 'personal'}
+                            onChange={(e) =>
+                              setSiteForm((prev) => ({
+                                ...prev,
+                                online_payment: {
+                                  ...prev.online_payment,
+                                  bkash_type: normalizePaymentAccountType(e.target.value),
+                                },
+                              }))
+                            }
+                            aria-label="bKash Account Type"
+                            className={`h-8 px-2 rounded-lg border text-[11px] font-bold outline-none ${
+                              isDark
+                                ? 'bg-slate-900 border-slate-700 text-slate-200'
+                                : 'bg-white border-rose-200 text-slate-700'
+                            }`}
+                          >
+                            <option value="personal">Personal</option>
+                            <option value="merchant">Merchant</option>
+                            <option value="agent">Agent</option>
+                          </select>
+                        </div>
+                        <input
+                          type="tel"
+                          maxLength={30}
+                          value={siteForm.online_payment.bkash_number || ''}
+                          onChange={(e) =>
+                            setSiteForm((prev) => ({
+                              ...prev,
+                              online_payment: { ...prev.online_payment, bkash_number: e.target.value },
+                            }))
+                          }
+                          placeholder="01XXXXXXXXX"
+                          className={`w-full h-10 px-3 rounded-xl border text-xs sm:text-sm font-bold tracking-wide outline-none ${
+                            isDark
+                              ? 'bg-slate-900 border-slate-700 text-white focus:border-[#E2136E]'
+                              : 'bg-white border-rose-200 text-slate-900 focus:border-[#E2136E]'
+                          }`}
+                        />
+                      </div>
+
+                      {/* Nagad */}
+                      <div
+                        className={`p-3.5 rounded-2xl border space-y-2.5 ${
+                          isDark ? 'bg-slate-950/70 border-slate-800' : 'bg-amber-50/50 border-amber-200/80'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-black text-[#D97706]">
+                            <Smartphone size={14} />
+                            Nagad (নগদ)
+                          </span>
+                          <select
+                            value={siteForm.online_payment.nagad_type || 'personal'}
+                            onChange={(e) =>
+                              setSiteForm((prev) => ({
+                                ...prev,
+                                online_payment: {
+                                  ...prev.online_payment,
+                                  nagad_type: normalizePaymentAccountType(e.target.value),
+                                },
+                              }))
+                            }
+                            aria-label="Nagad Account Type"
+                            className={`h-8 px-2 rounded-lg border text-[11px] font-bold outline-none ${
+                              isDark
+                                ? 'bg-slate-900 border-slate-700 text-slate-200'
+                                : 'bg-white border-amber-200 text-slate-700'
+                            }`}
+                          >
+                            <option value="personal">Personal</option>
+                            <option value="merchant">Merchant</option>
+                            <option value="agent">Agent</option>
+                          </select>
+                        </div>
+                        <input
+                          type="tel"
+                          maxLength={30}
+                          value={siteForm.online_payment.nagad_number || ''}
+                          onChange={(e) =>
+                            setSiteForm((prev) => ({
+                              ...prev,
+                              online_payment: { ...prev.online_payment, nagad_number: e.target.value },
+                            }))
+                          }
+                          placeholder="01XXXXXXXXX"
+                          className={`w-full h-10 px-3 rounded-xl border text-xs sm:text-sm font-bold tracking-wide outline-none ${
+                            isDark
+                              ? 'bg-slate-900 border-slate-700 text-white focus:border-[#F6921E]'
+                              : 'bg-white border-amber-200 text-slate-900 focus:border-[#F6921E]'
+                          }`}
+                        />
+                      </div>
+
+                      {/* Rocket */}
+                      <div
+                        className={`p-3.5 rounded-2xl border space-y-2.5 ${
+                          isDark ? 'bg-slate-950/70 border-slate-800' : 'bg-purple-50/50 border-purple-200/80'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-black text-[#8C3494]">
+                            <Smartphone size={14} />
+                            Rocket (রকেট)
+                          </span>
+                          <select
+                            value={siteForm.online_payment.rocket_type || 'personal'}
+                            onChange={(e) =>
+                              setSiteForm((prev) => ({
+                                ...prev,
+                                online_payment: {
+                                  ...prev.online_payment,
+                                  rocket_type: normalizePaymentAccountType(e.target.value),
+                                },
+                              }))
+                            }
+                            aria-label="Rocket Account Type"
+                            className={`h-8 px-2 rounded-lg border text-[11px] font-bold outline-none ${
+                              isDark
+                                ? 'bg-slate-900 border-slate-700 text-slate-200'
+                                : 'bg-white border-purple-200 text-slate-700'
+                            }`}
+                          >
+                            <option value="personal">Personal</option>
+                            <option value="merchant">Merchant</option>
+                            <option value="agent">Agent</option>
+                          </select>
+                        </div>
+                        <input
+                          type="tel"
+                          maxLength={30}
+                          value={siteForm.online_payment.rocket_number || ''}
+                          onChange={(e) =>
+                            setSiteForm((prev) => ({
+                              ...prev,
+                              online_payment: { ...prev.online_payment, rocket_number: e.target.value },
+                            }))
+                          }
+                          placeholder="01XXXXXXXXXX"
+                          className={`w-full h-10 px-3 rounded-xl border text-xs sm:text-sm font-bold tracking-wide outline-none ${
+                            isDark
+                              ? 'bg-slate-900 border-slate-700 text-white focus:border-[#8C3494]'
+                              : 'bg-white border-purple-200 text-slate-900 focus:border-[#8C3494]'
+                          }`}
+                        />
+                      </div>
+                    </div>
+
+                    {/* Bank Account Details */}
+                    <div className="space-y-1.5 pt-1">
+                      <label className={`text-xs font-black flex items-center gap-1.5 ${isDark ? 'text-slate-200' : 'text-slate-700'}`}>
+                        <Landmark size={14} className="text-blue-600 dark:text-blue-400" />
+                        <span>{isBn ? 'ব্যাংক একাউন্ট তথ্য (ঐচ্ছিক)' : 'Bank Account Details (Optional)'}</span>
+                      </label>
+                      <textarea
+                        rows={3}
+                        maxLength={600}
+                        value={siteForm.online_payment.bank_details || ''}
+                        onChange={(e) =>
+                          setSiteForm((prev) => ({
+                            ...prev,
+                            online_payment: { ...prev.online_payment, bank_details: e.target.value },
+                          }))
+                        }
+                        placeholder={
+                          isBn
+                            ? 'ব্যাংকের নাম, একাউন্টের নাম, একাউন্ট নং, শাখা (যেমন: Islami Bank Bangladesh, A/C Name: ..., A/C No: ..., Branch: ...)'
+                            : 'Bank Name, Account Name, Account Number, Branch'
+                        }
+                        className={`w-full p-3 rounded-xl border text-xs sm:text-sm font-medium outline-none transition-all resize-y ${
+                          isDark
+                            ? 'bg-slate-950 border-slate-800 text-white focus:border-blue-500'
+                            : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white focus:border-[#2563EB]'
+                        }`}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Optional TrxID Confirmation Form Toggle */}
+                  <label
+                    className={`flex items-start justify-between gap-3 p-3.5 sm:p-4 rounded-2xl border cursor-pointer transition-colors ${
+                      isDark
+                        ? 'bg-slate-950/60 border-slate-800 hover:border-slate-700'
+                        : 'bg-slate-50/80 border-slate-200/90 hover:border-blue-200'
+                    }`}
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className={`text-xs sm:text-sm font-black ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>
+                        {isBn
+                          ? 'ট্রানজেকশন আইডি (TrxID) সাবমিট ফর্ম চালু রাখুন'
+                          : 'Enable Transaction ID (TrxID) Submission Form'}
+                      </div>
+                      <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 leading-relaxed">
+                        {isBn
+                          ? 'বন্ধ থাকলে শুধু পেমেন্ট নাম্বার দেখাবে এবং ক্লিক করলেই বিকাশ/নগদ অ্যাপ ওপেন হবে। চালু থাকলে পেমেন্টের পর TrxID জমা দেওয়ার ফর্ম দেখাবে।'
+                          : 'When off, only payment numbers with 1-tap Copy & Open App buttons are shown. When on, visitors can submit TrxID confirmation details after paying.'}
+                      </p>
+                    </div>
+                    <div className="relative inline-flex items-center shrink-0 mt-0.5">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(siteForm.online_payment.enable_trx_form)}
+                        onChange={(e) =>
+                          setSiteForm((prev) => ({
+                            ...prev,
+                            online_payment: { ...prev.online_payment, enable_trx_form: e.target.checked },
+                          }))
+                        }
+                        className="sr-only peer"
+                      />
+                      <div className="w-11 h-6 bg-slate-300 dark:bg-slate-700 rounded-full peer peer-checked:bg-[#2563EB] after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:after:translate-x-5" />
+                    </div>
+                  </label>
+                </div>
+              )}
+            </div>
+
             {/* Inline feedback banner near Save button so mobile/scrolled users always see save/error status */}
             {feedback && (
               <div
@@ -2992,6 +3552,225 @@ export const PublicSiteManager: React.FC<PublicSiteManagerProps> = ({
               )}
             </div>
           </form>
+
+          {/* Submitted Online Payment Confirmations List */}
+          {(siteForm.online_payment.enable_trx_form || publicPayments.length > 0) && (
+            <section
+              className={`p-3.5 sm:p-5 md:p-6 rounded-2xl sm:rounded-3xl border space-y-4 ${
+                isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200/90 shadow-xs'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-blue-50 dark:bg-blue-950/50 border border-blue-200/80 dark:border-blue-800/60 text-[#2563EB] dark:text-blue-400 flex items-center justify-center shrink-0">
+                    <CheckCircle2 size={18} />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h4 className={`text-sm sm:text-base font-black ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                        {isBn ? 'জমাকৃত পেমেন্ট কনফার্মেশন' : 'Submitted Payment Confirmations'}
+                      </h4>
+                      <span className="px-2 py-0.5 rounded-full text-[11px] font-black bg-blue-100 text-[#1E3A8A] dark:bg-blue-950 dark:text-blue-300">
+                        {isBn ? toBnDigit(String(publicPayments.length)) : publicPayments.length}
+                      </span>
+                    </div>
+                    <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      {isBn
+                        ? 'পাবলিক ওয়েবসাইট থেকে জমা দেওয়া সর্বশেষ ৫০টি পেমেন্ট কনফার্মেশন ও TrxID'
+                        : 'Latest 50 TrxID payment confirmations submitted from your public website'}
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={fetchPublicPayments}
+                  disabled={loadingPublicPayments}
+                  className={`h-9 px-3.5 rounded-xl border text-xs font-black inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                    isDark
+                      ? 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
+                      : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <RefreshCw size={13} className={loadingPublicPayments ? 'animate-spin' : ''} />
+                  <span>{isBn ? 'রিফ্রেশ' : 'Refresh'}</span>
+                </button>
+              </div>
+
+              {loadingPublicPayments && publicPayments.length === 0 ? (
+                <div className="py-8 flex items-center justify-center gap-2 text-xs font-bold text-slate-500">
+                  <Loader2 size={16} className="animate-spin text-[#2563EB]" />
+                  <span>{isBn ? 'লোড হচ্ছে...' : 'Loading...'}</span>
+                </div>
+              ) : publicPayments.length === 0 ? (
+                <div
+                  className={`p-5 rounded-2xl border border-dashed text-center text-xs font-bold ${
+                    isDark
+                      ? 'border-slate-800 text-slate-400 bg-slate-950/40'
+                      : 'border-slate-200 text-slate-500 bg-slate-50/70'
+                  }`}
+                >
+                  {isBn
+                    ? 'এখনো কোনো অনলাইন পেমেন্ট কনফার্মেশন জমা পড়েনি।'
+                    : 'No online payment confirmations submitted yet.'}
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {publicPayments.map((item) => {
+                    const p = item.parsed;
+                    const methodColor =
+                      p.method === 'bKash'
+                        ? 'bg-[#E2136E]/10 text-[#E2136E] border-[#E2136E]/25'
+                        : p.method === 'Nagad'
+                          ? 'bg-[#F6921E]/15 text-[#C2410C] border-[#F6921E]/30'
+                          : p.method === 'Rocket'
+                            ? 'bg-[#8C3494]/10 text-[#8C3494] border-[#8C3494]/25'
+                            : 'bg-blue-50 text-[#2563EB] border-blue-200';
+                    const submittedLabel = p.submitted_at
+                      ? new Date(p.submitted_at).toLocaleString(isBn ? 'bn-BD' : 'en-GB', {
+                          day: '2-digit',
+                          month: 'short',
+                          year: 'numeric',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })
+                      : '';
+                    return (
+                      <div
+                        key={item.id}
+                        className={`p-3.5 rounded-2xl border flex flex-col sm:flex-row sm:items-start justify-between gap-3 ${
+                          isDark
+                            ? 'bg-slate-950/60 border-slate-800'
+                            : 'bg-slate-50/70 border-slate-200/80'
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1 space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className={`px-2.5 py-0.5 rounded-lg border text-[11px] font-black ${methodColor}`}>
+                              {p.method}
+                            </span>
+                            <span className="px-2.5 py-0.5 rounded-lg bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-xs font-black tabular-nums">
+                              ৳ {isBn ? toBnDigit(String(p.amount)) : p.amount}
+                            </span>
+                            <span
+                              className={`px-2 py-0.5 rounded-lg text-[11px] font-bold ${
+                                isDark ? 'bg-slate-800 text-slate-300' : 'bg-white border border-slate-200 text-slate-600'
+                              }`}
+                            >
+                              {p.purpose}
+                            </span>
+                            {submittedLabel && (
+                              <span className="text-[11px] font-medium text-slate-400">
+                                {submittedLabel}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                            <span className={`font-black ${isDark ? 'text-slate-100' : 'text-slate-900'}`}>
+                              {p.payer_name}
+                            </span>
+                            {p.payer_phone && (
+                              <a
+                                href={`tel:${p.payer_phone}`}
+                                className="inline-flex items-center gap-1 font-bold text-[#2563EB] hover:underline"
+                              >
+                                <Phone size={12} />
+                                <span>{p.payer_phone}</span>
+                              </a>
+                            )}
+                          </div>
+
+                          {p.trx_id && (
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                                TrxID:
+                              </span>
+                              <code
+                                className={`px-2 py-0.5 rounded-md text-xs font-black break-all ${
+                                  isDark ? 'bg-slate-800 text-amber-300' : 'bg-amber-50 border border-amber-200 text-amber-900'
+                                }`}
+                              >
+                                {p.trx_id}
+                              </code>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  navigator.clipboard?.writeText(p.trx_id).catch(() => {});
+                                  setCopiedTrxId(item.id);
+                                  setTimeout(() => setCopiedTrxId(null), 1800);
+                                }}
+                                className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-500 hover:text-[#2563EB] cursor-pointer"
+                              >
+                                {copiedTrxId === item.id ? (
+                                  <>
+                                    <Check size={12} className="text-emerald-600" />
+                                    <span className="text-emerald-600">{isBn ? 'কপি হয়েছে' : 'Copied'}</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy size={12} />
+                                    <span>{isBn ? 'কপি' : 'Copy'}</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          )}
+
+                          {p.student_note && (
+                            <p className="text-xs font-medium text-slate-600 dark:text-slate-300 break-words">
+                              {isBn ? 'নোট: ' : 'Note: '}
+                              {p.student_note}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0 self-end sm:self-start">
+                          {confirmDeletePaymentId === item.id ? (
+                            <>
+                              <button
+                                type="button"
+                                disabled={deletingPaymentId === item.id}
+                                onClick={() => handleDeletePublicPayment(item.id)}
+                                className="h-8 px-3 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-black cursor-pointer disabled:opacity-50"
+                              >
+                                {deletingPaymentId === item.id ? '...' : isBn ? 'নিশ্চিত মুছুন' : 'Delete'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeletePaymentId(null)}
+                                className={`h-8 px-2.5 rounded-lg border text-[11px] font-bold cursor-pointer ${
+                                  isDark
+                                    ? 'bg-slate-800 border-slate-700 text-slate-300'
+                                    : 'bg-white border-slate-200 text-slate-600'
+                                }`}
+                              >
+                                {isBn ? 'বাতিল' : 'Cancel'}
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeletePaymentId(item.id)}
+                              title={isBn ? 'মুছে ফেলুন' : 'Delete'}
+                              className={`h-8 px-2.5 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                                isDark
+                                  ? 'bg-slate-900 border-slate-700 text-rose-400 hover:bg-rose-950/40'
+                                  : 'bg-white border-slate-200 text-rose-600 hover:bg-rose-50'
+                              }`}
+                            >
+                              <Trash2 size={13} />
+                              <span>{isBn ? 'মুছুন' : 'Clear'}</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
         </div>
       )}
 

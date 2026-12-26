@@ -7,17 +7,23 @@ import {
   BookOpen,
   Building2,
   Camera,
+  Check,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Clock,
+  Copy,
   Download,
+  ExternalLink,
   Eye,
   FileText,
   GraduationCap,
   Home,
   Image as ImageIcon,
   Info,
+  Landmark,
   Loader2,
   Lock,
   Mail,
@@ -28,6 +34,7 @@ import {
   Quote,
   RefreshCw,
   Search,
+  Send,
   ShieldCheck,
   Smartphone,
   Sparkles,
@@ -35,6 +42,7 @@ import {
   User,
   UserPlus,
   Users,
+  Wallet,
   X,
   XCircle,
 } from 'lucide-react';
@@ -45,6 +53,20 @@ import PublicMarksheetModal, {
 } from '../components/public/PublicMarksheetModal';
 
 type ThemePreset = 'madrasah_classic' | 'madrasah_noor' | 'academic_modern' | 'academic_vibrant';
+
+export interface PublicOnlinePaymentConfig {
+  enabled: boolean;
+  title?: string;
+  instruction?: string;
+  enable_trx_form?: boolean;
+  bkash_number?: string;
+  bkash_type?: 'personal' | 'merchant' | 'agent';
+  nagad_number?: string;
+  nagad_type?: 'personal' | 'merchant' | 'agent';
+  rocket_number?: string;
+  rocket_type?: 'personal' | 'merchant' | 'agent';
+  bank_details?: string;
+}
 
 interface PublicInstitution {
   id: string;
@@ -80,6 +102,7 @@ interface PublicInstitution {
     show_student_count?: boolean;
     show_teachers?: boolean;
     result_search_mode?: 'roll' | 'reg_no' | 'reg_or_phone';
+    online_payment?: PublicOnlinePaymentConfig;
   };
 }
 
@@ -768,6 +791,43 @@ function generateCaptcha() {
   };
 }
 
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  const value = String(text || '').trim();
+  if (!value) return false;
+  if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(value);
+      return true;
+    } catch {
+      // Fallback below
+    }
+  }
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = value;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.top = '-9999px';
+    textarea.style.left = '-9999px';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.focus();
+    textarea.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+function formatPaymentTypeLabel(type?: string): string {
+  const t = String(type || '').toLowerCase();
+  if (t === 'merchant') return 'Merchant';
+  if (t === 'agent') return 'Agent';
+  return 'Personal';
+}
+
 const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) => {
   const [siteData, setSiteData] = useState<PublicSitePayload | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -825,6 +885,181 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
   } | null>(null);
 
   const photoInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Online Payment System state (1-Tap Copy + Open App + Optional TrxID Confirmation Form)
+  const [paymentToast, setPaymentToast] = useState<string | null>(null);
+  const [copiedPaymentKey, setCopiedPaymentKey] = useState<string | null>(null);
+  const paymentToastTimerRef = useRef<number | null>(null);
+  const [showTrxForm, setShowTrxForm] = useState<boolean>(false);
+  const [payPayerName, setPayPayerName] = useState<string>('');
+  const [payPayerPhone, setPayPayerPhone] = useState<string>('');
+  const [payMethod, setPayMethod] = useState<'bKash' | 'Nagad' | 'Rocket' | 'Bank' | ''>('');
+  const [payAmount, setPayAmount] = useState<string>('');
+  const [payPurpose, setPayPurpose] = useState<string>('মাসিক বেতন');
+  const [payTrxId, setPayTrxId] = useState<string>('');
+  const [payStudentNote, setPayStudentNote] = useState<string>('');
+  const [submittingPayment, setSubmittingPayment] = useState<boolean>(false);
+  const [paymentSubmitError, setPaymentSubmitError] = useState<string | null>(null);
+  const [paymentSubmitSuccess, setPaymentSubmitSuccess] = useState<string | null>(null);
+
+  const onlinePaymentConfig = siteData?.institution?.public_site?.online_payment;
+  const configuredPaymentMethods = useMemo(() => {
+    const list: Array<'bKash' | 'Nagad' | 'Rocket' | 'Bank'> = [];
+    if (!onlinePaymentConfig?.enabled) return list;
+    if ((onlinePaymentConfig.bkash_number || '').trim()) list.push('bKash');
+    if ((onlinePaymentConfig.nagad_number || '').trim()) list.push('Nagad');
+    if ((onlinePaymentConfig.rocket_number || '').trim()) list.push('Rocket');
+    if ((onlinePaymentConfig.bank_details || '').trim()) list.push('Bank');
+    return list;
+  }, [onlinePaymentConfig]);
+
+  const hasOnlinePayment = Boolean(
+    onlinePaymentConfig?.enabled && configuredPaymentMethods.length > 0
+  );
+
+  useEffect(() => {
+    if (configuredPaymentMethods.length > 0 && (!payMethod || !configuredPaymentMethods.includes(payMethod))) {
+      setPayMethod(configuredPaymentMethods[0]);
+    }
+  }, [configuredPaymentMethods, payMethod]);
+
+  useEffect(() => {
+    return () => {
+      if (paymentToastTimerRef.current) {
+        window.clearTimeout(paymentToastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showPaymentToast = useCallback((msg: string) => {
+    setPaymentToast(msg);
+    if (paymentToastTimerRef.current) {
+      window.clearTimeout(paymentToastTimerRef.current);
+    }
+    paymentToastTimerRef.current = window.setTimeout(() => {
+      setPaymentToast(null);
+    }, 4200);
+  }, []);
+
+  const handleCopyPaymentValue = useCallback(
+    async (key: string, value: string, labelBn: string) => {
+      const cleaned = value.trim();
+      if (!cleaned) return;
+      await copyTextToClipboard(cleaned);
+      setCopiedPaymentKey(key);
+      window.setTimeout(() => {
+        setCopiedPaymentKey((prev) => (prev === key ? null : prev));
+      }, 2200);
+      showPaymentToast(`${labelBn} কপি হয়েছে (${cleaned})`);
+    },
+    [showPaymentToast]
+  );
+
+  const handleOpenPaymentApp = useCallback(
+    async (provider: 'bKash' | 'Nagad' | 'Rocket', rawNumber: string) => {
+      const number = rawNumber.trim();
+      if (!number) return;
+      await copyTextToClipboard(number);
+      setCopiedPaymentKey(provider);
+      window.setTimeout(() => {
+        setCopiedPaymentKey((prev) => (prev === provider ? null : prev));
+      }, 2400);
+
+      const appNameBn =
+        provider === 'bKash' ? 'বিকাশ' : provider === 'Nagad' ? 'নগদ' : 'রকেট';
+      showPaymentToast(`নাম্বার কপি হয়েছে (${number}) — ${appNameBn} অ্যাপে পেস্ট করে টাকা পাঠান`);
+
+      const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+      const isAndroid = /android/i.test(ua);
+      const isIos = /iphone|ipad|ipod/i.test(ua);
+
+      if (isAndroid) {
+        const pkg =
+          provider === 'bKash'
+            ? 'com.bKash.customerapp'
+            : provider === 'Nagad'
+              ? 'com.konasl.nagad'
+              : 'com.dbbl.mbs.apps.main';
+        window.location.href = `intent://#Intent;package=${pkg};end`;
+      } else if (isIos && provider === 'bKash') {
+        try {
+          const link = document.createElement('a');
+          link.href = 'bkash://';
+          link.style.display = 'none';
+          document.body.appendChild(link);
+          link.click();
+          window.setTimeout(() => {
+            if (link.parentNode) link.parentNode.removeChild(link);
+          }, 500);
+        } catch {
+          // Stay on page gracefully if scheme cannot be invoked
+        }
+      }
+      // On desktop browsers: never navigate to intent:// or custom scheme; clipboard copy + toast is sufficient
+    },
+    [showPaymentToast]
+  );
+
+  const handleSubmitPaymentNotice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPaymentSubmitError(null);
+    const instId = siteData?.institution?.id || '';
+    if (!instId) return;
+
+    const cleanName = payPayerName.trim();
+    const cleanPhone = payPayerPhone.trim();
+    const parsedAmount = Number(payAmount.replace(/[^\d.]/g, ''));
+
+    if (cleanName.length < 2) {
+      setPaymentSubmitError('অনুগ্রহ করে আপনার নাম লিখুন।');
+      return;
+    }
+    if (cleanPhone.replace(/\D/g, '').length < 10) {
+      setPaymentSubmitError('অনুগ্রহ করে সঠিক মোবাইল নম্বর লিখুন (১১ ডিজিট)।');
+      return;
+    }
+    if (!payMethod) {
+      setPaymentSubmitError('পেমেন্ট মাধ্যম নির্বাচন করুন।');
+      return;
+    }
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      setPaymentSubmitError('অনুগ্রহ করে সঠিক টাকার পরিমাণ লিখুন।');
+      return;
+    }
+
+    setSubmittingPayment(true);
+    try {
+      const res = await fetch('/api/public-site', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'submit_payment_notice',
+          institution_id: instId,
+          payer_name: cleanName,
+          payer_phone: cleanPhone,
+          method: payMethod,
+          amount: parsedAmount,
+          purpose: payPurpose,
+          trx_id: payTrxId.trim(),
+          student_note: payStudentNote.trim(),
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(json?.error || 'পেমেন্ট তথ্য জমা দেওয়া যায়নি।');
+      }
+      setPaymentSubmitSuccess(json?.message || 'আপনার পেমেন্ট তথ্য সফলভাবে জমা হয়েছে।');
+      setPayPayerName('');
+      setPayPayerPhone('');
+      setPayAmount('');
+      setPayTrxId('');
+      setPayStudentNote('');
+    } catch (err: any) {
+      setPaymentSubmitError(err?.message || 'পেমেন্ট তথ্য জমা দিতে সমস্যা হয়েছে। আবার চেষ্টা করুন।');
+    } finally {
+      setSubmittingPayment(false);
+    }
+  };
 
   // Unlock native mobile & desktop scrolling while this public page is mounted
   useEffect(() => {
@@ -1409,6 +1644,7 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
     { id: 'departments', label: copy.classesNavLabel },
     ...(showTeachers && visibleTeachers.length > 0 ? [{ id: 'teachers', label: 'শিক্ষকমণ্ডলী' }] : []),
     { id: 'gallery', label: 'গ্যালারি' },
+    ...(hasOnlinePayment ? [{ id: 'payment', label: 'পেমেন্ট' }] : []),
     { id: 'contact', label: 'যোগাযোগ' },
   ];
 
@@ -3579,6 +3815,480 @@ const PublicInstitutionSite: React.FC<PublicInstitutionSiteProps> = ({ code }) =
           </div>
         </div>
       </section>
+
+      {/* ===================================================================== */}
+      {/* SECTION 6B — OPTIONAL ONLINE PAYMENT / DONATION (#payment)            */}
+      {/* ===================================================================== */}
+      {hasOnlinePayment && onlinePaymentConfig && (
+        <section
+          id="payment"
+          className="w-full bg-white border-t border-slate-200/80 py-14 sm:py-16 scroll-mt-16"
+        >
+          <div className="max-w-5xl mx-auto px-4 sm:px-6 space-y-6 sm:space-y-8">
+            {/* Section Header */}
+            <div className="text-center max-w-2xl mx-auto space-y-2">
+              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200/80 text-emerald-700 text-xs font-black">
+                <Wallet size={14} />
+                <span>অনলাইন পেমেন্ট</span>
+              </div>
+              <h2 className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight">
+                {(onlinePaymentConfig.title || '').trim() || 'অনলাইন পেমেন্ট / দান ও অনুদান'}
+              </h2>
+              {(onlinePaymentConfig.instruction || '').trim() ? (
+                <p className="text-xs sm:text-sm font-medium text-slate-600 leading-relaxed">
+                  {onlinePaymentConfig.instruction}
+                </p>
+              ) : (
+                <p className="text-xs sm:text-sm font-medium text-slate-500 leading-relaxed">
+                  নিচের যেকোনো মাধ্যমে ট্যাপ করে নাম্বার কপি করুন এবং সরাসরি পেমেন্ট অ্যাপ থেকে টাকা পাঠান।
+                </p>
+              )}
+            </div>
+
+            {/* Inline Copy/App Toast Banner */}
+            {paymentToast && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="max-w-2xl mx-auto px-4 py-3 rounded-2xl bg-emerald-600 text-white shadow-lg flex items-center justify-between gap-3 text-xs sm:text-sm font-bold"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <CheckCircle2 size={18} className="shrink-0" />
+                  <span className="break-words">{paymentToast}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPaymentToast(null)}
+                  aria-label="বন্ধ করুন"
+                  className="p-1 rounded-lg hover:bg-white/15 shrink-0 cursor-pointer"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+            )}
+
+            {/* Mobile Banking Cards Grid */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {/* bKash Card */}
+              {(onlinePaymentConfig.bkash_number || '').trim() && (
+                <div
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => handleOpenPaymentApp('bKash', onlinePaymentConfig.bkash_number || '')}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      handleOpenPaymentApp('bKash', onlinePaymentConfig.bkash_number || '');
+                    }
+                  }}
+                  className="group relative rounded-2xl border border-[#E2136E]/25 bg-gradient-to-br from-white via-rose-50/40 to-pink-50/70 p-4 sm:p-5 shadow-xs hover:shadow-md hover:border-[#E2136E]/50 transition-all cursor-pointer flex flex-col justify-between gap-4"
+                >
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="w-10 h-10 rounded-xl bg-[#E2136E] text-white flex items-center justify-center font-black text-xs shadow-sm shrink-0">
+                          bKash
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-sm font-black text-slate-900">বিকাশ (bKash)</div>
+                          <span className="inline-block mt-0.5 px-2 py-0.5 rounded-md bg-[#E2136E]/10 text-[#E2136E] text-[10px] font-black uppercase">
+                            {formatPaymentTypeLabel(onlinePaymentConfig.bkash_type)}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="px-3.5 py-2.5 rounded-xl bg-white border border-[#E2136E]/20 flex items-center justify-between gap-2">
+                      <span className="text-base sm:text-lg font-black tracking-wider text-slate-900 tabular-nums break-all">
+                        {(onlinePaymentConfig.bkash_number || '').trim()}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-5 gap-2">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleCopyPaymentValue('bKash', onlinePaymentConfig.bkash_number || '', 'বিকাশ নাম্বার');
+                      }}
+                      className="col-span-2 h-10 px-2.5 rounded-xl border border-[#E2136E]/30 bg-white hover:bg-rose-50 text-[#E2136E] text-xs font-black inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      {copiedPaymentKey === 'bKash' ? <Check size={14} /> : <Copy size={14} />}
+                      <span>{copiedPaymentKey === 'bKash' ? 'কপি হয়েছে' : 'কপি করুন'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleOpenPaymentApp('bKash', onlinePaymentConfig.bkash_number || '');
+                      }}
+                      className="col-span-3 h-10 px-3 rounded-xl bg-[#E2136E] hover:bg-[#C10E5D] text-white text-xs font-black inline-flex items-center justify-center gap-1.5 shadow-sm active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
+                    >
+                      <ExternalLink size={14} />
+                      <span>বিকাশ অ্যাপ খুলুন</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Nagad Card */}
+              {(onlinePaymentConfig.nagad_number || '').trim() && (
+                <div
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => handleOpenPaymentApp('Nagad', onlinePaymentConfig.nagad_number || '')}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      handleOpenPaymentApp('Nagad', onlinePaymentConfig.nagad_number || '');
+                    }
+                  }}
+                  className="group relative rounded-2xl border border-[#F6921E]/35 bg-gradient-to-br from-white via-orange-50/40 to-amber-50/70 p-4 sm:p-5 shadow-xs hover:shadow-md hover:border-[#F6921E]/70 transition-all cursor-pointer flex flex-col justify-between gap-4"
+                >
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="w-10 h-10 rounded-xl bg-[#F6921E] text-white flex items-center justify-center font-black text-xs shadow-sm shrink-0">
+                          Nagad
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-sm font-black text-slate-900">নগদ (Nagad)</div>
+                          <span className="inline-block mt-0.5 px-2 py-0.5 rounded-md bg-[#F6921E]/15 text-[#C2410C] text-[10px] font-black uppercase">
+                            {formatPaymentTypeLabel(onlinePaymentConfig.nagad_type)}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="px-3.5 py-2.5 rounded-xl bg-white border border-[#F6921E]/25 flex items-center justify-between gap-2">
+                      <span className="text-base sm:text-lg font-black tracking-wider text-slate-900 tabular-nums break-all">
+                        {(onlinePaymentConfig.nagad_number || '').trim()}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-5 gap-2">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleCopyPaymentValue('Nagad', onlinePaymentConfig.nagad_number || '', 'নগদ নাম্বার');
+                      }}
+                      className="col-span-2 h-10 px-2.5 rounded-xl border border-[#F6921E]/40 bg-white hover:bg-amber-50 text-[#C2410C] text-xs font-black inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      {copiedPaymentKey === 'Nagad' ? <Check size={14} /> : <Copy size={14} />}
+                      <span>{copiedPaymentKey === 'Nagad' ? 'কপি হয়েছে' : 'কপি করুন'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleOpenPaymentApp('Nagad', onlinePaymentConfig.nagad_number || '');
+                      }}
+                      className="col-span-3 h-10 px-3 rounded-xl bg-[#F6921E] hover:bg-[#DC7D10] text-white text-xs font-black inline-flex items-center justify-center gap-1.5 shadow-sm active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
+                    >
+                      <ExternalLink size={14} />
+                      <span>নগদ অ্যাপ খুলুন</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Rocket Card */}
+              {(onlinePaymentConfig.rocket_number || '').trim() && (
+                <div
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => handleOpenPaymentApp('Rocket', onlinePaymentConfig.rocket_number || '')}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      handleOpenPaymentApp('Rocket', onlinePaymentConfig.rocket_number || '');
+                    }
+                  }}
+                  className="group relative rounded-2xl border border-[#8C3494]/25 bg-gradient-to-br from-white via-purple-50/40 to-fuchsia-50/60 p-4 sm:p-5 shadow-xs hover:shadow-md hover:border-[#8C3494]/50 transition-all cursor-pointer flex flex-col justify-between gap-4"
+                >
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="w-10 h-10 rounded-xl bg-[#8C3494] text-white flex items-center justify-center font-black text-[11px] shadow-sm shrink-0">
+                          Rocket
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-sm font-black text-slate-900">রকেট (Rocket)</div>
+                          <span className="inline-block mt-0.5 px-2 py-0.5 rounded-md bg-[#8C3494]/10 text-[#8C3494] text-[10px] font-black uppercase">
+                            {formatPaymentTypeLabel(onlinePaymentConfig.rocket_type)}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="px-3.5 py-2.5 rounded-xl bg-white border border-[#8C3494]/20 flex items-center justify-between gap-2">
+                      <span className="text-base sm:text-lg font-black tracking-wider text-slate-900 tabular-nums break-all">
+                        {(onlinePaymentConfig.rocket_number || '').trim()}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-5 gap-2">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleCopyPaymentValue('Rocket', onlinePaymentConfig.rocket_number || '', 'রকেট নাম্বার');
+                      }}
+                      className="col-span-2 h-10 px-2.5 rounded-xl border border-[#8C3494]/30 bg-white hover:bg-purple-50 text-[#8C3494] text-xs font-black inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      {copiedPaymentKey === 'Rocket' ? <Check size={14} /> : <Copy size={14} />}
+                      <span>{copiedPaymentKey === 'Rocket' ? 'কপি হয়েছে' : 'কপি করুন'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleOpenPaymentApp('Rocket', onlinePaymentConfig.rocket_number || '');
+                      }}
+                      className="col-span-3 h-10 px-3 rounded-xl bg-[#8C3494] hover:bg-[#712778] text-white text-xs font-black inline-flex items-center justify-center gap-1.5 shadow-sm active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
+                    >
+                      <ExternalLink size={14} />
+                      <span>রকেট অ্যাপ খুলুন</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Bank Account Card (if configured) */}
+            {(onlinePaymentConfig.bank_details || '').trim() && (
+              <div className="rounded-2xl border border-blue-200/80 bg-gradient-to-br from-slate-50 to-blue-50/50 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-start gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-[#2563EB] text-white flex items-center justify-center shrink-0 shadow-sm">
+                    <Landmark size={18} />
+                  </div>
+                  <div className="min-w-0 space-y-1">
+                    <div className="text-sm font-black text-slate-900">ব্যাংক একাউন্ট তথ্য (Bank Transfer)</div>
+                    <p className="text-xs sm:text-sm font-medium text-slate-700 whitespace-pre-line break-words leading-relaxed">
+                      {(onlinePaymentConfig.bank_details || '').trim()}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleCopyPaymentValue('Bank', onlinePaymentConfig.bank_details || '', 'ব্যাংক একাউন্ট তথ্য')
+                  }
+                  className="h-10 px-4 rounded-xl bg-white hover:bg-blue-50 border border-blue-200 text-[#2563EB] text-xs font-black inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer transition-colors whitespace-nowrap"
+                >
+                  {copiedPaymentKey === 'Bank' ? <Check size={14} /> : <Copy size={14} />}
+                  <span>{copiedPaymentKey === 'Bank' ? 'কপি হয়েছে' : 'তথ্য কপি করুন'}</span>
+                </button>
+              </div>
+            )}
+
+            {/* Optional TrxID Payment Confirmation Form (ONLY when enable_trx_form === true) */}
+            {onlinePaymentConfig.enable_trx_form === true && (
+              <div className="rounded-2xl sm:rounded-3xl border border-slate-200 bg-slate-50/70 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowTrxForm((prev) => !prev);
+                    setPaymentSubmitError(null);
+                  }}
+                  className="w-full px-4 sm:px-6 py-4 flex items-center justify-between gap-3 text-left hover:bg-slate-100/70 transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-[#2563EB]/10 text-[#2563EB] flex items-center justify-center shrink-0">
+                      <Send size={16} />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-sm sm:text-base font-black text-slate-900">
+                        পেমেন্ট কনফার্মেশন জমা দিন
+                      </div>
+                      <p className="text-[11px] sm:text-xs font-medium text-slate-500">
+                        টাকা পাঠানোর পর ট্রানজেকশন আইডি (TrxID) ও তথ্য জানিয়ে দিন
+                      </p>
+                    </div>
+                  </div>
+                  <span className="w-8 h-8 rounded-lg bg-white border border-slate-200 text-slate-600 flex items-center justify-center shrink-0">
+                    {showTrxForm ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+                  </span>
+                </button>
+
+                {showTrxForm && (
+                  <div className="px-4 sm:px-6 pb-5 pt-2 border-t border-slate-200/80 bg-white">
+                    {paymentSubmitSuccess ? (
+                      <div className="p-5 rounded-2xl bg-emerald-50 border border-emerald-200 text-center space-y-3">
+                        <div className="w-12 h-12 rounded-2xl bg-emerald-600 text-white flex items-center justify-center mx-auto shadow-sm">
+                          <CheckCircle2 size={24} />
+                        </div>
+                        <div className="space-y-1">
+                          <h4 className="text-base font-black text-emerald-900">ধন্যবাদ!</h4>
+                          <p className="text-xs sm:text-sm font-bold text-emerald-800">
+                            {paymentSubmitSuccess}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setPaymentSubmitSuccess(null)}
+                          className="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black cursor-pointer"
+                        >
+                          আরেকটি পেমেন্ট তথ্য জমা দিন
+                        </button>
+                      </div>
+                    ) : (
+                      <form onSubmit={handleSubmitPaymentNotice} className="space-y-3.5 pt-2">
+                        {paymentSubmitError && (
+                          <div className="px-3.5 py-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold flex items-center gap-2">
+                            <AlertCircle size={15} className="shrink-0" />
+                            <span>{paymentSubmitError}</span>
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                          <div className="space-y-1">
+                            <label className="text-xs font-black text-slate-700 block">
+                              আপনার নাম <span className="text-rose-500">*</span>
+                            </label>
+                            <input
+                              type="text"
+                              required
+                              maxLength={120}
+                              value={payPayerName}
+                              onChange={(e) => setPayPayerName(e.target.value)}
+                              placeholder="যেমন: মোঃ আব্দুল্লাহ"
+                              className="w-full h-11 px-3.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-[#2563EB] text-sm font-bold text-slate-900 outline-none"
+                            />
+                          </div>
+
+                          <div className="space-y-1">
+                            <label className="text-xs font-black text-slate-700 block">
+                              মোবাইল নাম্বার <span className="text-rose-500">*</span>
+                            </label>
+                            <input
+                              type="tel"
+                              required
+                              maxLength={25}
+                              value={payPayerPhone}
+                              onChange={(e) => setPayPayerPhone(e.target.value)}
+                              placeholder="01XXXXXXXXX"
+                              className="w-full h-11 px-3.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-[#2563EB] text-sm font-bold text-slate-900 outline-none"
+                            />
+                          </div>
+
+                          <div className="space-y-1">
+                            <label className="text-xs font-black text-slate-700 block">
+                              পেমেন্ট মাধ্যম <span className="text-rose-500">*</span>
+                            </label>
+                            <select
+                              required
+                              value={payMethod}
+                              onChange={(e) => setPayMethod(e.target.value as any)}
+                              className="w-full h-11 px-3.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-[#2563EB] text-sm font-bold text-slate-900 outline-none"
+                            >
+                              {configuredPaymentMethods.map((m) => (
+                                <option key={m} value={m}>
+                                  {m === 'bKash'
+                                    ? 'বিকাশ (bKash)'
+                                    : m === 'Nagad'
+                                      ? 'নগদ (Nagad)'
+                                      : m === 'Rocket'
+                                        ? 'রকেট (Rocket)'
+                                        : 'ব্যাংক (Bank)'}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div className="space-y-1">
+                            <label className="text-xs font-black text-slate-700 block">
+                              টাকার পরিমাণ (৳) <span className="text-rose-500">*</span>
+                            </label>
+                            <input
+                              type="number"
+                              required
+                              min={1}
+                              step="any"
+                              value={payAmount}
+                              onChange={(e) => setPayAmount(e.target.value)}
+                              placeholder="যেমন: 1000"
+                              className="w-full h-11 px-3.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-[#2563EB] text-sm font-bold text-slate-900 outline-none"
+                            />
+                          </div>
+
+                          <div className="space-y-1">
+                            <label className="text-xs font-black text-slate-700 block">
+                              উদ্দেশ্য
+                            </label>
+                            <select
+                              value={payPurpose}
+                              onChange={(e) => setPayPurpose(e.target.value)}
+                              className="w-full h-11 px-3.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-[#2563EB] text-sm font-bold text-slate-900 outline-none"
+                            >
+                              <option value="মাসিক বেতন">মাসিক বেতন</option>
+                              <option value="ভর্তি ফি">ভর্তি ফি</option>
+                              <option value="দান ও অনুদান">দান ও অনুদান</option>
+                              <option value="অন্যান্য">অন্যান্য</option>
+                            </select>
+                          </div>
+
+                          <div className="space-y-1">
+                            <label className="text-xs font-black text-slate-700 block">
+                              ট্রানজেকশন আইডি (TrxID)
+                            </label>
+                            <input
+                              type="text"
+                              maxLength={80}
+                              value={payTrxId}
+                              onChange={(e) => setPayTrxId(e.target.value)}
+                              placeholder="যেমন: BGH7X92KLP"
+                              className="w-full h-11 px-3.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-[#2563EB] text-sm font-bold text-slate-900 outline-none"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="space-y-1">
+                          <label className="text-xs font-black text-slate-700 block">
+                            ঐচ্ছিক নোট (ছাত্রের নাম / শ্রেণি / রোল)
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={300}
+                            value={payStudentNote}
+                            onChange={(e) => setPayStudentNote(e.target.value)}
+                            placeholder="যেমন: ছাত্রের নাম: রাফি, শ্রেণি: ৫ম, রোল: ১২"
+                            className="w-full h-11 px-3.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-[#2563EB] text-sm font-medium text-slate-900 outline-none"
+                          />
+                        </div>
+
+                        <div className="pt-1 flex justify-end">
+                          <button
+                            type="submit"
+                            disabled={submittingPayment}
+                            className="w-full sm:w-auto h-11 px-6 rounded-xl bg-[#2563EB] hover:bg-[#1E3A8A] text-white text-sm font-black inline-flex items-center justify-center gap-2 shadow-sm active:scale-[0.98] transition-all disabled:opacity-50 cursor-pointer"
+                          >
+                            {submittingPayment ? (
+                              <>
+                                <Loader2 size={16} className="animate-spin" />
+                                <span>জমা হচ্ছে...</span>
+                              </>
+                            ) : (
+                              <>
+                                <Send size={15} />
+                                <span>পেমেন্ট তথ্য জমা দিন</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </form>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </section>
+      )}
 
       {/* ===================================================================== */}
       {/* SECTION 7 — COMPACT 2-COLUMN INSTITUTIONAL FOOTER (#contact)          */}

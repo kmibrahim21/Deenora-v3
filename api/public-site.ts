@@ -39,6 +39,83 @@ function sanitizeText(val: any, maxLen = 200): string {
   return String(val).trim().slice(0, maxLen);
 }
 
+export interface PublicOnlinePaymentConfig {
+  enabled: boolean;
+  title?: string;
+  instruction?: string;
+  enable_trx_form?: boolean;
+  bkash_number?: string;
+  bkash_type?: 'personal' | 'merchant' | 'agent';
+  nagad_number?: string;
+  nagad_type?: 'personal' | 'merchant' | 'agent';
+  rocket_number?: string;
+  rocket_type?: 'personal' | 'merchant' | 'agent';
+  bank_details?: string;
+}
+
+const ALLOWED_PAYMENT_ACCOUNT_TYPES = new Set(['personal', 'merchant', 'agent']);
+const ALLOWED_PAYMENT_METHODS = new Set(['bKash', 'Nagad', 'Rocket', 'Bank']);
+
+function sanitizePaymentAccountType(val: any): 'personal' | 'merchant' | 'agent' {
+  const s = String(val || '').trim().toLowerCase();
+  return ALLOWED_PAYMENT_ACCOUNT_TYPES.has(s) ? (s as 'personal' | 'merchant' | 'agent') : 'personal';
+}
+
+function sanitizeOnlinePaymentConfig(raw: any): PublicOnlinePaymentConfig | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  return {
+    enabled: Boolean(raw.enabled),
+    title: sanitizeText(raw.title, 140),
+    instruction: sanitizeText(raw.instruction, 400),
+    enable_trx_form: Boolean(raw.enable_trx_form),
+    bkash_number: sanitizeText(raw.bkash_number, 30),
+    bkash_type: sanitizePaymentAccountType(raw.bkash_type),
+    nagad_number: sanitizeText(raw.nagad_number, 30),
+    nagad_type: sanitizePaymentAccountType(raw.nagad_type),
+    rocket_number: sanitizeText(raw.rocket_number, 30),
+    rocket_type: sanitizePaymentAccountType(raw.rocket_type),
+    bank_details: sanitizeText(raw.bank_details, 600),
+  };
+}
+
+// Lightweight per-IP sliding window rate limiter for public POST submissions
+const publicSubmitRateLimitMap = new Map<string, number[]>();
+const PUBLIC_SUBMIT_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
+const PUBLIC_SUBMIT_MAX_PER_WINDOW = 8;
+
+function getClientIp(req: any): string {
+  const fwd = req?.headers?.['x-forwarded-for'];
+  if (typeof fwd === 'string' && fwd.trim()) {
+    return fwd.split(',')[0].trim().slice(0, 64);
+  }
+  const realIp = req?.headers?.['x-real-ip'];
+  if (typeof realIp === 'string' && realIp.trim()) {
+    return realIp.trim().slice(0, 64);
+  }
+  return String(req?.socket?.remoteAddress || 'unknown').slice(0, 64);
+}
+
+function isRateLimited(bucketKey: string, maxRequests = PUBLIC_SUBMIT_MAX_PER_WINDOW): boolean {
+  const now = Date.now();
+  if (publicSubmitRateLimitMap.size > 2000) {
+    for (const [k, stamps] of publicSubmitRateLimitMap.entries()) {
+      const recent = stamps.filter((t) => now - t < PUBLIC_SUBMIT_WINDOW_MS);
+      if (recent.length === 0) publicSubmitRateLimitMap.delete(k);
+      else publicSubmitRateLimitMap.set(k, recent);
+    }
+  }
+  const existing = (publicSubmitRateLimitMap.get(bucketKey) || []).filter(
+    (t) => now - t < PUBLIC_SUBMIT_WINDOW_MS
+  );
+  if (existing.length >= maxRequests) {
+    publicSubmitRateLimitMap.set(bucketKey, existing);
+    return true;
+  }
+  existing.push(now);
+  publicSubmitRateLimitMap.set(bucketKey, existing);
+  return false;
+}
+
 function isSafePhotoUrl(url: string): boolean {
   if (!url) return true;
   if (url.startsWith('data:image/')) {
@@ -527,13 +604,19 @@ function buildPublicInstitution(inst: any) {
     'youtube_url',
     'website_url',
     'map_url',
+    'online_payment',
   ];
   const urlKeys = new Set(['facebook_url', 'youtube_url', 'website_url', 'map_url']);
   const photoKeys = new Set(['principal_photo_url', 'hero_image_url']);
 
   for (const key of allowedPublicKeys) {
     if (rawPublicSite[key] !== undefined) {
-      if (key === 'english_name') {
+      if (key === 'online_payment') {
+        const sanitizedPayment = sanitizeOnlinePaymentConfig(rawPublicSite.online_payment);
+        if (sanitizedPayment) {
+          safePublicSite.online_payment = sanitizedPayment;
+        }
+      } else if (key === 'english_name') {
         const cleanedEn = sanitizeText(rawPublicSite[key], 140);
         if (cleanedEn) {
           safePublicSite[key] = cleanedEn;
@@ -1116,8 +1199,139 @@ export default async function handler(req: any, res: any) {
       body = body || {};
 
       const action = sanitizeText(body.action || queryAction, 40);
+
+      // Handle POST: Public Online Payment Confirmation Notice (TrxID submission)
+      if (action === 'submit_payment_notice') {
+        const clientIp = getClientIp(req);
+        if (isRateLimited(`payment:${clientIp}`, 8)) {
+          return res.status(429).json({
+            error: 'অনেকবার চেষ্টা করা হয়েছে। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।',
+          });
+        }
+
+        const institution_id = sanitizeText(body.institution_id, 60);
+        const payer_name = sanitizeText(body.payer_name, 120);
+        const rawPayerPhone = sanitizeText(body.payer_phone, 30);
+        const payer_phone = toEnDigits(rawPayerPhone).replace(/[^\d+]/g, '');
+        const rawMethod = sanitizeText(body.method, 20);
+        const method = ALLOWED_PAYMENT_METHODS.has(rawMethod) ? rawMethod : '';
+        const rawAmount = Number(toEnDigits(String(body.amount ?? '')).replace(/[^\d.]/g, ''));
+        const amount = Number.isFinite(rawAmount) ? Math.round(rawAmount * 100) / 100 : 0;
+        const purpose = sanitizeText(body.purpose, 80) || 'অনলাইন পেমেন্ট';
+        const trx_id = sanitizeText(body.trx_id, 80);
+        const student_note = sanitizeText(body.student_note, 300);
+
+        if (!UUID_REGEX.test(institution_id)) {
+          return res.status(400).json({ error: 'সঠিক প্রতিষ্ঠান পাওয়া যায়নি।' });
+        }
+        if (!payer_name || payer_name.length < 2) {
+          return res.status(400).json({ error: 'প্রেরকের নাম সঠিকভাবে লিখুন।' });
+        }
+        const digitsOnlyPhone = payer_phone.replace(/\D/g, '');
+        if (digitsOnlyPhone.length < 10 || digitsOnlyPhone.length > 15) {
+          return res.status(400).json({ error: 'সঠিক মোবাইল নম্বর দিন (১১ ডিজিট)।' });
+        }
+        if (!method) {
+          return res.status(400).json({ error: 'সঠিক পেমেন্ট মাধ্যম নির্বাচন করুন।' });
+        }
+        if (!Number.isFinite(amount) || amount <= 0 || amount > 10000000) {
+          return res.status(400).json({ error: 'সঠিক টাকার পরিমাণ লিখুন।' });
+        }
+
+        // Verify active institution + public_website enabled + online_payment enabled + enable_trx_form enabled
+        const { data: instRow } = await supabase
+          .from('institutions')
+          .select('id, is_active, status, config_json')
+          .eq('id', institution_id)
+          .maybeSingle();
+
+        const instRowCfg = parseConfigJson(instRow?.config_json);
+        const isBranchManuallyDisabled =
+          instRowCfg?.branch_manually_disabled === true ||
+          String(instRowCfg?.branch_manually_disabled) === 'true';
+
+        if (!instRow || instRow.status === 'suspended' || isBranchManuallyDisabled) {
+          return res.status(404).json({ error: 'প্রতিষ্ঠানটি সক্রিয় নয়।' });
+        }
+
+        const parentId =
+          typeof instRowCfg?.parent_institution_id === 'string'
+            ? instRowCfg.parent_institution_id.trim()
+            : '';
+        let parentRow: any = null;
+        if (parentId && UUID_REGEX.test(parentId)) {
+          const { data } = await supabase
+            .from('institutions')
+            .select('id, is_active, status, config_json')
+            .eq('id', parentId)
+            .maybeSingle();
+          parentRow = data;
+        }
+
+        const isParentActive = Boolean(
+          parentRow && parentRow.is_active !== false && parentRow.status !== 'suspended'
+        );
+        const isTargetActive = instRow.is_active !== false || isParentActive;
+        if (!isTargetActive) {
+          return res.status(404).json({ error: 'প্রতিষ্ঠানটি সক্রিয় নয়।' });
+        }
+
+        const portalEnabled =
+          isPublicWebsiteEnabled(instRow) ||
+          (isParentActive && isPublicWebsiteEnabled(parentRow));
+        if (!portalEnabled) {
+          return res.status(403).json({ error: 'এই প্রতিষ্ঠানের পাবলিক ওয়েবসাইট বর্তমানে বন্ধ রয়েছে।' });
+        }
+
+        const paymentCfg = sanitizeOnlinePaymentConfig(instRowCfg?.public_site?.online_payment);
+        if (!paymentCfg?.enabled || !paymentCfg?.enable_trx_form) {
+          return res.status(403).json({
+            error: 'এই প্রতিষ্ঠানের অনলাইন পেমেন্ট কনফার্মেশন ফর্ম বর্তমানে চালু নেই।',
+          });
+        }
+
+        const structuredPayload = {
+          type: 'public_payment_notice',
+          payer_name,
+          payer_phone,
+          method,
+          amount,
+          purpose,
+          trx_id,
+          student_note,
+          submitted_at: new Date().toISOString(),
+        };
+
+        const { error: insertErr } = await supabase.from('messages').insert({
+          institution_id,
+          class_name: '__PUBLIC_PAYMENT__',
+          title: `অনলাইন পেমেন্ট (${method} - ${amount}৳)`,
+          message: JSON.stringify(structuredPayload),
+          sender_name: payer_name,
+        });
+
+        if (insertErr) {
+          console.error('[public-site] submit_payment_notice insert error:', insertErr);
+          return res.status(500).json({
+            error: 'পেমেন্ট তথ্য জমা দিতে সমস্যা হয়েছে। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।',
+          });
+        }
+
+        return res.status(200).json({
+          success: true,
+          message: 'আপনার পেমেন্ট তথ্য সফলভাবে জমা হয়েছে।',
+        });
+      }
+
       if (action !== 'submit_admission') {
         return res.status(400).json({ error: 'Unsupported action' });
+      }
+
+      const admissionClientIp = getClientIp(req);
+      if (isRateLimited(`admission:${admissionClientIp}`, 12)) {
+        return res.status(429).json({
+          error: 'অনেকবার আবেদন করা হয়েছে। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।',
+        });
       }
 
       const institution_id = sanitizeText(body.institution_id, 60);

@@ -401,7 +401,14 @@ function parseMessagePayload(raw: any): Record<string, any> {
 function isFeedbackRecord(row: any, parsed?: Record<string, any>): boolean {
   const cls = String(row?.class_name || '').trim();
   const targetCls = String(row?.target_class || '').trim();
-  return cls === '__PARENT_FEEDBACK__' || targetCls === '__PARENT_FEEDBACK__' || parsed?.type === 'parent_feedback';
+  return (
+    cls === '__PARENT_FEEDBACK__' ||
+    targetCls === '__PARENT_FEEDBACK__' ||
+    cls === '__PUBLIC_PAYMENT__' ||
+    targetCls === '__PUBLIC_PAYMENT__' ||
+    parsed?.type === 'parent_feedback' ||
+    parsed?.type === 'public_payment_notice'
+  );
 }
 
 export default async function handler(req, res) {
@@ -935,13 +942,13 @@ export default async function handler(req, res) {
         }
       }
 
-      // 4. Notices & Diaries (Filtered by student's class or all classes, strictly excluding private parent feedback and chat messages)
+      // 4. Notices & Diaries (Filtered by student's class or all classes, strictly excluding private parent feedback, public payment notices, and chat messages)
       const { data: rawNotices } = await supabase
         .from('messages')
         .select('*')
         .eq('institution_id', student.institution_id)
         .is('conversation_id', null)
-        .or('class_name.is.null,class_name.neq.__PARENT_FEEDBACK__')
+        .or('class_name.is.null,and(class_name.neq.__PARENT_FEEDBACK__,class_name.neq.__PUBLIC_PAYMENT__)')
         .order('created_at', { ascending: false })
         .limit(150);
 
