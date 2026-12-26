@@ -341,7 +341,7 @@ export const ShortcodeService = {
         ? instConfig.optional_subject_total_mode
         : 'include';
 
-    const classIds = [...new Set(students.map(s => s.class_id).filter(Boolean))];
+    const classIds: string[] = [...new Set<string>(students.map((s: any) => String(s.class_id || '')).filter(Boolean))];
     const examsMap: Record<string, string> = {}; // student_id -> latest exam name
     const meritPositions: Record<string, number> = {}; // student_id -> rank
     const computedExamSummary: Record<
