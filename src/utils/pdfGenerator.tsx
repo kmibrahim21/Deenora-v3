@@ -42,7 +42,7 @@ import {
 import { solaimanLipiBase64 } from './fonts';
 import { saveJsPdf } from './fileDownloader';
 import { downloadServerPdf, wrapHtmlForPdf } from './serverPdfHelper';
-import { getComponentPassMark, resolvePassMark, hasHighSchoolComponentFailure, getCombinedComponentFailureDetails, getSubjectGradeAndPoint } from './resultCalculations';
+import { getComponentPassMark, resolvePassMark, hasHighSchoolComponentFailure, getCombinedComponentFailureDetails, getSubjectGradeAndPoint, getOptionalBonusMarks, getBefaqGradeAndGpa, resolveResultEngine as sharedResolveResultEngine } from './resultCalculations';
 
 export const solaimanLipiFontEmbedCSS = `
   @font-face {
@@ -837,61 +837,7 @@ export const generateMassMarksheetPDF = async (
     }
 };
 
-export const resolveResultEngine = (
-    exam: any,
-    madrasah: any,
-    explicitClassId?: string
-): { isBefaq: boolean; isHighSchool: boolean; isGpa: boolean; effectiveEngine: 'befaq' | 'high_school' | 'gpa' } => {
-    let configObj = madrasah?.config_json as any;
-    if (typeof configObj === 'string') {
-        try { configObj = JSON.parse(configObj); } catch (e) { configObj = {}; }
-    }
-    const config = (typeof configObj === 'object' && configObj !== null) ? configObj : {};
-    const classId = explicitClassId || exam?.class_id || exam?.marhala_id;
-    const classEngine = classId ? config?.class_result_engines?.[classId] : undefined;
-
-    // 1. Explicit exam-level result_engine override
-    if (exam?.result_engine) {
-        if (exam.result_engine === 'befaq') return { isBefaq: true, isHighSchool: false, isGpa: false, effectiveEngine: 'befaq' };
-        if (exam.result_engine === 'high_school') return { isBefaq: false, isHighSchool: true, isGpa: false, effectiveEngine: 'high_school' };
-        if (exam.result_engine === 'gpa' || exam.result_engine === 'school') return { isBefaq: false, isHighSchool: false, isGpa: true, effectiveEngine: 'gpa' };
-    }
-
-    // 2. Explicit exam is_befaq boolean flag
-    if (exam?.is_befaq === true) return { isBefaq: true, isHighSchool: false, isGpa: false, effectiveEngine: 'befaq' };
-    if (exam?.is_befaq === false) {
-        if (classEngine === 'high_school') return { isBefaq: false, isHighSchool: true, isGpa: false, effectiveEngine: 'high_school' };
-        return { isBefaq: false, isHighSchool: false, isGpa: true, effectiveEngine: 'gpa' };
-    }
-
-    // 3. Class-level engine configuration (e.g. from Exam Settings)
-    if (classEngine) {
-        if (classEngine === 'befaq') return { isBefaq: true, isHighSchool: false, isGpa: false, effectiveEngine: 'befaq' };
-        if (classEngine === 'high_school') return { isBefaq: false, isHighSchool: true, isGpa: false, effectiveEngine: 'high_school' };
-        if (classEngine === 'gpa' || classEngine === 'school') return { isBefaq: false, isHighSchool: false, isGpa: true, effectiveEngine: 'gpa' };
-    }
-
-    // 4. Marhala presence without class_id indicates Befaq
-    if (exam?.marhala_id !== undefined && !exam?.class_id) {
-        return { isBefaq: true, isHighSchool: false, isGpa: false, effectiveEngine: 'befaq' };
-    }
-
-    // 5. Institution-level defaults
-    if (madrasah?.institution_type === 'school') {
-        if (config?.result_system === 'high_school' || config?.result_engine === 'high_school') {
-            return { isBefaq: false, isHighSchool: true, isGpa: false, effectiveEngine: 'high_school' };
-        }
-        return { isBefaq: false, isHighSchool: false, isGpa: true, effectiveEngine: 'gpa' };
-    }
-
-    const instEngine = config?.result_engine || config?.result_system;
-    if (instEngine === 'high_school') return { isBefaq: false, isHighSchool: true, isGpa: false, effectiveEngine: 'high_school' };
-    if (instEngine === 'school' || instEngine === 'gpa' || instEngine === 'grading') return { isBefaq: false, isHighSchool: false, isGpa: true, effectiveEngine: 'gpa' };
-    if (instEngine === 'befaq') return { isBefaq: true, isHighSchool: false, isGpa: false, effectiveEngine: 'befaq' };
-
-    // Default fallback for madrasah
-    return { isBefaq: true, isHighSchool: false, isGpa: false, effectiveEngine: 'befaq' };
-};
+export const resolveResultEngine = sharedResolveResultEngine;
 
 // --- CLASS RESULT GENERATOR ---
 export const generateClassResultPDF = async (
@@ -912,7 +858,12 @@ export const generateClassResultPDF = async (
     }
     const config = (typeof configObj === 'object' && configObj !== null) ? configObj : {};
     const { isBefaq, isHighSchool, effectiveEngine } = resolveResultEngine(exam, madrasah);
-    const resultSystem = isHighSchool ? 'high_school' : (isBefaq ? 'befaq' : (config.result_system || 'grading'));
+    const resultSystem = isHighSchool
+        ? 'high_school'
+        : (isBefaq
+            ? 'befaq'
+            : (config.result_system === 'high_school' ? 'grading' : (config.result_system || 'grading')));
+    const optTotalMode = config?.optional_subject_total_mode || 'include';
     const examToUse = { ...exam, is_befaq: isBefaq, result_engine: effectiveEngine };
 
     // Pre-calculate totals, GPA, rank
@@ -946,12 +897,12 @@ export const generateClassResultPDF = async (
               ? (studentOptSubId === s.id)
               : !!s.is_optional;
 
-            // Handle High School combinations
-            const children = resultSystem === 'high_school' && s.id
+            // Handle paired subjects (consistent with SchoolResultEngine across non-Befaq systems)
+            const children = !isBefaq && s.id
               ? subjects.filter(child => child !== s && Boolean(child.pair_with_id) && String(child.pair_with_id) === String(s.id))
               : [];
             const isParent = children.length > 0;
-            const isChild = resultSystem === 'high_school' && Boolean(s.pair_with_id);
+            const isChild = !isBefaq && Boolean(s.pair_with_id);
 
             if (isChild) {
                 // Individual marks for child will be processed but they don't contribute to GPA here
@@ -1007,24 +958,26 @@ export const generateClassResultPDF = async (
                     }
                 }
 
-                // Overall combined pass
-                if (combinedObtained < getComponentPassMark(combinedFull)) combinedFailed = true;
+                // Overall combined pass using sum of each paired paper's resolved pass mark
+                const combinedPassMark = [s, ...children].reduce((sum, pSub) => {
+                    const rawPFull = Number(pSub.full_marks ?? pSub.total_marks);
+                    const pFull = !isNaN(rawPFull) && rawPFull > 0 ? rawPFull : 100;
+                    return sum + resolvePassMark(pSub.pass_marks ?? pSub.passing_marks, pFull);
+                }, 0);
+                if (combinedObtained < combinedPassMark) combinedFailed = true;
 
                 const pct = (combinedObtained / combinedFull) * 100;
-                let gp = 0.00;
-                if (!combinedFailed) {
-                    if (pct >= 80) gp = 5.00;
-                    else if (pct >= 70) gp = 4.00;
-                    else if (pct >= 60) gp = 3.50;
-                    else if (pct >= 50) gp = 3.00;
-                    else if (pct >= 40) gp = 2.00;
-                    else gp = 1.00;
-                }
+                const { gpa: gpStr } = getSubjectGradeAndPoint(pct, !combinedFailed);
+                const gp = parseFloat(gpStr);
 
                 if (!isBefaq && combinedFailed && !isSubOptional) hasFailed = true;
 
-                total += combinedObtained;
-                totalPossible += combinedFull;
+                if (!isSubOptional || optTotalMode === 'include') {
+                    total += combinedObtained;
+                    totalPossible += combinedFull;
+                } else if (optTotalMode === 'bonus_above_40') {
+                    total += getOptionalBonusMarks(combinedObtained, combinedFull);
+                }
 
                 if (isSubOptional) {
                     if (gp > 2) pointsSum += (gp - 2);
@@ -1072,8 +1025,12 @@ export const generateClassResultPDF = async (
                         else gp = 1.00;
                     }
 
-                    total += markVal;
-                    totalPossible += fullMarkValue;
+                    if (!isOptionalEffectively || optTotalMode === 'include') {
+                        total += markVal;
+                        totalPossible += fullMarkValue;
+                    } else if (optTotalMode === 'bonus_above_40') {
+                        total += getOptionalBonusMarks(markVal, fullMarkValue);
+                    }
 
                     if (resultSystem === 'grading_optional' || resultSystem === 'high_school') {
                         if (!isOptional) {
@@ -1089,7 +1046,7 @@ export const generateClassResultPDF = async (
                 } else {
                     const isOptionalEffectively = isOptional && (resultSystem === 'grading_optional' || resultSystem === 'high_school');
                     if (!isOptionalEffectively) {
-                        if (!isBefaq) hasFailed = true;
+                        if (!isBefaq && passMarkValue > 0) hasFailed = true;
                         totalPossible += fullMarkValue;
                         numMainSubjects++;
                     }
@@ -1109,20 +1066,10 @@ export const generateClassResultPDF = async (
         let grade = 'F';
 
         if (isBefaq) {
-            // Befaq Grading Policy:
-            // ৮০ - ১০০ : মুমতায
-            // ৬৫ - ৭৯ : জা. জিদ্দান
-            // ৫০ - ৬৪ : জায়্যিদ
-            // ৩৫ - ৪৯ : মাকবুল
-            // ১ - ৩৪ : রাসিব (ফেল)
-            // এক বিষয়ে ফেল করলেও সামগ্রিক রেজাল্ট ফেল হবে না, গড়ের উপর রেজাল্ট ও গ্রেডিং হবে
-            if (avgPercentage >= 80) { grade = 'মুমতায'; gpa = '5.00'; }
-            else if (avgPercentage >= 65) { grade = 'জা. জিদ্দান'; gpa = '4.00'; }
-            else if (avgPercentage >= 50) { grade = 'জায়্যিদ'; gpa = '3.00'; }
-            else if (avgPercentage >= 35) { grade = 'মাকবুল'; gpa = '2.00'; }
-            else { grade = 'রাসিব'; gpa = '0.00'; }
-
-            hasFailed = grade === 'রাসিব' || avgPercentage < 35;
+            const befaqRes = getBefaqGradeAndGpa(avgPercentage);
+            grade = befaqRes.grade;
+            gpa = befaqRes.gpa;
+            hasFailed = befaqRes.failed;
         } else if (numMainSubjects > 0) {
             if (!hasFailed) {
                 if (resultSystem === 'grading' || resultSystem === 'grading_optional' || resultSystem === 'high_school') {
@@ -2341,13 +2288,17 @@ export const generateFinalIndividualResultPDF = async (
 
     try {
         const resolvedClassId = options?.classId || student.class_id;
-        const cfg = preparedMadrasah?.config_json || {};
-        const classEngine =
-            options?.resultEngine ||
-            (resolvedClassId ? cfg?.class_result_engines?.[resolvedClassId] : undefined) ||
-            cfg?.result_engine ||
-            'school';
-        const isBefaq = options?.isBefaq ?? (classEngine === 'befaq');
+        const resolvedFinalEngine = resolveResultEngine(
+            {
+                class_id: resolvedClassId,
+                result_engine: options?.resultEngine,
+                is_befaq: options?.isBefaq
+            },
+            preparedMadrasah,
+            resolvedClassId
+        );
+        const classEngine = resolvedFinalEngine.effectiveEngine;
+        const isBefaq = resolvedFinalEngine.isBefaq;
 
         const exam = {
             exam_name: title,
@@ -2465,13 +2416,17 @@ export const generateFinalMassMarksheetsPDF = async (
 
     try {
         const resolvedClassId = options?.classId || students[0]?.class_id;
-        const cfg = preparedMadrasah?.config_json || {};
-        const classEngine =
-            options?.resultEngine ||
-            (resolvedClassId ? cfg?.class_result_engines?.[resolvedClassId] : undefined) ||
-            cfg?.result_engine ||
-            'school';
-        const isBefaq = options?.isBefaq ?? (classEngine === 'befaq');
+        const resolvedFinalEngine = resolveResultEngine(
+            {
+                class_id: resolvedClassId,
+                result_engine: options?.resultEngine,
+                is_befaq: options?.isBefaq
+            },
+            preparedMadrasah,
+            resolvedClassId
+        );
+        const classEngine = resolvedFinalEngine.effectiveEngine;
+        const isBefaq = resolvedFinalEngine.isBefaq;
 
         const exam = {
             exam_name: title,

@@ -302,19 +302,37 @@ export const DetailedFinalMarksheetTemplate: React.FC<DetailedFinalMarksheetProp
     student?.gpa !== undefined &&
     student?.gpa !== null &&
     String(student.gpa).trim() !== "";
+  const mainMarksForFallback = marks.filter((m) => !m.is_optional);
+  const optionalBonusForFallback = marks
+    .filter((m) => m.is_optional)
+    .reduce((sum, m) => sum + Math.max(0, (parseNumericValue(m.grade_point) ?? 0) - 2), 0);
   const finalGpaDisplay = hasAnyMark
     ? hasExplicitStudentGpa
       ? formatGpa(student.gpa)
       : isBefaq
         ? `${toBnNum(formatCleanNumber(averagePct))}%`
-        : marks.some((m) => isFailGrade(m.grade))
-          ? toBnNum("0.00")
-          : toBnNum(
-              (
-                marks.reduce((sum, m) => sum + (parseNumericValue(m.grade_point) ?? 0), 0) /
-                Math.max(1, marks.length)
-              ).toFixed(2)
-            )
+        : mainMarksForFallback.length > 0
+          ? mainMarksForFallback.some((m) => isFailGrade(m.grade))
+            ? toBnNum("0.00")
+            : toBnNum(
+                Math.min(
+                  5.0,
+                  (mainMarksForFallback.reduce(
+                    (sum, m) => sum + (parseNumericValue(m.grade_point) ?? 0),
+                    0
+                  ) +
+                    optionalBonusForFallback) /
+                    mainMarksForFallback.length
+                ).toFixed(2)
+              )
+          : marks.some((m) => isFailGrade(m.grade))
+            ? toBnNum("0.00")
+            : toBnNum(
+                (
+                  marks.reduce((sum, m) => sum + (parseNumericValue(m.grade_point) ?? 0), 0) /
+                  Math.max(1, marks.length)
+                ).toFixed(2)
+              )
     : "-";
 
   const rawFinalGrade = hasAnyMark

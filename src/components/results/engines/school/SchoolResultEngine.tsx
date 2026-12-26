@@ -11,7 +11,7 @@ import FinalResults from './FinalResults';
 import { normalizeExamName } from '../../../../utils/normalizeNames';
 import { generateSeatPlanPDF, generateResultPDF, generateClassResultPDF, generateExamRoutinePDF, generateMassMarksheetPDF } from '../../../../utils/pdfGenerator';
 import { generateAdmitCardPDF } from '../../../../utils/admitCardGenerator';
-import { getComponentPassMark, resolvePassMark, hasHighSchoolComponentFailure, getHighSchoolComponentFailureDetails, getCombinedComponentFailureDetails, getSubjectGradeAndPoint, getOptionalBonusMarks } from '../../../../utils/resultCalculations';
+import { getComponentPassMark, resolvePassMark, hasHighSchoolComponentFailure, getHighSchoolComponentFailureDetails, getCombinedComponentFailureDetails, getSubjectGradeAndPoint, getOptionalBonusMarks, getBefaqGradeAndGpa, resolveResultEngine } from '../../../../utils/resultCalculations';
 import { resolveExamStudents, isAcademicYearActive } from '../../../../utils/historicalExamStudents';
 import { fetchExamAttendanceStats } from '../../../../utils/examAttendanceStats';
 
@@ -1009,7 +1009,30 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
     return (typeof conf === 'object' && conf !== null) ? conf : {};
   }, [madrasah]);
 
-  const resultSystem = config.result_system || 'grading';
+  const resolveExamResultSystem = React.useCallback((examObj?: any, explicitClassId?: string): string => {
+    const cId = explicitClassId || examObj?.class_id || selectedExam?.class_id || selectedClassId;
+    const targetExam = examObj ?? selectedExam;
+    const classEngine = cId ? config?.class_result_engines?.[cId] : undefined;
+    const resolved = resolveResultEngine(
+      targetExam ? { ...targetExam, class_id: cId } : { class_id: cId },
+      madrasah,
+      cId
+    );
+    if (resolved.isBefaq) return 'befaq';
+    if (resolved.isHighSchool) return 'high_school';
+    if (
+      config.result_system === 'grading_optional' &&
+      (!classEngine || classEngine === 'school' || classEngine === 'gpa' || classEngine === 'grading_optional')
+    ) {
+      return 'grading_optional';
+    }
+    return config.result_system === 'high_school' ? 'grading' : (config.result_system || 'grading');
+  }, [config, madrasah, selectedExam, selectedClassId]);
+
+  const resultSystem = React.useMemo(
+    () => resolveExamResultSystem(selectedExam, selectedClassId || selectedExam?.class_id),
+    [resolveExamResultSystem, selectedExam, selectedClassId]
+  );
 
   // Dynamic module configuration
   const modules = React.useMemo(() => {
@@ -1095,13 +1118,17 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
     classId?: string,
     fallbackIsOptional?: boolean
   ): boolean => {
-    if (resultSystem !== 'high_school') {
-      return resultSystem === 'grading_optional' ? !!fallbackIsOptional : false;
-    }
     const eId = examId || selectedExam?.id;
     const cId = classId || selectedExam?.class_id || selectedClassId;
-    const studentOptSubId = (eId ? (madrasah?.config_json as any)?.exam_student_optional_subjects?.[eId]?.[studentId] : undefined)
-      ?? (cId ? (madrasah?.config_json as any)?.class_student_optional_subjects?.[cId]?.[studentId] : undefined);
+    const localResultSystem = resolveExamResultSystem(
+      eId && selectedExam?.id === eId ? selectedExam : { id: eId, class_id: cId },
+      cId
+    );
+    if (localResultSystem !== 'high_school') {
+      return localResultSystem === 'grading_optional' ? !!fallbackIsOptional : false;
+    }
+    const studentOptSubId = (eId ? config?.exam_student_optional_subjects?.[eId]?.[studentId] : undefined)
+      ?? (cId ? config?.class_student_optional_subjects?.[cId]?.[studentId] : undefined);
 
     if (studentOptSubId !== undefined) {
       return studentOptSubId === subjectId;
@@ -1518,18 +1545,23 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
         let pointsSum = 0;
         let numMainSubjects = 0;
 
+        const localResultSystem = resolveExamResultSystem(
+          examId && selectedExam?.id === examId ? selectedExam : { id: examId, class_id: classId },
+          classId
+        );
+        const isBefaqLocal = localResultSystem === 'befaq';
+        const optTotalMode = config?.optional_subject_total_mode || 'include';
+
         subs.forEach(sub => {
           if (processedSubjectIds.has(sub.id)) return;
 
           const isSubOptionalForStudent = getIsSubjectOptionalForStudent(student.id, sub.id, examId, classId, sub.is_optional);
 
-          // Combinations for high_school and paired subjects
-          const children = subs.filter(child => child.pair_with_id === sub.id);
-          const isChild = !!sub.pair_with_id;
+          // Combinations for paired subjects (non-Befaq)
+          const children = !isBefaqLocal ? subs.filter(child => child.pair_with_id === sub.id) : [];
+          const isChild = !isBefaqLocal && !!sub.pair_with_id;
 
           if (isChild) return;
-
-          const optTotalMode = (madrasah?.config_json as any)?.optional_subject_total_mode || 'include';
 
           if (children.length > 0) {
             let combinedObtained = parseFloat(studentMarksObjLocal[sub.id] || '0');
@@ -1551,7 +1583,7 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
               processedSubjectIds.add(child.id);
             });
 
-            if (resultSystem === 'high_school' && getCombinedComponentFailureDetails(pairedSubjects, pairedMarks).anyFailed) {
+            if (localResultSystem === 'high_school' && getCombinedComponentFailureDetails(pairedSubjects, pairedMarks).anyFailed) {
               combinedFailed = true;
             }
 
@@ -1565,7 +1597,7 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
             const { gpa: gpStr } = getGradeInfo(pct, !combinedFailed);
             const gp = parseFloat(gpStr);
 
-            if (!isSubOptionalForStudent && combinedFailed) passStatus = false;
+            if (!isBefaqLocal && !isSubOptionalForStudent && combinedFailed) passStatus = false;
 
             if (!isSubOptionalForStudent || optTotalMode === 'include') {
               totalMarks += combinedObtained;
@@ -1588,7 +1620,7 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
             const pass = resolvePassMark(sub.pass_marks, full);
             let failed = score < pass;
 
-            if (resultSystem === 'high_school' && hasHighSchoolComponentFailure(sub, {
+            if (localResultSystem === 'high_school' && hasHighSchoolComponentFailure(sub, {
               cq: studentMarksObjLocal[`${sub.id}_cq`],
               mcq: studentMarksObjLocal[`${sub.id}_mcq`],
               practical: studentMarksObjLocal[`${sub.id}_practical`],
@@ -1597,8 +1629,8 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
               failed = true;
             }
 
-            const isOptionalEffectively = isSubOptionalForStudent && (resultSystem === 'grading_optional' || resultSystem === 'high_school');
-            if (!isOptionalEffectively && failed) passStatus = false;
+            const isOptionalEffectively = isSubOptionalForStudent && (localResultSystem === 'grading_optional' || localResultSystem === 'high_school');
+            if (!isBefaqLocal && !isOptionalEffectively && failed) passStatus = false;
 
             const pct = (score / full) * 100;
             const { gpa: gpStr } = getGradeInfo(pct, !failed);
@@ -1611,7 +1643,7 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
               totalMarks += getOptionalBonusMarks(score, full);
             }
 
-            if (resultSystem === 'grading_optional' || resultSystem === 'high_school') {
+            if (localResultSystem === 'grading_optional' || localResultSystem === 'high_school') {
               if (!isSubOptionalForStudent) {
                 pointsSum += gp;
                 numMainSubjects++;
@@ -1630,7 +1662,12 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
         if (subs.length === 0) passStatus = totalMarks > 0;
 
         let finalGpa = '0.00';
-        if ((resultSystem === 'grading' || resultSystem === 'grading_optional' || resultSystem === 'high_school') && numMainSubjects > 0) {
+        if (isBefaqLocal) {
+          const avgPct = totalPossible > 0 ? (totalMarks / totalPossible) * 100 : 0;
+          const befaqRes = getBefaqGradeAndGpa(avgPct);
+          passStatus = !befaqRes.failed;
+          finalGpa = befaqRes.gpa;
+        } else if ((localResultSystem === 'grading' || localResultSystem === 'grading_optional' || localResultSystem === 'high_school') && numMainSubjects > 0) {
           if (!passStatus) finalGpa = '0.00';
           else {
             let avgGp = pointsSum / numMainSubjects;
@@ -1786,6 +1823,9 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
 
   const calculateStudentResult = (studentId: string, currentSubjects: ExamSubject[]) => {
     const studentMarksObj = marksData[studentId] || {};
+    const localResultSystem = resolveExamResultSystem(selectedExam, selectedClassId || selectedExam?.class_id);
+    const isBefaqLocal = localResultSystem === 'befaq';
+    const optTotalMode = config?.optional_subject_total_mode || 'include';
     let totalMarks = 0;
     let totalPossible = 0;
     let hasFailedSub = false;
@@ -1793,24 +1833,21 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
     let pointsSum = 0;
     let numMainSubjects = 0;
 
-    // Handle Subject Combinations for high_school
+    // Handle Subject Combinations (non-Befaq)
     const processedSubjectIds = new Set<string>();
-    const effectiveSubjects = [];
 
     for (const s of currentSubjects) {
       if (processedSubjectIds.has(s.id)) continue;
 
       const isSubOptionalForStudent = getIsSubjectOptionalForStudent(studentId, s.id, selectedExam?.id, selectedExam?.class_id, s.is_optional);
 
-      if (s.pair_with_id) {
+      if (!isBefaqLocal && s.pair_with_id) {
         // This is a child subject, it will be handled by its parent
         continue;
       }
 
-      const optTotalMode = (madrasah?.config_json as any)?.optional_subject_total_mode || 'include';
-
       // Check if any other subject is paired with this one
-      const children = currentSubjects.filter(child => child.pair_with_id === s.id);
+      const children = !isBefaqLocal ? currentSubjects.filter(child => child.pair_with_id === s.id) : [];
       if (children.length > 0) {
         // Create a virtual combined subject
         let combinedObtained = parseFloat(studentMarksObj[s.id] || '0');
@@ -1832,7 +1869,7 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
           processedSubjectIds.add(child.id);
         }
 
-        if (resultSystem === 'high_school' && getCombinedComponentFailureDetails(pairedSubjects, pairedMarks).anyFailed) {
+        if (localResultSystem === 'high_school' && getCombinedComponentFailureDetails(pairedSubjects, pairedMarks).anyFailed) {
           combinedFailed = true;
         }
 
@@ -1847,7 +1884,7 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
         const { gpa: gpStr } = getGradeInfo(pct, !combinedFailed);
         const gp = parseFloat(gpStr);
 
-        if (!isSubOptionalForStudent && combinedFailed) hasFailedSub = true;
+        if (!isBefaqLocal && !isSubOptionalForStudent && combinedFailed) hasFailedSub = true;
 
         if (!isSubOptionalForStudent || optTotalMode === 'include') {
           totalMarks += combinedObtained;
@@ -1873,7 +1910,7 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
         const pct = (obtained / full) * 100;
         let failed = obtained < pass;
 
-        if (resultSystem === 'high_school' && hasHighSchoolComponentFailure(s, {
+        if (localResultSystem === 'high_school' && hasHighSchoolComponentFailure(s, {
           cq: studentMarksObj[`${s.id}_cq`],
           mcq: studentMarksObj[`${s.id}_mcq`],
           practical: studentMarksObj[`${s.id}_practical`],
@@ -1882,8 +1919,8 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
           failed = true;
         }
 
-        const isOptionalEffectively = isSubOptionalForStudent && (resultSystem === 'grading_optional' || resultSystem === 'high_school');
-        if (!isOptionalEffectively && failed) hasFailedSub = true;
+        const isOptionalEffectively = isSubOptionalForStudent && (localResultSystem === 'grading_optional' || localResultSystem === 'high_school');
+        if (!isBefaqLocal && !isOptionalEffectively && failed) hasFailedSub = true;
 
         const { gpa: gpStr } = getGradeInfo(pct, !failed);
         const gp = parseFloat(gpStr);
@@ -1895,7 +1932,7 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
           totalMarks += getOptionalBonusMarks(obtained, full);
         }
 
-        if (resultSystem === 'grading_optional' || resultSystem === 'high_school') {
+        if (localResultSystem === 'grading_optional' || localResultSystem === 'high_school') {
           if (!isSubOptionalForStudent) {
             pointsSum += gp;
             numMainSubjects++;
@@ -1912,13 +1949,27 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
 
     const pct = totalPossible > 0 ? (totalMarks / totalPossible) * 100 : 0;
 
+    if (isBefaqLocal && numMainSubjects > 0) {
+      const befaqRes = getBefaqGradeAndGpa(pct);
+      const cleanPct = ((Math.round(pct * 10) / 10) % 1 === 0)
+        ? String(Math.round(pct))
+        : (Math.round(pct * 10) / 10).toFixed(1);
+      return {
+        total: totalMarks,
+        average: pct,
+        gpa: `${cleanPct}%`,
+        grade: befaqRes.grade,
+        pass_status: !befaqRes.failed
+      };
+    }
+
     if (numMainSubjects > 0) {
       if (hasFailedSub) return { total: totalMarks, average: pct, gpa: '0.00', grade: 'F', pass_status: false };
       
       let finalGpa = '0.00';
       let finalGrade = 'F';
 
-      if (resultSystem === 'grading' || resultSystem === 'grading_optional' || resultSystem === 'high_school') {
+      if (localResultSystem === 'grading' || localResultSystem === 'grading_optional' || localResultSystem === 'high_school') {
         let avgGp = pointsSum / numMainSubjects;
         if (avgGp > 5.0) avgGp = 5.0;
         finalGpa = avgGp.toFixed(2);
@@ -2644,12 +2695,13 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
     });
 
     try {
-      const classEngine = (madrasah?.config_json as any)?.class_result_engines?.[selectedClassId || selectedExam.class_id] || (madrasah?.config_json as any)?.result_engine || 'school';
+      const targetClassId = selectedClassId || selectedExam.class_id;
+      const resolvedPdfEngine = resolveResultEngine(selectedExam, madrasah, targetClassId);
       const examForPdf = {
         ...selectedExam,
-        class_id: selectedClassId || selectedExam.class_id,
-        result_engine: classEngine,
-        is_befaq: classEngine === 'befaq'
+        class_id: targetClassId,
+        result_engine: resolvedPdfEngine.effectiveEngine,
+        is_befaq: resolvedPdfEngine.isBefaq
       };
 
       await generateClassResultPDF(
@@ -2673,6 +2725,12 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
   const buildPreparedMarksForStudent = (studentId: string, examId?: string, examClassId?: string) => {
     const studentMarks = marksData[studentId] || {};
 
+    const localResultSystem = resolveExamResultSystem(
+      examId && selectedExam?.id === examId ? selectedExam : { id: examId, class_id: examClassId },
+      examClassId || selectedClassId || selectedExam?.class_id
+    );
+    const isBefaqLocal = localResultSystem === 'befaq';
+
     // Pre-compute paired subject group outcomes (parent + children via pair_with_id)
     const pairedOutcomeBySubjectId = new Map<
       string,
@@ -2683,47 +2741,49 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
       }
     >();
 
-    subjects.forEach(parent => {
-      if (parent.pair_with_id) return;
-      const children = subjects.filter(child => child.pair_with_id === parent.id);
-      if (children.length === 0) return;
+    if (!isBefaqLocal) {
+      subjects.forEach(parent => {
+        if (parent.pair_with_id) return;
+        const children = subjects.filter(child => child.pair_with_id === parent.id);
+        if (children.length === 0) return;
 
-      const pairedSubjects = [parent, ...children];
-      const combinedObtained = pairedSubjects.reduce(
-        (sum, pSub) => sum + parseFloat(studentMarks[pSub.id] || '0'),
-        0
-      );
-      const combinedFull = pairedSubjects.reduce(
-        (sum, pSub) => sum + (pSub.full_marks || 100),
-        0
-      );
-      const combinedPassMark = pairedSubjects.reduce(
-        (sum, pSub) => sum + resolvePassMark(pSub.pass_marks, pSub.full_marks || 100),
-        0
-      );
-      const pairedMarks = pairedSubjects.map(pSub => ({
-        cq: studentMarks[`${pSub.id}_cq`],
-        mcq: studentMarks[`${pSub.id}_mcq`],
-        practical: studentMarks[`${pSub.id}_practical`],
-        ct: studentMarks[`${pSub.id}_ct`]
-      }));
+        const pairedSubjects = [parent, ...children];
+        const combinedObtained = pairedSubjects.reduce(
+          (sum, pSub) => sum + parseFloat(studentMarks[pSub.id] || '0'),
+          0
+        );
+        const combinedFull = pairedSubjects.reduce(
+          (sum, pSub) => sum + (pSub.full_marks || 100),
+          0
+        );
+        const combinedPassMark = pairedSubjects.reduce(
+          (sum, pSub) => sum + resolvePassMark(pSub.pass_marks, pSub.full_marks || 100),
+          0
+        );
+        const pairedMarks = pairedSubjects.map(pSub => ({
+          cq: studentMarks[`${pSub.id}_cq`],
+          mcq: studentMarks[`${pSub.id}_mcq`],
+          practical: studentMarks[`${pSub.id}_practical`],
+          ct: studentMarks[`${pSub.id}_ct`]
+        }));
 
-      const combinedCompFailure = resultSystem === 'high_school'
-        ? getCombinedComponentFailureDetails(pairedSubjects, pairedMarks)
-        : { cqFailed: false, mcqFailed: false, practicalFailed: false, ctFailed: false, anyFailed: false };
+        const combinedCompFailure = localResultSystem === 'high_school'
+          ? getCombinedComponentFailureDetails(pairedSubjects, pairedMarks)
+          : { cqFailed: false, mcqFailed: false, practicalFailed: false, ctFailed: false, anyFailed: false };
 
-      const combinedFailed = combinedObtained < combinedPassMark || combinedCompFailure.anyFailed;
-      const combinedPct = combinedFull > 0 ? (combinedObtained / combinedFull) * 100 : 0;
-      const combinedGrade = getSubjectGradeAndPoint(combinedPct, !combinedFailed);
+        const combinedFailed = combinedObtained < combinedPassMark || combinedCompFailure.anyFailed;
+        const combinedPct = combinedFull > 0 ? (combinedObtained / combinedFull) * 100 : 0;
+        const combinedGrade = getSubjectGradeAndPoint(combinedPct, !combinedFailed);
 
-      pairedSubjects.forEach(pSub => {
-        pairedOutcomeBySubjectId.set(pSub.id, {
-          grade: combinedGrade.grade,
-          gpa: combinedGrade.gpa,
-          compFailure: combinedCompFailure
+        pairedSubjects.forEach(pSub => {
+          pairedOutcomeBySubjectId.set(pSub.id, {
+            grade: combinedGrade.grade,
+            gpa: combinedGrade.gpa,
+            compFailure: combinedCompFailure
+          });
         });
       });
-    });
+    }
 
     return subjects.map(s => {
       const obtained = parseFloat(studentMarks[s.id] || '0');
@@ -2739,9 +2799,13 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
       if (pairedOutcome) {
         subGrade = { grade: pairedOutcome.grade, gpa: pairedOutcome.gpa };
         compFailure = pairedOutcome.compFailure;
+      } else if (isBefaqLocal) {
+        const befaqSub = getBefaqGradeAndGpa(pct);
+        subGrade = { grade: befaqSub.grade, gpa: befaqSub.gpa };
+        compFailure = { cqFailed: false, mcqFailed: false, practicalFailed: false, ctFailed: false, anyFailed: false };
       } else {
         let hasFailedSub = obtained < pass;
-        compFailure = resultSystem === 'high_school'
+        compFailure = localResultSystem === 'high_school'
           ? getHighSchoolComponentFailureDetails(s, {
               cq: studentMarks[`${s.id}_cq`],
               mcq: studentMarks[`${s.id}_mcq`],
@@ -2867,12 +2931,13 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
           };
       });
 
-      const classEngine = (madrasah?.config_json as any)?.class_result_engines?.[selectedClassId || selectedExam.class_id] || (madrasah?.config_json as any)?.result_engine || 'school';
+      const targetClassId = selectedClassId || selectedExam.class_id;
+      const resolvedPdfEngine = resolveResultEngine(selectedExam, madrasah, targetClassId);
       const examForPdf = {
         ...selectedExam,
-        class_id: selectedClassId || selectedExam.class_id,
-        result_engine: classEngine,
-        is_befaq: classEngine === 'befaq'
+        class_id: targetClassId,
+        result_engine: resolvedPdfEngine.effectiveEngine,
+        is_befaq: resolvedPdfEngine.isBefaq
       };
 
       await generateMassMarksheetPDF(
@@ -5397,12 +5462,16 @@ const previewLogoSize = isClassMode ? 'w-[68px] h-[68px]' : 'w-[88px] h-[88px]';
                                                           gpa: resultInfo.gpa,
                                                           grade: resultInfo.grade
                                                         },
-                                                        {
-                                                          ...selectedExam,
-                                                          class_id: selectedClassId || selectedExam.class_id,
-                                                          result_engine: (madrasah?.config_json as any)?.class_result_engines?.[selectedClassId || selectedExam.class_id] || (madrasah?.config_json as any)?.result_engine || 'school',
-                                                          is_befaq: ((madrasah?.config_json as any)?.class_result_engines?.[selectedClassId || selectedExam.class_id] || (madrasah?.config_json as any)?.result_engine) === 'befaq'
-                                                        },
+                                                        (() => {
+                                                          const targetClassId = selectedClassId || selectedExam.class_id;
+                                                          const resolvedPdfEngine = resolveResultEngine(selectedExam, madrasah, targetClassId);
+                                                          return {
+                                                            ...selectedExam,
+                                                            class_id: targetClassId,
+                                                            result_engine: resolvedPdfEngine.effectiveEngine,
+                                                            is_befaq: resolvedPdfEngine.isBefaq
+                                                          };
+                                                        })(),
                                                         preparedMarks,
                                                         madrasah,
                                                         lang,

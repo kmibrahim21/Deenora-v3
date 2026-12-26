@@ -1,5 +1,5 @@
 import React from 'react';
-import { resolvePassMark, hasHighSchoolComponentFailure } from '../../utils/resultCalculations';
+import { resolvePassMark, hasHighSchoolComponentFailure, getCombinedComponentFailureDetails, getBefaqGradeAndGpa, resolveResultEngine } from '../../utils/resultCalculations';
 
 export interface PremiumResultSheetProps {
   exam: any;
@@ -38,47 +38,12 @@ export const PremiumResultSheetTemplate: React.FC<PremiumResultSheetProps> = ({
   }, [madrasah?.config_json]);
 
   const { isBefaq, isHighSchool } = React.useMemo(() => {
-    const classId = exam?.class_id || exam?.marhala_id;
-    const classEngine = classId ? config?.class_result_engines?.[classId] : undefined;
-
-    let befaq = false;
-    let highSchool = false;
-
-    if (exam?.result_engine) {
-      befaq = exam.result_engine === 'befaq';
-      highSchool = exam.result_engine === 'high_school';
-    } else if (exam?.is_befaq === true) {
-      befaq = true;
-      highSchool = false;
-    } else if (exam?.is_befaq === false) {
-      befaq = false;
-      highSchool = classEngine === 'high_school';
-    } else if (classEngine) {
-      befaq = classEngine === 'befaq';
-      highSchool = classEngine === 'high_school';
-    } else if (exam?.marhala_id !== undefined && !exam?.class_id) {
-      befaq = true;
-      highSchool = false;
-    } else if (madrasah?.institution_type === 'school') {
-      befaq = false;
-      highSchool = config?.result_system === 'high_school' || config?.result_engine === 'high_school';
-    } else {
-      const instCfg = config?.result_engine || config?.result_system;
-      befaq = instCfg === 'befaq';
-      highSchool = instCfg === 'high_school';
-      if (!instCfg && madrasah?.institution_type !== 'school') {
-        befaq = true;
-      }
-    }
-    return { isBefaq: befaq, isHighSchool: highSchool };
-  }, [config, exam, madrasah?.institution_type]);
+    const resolved = resolveResultEngine(exam, madrasah);
+    return { isBefaq: resolved.isBefaq, isHighSchool: resolved.isHighSchool };
+  }, [exam, madrasah]);
 
   const getBefaqDivision = React.useCallback((percentage: number): string => {
-    if (percentage >= 80) return 'মুমতায';
-    if (percentage >= 65) return 'জা. জিদ্দান';
-    if (percentage >= 50) return 'জায়্যিদ';
-    if (percentage >= 35) return 'মাকবুল';
-    return 'রাসিব';
+    return getBefaqGradeAndGpa(percentage).grade;
   }, []);
 
   const formatCleanNumber = (val: number | string | undefined | null): string => {
@@ -182,7 +147,13 @@ export const PremiumResultSheetTemplate: React.FC<PremiumResultSheetProps> = ({
         const fMark = getSubjectFullMark(m);
         const pMark = getSubjectPassMark(m, fMark);
         totalPossible += fMark;
-        if (!isBefaq && hasMark && (m.grade === 'F' || val < pMark)) failed = true;
+        const compFailed = isHighSchool && hasMark && hasHighSchoolComponentFailure(m, {
+          cq: m.cq_marks,
+          mcq: m.mcq_marks,
+          practical: m.practical_marks,
+          ct: m.ct_marks
+        });
+        if (!isBefaq && !m.is_optional && (val < pMark || m.grade === 'F' || compFailed)) failed = true;
       });
 
       const pct = totalPossible > 0 ? (totalObtained / totalPossible) * 100 : 0;
@@ -227,6 +198,7 @@ export const PremiumResultSheetTemplate: React.FC<PremiumResultSheetProps> = ({
           return markVal !== undefined && markVal !== '' && markVal !== null;
         }) || (std._total !== undefined && std._total !== null && std._total !== '' && Number(std._total) > 0) || (std._hasAnyMark === true);
 
+        const processedIds = new Set<string>();
         subjects.forEach((sub) => {
           const markVal = typeof stdMarks[sub.id] === 'object' ? stdMarks[sub.id]?.obtained : stdMarks[sub.id];
           const hasMark = markVal !== undefined && markVal !== '' && markVal !== null;
@@ -235,14 +207,52 @@ export const PremiumResultSheetTemplate: React.FC<PremiumResultSheetProps> = ({
           total += numVal;
           const fMarks = getSubjectFullMark(sub);
           fullTotal += fMarks;
-          const pMarks = getSubjectPassMark(sub, fMarks);
-          const compFailed = isHighSchool && hasMark && hasHighSchoolComponentFailure(sub, {
-            cq: stdMarks[`${sub.id}_cq`],
-            mcq: stdMarks[`${sub.id}_mcq`],
-            practical: stdMarks[`${sub.id}_practical`]
-          });
-          if (!isBefaq && hasMark && (numVal < pMarks || compFailed) && !sub.is_optional) {
-            failed = true;
+
+          if (std._hasFailed !== undefined || processedIds.has(sub.id)) return;
+
+          const children = !isBefaq && sub.id
+            ? subjects.filter(child => child !== sub && Boolean(child.pair_with_id) && String(child.pair_with_id) === String(sub.id))
+            : [];
+          const isChild = !isBefaq && Boolean(sub.pair_with_id);
+
+          if (isChild) return;
+
+          if (children.length > 0) {
+            const paired = [sub, ...children];
+            let cObt = numVal;
+            let cPass = getSubjectPassMark(sub, fMarks);
+            children.forEach((child) => {
+              const cRaw = typeof stdMarks[child.id] === 'object' ? stdMarks[child.id]?.obtained : stdMarks[child.id];
+              const cVal = cRaw !== undefined && cRaw !== '' && cRaw !== null ? Number(cRaw) : 0;
+              cObt += cVal;
+              cPass += getSubjectPassMark(child, getSubjectFullMark(child));
+              processedIds.add(child.id);
+            });
+            const cCompFailed = isHighSchool && getCombinedComponentFailureDetails(
+              paired,
+              paired.map(pSub => ({
+                cq: stdMarks[`${pSub.id}_cq`],
+                mcq: stdMarks[`${pSub.id}_mcq`],
+                practical: stdMarks[`${pSub.id}_practical`],
+                ct: stdMarks[`${pSub.id}_ct`]
+              }))
+            ).anyFailed;
+            if (!isBefaq && !sub.is_optional && (cObt < cPass || cCompFailed)) {
+              failed = true;
+            }
+            processedIds.add(sub.id);
+          } else {
+            const pMarks = getSubjectPassMark(sub, fMarks);
+            const compFailed = isHighSchool && hasMark && hasHighSchoolComponentFailure(sub, {
+              cq: stdMarks[`${sub.id}_cq`],
+              mcq: stdMarks[`${sub.id}_mcq`],
+              practical: stdMarks[`${sub.id}_practical`],
+              ct: stdMarks[`${sub.id}_ct`]
+            });
+            if (!isBefaq && !sub.is_optional && (numVal < pMarks || compFailed)) {
+              failed = true;
+            }
+            processedIds.add(sub.id);
           }
         });
 

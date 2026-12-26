@@ -97,8 +97,8 @@ export const ClassResultTemplate: React.FC<ClassResultProps> = ({ exam, subjects
   const toBnNum = (n: number | string) => isBangla ? String(n).replace(/\d/g, d => '০১২৩৪৫৬৭৮৯'[Number(d)]) : String(n);
 
   const visibleSubjects = React.useMemo(
-    () => subjects.filter(s => !isHighSchool || !s.pair_with_id),
-    [subjects, isHighSchool]
+    () => subjects.filter(s => isBefaq || !s.pair_with_id),
+    [subjects, isBefaq]
   );
   const subjectHeaderSizeClass = visibleSubjects.length > 10 ? 'text-[9.5px]' : 'text-[10.5px]';
   const cellFontClass = visibleSubjects.length > 12 ? 'text-[13.5px]' : 'text-[14.5px]';
@@ -230,7 +230,7 @@ export const ClassResultTemplate: React.FC<ClassResultProps> = ({ exam, subjects
                               let mcqVal = studentMarks[`${s.id}_mcq`];
                               let prVal = studentMarks[`${s.id}_practical`];
 
-                              if (isHighSchool && s.id) {
+                              if (!isBefaq && s.id) {
                                 const children = subjects.filter(child => child !== s && Boolean(child.pair_with_id) && String(child.pair_with_id) === String(s.id));
                                 children.forEach(child => {
                                     const cVal = typeof studentMarks[child.id] === 'object' ? studentMarks[child.id]?.obtained : studentMarks[child.id];

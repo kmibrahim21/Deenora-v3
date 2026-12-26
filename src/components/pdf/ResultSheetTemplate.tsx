@@ -1,7 +1,7 @@
 import React from "react";
 import { solaimanLipiBase64 } from "../../utils/fonts";
 import { extractStudentExtraFields } from "../../utils/studentExtraFields";
-import { getComponentPassMark, resolvePassMark, hasHighSchoolComponentFailure, getHighSchoolComponentFailureDetails, getCombinedComponentFailureDetails } from "../../utils/resultCalculations";
+import { resolvePassMark, getHighSchoolComponentFailureDetails, getCombinedComponentFailureDetails, resolveResultEngine } from "../../utils/resultCalculations";
 
 interface ResultSheetProps {
   student: any;
@@ -31,8 +31,11 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
     return cfg;
   }, [madrasah?.config_json]);
 
-  const classEngine = exam?.class_id ? config?.class_result_engines?.[exam.class_id] : undefined;
-  const isBefaq = exam?.result_engine === "befaq" || exam?.is_befaq === true || classEngine === "befaq" || (!exam?.result_engine && !classEngine && (config?.result_engine === "befaq" || config?.result_system === "befaq"));
+  const resolvedEngine = React.useMemo(
+    () => resolveResultEngine(exam, madrasah),
+    [exam, madrasah]
+  );
+  const isBefaq = resolvedEngine.isBefaq;
   const hasAnyComponentMarks = marks.some(
     (m) =>
       (m.cq_marks !== undefined && m.cq_marks !== null && m.cq_marks !== '') ||
@@ -40,12 +43,7 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
       (m.practical_marks !== undefined && m.practical_marks !== null && m.practical_marks !== '') ||
       (m.ct_marks !== undefined && m.ct_marks !== null && m.ct_marks !== '')
   );
-  const isHighSchool = !isBefaq && !(exam?.is_final_result && !hasAnyComponentMarks) && (
-    exam?.result_engine === "high_school" ||
-    classEngine === "high_school" ||
-    config?.result_system === "high_school" ||
-    config?.result_engine === "high_school"
-  );
+  const isHighSchool = !isBefaq && !(exam?.is_final_result && !hasAnyComponentMarks) && resolvedEngine.isHighSchool;
   const hasCtColumn = isHighSchool && marks.some(
     (m) =>
       Number(m.ct_full_marks) > 0 ||
@@ -163,12 +161,30 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
     const num = parseFloat(normalized.replace(/[^0-9.-]/g, ''));
     return isNaN(num) ? str : num.toFixed(2);
   };
+  const isFallbackFailGrade = (raw: any): boolean => {
+    const val = String(raw ?? "").trim();
+    const norm = val.toLowerCase();
+    return val === "F" || val === "রাসিব" || val === "রাসেব" || val === "ফেল" || norm === "f" || norm === "rasib" || norm === "fail" || norm === "failed";
+  };
+  const mainMarksForFallback = marks.filter(m => !m.is_optional);
+  const optionalBonusForFallback = marks
+    .filter(m => m.is_optional)
+    .reduce((sum, m) => sum + Math.max(0, Number(m.grade_point || 0) - 2), 0);
   const averageGpa = hasAnyMark ? (
     hasExplicitStudentGpa
       ? formatExplicitGpa(student.gpa)
-      : marks.length > 0
-        ? marks.some(m => m.grade === 'F' || m.grade === 'ফেল') ? '0.00' : (marks.reduce((sum, m) => sum + Number(m.grade_point || 0), 0) / marks.length).toFixed(2)
-        : '0.00'
+      : isBefaq
+        ? `${formatCleanNumber(Number(totalFull) > 0 ? (Number(totalObtained) / Number(totalFull)) * 100 : 0)}%`
+        : mainMarksForFallback.length > 0
+          ? mainMarksForFallback.some(m => isFallbackFailGrade(m.grade))
+            ? '0.00'
+            : Math.min(
+                5.0,
+                (mainMarksForFallback.reduce((sum, m) => sum + Number(m.grade_point || 0), 0) + optionalBonusForFallback) / mainMarksForFallback.length
+              ).toFixed(2)
+          : marks.length > 0
+            ? marks.some(m => isFallbackFailGrade(m.grade)) ? '0.00' : (marks.reduce((sum, m) => sum + Number(m.grade_point || 0), 0) / marks.length).toFixed(2)
+            : '0.00'
   ) : '';
 
   const localizeGradeLabel = React.useCallback((raw: any): string => {
@@ -549,7 +565,12 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
                         ]
                       );
 
-                      const combinedPassMark = Math.round(getComponentPassMark(cFull) * 100) / 100;
+                      const combinedPassMark = Math.round(
+                        [m, ...children].reduce((sum, pSub) => {
+                          const pFull = Number(pSub.full_marks ?? pSub.total_marks) || 100;
+                          return sum + resolvePassMark(pSub.pass_marks ?? pSub.passing_marks, pFull);
+                        }, 0) * 100
+                      ) / 100;
                       const cFailed = combinedCompFail.anyFailed || cObtained < combinedPassMark;
 
                       const pct = cFull > 0 ? (cObtained / cFull) * 100 : 0;
