@@ -94,7 +94,10 @@ if (typeof window !== 'undefined') {
       msg.includes('Importing a module script failed') ||
       msg.includes('error loading dynamically imported module') ||
       msg.includes('Loading chunk') ||
-      msg.includes('Loading CSS chunk')
+      msg.includes('Loading CSS chunk') ||
+      msg.includes('Expected a JavaScript module script') ||
+      msg.includes('MIME type') ||
+      msg.includes('Failed to fetch')
     );
   };
 
@@ -107,11 +110,26 @@ if (typeof window !== 'undefined') {
     const GUARD_KEY = '_deenora_chunk_recovered_at';
     try {
       const last = Number(sessionStorage.getItem(GUARD_KEY) || '0');
-      if (last && Date.now() - last < 15000) return;
+      if (last && Date.now() - last < 30000) return;
       sessionStorage.setItem(GUARD_KEY, String(Date.now()));
     } catch {}
-    window.location.reload();
+    try {
+      const next = new URL(window.location.href);
+      next.searchParams.delete('_r');
+      next.searchParams.set('_r', String(Date.now()));
+      window.location.replace(next.toString());
+    } catch {
+      window.location.reload();
+    }
   };
+
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.addEventListener('message', (event) => {
+      if (event.data && event.data.type === 'STALE_ASSET_404') {
+        triggerStaleChunkRecovery('sw-404');
+      }
+    });
+  }
 
   window.addEventListener('vite:preloadError', (event) => {
     event.preventDefault();
@@ -140,6 +158,21 @@ root.render(
     </CallProvider>
   </ErrorBoundary>
 );
+
+if (typeof window !== 'undefined') {
+  (window as any).__DEENORA_MOUNTED__ = true;
+  // Clean up any _r cache-buster query param silently while keeping URL/hash intact
+  try {
+    if (window.location.search.includes('_r=')) {
+      const cleanUrl = new URL(window.location.href);
+      if (cleanUrl.searchParams.has('_r')) {
+        cleanUrl.searchParams.delete('_r');
+        const nextRelative = cleanUrl.pathname + cleanUrl.search + cleanUrl.hash;
+        window.history.replaceState(window.history.state, '', nextRelative);
+      }
+    }
+  } catch {}
+}
 
 // Register PWA service worker explicitly for Mobile & Desktop Push Notifications + Auto-Updates
 const registerServiceWorker = () => {

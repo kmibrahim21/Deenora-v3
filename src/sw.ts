@@ -155,29 +155,34 @@ sw.addEventListener('fetch', (event: SWFetchEvent) => {
     return;
   }
 
-  // 1. HTML Navigation Requests: STRICT Network-First so new deployments are always picked up immediately
+  // 1. HTML Navigation Requests: STRICT Network-First (7s timeout) so new deployments are picked up without stalling on weak 4G
   if (
     request.mode === 'navigate' ||
     (isSameOrigin && (url.pathname === '/' || url.pathname === '/index.html'))
   ) {
     event.respondWith(
-      fetch(request, { cache: 'no-store' })
-        .then((networkRes) => {
+      (async () => {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 7000);
+        try {
+          const networkRes = await fetch(request, { cache: 'no-store', signal: controller.signal });
+          clearTimeout(timeoutId);
           const contentType = networkRes.headers.get('content-type') || '';
           if (networkRes.ok && contentType.includes('text/html')) {
             const copy = networkRes.clone();
             caches.open(SHELL_CACHE).then((cache) => cache.put('/index.html', copy)).catch(() => {});
           }
           return networkRes;
-        })
-        .catch(async () => {
+        } catch {
+          clearTimeout(timeoutId);
           const cached = await caches.match('/index.html', { ignoreSearch: true });
           if (cached) return cached;
           return new Response('Offline — please check your internet connection and retry.', {
             status: 503,
             headers: { 'Content-Type': 'text/plain; charset=utf-8' }
           });
-        })
+        }
+      })()
     );
     return;
   }
@@ -202,19 +207,39 @@ sw.addEventListener('fetch', (event: SWFetchEvent) => {
     return;
   }
 
-  // 3. Hashed Vite static assets (/assets/*): Cache-First (never cache HTML error pages)
+  // 3. Hashed Vite static assets (/assets/*): Cache-First (never cache HTML error pages; notify clients on stale 404)
   if (isSameOrigin && url.pathname.startsWith('/assets/')) {
     event.respondWith(
       caches.open(RUNTIME_CACHE).then(async (cache) => {
         const cached = await cache.match(request);
         if (cached) return cached;
 
-        const networkRes = await fetch(request);
-        const contentType = networkRes.headers.get('content-type') || '';
-        if (networkRes.ok && !contentType.includes('text/html')) {
-          cache.put(request, networkRes.clone()).catch(() => {});
+        try {
+          const networkRes = await fetch(request);
+          const contentType = networkRes.headers.get('content-type') || '';
+          if (networkRes.status === 404 || contentType.includes('text/html')) {
+            sw.clients
+              .matchAll({ type: 'window', includeUncontrolled: true })
+              .then((clients) => {
+                clients.forEach((client) => {
+                  try {
+                    client.postMessage({ type: 'STALE_ASSET_404', url: request.url });
+                  } catch {
+                    // ignore client postMessage errors
+                  }
+                });
+              })
+              .catch(() => {});
+          } else if (networkRes.ok) {
+            cache.put(request, networkRes.clone()).catch(() => {});
+          }
+          return networkRes;
+        } catch {
+          return new Response('Asset unavailable', {
+            status: 503,
+            headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+          });
         }
-        return networkRes;
       })
     );
     return;

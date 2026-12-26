@@ -57,13 +57,14 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link rel="preconnect" href="https://fonts.maateen.me" crossorigin>
-    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap">
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap" media="print" onload="this.media='all'">
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Amiri:ital,wght@0,400;0,700;1,400&family=Aref+Ruqaa:wght@400;700&family=EB+Garamond:wght@400;600;700&family=Lateef:wght@400;600;700&family=Noto+Naskh+Arabic:wght@400;600;700&family=Noto+Nastaliq+Urdu:wght@400;700&family=Noto+Serif+Bengali:wght@400;600;700&family=Scheherazade+New:wght@400;700&family=Tiro+Bangla&display=swap" media="print" onload="this.media='all'">
     <link rel="stylesheet" href="https://fonts.maateen.me/kalpurush/font.css" crossorigin="anonymous" media="print" onload="this.media='all'">
     <link rel="stylesheet" href="https://fonts.maateen.me/nikosh/font.css" crossorigin="anonymous" media="print" onload="this.media='all'">
     <link rel="stylesheet" href="https://fonts.maateen.me/solaiman-lipi/font.css" crossorigin="anonymous" media="print" onload="this.media='all'">
     <link rel="stylesheet" href="https://fonts.maateen.me/siyam-rupali/font.css" crossorigin="anonymous" media="print" onload="this.media='all'">
     <noscript>
+      <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap">
       <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Amiri:ital,wght@0,400;0,700;1,400&family=Aref+Ruqaa:wght@400;700&family=EB+Garamond:wght@400;600;700&family=Lateef:wght@400;600;700&family=Noto+Naskh+Arabic:wght@400;600;700&family=Noto+Nastaliq+Urdu:wght@400;700&family=Noto+Serif+Bengali:wght@400;600;700&family=Scheherazade+New:wght@400;700&family=Tiro+Bangla&display=swap">
       <link rel="stylesheet" href="https://fonts.maateen.me/kalpurush/font.css" crossorigin="anonymous">
       <link rel="stylesheet" href="https://fonts.maateen.me/nikosh/font.css" crossorigin="anonymous">
@@ -82,12 +83,52 @@
         font-family: inherit;
         box-sizing: border-box;
       }
+      @keyframes deenoraBootSpin {
+        from { transform: rotate(0deg); }
+        to { transform: rotate(360deg); }
+      }
+      .deenora-boot-splash {
+        min-height: 100vh;
+        min-height: 100dvh;
+        width: 100%;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        box-sizing: border-box;
+        background: #0F172A;
+        color: #F1F5F9;
+        text-align: center;
+      }
+      .deenora-boot-spinner {
+        width: 36px;
+        height: 36px;
+        border: 3px solid rgba(148, 163, 184, 0.25);
+        border-top-color: #3B82F6;
+        border-radius: 50%;
+        animation: deenoraBootSpin 0.85s linear infinite;
+        margin-top: 20px;
+      }
+      .deenora-boot-btn {
+        margin-top: 16px;
+        padding: 12px 24px;
+        min-height: 48px;
+        border: none;
+        border-radius: 12px;
+        background: #2563EB;
+        color: #FFFFFF;
+        font-size: 14px;
+        font-weight: 700;
+        cursor: pointer;
+        box-shadow: 0 8px 24px rgba(37, 99, 235, 0.35);
+      }
     </style>
     <script>
-      // Self-healing: Automatically recover from stale deployment chunks/SW caches with a one-time cooldown guard
+      // Self-healing: Automatically recover from stale deployment chunks/SW caches with cache-busting navigation
       (function () {
         var GUARD_KEY = '_deenora_chunk_recovered_at';
-        var COOLDOWN_MS = 15000;
+        var COOLDOWN_MS = 30000;
         var recovering = false;
 
         function isStaleChunkMessage(msg) {
@@ -97,26 +138,36 @@
             text.indexOf('Importing a module script failed') !== -1 ||
             text.indexOf('error loading dynamically imported module') !== -1 ||
             text.indexOf('Loading chunk') !== -1 ||
-            text.indexOf('Loading CSS chunk') !== -1
+            text.indexOf('Loading CSS chunk') !== -1 ||
+            text.indexOf('Expected a JavaScript module script') !== -1 ||
+            text.indexOf('MIME type') !== -1 ||
+            text.indexOf('Failed to fetch') !== -1
           );
         }
 
-        function triggerStaleRecovery(reason) {
-          if (recovering) return;
+        function buildCacheBustUrl() {
           try {
-            var last = Number(sessionStorage.getItem(GUARD_KEY) || '0');
-            if (last && Date.now() - last < COOLDOWN_MS) return;
-            recovering = true;
-            sessionStorage.setItem(GUARD_KEY, String(Date.now()));
+            var next = new URL(window.location.href);
+            next.searchParams.delete('_r');
+            next.searchParams.set('_r', String(Date.now()));
+            return next.toString();
           } catch (err) {
-            recovering = true;
+            var base = window.location.pathname || '/';
+            return base + '?_r=' + Date.now() + (window.location.hash || '');
           }
+        }
 
-          console.warn('[Deenora Recovery] Stale bundle detected, refreshing:', reason);
-
+        function performCacheBustReload(reason) {
+          console.warn('[Deenora Recovery] Performing cache-busting reload:', reason);
+          var didNavigate = false;
           var finishReload = function () {
-            window.location.reload();
+            if (didNavigate) return;
+            didNavigate = true;
+            window.location.replace(buildCacheBustUrl());
           };
+
+          // Safety cap so slow/stuck SW or CacheStorage calls can never block reload
+          setTimeout(finishReload, 2000);
 
           var clearCachesAndReload = function () {
             if ('caches' in window) {
@@ -137,7 +188,30 @@
           }
         }
 
+        function triggerStaleRecovery(reason) {
+          if (recovering) return;
+          try {
+            var last = Number(sessionStorage.getItem(GUARD_KEY) || '0');
+            if (last && Date.now() - last < COOLDOWN_MS) return;
+            recovering = true;
+            sessionStorage.setItem(GUARD_KEY, String(Date.now()));
+          } catch (err) {
+            recovering = true;
+          }
+          performCacheBustReload(reason);
+        }
+
+        function forceManualReload() {
+          if (recovering) return;
+          recovering = true;
+          try {
+            sessionStorage.setItem(GUARD_KEY, String(Date.now()));
+          } catch (err) {}
+          performCacheBustReload('manual-retry');
+        }
+
         window.__deenoraRecoverStaleChunk = triggerStaleRecovery;
+        window.__deenoraForceReload = forceManualReload;
 
         window.addEventListener('error', function (e) {
           if (e.target && (e.target.tagName === 'LINK' || e.target.tagName === 'SCRIPT')) {
@@ -162,12 +236,56 @@
             triggerStaleRecovery('rejection:' + msg);
           }
         });
+
+        // Boot Watchdog: auto-recover once after 8s, show manual Retry UI after 12s if React hasn't mounted
+        setTimeout(function () {
+          if (!window.__DEENORA_MOUNTED__) {
+            triggerStaleRecovery('boot-timeout');
+          }
+        }, 8000);
+
+        setTimeout(function () {
+          if (!window.__DEENORA_MOUNTED__) {
+            var loadingArea = document.getElementById('deenora-boot-loading');
+            var fallbackArea = document.getElementById('deenora-boot-fallback');
+            if (loadingArea) loadingArea.style.display = 'none';
+            if (fallbackArea) fallbackArea.style.display = 'flex';
+          }
+        }, 12000);
       })();
     </script>
     <script id="google-gsi-client" src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
   <body class="bg-[#0F172A]">
-    <div id="root"></div>
+    <div id="root">
+      <div class="deenora-boot-splash" role="status" aria-live="polite">
+        <img
+          src="/Deenora192.png"
+          alt="Deenora"
+          width="72"
+          height="72"
+          style="width:72px;height:72px;border-radius:18px;object-fit:cover;box-shadow:0 12px 32px rgba(0,0,0,0.35);"
+        />
+        <div id="deenora-boot-loading" style="display:flex;flex-direction:column;align-items:center;">
+          <div class="deenora-boot-spinner" aria-hidden="true"></div>
+          <p style="margin-top:14px;font-size:14px;font-weight:600;color:#CBD5E1;letter-spacing:0.01em;">
+            লোড হচ্ছে...
+          </p>
+        </div>
+        <div id="deenora-boot-fallback" style="display:none;flex-direction:column;align-items:center;max-width:320px;margin-top:20px;">
+          <p style="margin:0;font-size:14px;line-height:1.6;color:#E2E8F0;font-weight:500;">
+            অ্যাপটি লোড হতে সময় নিচ্ছে। আপনার ইন্টারনেট সংযোগ চেক করে নিচের বাটনে ক্লিক করুন।
+          </p>
+          <button
+            type="button"
+            class="deenora-boot-btn"
+            onclick="window.__deenoraForceReload && window.__deenoraForceReload()"
+          >
+            পুনরায় লোড করুন (Refresh)
+          </button>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/index.tsx"></script>
 </body>
 </html>
