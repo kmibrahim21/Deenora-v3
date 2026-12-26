@@ -2827,7 +2827,8 @@ export const generateStudentListPDF = async (
     madrasah: any,
     className?: string,
     lang: 'en' | 'bn' = 'en',
-    onProgress?: (progress: number) => void
+    onProgress?: (progress: number) => void,
+    referenceStudents?: any[]
 ) => {
     onProgress?.(5);
     const container = document.createElement('div');
@@ -2844,7 +2845,8 @@ export const generateStudentListPDF = async (
                   students={students} 
                   madrasah={madrasah} 
                   className={className} 
-                  lang={lang} 
+                  lang={lang}
+                  referenceStudents={referenceStudents}
                 />
             </div>
         );

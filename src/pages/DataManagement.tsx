@@ -942,11 +942,41 @@ const DataManagement: React.FC<DataManagementProps> = ({ lang, madrasah, onBack,
       const { sortStudents } = getStudentSortHelpers(classes);
       const sortedStudents = sortStudents(students);
 
+      let referenceStudents: any[] | undefined = undefined;
+      if (selectedClassId !== 'all') {
+        try {
+          let refQuery = supabase
+            .from('students')
+            .select('id, roll, class_id, guardian_phone, guardian_phone_2, classes(class_name)')
+            .eq('institution_id', madrasah.id);
+
+          if (isAdvanceOrHistorical && targetYearId) {
+            refQuery = refQuery.eq('academic_year_id', targetYearId);
+          } else if (targetYearId) {
+            refQuery = refQuery.or(`academic_year_id.eq.${targetYearId},academic_year_id.is.null`);
+          }
+
+          const { data: refRows, error: refError } = await refQuery;
+          if (!refError && Array.isArray(refRows) && refRows.length > 0) {
+            referenceStudents = refRows;
+          }
+        } catch (refErr) {
+          console.warn('Could not load cross-class reference students for duplicate phone check:', refErr);
+        }
+      }
+
       const className = selectedClassId === 'all' 
         ? undefined 
         : classes.find(c => c.id === selectedClassId)?.class_name;
 
-      await generateStudentListPDF(sortedStudents, madrasah, className, lang, (p) => setDownloadProgress(p));
+      await generateStudentListPDF(
+        sortedStudents,
+        madrasah,
+        className,
+        lang,
+        (p) => setDownloadProgress(p),
+        referenceStudents
+      );
 
       setStatus({
         type: 'success',

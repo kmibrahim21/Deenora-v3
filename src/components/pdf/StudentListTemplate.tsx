@@ -6,10 +6,71 @@ interface StudentListTemplateProps {
     madrasah: any;
     className?: string; // Optional if showing all classes
     lang: 'en' | 'bn';
+    referenceStudents?: any[];
 }
 
-export const StudentListTemplate: React.FC<StudentListTemplateProps> = ({ students, madrasah, className, lang }) => {
+const BN_DIGITS = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
+
+const normalizePhoneKey = (phone: any): string | null => {
+    if (phone === null || phone === undefined) return null;
+    const en = String(phone).replace(/[০-৯]/g, (d) => String(BN_DIGITS.indexOf(d)));
+    const digits = en.replace(/\D/g, '');
+    if (digits.length < 10) return null;
+    return digits.slice(-10);
+};
+
+export const StudentListTemplate: React.FC<StudentListTemplateProps> = ({
+    students,
+    madrasah,
+    className,
+    lang,
+    referenceStudents,
+}) => {
     const isBn = lang === 'bn';
+
+    // Build normalized phone lookup across full reference pool (or current students list)
+    const pool = referenceStudents && referenceStudents.length > 0 ? referenceStudents : students;
+    const phoneMatchesMap = new Map<string, Array<{ id: string; className: string; roll: string }>>();
+
+    pool.forEach((s, poolIdx) => {
+        const studentId = s?.id != null && String(s.id).trim() !== '' ? String(s.id) : `__pool_${poolIdx}`;
+        const clsObj = Array.isArray(s?.classes) ? s.classes[0] : s?.classes;
+        const matchedClassName = String(clsObj?.class_name || s?.class_name || '').trim();
+        const rollStr = s?.roll != null && String(s.roll).trim() !== '' ? String(s.roll).trim() : '-';
+
+        const keysForStudent = new Set<string>();
+        const k1 = normalizePhoneKey(s?.guardian_phone);
+        const k2 = normalizePhoneKey(s?.guardian_phone_2);
+        if (k1) keysForStudent.add(k1);
+        if (k2) keysForStudent.add(k2);
+
+        keysForStudent.forEach((key) => {
+            const list = phoneMatchesMap.get(key) || [];
+            if (!list.some((entry) => entry.id === studentId)) {
+                list.push({ id: studentId, className: matchedClassName, roll: rollStr });
+                phoneMatchesMap.set(key, list);
+            }
+        });
+    });
+
+    const getDuplicateBadgeText = (phone: string | null | undefined, currentStudentId: string): string | null => {
+        const key = normalizePhoneKey(phone);
+        if (!key) return null;
+        const matches = phoneMatchesMap.get(key);
+        if (!matches || matches.length === 0) return null;
+
+        const others = matches.filter((m) => m.id !== String(currentStudentId));
+        if (others.length === 0) return null;
+
+        const formatted = others.slice(0, 2).map((m) =>
+            m.className
+                ? `${m.className}-${m.roll}`
+                : `${isBn ? 'রোল' : 'Roll'} ${m.roll}`
+        );
+        const suffix = others.length > 2 ? ` +${others.length - 2}` : '';
+        const prefix = isBn ? 'ডাবল: ' : 'Dup: ';
+        return `${prefix}${formatted.join(', ')}${suffix}`;
+    };
     
     // Group students by class if className is not provided (all classes)
     const groupedStudents: { [key: string]: any[] } = {};
@@ -47,8 +108,11 @@ export const StudentListTemplate: React.FC<StudentListTemplateProps> = ({ studen
         const resolvedFatherName = (extra.father_name || (item as any).father_name || '').trim();
         const fatherLines = getLines(resolvedFatherName, 24);
         const motherLines = getLines(item.mother_name, 24);
-        const phone1Lines = getLines(item.guardian_phone, 16);
-        const phone2Lines = getLines(item.guardian_phone_2, 16);
+        const currentId = item?.id != null ? String(item.id) : '';
+        const phone1Badge = getDuplicateBadgeText(item.guardian_phone, currentId);
+        const phone2Badge = getDuplicateBadgeText(item.guardian_phone_2, currentId);
+        const phone1Lines = getLines(item.guardian_phone, 16) + (phone1Badge ? Math.max(1, getLines(phone1Badge, 18)) : 0);
+        const phone2Lines = getLines(item.guardian_phone_2, 16) + (phone2Badge ? Math.max(1, getLines(phone2Badge, 18)) : 0);
         
         const otherLines = Math.max(1, nameLines, regLines, bioLines, fatherLines, motherLines, phone1Lines, phone2Lines);
         const otherHeight = 20 + (otherLines - 1) * 12.5;
@@ -157,6 +221,9 @@ export const StudentListTemplate: React.FC<StudentListTemplateProps> = ({ studen
                                     const extra = extractStudentExtraFields(item);
                                     const bioId = item.biometric_id || extra?.biometric_id || '-';
                                     const resolvedFatherName = (extra.father_name || (item as any).father_name || '').trim() || '-';
+                                    const currentStudentId = item?.id != null ? String(item.id) : '';
+                                    const phone1Badge = getDuplicateBadgeText(item.guardian_phone, currentStudentId);
+                                    const phone2Badge = getDuplicateBadgeText(item.guardian_phone_2, currentStudentId);
                                     return (
                                         <tr key={idx} style={{ backgroundColor: idx % 2 === 0 ? '#fff' : '#f8fafc', pageBreakInside: 'avoid' }}>
                                             <td style={tdStyle}>{item.roll || '-'}</td>
@@ -166,8 +233,22 @@ export const StudentListTemplate: React.FC<StudentListTemplateProps> = ({ studen
                                             <td style={tdStyle}>{item.section || '-'}</td>
                                             <td style={{ ...tdStyle, textAlign: 'left', wordBreak: 'break-word' }}>{resolvedFatherName}</td>
                                             <td style={{ ...tdStyle, textAlign: 'left', wordBreak: 'break-word' }}>{item.mother_name || '-'}</td>
-                                            <td style={{ ...tdStyle, fontWeight: '500' }}>{item.guardian_phone || '-'}</td>
-                                            <td style={{ ...tdStyle, fontWeight: '500' }}>{item.guardian_phone_2 || '-'}</td>
+                                            <td style={{ ...tdStyle, fontWeight: '500' }}>
+                                                {item.guardian_phone || '-'}
+                                                {phone1Badge && (
+                                                    <div style={duplicateBadgeStyle}>
+                                                        {phone1Badge}
+                                                    </div>
+                                                )}
+                                            </td>
+                                            <td style={{ ...tdStyle, fontWeight: '500' }}>
+                                                {item.guardian_phone_2 || '-'}
+                                                {phone2Badge && (
+                                                    <div style={duplicateBadgeStyle}>
+                                                        {phone2Badge}
+                                                    </div>
+                                                )}
+                                            </td>
                                             <td style={tdStyle}>{item.date_of_birth || '-'}</td>
                                             <td style={{ ...tdStyle, fontWeight: 'bold', color: '#dc2626' }}>{item.blood_group || '-'}</td>
                                             <td style={{ ...tdStyle, textAlign: 'left', wordBreak: 'break-word', fontSize: '8.5px', lineHeight: '1.2' }}>{item.address || '-'}</td>
@@ -264,4 +345,19 @@ const tdStyle: React.CSSProperties = {
     color: '#334155',
     verticalAlign: 'middle',
     lineHeight: '1.25'
+};
+
+const duplicateBadgeStyle: React.CSSProperties = {
+    display: 'inline-block',
+    marginTop: '2px',
+    padding: '1px 4px',
+    fontSize: '7px',
+    fontWeight: 700,
+    borderRadius: '3px',
+    backgroundColor: '#fef3c7',
+    color: '#b45309',
+    border: '1px solid #f59e0b',
+    lineHeight: 1.25,
+    wordBreak: 'break-word',
+    maxWidth: '100%'
 };
