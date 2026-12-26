@@ -384,7 +384,7 @@ export const ShortcodeService = {
         let latestExam: any = null;
         const { data: pubExam, error: pubErr } = await supabase
           .from('exams')
-          .select('id, exam_name, result_engine, is_befaq')
+          .select('id, exam_name, exam_date, academic_year_id')
           .eq('class_id', cid)
           .eq('is_published', true)
           .order('exam_date', { ascending: false })
@@ -396,7 +396,7 @@ export const ShortcodeService = {
         } else {
           const { data: anyExam } = await supabase
             .from('exams')
-            .select('id, exam_name, result_engine, is_befaq')
+            .select('id, exam_name, exam_date, academic_year_id')
             .eq('class_id', cid)
             .order('exam_date', { ascending: false })
             .limit(1)
@@ -461,7 +461,7 @@ export const ShortcodeService = {
           });
 
           const localResultSystem =
-            latestExam.is_befaq === true || latestExam.result_engine === 'befaq'
+            classEngineToken === 'befaq'
               ? 'befaq'
               : (instConfig?.class_result_systems?.[cid] || instConfig?.result_system || 'grading');
           const isBefaqLocal = localResultSystem === 'befaq';
