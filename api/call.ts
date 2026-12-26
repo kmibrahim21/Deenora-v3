@@ -6,10 +6,31 @@ import { notifySuperAdminPendingVoice } from '../lib/super-admin-push.js';
 const memoryTokens: Record<string, { token: string; updatedAt: number }> = {};
 
 // Bounded warm-instance dedupe caches to prevent device_tokens DELETE/SELECT/UPSERT storms
-const RECENT_REG_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+const RECENT_REG_TTL_MS = 5 * 60 * 1000; // 5 minutes
 const recentTokenRegistrations = new Map<string, number>();
 const lastTokenByDeviceId = new Map<string, string>();
 const MAX_TOKEN_CACHE_SIZE = 2000;
+
+function buildPhoneVariants(rawPhone?: string | null): string[] {
+  const trimmed = String(rawPhone || '').trim();
+  const digits = trimmed.replace(/\D/g, '');
+  const last10 = digits.length >= 10 ? digits.slice(-10) : '';
+  const variants = new Set<string>();
+  if (trimmed) variants.add(trimmed);
+  if (digits) variants.add(digits);
+  if (last10) {
+    variants.add(last10);
+    variants.add(`0${last10}`);
+    variants.add(`880${last10}`);
+    variants.add(`+880${last10}`);
+  }
+  return Array.from(variants);
+}
+
+function buildPostgrestPhoneInFilter(variants: string[]): string {
+  const quoted = variants.map(v => `"${v.replace(/["\\]/g, '')}"`).join(',');
+  return `phone=in.(${encodeURIComponent(quoted)})`;
+}
 
 // In-memory active call payload cache for killed-state notification taps
 const activeCallPayloads: Record<string, { payload: any; updatedAt: number }> = {};
@@ -185,12 +206,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // 2. Query Supabase device_tokens table (returns up to 5 active devices per recipient)
     if (SUPABASE_URL && SUPABASE_KEY && (cleanPhone || rawPhone || studentId || cleanUserId)) {
       try {
+        const phoneVariants = buildPhoneVariants(rawPhone || cleanPhone);
         const queries: string[] = [];
-        if (cleanPhone) {
-          queries.push(`${SUPABASE_URL}/rest/v1/device_tokens?select=fcm_token&phone=ilike.*${cleanPhone}*&order=updated_at.desc&limit=5`);
-        }
-        if (rawPhone && rawPhone !== cleanPhone) {
-          queries.push(`${SUPABASE_URL}/rest/v1/device_tokens?select=fcm_token&phone=eq.${encodeURIComponent(rawPhone)}&order=updated_at.desc&limit=5`);
+        if (phoneVariants.length > 0) {
+          queries.push(`${SUPABASE_URL}/rest/v1/device_tokens?select=fcm_token&${buildPostgrestPhoneInFilter(phoneVariants)}&order=updated_at.desc&limit=5`);
         }
         if (studentId) {
           queries.push(`${SUPABASE_URL}/rest/v1/device_tokens?select=fcm_token&student_id=eq.${encodeURIComponent(studentId)}&order=updated_at.desc&limit=5`);
@@ -199,7 +218,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           queries.push(`${SUPABASE_URL}/rest/v1/device_tokens?select=fcm_token&user_id=eq.${encodeURIComponent(cleanUserId)}&order=updated_at.desc&limit=5`);
         }
 
+        let phoneMatchedCount = 0;
         for (const qUrl of queries) {
+          const isPhoneQuery = qUrl.includes('phone=in.');
           const tokenRes = await fetch(qUrl, {
             headers: {
               apikey: SUPABASE_KEY,
@@ -208,6 +229,28 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           });
           if (tokenRes.ok) {
             const tokenList = await tokenRes.json();
+            if (Array.isArray(tokenList)) {
+              if (isPhoneQuery) phoneMatchedCount += tokenList.length;
+              tokenList.forEach((t: any) => {
+                if (t?.fcm_token) foundTokens.add(t.fcm_token);
+              });
+            }
+          }
+        }
+
+        // Fallback to leading-wildcard ilike only when exact normalized phone variants returned 0 rows
+        if (cleanPhone && phoneMatchedCount === 0) {
+          const fallbackRes = await fetch(
+            `${SUPABASE_URL}/rest/v1/device_tokens?select=fcm_token&phone=ilike.*${cleanPhone}*&order=updated_at.desc&limit=5`,
+            {
+              headers: {
+                apikey: SUPABASE_KEY,
+                Authorization: `Bearer ${SUPABASE_KEY}`,
+              },
+            }
+          );
+          if (fallbackRes.ok) {
+            const tokenList = await fallbackRes.json();
             if (Array.isArray(tokenList)) {
               tokenList.forEach((t: any) => {
                 if (t?.fcm_token) foundTokens.add(t.fcm_token);
@@ -292,7 +335,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
       const { device_id, device_name } = req.body || {};
       const cleanPhoneForKey = phone ? String(phone).replace(/\D/g, '').slice(-10) : '';
-      const regFingerprint = `${token}|${cleanPhoneForKey}|${user_id || ''}|${student_id || ''}|${institution_id || ''}|${device_id || ''}`;
+      const regFingerprint = `${token}|${device_id || ''}|${user_id || student_id || phone || ''}`;
       const lastPersistedAt = recentTokenRegistrations.get(regFingerprint);
       const isDuplicateRegistration = Boolean(lastPersistedAt && Date.now() - lastPersistedAt < RECENT_REG_TTL_MS);
 
@@ -381,10 +424,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           }
 
           // Auto-prune stale tokens ONLY when token actually changed for this phone (not on repeat pings)
+          // Match exact normalized phone variants first before falling back to leading-wildcard ilike
           if (cleanPhoneForKey && previousPhoneToken !== token) {
-            fetch(`${SUPABASE_URL}/rest/v1/device_tokens?select=id,fcm_token&phone=ilike.*${cleanPhoneForKey}*&order=updated_at.desc`, {
-              headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${SUPABASE_KEY}` },
-            }).then(r => r.json()).then(rows => {
+            const pruneVariants = buildPhoneVariants(phone);
+            const pruneRows = async (rows: any) => {
               if (Array.isArray(rows) && rows.length > 5) {
                 const idsToDelete = rows.slice(5).map((r: any) => r.id).filter(Boolean);
                 if (idsToDelete.length > 0) {
@@ -394,6 +437,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
                   }).catch(() => {});
                 }
               }
+            };
+            const exactPruneUrl = `${SUPABASE_URL}/rest/v1/device_tokens?select=id,fcm_token&${buildPostgrestPhoneInFilter(pruneVariants)}&order=updated_at.desc`;
+            fetch(exactPruneUrl, {
+              headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${SUPABASE_KEY}` },
+            }).then(r => (r.ok ? r.json() : null)).then(rows => {
+              if (Array.isArray(rows) && rows.length > 0) {
+                return pruneRows(rows);
+              }
+              return fetch(`${SUPABASE_URL}/rest/v1/device_tokens?select=id,fcm_token&phone=ilike.*${cleanPhoneForKey}*&order=updated_at.desc`, {
+                headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${SUPABASE_KEY}` },
+              }).then(r => (r.ok ? r.json() : null)).then(pruneRows);
             }).catch(() => {});
           }
         } catch (dbErr: any) {

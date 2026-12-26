@@ -4,6 +4,68 @@ import * as crypto from 'crypto';
 
 const supabase = getSupabaseAdmin();
 
+const CALLER_AUTH_CACHE_MAX_ENTRIES = 500;
+const CALLER_AUTH_CACHE_TTL_MS = 45 * 1000; // 45 seconds
+
+interface CachedTeacherCallerAuth {
+  callerProfile: any;
+  callerInst: any;
+  callerTeacher: any;
+  expiresAt: number;
+}
+
+const callerAuthCache = new Map<string, CachedTeacherCallerAuth>();
+
+function setCallerAuthCache(userId: string, entry: CachedTeacherCallerAuth): void {
+  if (callerAuthCache.has(userId)) {
+    callerAuthCache.delete(userId);
+  } else if (callerAuthCache.size >= CALLER_AUTH_CACHE_MAX_ENTRIES) {
+    const oldestKey = callerAuthCache.keys().next().value;
+    if (oldestKey !== undefined) callerAuthCache.delete(oldestKey);
+  }
+  callerAuthCache.set(userId, entry);
+}
+
+async function getCallerAuthCached(userId: string): Promise<{ callerProfile: any; callerInst: any; callerTeacher: any }> {
+  const now = Date.now();
+  const cached = callerAuthCache.get(userId);
+  if (cached && cached.expiresAt > now) {
+    return {
+      callerProfile: cached.callerProfile,
+      callerInst: cached.callerInst,
+      callerTeacher: cached.callerTeacher
+    };
+  }
+  const [{ data: callerProfile }, { data: callerInst }, { data: callerTeacher }] = await Promise.all([
+    supabase.from('profiles').select('id, role, institution_id, permissions').eq('id', userId).maybeSingle(),
+    supabase.from('institutions').select('id, is_super_admin').eq('id', userId).maybeSingle(),
+    supabase.from('teachers').select('id, institution_id').eq('id', userId).maybeSingle()
+  ]);
+  setCallerAuthCache(userId, {
+    callerProfile,
+    callerInst,
+    callerTeacher,
+    expiresAt: now + CALLER_AUTH_CACHE_TTL_MS
+  });
+  return { callerProfile, callerInst, callerTeacher };
+}
+
+async function getInstitutionConfigCached(institutionId: string, reqCache: Map<string, { exists: boolean; config: Record<string, any> }>): Promise<{ exists: boolean; config: Record<string, any> }> {
+  const cached = reqCache.get(institutionId);
+  if (cached) return cached;
+  const { data: inst } = await supabase
+    .from('institutions')
+    .select('id, config_json')
+    .eq('id', institutionId)
+    .maybeSingle();
+  const result = {
+    exists: Boolean(inst),
+    config: parseJsonSafe(inst?.config_json)
+  };
+  reqCache.set(institutionId, result);
+  return result;
+}
+
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MONTH_FILTER_RE = /^\d{4}(-\d{2})?(-\d{2})?$/;
@@ -93,7 +155,11 @@ function extractAttendanceStatus(raw: any): string | null {
   return null;
 }
 
-async function authorizeInstitutionCaller(req: any, targetInstitutionId: string): Promise<{ ok: boolean; status: number; error?: string }> {
+async function authorizeInstitutionCaller(
+  req: any,
+  targetInstitutionId: string,
+  reqInstConfigCache?: Map<string, { exists: boolean; config: Record<string, any> }>
+): Promise<{ ok: boolean; status: number; error?: string }> {
   const authHeader = req.headers.authorization;
   if (!authHeader) return { ok: false, status: 401, error: 'Unauthorized: Missing token' };
   const token = String(authHeader).replace('Bearer ', '').trim();
@@ -107,15 +173,19 @@ async function authorizeInstitutionCaller(req: any, targetInstitutionId: string)
   }
   const caller = userData.user;
 
-  const [{ data: callerProfile }, { data: callerInst }, { data: targetInst }] = await Promise.all([
-    supabase.from('profiles').select('id, role, institution_id, permissions').eq('id', caller.id).maybeSingle(),
-    supabase.from('institutions').select('id, is_super_admin').eq('id', caller.id).maybeSingle(),
-    supabase.from('institutions').select('id, config_json').eq('id', targetInstitutionId).maybeSingle()
+  const [{ callerProfile, callerInst }, targetInstResult] = await Promise.all([
+    getCallerAuthCached(caller.id),
+    reqInstConfigCache
+      ? getInstitutionConfigCached(targetInstitutionId, reqInstConfigCache)
+      : supabase.from('institutions').select('id, config_json').eq('id', targetInstitutionId).maybeSingle().then(({ data }) => ({
+          exists: Boolean(data),
+          config: parseJsonSafe(data?.config_json)
+        }))
   ]);
 
-  if (!targetInst) return { ok: false, status: 404, error: 'Institution not found' };
+  if (!targetInstResult.exists) return { ok: false, status: 404, error: 'Institution not found' };
 
-  const targetConfig = parseJsonSafe(targetInst.config_json);
+  const targetConfig = targetInstResult.config;
   const targetParentId = targetConfig?.parent_institution_id || null;
   const callerRole = (callerProfile?.role || caller.app_metadata?.role || '').toString().toLowerCase();
   const isSuperAdmin = callerRole === 'super_admin' || callerRole === 'manager' || !!callerInst?.is_super_admin;
@@ -232,6 +302,7 @@ export default async function handler(req, res) {
       });
 
       await supabase.from('teachers').update({ last_login_at: new Date().toISOString() }).eq('id', teacherData.id);
+      callerAuthCache.delete(teacherData.id);
       
       return res.status(200).json({ 
         user: {
@@ -725,6 +796,7 @@ export default async function handler(req, res) {
 
       if (teacherResult.error) throw teacherResult.error;
       if (profileResult.error) throw profileResult.error;
+      callerAuthCache.delete(String(id));
 
       // Sync teacher_assigned_sessions inside institution config_json if assigned_sessions was sent
       if (Array.isArray(permissions?.assigned_sessions) && !FORBIDDEN_KEYS.has(String(id))) {
@@ -770,6 +842,7 @@ export default async function handler(req, res) {
       ]);
 
       if (teacherResult.error) throw teacherResult.error;
+      callerAuthCache.delete(id);
       
       // Delete auth user
       try {
@@ -819,16 +892,13 @@ export default async function handler(req, res) {
         return res.status(404).json({ error: 'Teacher not found' });
       }
 
-      const [{ data: callerProfile }, { data: callerInst }, { data: teacherInst }] = await Promise.all([
-        supabase.from('profiles').select('id, role, institution_id, permissions').eq('id', caller.id).maybeSingle(),
-        supabase.from('institutions').select('id, is_super_admin').eq('id', caller.id).maybeSingle(),
-        supabase.from('institutions').select('id, config_json').eq('id', targetTeacher.institution_id).maybeSingle()
+      const reqInstConfigCache = new Map<string, { exists: boolean; config: Record<string, any> }>();
+      const [{ callerProfile, callerInst }, teacherInstResult] = await Promise.all([
+        getCallerAuthCached(caller.id),
+        getInstitutionConfigCached(targetTeacher.institution_id, reqInstConfigCache)
       ]);
 
-      let teacherInstConfig = teacherInst?.config_json || {};
-      if (typeof teacherInstConfig === 'string') {
-        try { teacherInstConfig = JSON.parse(teacherInstConfig); } catch { teacherInstConfig = {}; }
-      }
+      const teacherInstConfig = teacherInstResult.config || {};
       const teacherParentId = teacherInstConfig?.parent_institution_id || null;
 
       const callerRole = (callerProfile?.role || caller.app_metadata?.role || '').toString().toLowerCase();

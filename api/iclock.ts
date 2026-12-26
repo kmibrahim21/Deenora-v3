@@ -22,17 +22,19 @@ interface DeviceCacheEntry {
   brand?: 'zkteco' | 'vnotify' | 'hikvision';
   institution_id: string;
   institution_name: string;
-  config_json?: any;
   last_seen_at?: string | null;
   ip?: string | null;
   recent_raw_punches?: RawPunchDiagnostic[];
+  pending_adms_sync_sn?: string | null;
+  pending_adms_sync?: any;
 }
 
 let cachedDeviceList: DeviceCacheEntry[] | null = null;
 let lastDeviceFetchTime = 0;
 let lastUnknownSnRefreshTime = 0;
-const DEVICE_CACHE_TTL_MS = 60 * 1000; // 60 seconds
-const DEVICE_HEARTBEAT_DB_THROTTLE_MS = 60 * 1000; // Persist last_seen_at to DB at most once every 60s per SN
+const DEVICE_CACHE_TTL_MS = 120 * 1000; // 120 seconds
+const DEVICE_HEARTBEAT_DB_THROTTLE_MS = 10 * 60 * 1000; // Persist last_seen_at to DB at most once every 10m per SN (unless IP changes or punches arrive)
+const HEARTBEAT_TRACKER_MAX_ENTRIES = 500;
 const DEVICE_ONLINE_WINDOW_MS = 3 * 60 * 1000; // Online if seen within the last 3 minutes
 const MAX_RAW_PUNCH_DIAGNOSTICS = 10;
 const MAX_RAW_BODY_BYTES = 2 * 1024 * 1024; // 2MB cap for raw stream reads
@@ -43,8 +45,18 @@ const pendingAdmsCommands = new Map<string, string[]>();
 const deviceLastSeenMap = new Map<string, string>();
 const deviceLastIpMap = new Map<string, string>();
 const deviceRecentRawPunches = new Map<string, RawPunchDiagnostic[]>();
-const deviceDbPersistThrottle = new Map<string, number>();
+const lastHeartbeatWriteAtBySn = new Map<string, { ts: number; ip?: string }>();
 let globalCmdCounter = 1;
+
+function setBoundedHeartbeatRecord(sn: string, record: { ts: number; ip?: string }): void {
+  if (lastHeartbeatWriteAtBySn.has(sn)) {
+    lastHeartbeatWriteAtBySn.delete(sn);
+  } else if (lastHeartbeatWriteAtBySn.size >= HEARTBEAT_TRACKER_MAX_ENTRIES) {
+    const oldestSn = lastHeartbeatWriteAtBySn.keys().next().value;
+    if (oldestSn !== undefined) lastHeartbeatWriteAtBySn.delete(oldestSn);
+  }
+  lastHeartbeatWriteAtBySn.set(sn, record);
+}
 
 function sanitizeSnForPlainText(sn: string): string {
   return (sn || '').replace(/[^A-Za-z0-9._-]/g, '').slice(0, 64);
@@ -219,10 +231,27 @@ async function getRegisteredDevices(forceRefresh: boolean = false): Promise<Devi
   }
 
   try {
-    const { data: institutions, error } = await supabase
+    // Select only lightweight biometric metadata paths instead of full 700KB-1MB config_json blobs
+    let { data: institutions, error } = await supabase
       .from('institutions')
-      .select('id, name, config_json')
+      .select('id, name, biometric_devices:config_json->biometric_devices, pending_adms_sync_sn:config_json->pending_adms_sync_sn, pending_adms_sync:config_json->pending_adms_sync')
       .eq('is_active', true);
+
+    if (error) {
+      // Safe fallback if JSON path projection fails on this PostgREST setup
+      const fallback = await supabase
+        .from('institutions')
+        .select('id, name, config_json')
+        .eq('is_active', true);
+      error = fallback.error;
+      institutions = (fallback.data || []).map((inst: any) => ({
+        id: inst.id,
+        name: inst.name,
+        biometric_devices: (inst.config_json as any)?.biometric_devices,
+        pending_adms_sync_sn: (inst.config_json as any)?.pending_adms_sync_sn ?? null,
+        pending_adms_sync: (inst.config_json as any)?.pending_adms_sync ?? null
+      }));
+    }
 
     if (error || !institutions) {
       console.warn('[ZKteco ADMS] Failed to fetch institutions for device cache:', error?.message);
@@ -230,8 +259,8 @@ async function getRegisteredDevices(forceRefresh: boolean = false): Promise<Devi
     }
 
     const devices: DeviceCacheEntry[] = [];
-    for (const inst of institutions) {
-      const rawDevices = (inst.config_json as any)?.biometric_devices || [];
+    for (const inst of institutions as any[]) {
+      const rawDevices = inst.biometric_devices || [];
       const devicesList = Array.isArray(rawDevices) ? rawDevices : [rawDevices];
       for (const dev of devicesList) {
         const snVal = typeof dev === 'string' ? dev : (dev?.sn || dev?.id || dev?.device_sn);
@@ -242,12 +271,13 @@ async function getRegisteredDevices(forceRefresh: boolean = false): Promise<Devi
             brand: dev?.brand || 'zkteco',
             institution_id: inst.id,
             institution_name: inst.name,
-            config_json: inst.config_json,
             last_seen_at: typeof dev === 'object' && dev?.last_seen_at ? String(dev.last_seen_at) : null,
             ip: typeof dev === 'object' && dev?.ip ? String(dev.ip) : null,
             recent_raw_punches: typeof dev === 'object' && Array.isArray(dev?.recent_raw_punches)
               ? dev.recent_raw_punches.slice(0, MAX_RAW_PUNCH_DIAGNOSTICS)
-              : []
+              : [],
+            pending_adms_sync_sn: inst.pending_adms_sync_sn ? String(inst.pending_adms_sync_sn).trim().toUpperCase() : null,
+            pending_adms_sync: inst.pending_adms_sync ?? null
           });
         }
       }
@@ -262,7 +292,7 @@ async function getRegisteredDevices(forceRefresh: boolean = false): Promise<Devi
   }
 }
 
-async function recordDeviceHeartbeat(sn: string, clientIp: string): Promise<void> {
+async function recordDeviceHeartbeat(sn: string, clientIp: string, forcePersist: boolean = false): Promise<void> {
   const normSn = (sn || '').trim().toUpperCase();
   if (!normSn) return;
 
@@ -289,11 +319,12 @@ async function recordDeviceHeartbeat(sn: string, clientIp: string): Promise<void
     }
 
     const nowMs = Date.now();
-    const lastPersisted = deviceDbPersistThrottle.get(normSn) || 0;
-    if (nowMs - lastPersisted < DEVICE_HEARTBEAT_DB_THROTTLE_MS) {
+    const lastWrite = lastHeartbeatWriteAtBySn.get(normSn);
+    const ipChanged = Boolean(clientIp && lastWrite?.ip !== clientIp);
+    if (!forcePersist && lastWrite && !ipChanged && (nowMs - lastWrite.ts) < DEVICE_HEARTBEAT_DB_THROTTLE_MS) {
       return;
     }
-    deviceDbPersistThrottle.set(normSn, nowMs);
+    setBoundedHeartbeatRecord(normSn, { ts: nowMs, ip: clientIp || lastWrite?.ip });
 
     // Fetch fresh config_json strictly scoped to the device's institution_id so concurrent config updates are preserved
     const { data: inst } = await supabase
@@ -1661,22 +1692,50 @@ export default async function handler(req: any, res: any) {
         }
 
         if (dev) {
-          // Always fetch fresh config_json directly from Supabase for multi-instance serverless consistency
-          const { data: freshInst } = await supabase
+          // Check only lightweight pending_adms_sync JSON paths before pulling full config_json
+          let syncProbe: { pending_adms_sync?: any; pending_adms_sync_sn?: any } | null = null;
+          let probeErr: any = null;
+          ({ data: syncProbe, error: probeErr } = await supabase
             .from('institutions')
-            .select('config_json')
+            .select('pending_adms_sync:config_json->pending_adms_sync, pending_adms_sync_sn:config_json->pending_adms_sync_sn')
             .eq('id', dev.institution_id)
-            .maybeSingle();
+            .maybeSingle() as any);
 
-          const cfg = (freshInst?.config_json && typeof freshInst.config_json === 'object')
-            ? { ...(freshInst.config_json as any) }
-            : {};
+          let fullCfgFallback: any = null;
+          if (probeErr) {
+            const { data: fallbackInst } = await supabase
+              .from('institutions')
+              .select('config_json')
+              .eq('id', dev.institution_id)
+              .maybeSingle();
+            fullCfgFallback = (fallbackInst?.config_json && typeof fallbackInst.config_json === 'object')
+              ? { ...(fallbackInst.config_json as any) }
+              : {};
+            syncProbe = {
+              pending_adms_sync: fullCfgFallback.pending_adms_sync,
+              pending_adms_sync_sn: fullCfgFallback.pending_adms_sync_sn
+            };
+          }
 
-          const pendingSnFromObj = String(cfg.pending_adms_sync?.sn || '').trim().toUpperCase();
-          const pendingSnLegacy = String(cfg.pending_adms_sync_sn || '').trim().toUpperCase();
+          const pendingSnFromObj = String(syncProbe?.pending_adms_sync?.sn || '').trim().toUpperCase();
+          const pendingSnLegacy = String(syncProbe?.pending_adms_sync_sn || '').trim().toUpperCase();
           const isSyncActive = pendingSnFromObj === SN || pendingSnLegacy === SN;
+          dev.pending_adms_sync_sn = pendingSnLegacy || pendingSnFromObj || null;
+          dev.pending_adms_sync = syncProbe?.pending_adms_sync ?? null;
 
           if (isSyncActive) {
+            // Fetch full config_json only when an ADMS sync command batch is actually active
+            let cfg = fullCfgFallback;
+            if (!cfg) {
+              const { data: freshInst } = await supabase
+                .from('institutions')
+                .select('config_json')
+                .eq('id', dev.institution_id)
+                .maybeSingle();
+              cfg = (freshInst?.config_json && typeof freshInst.config_json === 'object')
+                ? { ...(freshInst.config_json as any) }
+                : {};
+            }
             const allCommands = await generateAndQueueCommandsForDevice(dev.institution_id, SN);
             const offset = Math.max(0, Number(cfg.pending_adms_sync?.offset || 0));
             const BATCH_SIZE = 60;
@@ -2068,7 +2127,7 @@ export default async function handler(req: any, res: any) {
         if (fallbackInstId) {
           const { data: instData } = await supabase
             .from('institutions')
-            .select('id, name, config_json')
+            .select('id, name')
             .eq('id', fallbackInstId)
             .maybeSingle();
 
@@ -2077,8 +2136,7 @@ export default async function handler(req: any, res: any) {
               sn: SN || `PC_AGENT_${instData.id}`,
               name: `PC Sync Agent (${instData.name})`,
               institution_id: instData.id,
-              institution_name: instData.name,
-              config_json: instData.config_json
+              institution_name: instData.name
             };
           }
         }
@@ -2088,7 +2146,7 @@ export default async function handler(req: any, res: any) {
       if (!matchedDevice) {
         const { data: singleInst } = await supabase
           .from('institutions')
-          .select('id, name, config_json')
+          .select('id, name')
           .eq('is_active', true)
           .limit(2);
 
@@ -2097,8 +2155,7 @@ export default async function handler(req: any, res: any) {
             sn: SN || `PC_AGENT_${singleInst[0].id}`,
             name: `PC Sync Agent (${singleInst[0].name})`,
             institution_id: singleInst[0].id,
-            institution_name: singleInst[0].name,
-            config_json: singleInst[0].config_json
+            institution_name: singleInst[0].name
           };
         }
       }
@@ -2238,9 +2295,8 @@ export default async function handler(req: any, res: any) {
           .maybeSingle()
       ]);
 
-      const instConfig = (freshInstData?.config_json as any) || (matchedDevice.config_json as any) || {};
+      const instConfig = (freshInstData?.config_json as any) || {};
       const institutionName = freshInstData?.name || matchedDevice.institution_name || 'প্রতিষ্ঠান';
-      matchedDevice.config_json = instConfig;
       const classNameMap = new Map<string, string>(
         (classes || []).map((c: any) => [String(c.id), String(c.class_name || '')])
       );
@@ -2499,6 +2555,11 @@ export default async function handler(req: any, res: any) {
             console.error('[ZKteco ADMS DB Mutation Error]:', res.reason);
           }
         }
+      }
+
+      // Persist heartbeat immediately when actual attendance punches were pushed
+      if (processedCount > 0 && diagSn && diagSn !== 'UNKNOWN') {
+        await recordDeviceHeartbeat(diagSn, clientIp, true);
       }
 
       // Dispatch real SMS & In-App/FCM Push Notifications for successfully saved newly-attended students

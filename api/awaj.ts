@@ -22,6 +22,97 @@ const supabase = getSupabaseAdmin();
 const serverAwajTemplatesVoicesCache = { data: null as any[] | null, timestamp: 0 };
 const SERVER_AWAJ_TEMPLATES_VOICES_TTL = 5 * 60 * 1000;
 
+const BOUNDED_CACHE_MAX_ENTRIES = 500;
+const SYSTEM_SETTINGS_CACHE_TTL_MS = 60 * 1000; // 60 seconds
+const CALLER_AUTH_CACHE_TTL_MS = 45 * 1000; // 45 seconds
+
+interface CachedCallerAuth {
+  resolvedProfile: any;
+  callerInst: any;
+  callerTeacher: any;
+  expiresAt: number;
+}
+
+const callerAuthCache = new Map<string, CachedCallerAuth>();
+let systemSettingsCache: { data: any; expiresAt: number } | null = null;
+
+function setBoundedCache<T>(cache: Map<string, T>, key: string, value: T, maxEntries = BOUNDED_CACHE_MAX_ENTRIES): void {
+  if (cache.has(key)) {
+    cache.delete(key);
+  } else if (cache.size >= maxEntries) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey !== undefined) cache.delete(oldestKey);
+  }
+  cache.set(key, value);
+}
+
+function invalidateSystemSettingsCache(): void {
+  systemSettingsCache = null;
+}
+
+async function getSystemSettingsCached(): Promise<any> {
+  const now = Date.now();
+  if (systemSettingsCache && systemSettingsCache.expiresAt > now) {
+    return systemSettingsCache.data;
+  }
+  const { data: sysSettings } = await supabase
+    .from('system_settings')
+    .select('voice_rate')
+    .eq('id', '00000000-0000-0000-0000-000000000001')
+    .single();
+  if (sysSettings) {
+    systemSettingsCache = { data: sysSettings, expiresAt: now + SYSTEM_SETTINGS_CACHE_TTL_MS };
+  }
+  return sysSettings;
+}
+
+async function getCallerAuthRecordsCached(userId: string, userEmail: string): Promise<{ resolvedProfile: any; callerInst: any; callerTeacher: any }> {
+  const now = Date.now();
+  const cached = callerAuthCache.get(userId);
+  if (cached && cached.expiresAt > now) {
+    return {
+      resolvedProfile: cached.resolvedProfile,
+      callerInst: cached.callerInst,
+      callerTeacher: cached.callerTeacher
+    };
+  }
+
+  const [{ data: profile }, { data: callerInst }, { data: callerTeacher }] = await Promise.all([
+    supabase.from('profiles').select('id, institution_id, role').eq('id', userId).maybeSingle(),
+    supabase.from('institutions').select('id, is_super_admin').eq('id', userId).maybeSingle(),
+    supabase.from('teachers').select('id, institution_id').eq('id', userId).maybeSingle()
+  ]);
+
+  let resolvedProfile = profile;
+  if (!resolvedProfile && userEmail) {
+    const { data: byEmail } = await supabase.from('profiles').select('id, institution_id, role').eq('email', userEmail).maybeSingle();
+    if (byEmail) resolvedProfile = byEmail;
+  }
+
+  setBoundedCache(callerAuthCache, userId, {
+    resolvedProfile,
+    callerInst,
+    callerTeacher,
+    expiresAt: now + CALLER_AUTH_CACHE_TTL_MS
+  });
+
+  return { resolvedProfile, callerInst, callerTeacher };
+}
+
+async function getInstitutionConfigCached(institutionId: string, reqCache: Map<string, any>): Promise<any> {
+  if (reqCache.has(institutionId)) {
+    return reqCache.get(institutionId);
+  }
+  const { data: instRow } = await supabase
+    .from('institutions')
+    .select('id, config_json')
+    .eq('id', institutionId)
+    .maybeSingle();
+  const cfg = parseJsonObj(instRow?.config_json);
+  reqCache.set(institutionId, cfg);
+  return cfg;
+}
+
 function isPrivateOrReservedIp(ip: string): boolean {
   const clean = ip.replace(/^::ffff:/i, '').toLowerCase();
   const family = net.isIP(clean);
@@ -314,7 +405,8 @@ const isUuidString = (val: any): boolean =>
 async function verifyCallerAndInstitutionAccess(
   req: VercelRequest,
   targetInstitutionId?: string | null,
-  options: { allowAnyAuthenticated?: boolean; requireSuperOrManager?: boolean } = {}
+  options: { allowAnyAuthenticated?: boolean; requireSuperOrManager?: boolean } = {},
+  reqInstConfigCache?: Map<string, any>
 ) {
   const authHeader = req.headers.authorization;
   if (!authHeader) {
@@ -333,17 +425,7 @@ async function verifyCallerAndInstitutionAccess(
   const user = userData.user;
   const userEmail = (user.email || '').trim().toLowerCase();
 
-  const [{ data: profile }, { data: callerInst }, { data: callerTeacher }] = await Promise.all([
-    supabase.from('profiles').select('id, institution_id, role').eq('id', user.id).maybeSingle(),
-    supabase.from('institutions').select('id, is_super_admin').eq('id', user.id).maybeSingle(),
-    supabase.from('teachers').select('id, institution_id').eq('id', user.id).maybeSingle()
-  ]);
-
-  let resolvedProfile = profile;
-  if (!resolvedProfile && userEmail) {
-    const { data: byEmail } = await supabase.from('profiles').select('id, institution_id, role').eq('email', userEmail).maybeSingle();
-    if (byEmail) resolvedProfile = byEmail;
-  }
+  const { resolvedProfile, callerInst, callerTeacher } = await getCallerAuthRecordsCached(user.id, userEmail);
 
   const roleStr = String(resolvedProfile?.role || user.app_metadata?.role || '').toLowerCase();
   const isStrictSuperAdmin =
@@ -429,13 +511,9 @@ async function verifyCallerAndInstitutionAccess(
   }
 
   // Allow parent institution admin to operate on its child branches
-  const { data: targetInst } = await supabase
-    .from('institutions')
-    .select('id, config_json')
-    .eq('id', targetInstitutionId)
-    .maybeSingle();
-
-  const targetCfg = parseJsonObj(targetInst?.config_json);
+  const targetCfg = reqInstConfigCache
+    ? await getInstitutionConfigCached(targetInstitutionId, reqInstConfigCache)
+    : parseJsonObj((await supabase.from('institutions').select('id, config_json').eq('id', targetInstitutionId).maybeSingle()).data?.config_json);
   if (targetCfg.parent_institution_id && callerInstIds.has(targetCfg.parent_institution_id)) {
     return {
       ok: true as const,
@@ -541,6 +619,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   const url = new URL(req.url || '', `http://${req.headers.host || 'localhost'}`);
   const urlPath = url.pathname;
   const parts = urlPath.split('/').filter(Boolean);
+  const reqInstConfigCache = new Map<string, any>();
 
   // Ensure body is parsed if it's a string before reading action
   if (req.body && typeof req.body === 'string' && req.body.trim().startsWith('{')) {
@@ -656,7 +735,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
     try {
       const body = req.body || {};
-      const auth = await verifyCallerAndInstitutionAccess(req, body.institution_id);
+      const auth = await verifyCallerAndInstitutionAccess(req, body.institution_id, {}, reqInstConfigCache);
       if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
       if (!auth.resolvedInstitutionId) return res.status(400).json({ error: 'institution_id is required' });
 
@@ -675,12 +754,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
               return res.status(403).json({ error: 'Forbidden: Global voice template is not approved' });
             }
           } else if (tplRow.institution_id && tplRow.institution_id !== auth.resolvedInstitutionId && !auth.callerInstIds.has(tplRow.institution_id)) {
-            const { data: tplInst } = await supabase
-              .from('institutions')
-              .select('config_json')
-              .eq('id', tplRow.institution_id)
-              .maybeSingle();
-            const tplParentId = parseJsonObj(tplInst?.config_json)?.parent_institution_id;
+            const tplCfg = await getInstitutionConfigCached(tplRow.institution_id, reqInstConfigCache);
+            const tplParentId = tplCfg?.parent_institution_id;
             if (!tplParentId || !auth.callerInstIds.has(tplParentId)) {
               return res.status(403).json({ error: 'Forbidden: Voice template belongs to another institution' });
             }
@@ -1517,8 +1592,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             for (const row of matchedTemplates || []) {
               if (row.institution_id && voicesAuth.callerInstIds.has(row.institution_id)) return true;
               if (row.institution_id) {
-                const { data: instRow } = await supabase.from('institutions').select('config_json').eq('id', row.institution_id).maybeSingle();
-                const parentId = parseJsonObj(instRow?.config_json)?.parent_institution_id;
+                const instCfg = await getInstitutionConfigCached(row.institution_id, reqInstConfigCache);
+                const parentId = instCfg?.parent_institution_id;
                 if (parentId && voicesAuth.callerInstIds.has(parentId)) return true;
               }
             }
@@ -1558,7 +1633,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const broadcastAuth = await verifyCallerAndInstitutionAccess(
         req,
         (req.body?.institution_id || req.query.institution_id || null) as string | null,
-        { allowAnyAuthenticated: true }
+        { allowAnyAuthenticated: true },
+        reqInstConfigCache
       );
       if (!broadcastAuth.ok) {
         return res.status(broadcastAuth.status).json({ error: broadcastAuth.error });
@@ -1622,8 +1698,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
                     return res.status(403).json({ error: 'Forbidden: Global voice template is not approved' });
                   }
                 } else if (matched.institution_id && !broadcastAuth.callerInstIds.has(matched.institution_id)) {
-                  const { data: instRow } = await supabase.from('institutions').select('config_json').eq('id', matched.institution_id).maybeSingle();
-                  const parentId = parseJsonObj(instRow?.config_json)?.parent_institution_id;
+                  const instCfg = await getInstitutionConfigCached(matched.institution_id, reqInstConfigCache);
+                  const parentId = instCfg?.parent_institution_id;
                   if (!parentId || !broadcastAuth.callerInstIds.has(parentId)) {
                     return res.status(403).json({ error: 'Forbidden: Voice template belongs to another institution' });
                   }
@@ -2110,11 +2186,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           return res.status(400).json({ error: 'Broadcast ID is required' });
         }
 
-        const { data: profile } = await supabase
-          .from('profiles')
-          .select('institution_id, role')
-          .eq('id', user.id)
-          .single();
+        const { resolvedProfile: profile } = await getCallerAuthRecordsCached(user.id, (user.email || '').trim().toLowerCase());
 
         // 1. Fetch broadcast details directly by broadcastId
         const { data: broadcast, error: broadcastErr } = await supabase
@@ -2161,12 +2233,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
         let hasBroadcastAccess = Boolean(userInstId && userInstId === broadcast.institution_id);
         if (!hasBroadcastAccess && !isSuperAdmin && userInstId && broadcast.institution_id) {
-          const { data: broadcastInst } = await supabase
-            .from('institutions')
-            .select('id, config_json')
-            .eq('id', broadcast.institution_id)
-            .maybeSingle();
-          const broadcastInstCfg = parseJsonObj(broadcastInst?.config_json);
+          const broadcastInstCfg = await getInstitutionConfigCached(broadcast.institution_id, reqInstConfigCache);
           if (broadcastInstCfg.parent_institution_id === userInstId) {
             hasBroadcastAccess = true;
           }
@@ -2197,11 +2264,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           return res.status(400).json({ error: 'No provider campaign IDs found to process' });
         }
 
-        const { data: sysSettings } = await supabase
-          .from('system_settings')
-          .select('voice_rate')
-          .eq('id', '00000000-0000-0000-0000-000000000001')
-          .single();
+        const sysSettings = await getSystemSettingsCached();
 
         const voiceRate = Number(institution.voice_rate || sysSettings?.voice_rate || 0.45);
         const totalSentOriginal = Math.max(1, Number(broadcast.total_numbers || 1));

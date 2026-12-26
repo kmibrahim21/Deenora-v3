@@ -798,14 +798,14 @@ export const useAuth = () => {
 
   useEffect(() => {
     let channel: any;
-    let profileChannel: any;
     let pollInterval: any;
     let isRealtimeSubscribed = false;
 
     if (profile?.institution_id && profile.institution_id !== 'super_admin') {
       try {
+        const channelName = `auth-sync-${profile.institution_id}`;
         channel = supabase
-          .channel('institution-changes')
+          .channel(channelName)
           .on(
             'postgres_changes',
             {
@@ -831,40 +831,38 @@ export const useAuth = () => {
                 OfflineService.setCache('profile', updatedInst);
               }
             }
-          )
-          .subscribe((status, err) => {
-             isRealtimeSubscribed = status === 'SUBSCRIBED';
-             if (err) {
-               console.warn("Realtime subscription error:", err);
-             }
-          });
+          );
 
         if (session?.user?.id) {
-          profileChannel = supabase
-            .channel('profile-changes')
-            .on(
-              'postgres_changes',
-              {
-                event: 'UPDATE',
-                schema: 'public',
-                table: 'profiles',
-                filter: `id=eq.${session.user.id}`,
-              },
-              (payload) => {
-                console.log('useAuth: Received real-time update for profile:', payload.new);
-                const updatedProfile = payload.new as Profile;
-                setProfile(updatedProfile);
-                requestManager.setManualCache(`fetch:profiles:profile:${session.user.id}`, updatedProfile);
-                OfflineService.setCache('user_profile', updatedProfile);
-              }
-            )
-            .subscribe();
+          channel = channel.on(
+            'postgres_changes',
+            {
+              event: 'UPDATE',
+              schema: 'public',
+              table: 'profiles',
+              filter: `id=eq.${session.user.id}`,
+            },
+            (payload) => {
+              console.log('useAuth: Received real-time update for profile:', payload.new);
+              const updatedProfile = payload.new as Profile;
+              setProfile(updatedProfile);
+              requestManager.setManualCache(`fetch:profiles:profile:${session.user.id}`, updatedProfile);
+              OfflineService.setCache('user_profile', updatedProfile);
+            }
+          );
         }
+
+        channel.subscribe((status: string, err: any) => {
+          isRealtimeSubscribed = status === 'SUBSCRIBED';
+          if (err) {
+            console.warn("Realtime subscription error:", err);
+          }
+        });
       } catch (e) {
         console.warn("Could not start realtime subscription:", e);
       }
 
-      // Fallback Polling (Every 30 Seconds) only when Realtime is not subscribed
+      // Fallback Polling (Every 90 Seconds) only when Realtime is not subscribed
       // background-aware: only poll if tab is visible
       pollInterval = setInterval(async () => {
          if (isRealtimeSubscribed || document.visibilityState !== 'visible') return;
@@ -888,7 +886,7 @@ export const useAuth = () => {
              });
            }
          } catch (e) {}
-      }, 30000);
+      }, 90000);
     }
 
     return () => {
@@ -897,13 +895,6 @@ export const useAuth = () => {
           supabase.removeChannel(channel);
         } catch (e) {
           console.warn("Error removing channel:", e);
-        }
-      }
-      if (profileChannel) {
-        try {
-          supabase.removeChannel(profileChannel);
-        } catch (e) {
-          console.warn("Error removing profile channel:", e);
         }
       }
       if (pollInterval) clearInterval(pollInterval);
