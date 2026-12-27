@@ -52,6 +52,7 @@ import {
   normalizeFeeStructureName,
   normalizeExamName,
 } from "utils/normalizeNames";
+import { fetchExamAttendanceStats } from "utils/examAttendanceStats";
 
 interface CopySetupOptions {
   copyFeeStructures: boolean;
@@ -73,6 +74,13 @@ const toLocaleNum = (n: number, lang: "en" | "bn"): string =>
   lang === "bn"
     ? String(n).replace(/\d/g, (d) => BN_DIGITS[Number(d)] ?? d)
     : String(n);
+
+const parseAttendancePct = (val: any): number => {
+  if (val === null || val === undefined || val === "") return 0;
+  const cleaned = normalizeDigitsToAscii(String(val)).replace(/[^0-9.]/g, "");
+  const n = parseFloat(cleaned);
+  return Number.isFinite(n) ? n : 0;
+};
 
 const generateSafeUuid = (): string => {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -2174,6 +2182,10 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
         ...extraClassIds,
       ];
 
+      const manualAttendanceConfig: Record<string, Record<string, any>> =
+        institutionConfig?.exam_manual_attendance || {};
+      const yearById = new Map(academicYears.map((y) => [y.id, y]));
+
       for (const clsId of iterateClassIds) {
         const clsObj = classes.find((c) => c.id === clsId);
         const clsName =
@@ -2195,6 +2207,85 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
               (Number(normalizeDigitsToAscii(String(a.roll ?? ""))) || 999999) -
               (Number(normalizeDigitsToAscii(String(b.roll ?? ""))) || 999999),
           );
+
+        const resolvedManualAttByStudent = new Map<string, number>();
+        let classAttStatsMap: Record<string, string> = {};
+
+        if (criteria.kind !== "direct" && classStudents.length > 0) {
+          if (criteria.kind === "exam" || criteria.kind === "befaq") {
+            const examManualMap = manualAttendanceConfig?.[criteria.sourceId] || {};
+            classStudents.forEach((student) => {
+              const rawManual = examManualMap[student.id];
+              if (
+                rawManual !== undefined &&
+                rawManual !== null &&
+                String(rawManual).trim() !== ""
+              ) {
+                resolvedManualAttByStudent.set(
+                  student.id,
+                  parseAttendancePct(rawManual),
+                );
+              }
+            });
+          } else {
+            const constituentExams = Array.isArray(criteria.meta?.exams)
+              ? criteria.meta.exams
+              : [];
+            if (constituentExams.length > 0) {
+              classStudents.forEach((student) => {
+                let sum = 0;
+                let count = 0;
+                constituentExams.forEach((ex: any) => {
+                  const exId = ex?.exam_id ? String(ex.exam_id) : "";
+                  if (!exId) return;
+                  const rawManual = manualAttendanceConfig?.[exId]?.[student.id];
+                  if (
+                    rawManual !== undefined &&
+                    rawManual !== null &&
+                    String(rawManual).trim() !== ""
+                  ) {
+                    sum += parseAttendancePct(rawManual);
+                    count += 1;
+                  }
+                });
+                if (count > 0) {
+                  resolvedManualAttByStudent.set(student.id, sum / count);
+                }
+              });
+            }
+          }
+
+          const missingAttStudentIds = classStudents
+            .filter((s) => !resolvedManualAttByStudent.has(s.id))
+            .map((s) => s.id)
+            .filter(Boolean);
+
+          if (missingAttStudentIds.length > 0) {
+            const sourceYearId =
+              criteria.meta?.academic_year_id || currentYear?.id || null;
+            const sourceYearObj = sourceYearId
+              ? yearById.get(sourceYearId) || (currentYear?.id === sourceYearId ? currentYear : null)
+              : null;
+            try {
+              classAttStatsMap = await fetchExamAttendanceStats({
+                supabase,
+                institutionId: institution.id,
+                studentIds: missingAttStudentIds,
+                classId: clsId,
+                academicYearId: sourceYearId,
+                startDate: sourceYearObj?.start_date || null,
+                endDate: sourceYearObj?.end_date || null,
+                includePercentSign: false,
+              });
+            } catch (attErr) {
+              console.warn(
+                "[AcademicYearManager] Failed fetching attendance stats for promotion tie-breaker:",
+                attErr,
+              );
+              classAttStatsMap = {};
+            }
+          }
+        }
 
         for (const student of classStudents) {
           const intendedNextClassId =
@@ -2282,6 +2373,13 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
                 : "promoted"
             : "retained";
 
+          const attendancePct =
+            criteria.kind === "direct"
+              ? 0
+              : resolvedManualAttByStudent.has(student.id)
+                ? (resolvedManualAttByStudent.get(student.id) ?? 0)
+                : parseAttendancePct(classAttStatsMap[student.id]);
+
           rawPromotions.push({
             selected: true,
             student_id: student.id,
@@ -2304,6 +2402,7 @@ export const AcademicYearManager: React.FC<AcademicYearManagerProps> = ({
             total_obtained: evalResult.totalObtained,
             total_full: evalResult.totalFull,
             gpa: evalResult.gpa,
+            attendance_pct: attendancePct,
             failed_subjects: evalResult.failedSubjects,
             has_exam: evalResult.hasExam,
             criteria_label: criteria.label || "",

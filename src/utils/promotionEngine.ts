@@ -488,6 +488,10 @@ export function assignMeritAndRolls<T extends Record<string, any>>(
       const pctDiff =
         toSafeNumber(b.percentage_num) - toSafeNumber(a.percentage_num);
       if (Math.abs(pctDiff) > 0.0001) return pctDiff;
+
+      const attDiff =
+        toSafeNumber(b.attendance_pct) - toSafeNumber(a.attendance_pct);
+      if (Math.abs(attDiff) > 0.0001) return attDiff;
     }
 
     const rollA = Number(normalizeDigitsToAscii(String(a.roll ?? ""))) || 999999;
