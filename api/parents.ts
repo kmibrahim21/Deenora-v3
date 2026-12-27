@@ -898,44 +898,373 @@ export default async function handler(req, res) {
 
     console.log(`Parents API: Found student ${student.student_name} (${student.id})`);
 
-    if (action === 'login' || action === 'data') {
-      // Fetch everything for this student
+    const buildSiblingOrFilter = (): string => {
+      const qPhoneEnSib = toEnDigits(qPhone);
+      const qPhoneBnSib = toBnDigits(qPhoneEnSib);
+      const cleanPhoneSib = qPhoneEnSib.replace(/\D/g, '');
+      const last10Digits = cleanPhoneSib.slice(-10);
+      const sPhone = toEnDigits(student.guardian_phone || '').replace(/\D/g, '').slice(-10);
+      const sPhone2 = toEnDigits(student.guardian_phone_2 || '').replace(/\D/g, '').slice(-10);
+
+      const conds = new Set<string>();
+      for (const p of [qPhoneEnSib, qPhoneBnSib]) {
+        const safeP = sanitizeOrFilterValue(p);
+        if (safeP) {
+          conds.add(`guardian_phone.eq.${safeP}`);
+          conds.add(`guardian_phone_2.eq.${safeP}`);
+        }
+      }
+      for (const tail of [last10Digits, sPhone, sPhone2]) {
+        if (tail) {
+          const tailBn = toBnDigits(tail);
+          conds.add(`guardian_phone.ilike.%${tail}`);
+          conds.add(`guardian_phone_2.ilike.%${tail}`);
+          conds.add(`guardian_phone.ilike.%${tailBn}`);
+          conds.add(`guardian_phone_2.ilike.%${tailBn}`);
+        }
+      }
+      return Array.from(conds).join(',');
+    };
+
+    // FAST PATH: Lightweight login response (< 1s) — ParentPortal fetches full dashboard via /api/parents/data
+    if (action === 'login') {
+      const authorizedSet = new Set<string>([String(student.id)]);
+      try {
+        const siblingOrFilter = buildSiblingOrFilter();
+        if (siblingOrFilter) {
+          const { data: siblingIdRows } = await supabase
+            .from('students')
+            .select('id')
+            .or(siblingOrFilter)
+            .eq('is_active', true)
+            .limit(20);
+          (siblingIdRows || []).forEach((row: any) => {
+            if (row?.id) authorizedSet.add(String(row.id));
+          });
+        }
+      } catch (sibIdErr) {
+        console.warn('Parents API: lightweight sibling ID lookup skipped:', sibIdErr);
+      }
+
+      const parentToken = signParentToken({
+        phone: student.guardian_phone || qPhone,
+        institution_id: student.institution_id,
+        student_ids: Array.from(authorizedSet),
+      });
+      setParentSessionCookie(res, parentToken);
+
+      return res.status(200).json({
+        parent_token: parentToken,
+        student: {
+          id: student.id,
+          student_name: student.student_name,
+          guardian_phone: student.guardian_phone || qPhone,
+          registration_number: student.registration_number,
+          institution_id: student.institution_id,
+          class_id: student.class_id,
+        },
+        institution: {
+          id: student.institutions?.id || student.institution_id,
+          name: student.institutions?.name || '',
+          logo_url: student.institutions?.logo_url || '',
+          phone: student.institutions?.phone || '',
+        },
+      });
+    }
+
+    if (action === 'data') {
       const studentId = student.id;
+      const MAX_INLINE_DATA_URI_LEN = 50 * 1024;
+      const stripLargeDataUris = (value: any, depth = 0): any => {
+        if (depth > 5 || value === null || value === undefined) return value;
+        if (typeof value === 'string') {
+          if (value.length > MAX_INLINE_DATA_URI_LEN && /^data:(image|audio|video|application)\//i.test(value)) {
+            return '';
+          }
+          if (value.length > MAX_INLINE_DATA_URI_LEN && (value.startsWith('{') || value.startsWith('['))) {
+            try {
+              const parsed = JSON.parse(value);
+              return JSON.stringify(stripLargeDataUris(parsed, depth + 1));
+            } catch {
+              return value.replace(
+                /data:(image|audio|video|application)\/[a-zA-Z0-9.+_-]+;base64,[A-Za-z0-9+/=]{50000,}/gi,
+                ''
+              );
+            }
+          }
+          return value;
+        }
+        if (Array.isArray(value)) {
+          return value.map((item) => stripLargeDataUris(item, depth + 1));
+        }
+        if (typeof value === 'object') {
+          const out: Record<string, any> = {};
+          for (const [k, v] of Object.entries(value)) {
+            out[k] = stripLargeDataUris(v, depth + 1);
+          }
+          return out;
+        }
+        return value;
+      };
 
-      // 1. Attendance
-      const { data: attendance } = await supabase
-        .from('attendance')
-        .select('*')
-        .eq('student_id', studentId)
-        .order('date', { ascending: false });
+      const todayString = new Date().toISOString().split('T')[0];
+      const siblingOrFilter = buildSiblingOrFilter();
 
-      // 2. Fees
-      const { data: fees } = await supabase
-        .from('fees')
-        .select('*')
-        .eq('student_id', studentId)
-        .order('month', { ascending: false });
+      // Build notification OR filter (EN + BN digits)
+      const cleanNotifPhone = toEnDigits(qPhone).replace(/\D/g, '');
+      const last10Notif = cleanNotifPhone.slice(-10);
+      const last10NotifBn = toBnDigits(last10Notif);
+      const notifConds = new Set<string>();
+      if (student.id) notifConds.add(`student_id.eq.${student.id}`);
+      const safeNotifPhone = sanitizeOrFilterValue(toEnDigits(qPhone));
+      const safeNotifPhoneBn = sanitizeOrFilterValue(toBnDigits(toEnDigits(qPhone)));
+      if (safeNotifPhone) notifConds.add(`guardian_phone.eq.${safeNotifPhone}`);
+      if (safeNotifPhoneBn) notifConds.add(`guardian_phone.eq.${safeNotifPhoneBn}`);
+      if (last10Notif) notifConds.add(`guardian_phone.ilike.%${last10Notif}`);
+      if (last10NotifBn) notifConds.add(`guardian_phone.ilike.%${last10NotifBn}`);
+      if (student.guardian_phone) {
+        const safeStoredPhone = sanitizeOrFilterValue(student.guardian_phone);
+        if (safeStoredPhone) notifConds.add(`guardian_phone.eq.${safeStoredPhone}`);
+      }
+      const notifOrFilter = Array.from(notifConds).join(',');
 
-      // 2.1 Fee Structures & Settings (New for correct calculations)
+      // Fee structures query builder
       let feeStructuresQuery = supabase
         .from('fee_structures')
         .select('*')
         .eq('institution_id', student.institution_id);
+      feeStructuresQuery = student.class_id
+        ? feeStructuresQuery.or(`class_id.eq.${student.class_id},class_id.is.null`)
+        : feeStructuresQuery.is('class_id', null);
 
-      if (student.class_id) {
-        feeStructuresQuery = feeStructuresQuery.or(`class_id.eq.${student.class_id},class_id.is.null`);
-      } else {
-        feeStructuresQuery = feeStructuresQuery.is('class_id', null);
-      }
+      // Parallel independent top-level queries
+      const fetchBefaqRows = async (): Promise<{ rows: any[]; table: 'befaq_results' | 'befaq_exam_marks' }> => {
+        try {
+          const { data: befaqData, error: befaqErr } = await supabase
+            .from('befaq_results')
+            .select('*, befaq_exams(exam_name, exam_year, created_at, is_published, institution_id, marhala_id, academic_year_id), befaq_subjects(subject_name, total_marks, passing_marks)')
+            .eq('student_id', studentId);
+          if (!befaqErr && Array.isArray(befaqData) && befaqData.length > 0) {
+            return { rows: befaqData, table: 'befaq_results' };
+          }
+          const { data: altBefaqData, error: altBefaqErr } = await supabase
+            .from('befaq_exam_marks')
+            .select('*, befaq_exams(exam_name, exam_year, created_at, is_published, institution_id, marhala_id, academic_year_id), befaq_subjects(subject_name, total_marks, passing_marks)')
+            .eq('student_id', studentId);
+          if (!altBefaqErr && Array.isArray(altBefaqData) && altBefaqData.length > 0) {
+            return { rows: altBefaqData, table: 'befaq_exam_marks' };
+          }
+        } catch (befaqFetchErr) {
+          console.warn('Parents API: optional befaq marks lookup skipped:', befaqFetchErr);
+        }
+        return { rows: [], table: 'befaq_results' };
+      };
 
-      const { data: feeStructures } = await feeStructuresQuery;
+      const fetchSchoolRows = async (): Promise<any[]> => {
+        try {
+          let schoolRes: any = await supabase
+            .from('exam_marks')
+            .select('*, exams(exam_name, exam_date, created_at, is_published, institution_id, class_id, academic_year_id), exam_subjects(id, subject_name, full_marks, pass_marks, cq_full_marks, mcq_full_marks, practical_full_marks, ct_full_marks, cq_pass_marks, mcq_pass_marks, practical_pass_marks, ct_pass_marks, is_optional, pair_with_id, sort_order)')
+            .eq('student_id', studentId);
+          if (schoolRes.error && isMissingColErr(schoolRes.error)) {
+            schoolRes = await supabase
+              .from('exam_marks')
+              .select('*, exams(exam_name, exam_date, created_at, is_published, institution_id, class_id, academic_year_id), exam_subjects(id, subject_name, full_marks, pass_marks, cq_full_marks, mcq_full_marks, practical_full_marks, cq_pass_marks, mcq_pass_marks, practical_pass_marks, is_optional, pair_with_id, sort_order)')
+              .eq('student_id', studentId);
+          }
+          if (schoolRes.error && isMissingColErr(schoolRes.error)) {
+            schoolRes = await supabase
+              .from('exam_marks')
+              .select('*, exams(exam_name, exam_date, is_published, institution_id, class_id), exam_subjects(id, subject_name, full_marks, pass_marks, is_optional, pair_with_id)')
+              .eq('student_id', studentId);
+          }
+          if (schoolRes.error && isMissingColErr(schoolRes.error)) {
+            schoolRes = await supabase
+              .from('exam_marks')
+              .select('*, exams(exam_name, exam_date, is_published, institution_id), exam_subjects(subject_name, full_marks, pass_marks)')
+              .eq('student_id', studentId);
+          }
+          if (!schoolRes.error && Array.isArray(schoolRes.data)) {
+            return schoolRes.data;
+          }
+        } catch (schoolFetchErr) {
+          console.warn('Parents API: exam_marks lookup error:', schoolFetchErr);
+        }
+        return [];
+      };
 
-      const { data: studentFeeSettings } = await supabase
-        .from('student_fee_settings')
-        .select('*')
-        .eq('student_id', studentId);
+      const safeRun = async <T>(label: string, fn: () => Promise<T>, fallback: T): Promise<T> => {
+        try {
+          return await fn();
+        } catch (err) {
+          console.warn(`Parents API: ${label} error:`, err);
+          return fallback;
+        }
+      };
 
-      // 3. Exam Results (Fetch and merge BOTH Befaq and standard exam_marks with exact Institution calculation rules)
+      const [
+        attendanceRes,
+        feesRes,
+        feeStructuresRes,
+        studentFeeSettingsRes,
+        studentsInClassRes,
+        befaqFetchResult,
+        schoolRows,
+        rawNoticesRes,
+        fbRes,
+        classTotalRes,
+        upcomingEventsRes,
+        siblingsRes,
+        notifRes,
+        hifzRes,
+        hostelAllocRes,
+        hostelLeaveRes,
+      ] = await Promise.all([
+        supabase
+          .from('attendance')
+          .select('*')
+          .eq('student_id', studentId)
+          .order('date', { ascending: false }),
+        supabase
+          .from('fees')
+          .select('*')
+          .eq('student_id', studentId)
+          .order('month', { ascending: false }),
+        feeStructuresQuery,
+        supabase
+          .from('student_fee_settings')
+          .select('*')
+          .eq('student_id', studentId),
+        student.class_id
+          ? supabase
+              .from('students')
+              .select('id, roll, academic_year_id')
+              .eq('class_id', student.class_id)
+              .eq('institution_id', student.institution_id)
+          : Promise.resolve({ data: [] as any[] }),
+        fetchBefaqRows(),
+        fetchSchoolRows(),
+        supabase
+          .from('messages')
+          .select('*')
+          .eq('institution_id', student.institution_id)
+          .is('conversation_id', null)
+          .or('class_name.is.null,and(class_name.neq.__PARENT_FEEDBACK__,class_name.neq.__PUBLIC_PAYMENT__)')
+          .order('created_at', { ascending: false })
+          .limit(30),
+        safeRun(
+          'parentFeedbacks',
+          async () =>
+            await supabase
+              .from('messages')
+              .select('*')
+              .eq('institution_id', student.institution_id)
+              .eq('class_name', '__PARENT_FEEDBACK__')
+              .order('created_at', { ascending: false })
+              .limit(50),
+          { data: [] as any[] }
+        ),
+        student.class_id
+          ? supabase
+              .from('students')
+              .select('*', { count: 'exact', head: true })
+              .eq('class_id', student.class_id)
+          : Promise.resolve({ count: 0 }),
+        supabase
+          .from('calendar_events')
+          .select('*')
+          .eq('institution_id', student.institution_id)
+          .gte('event_date', todayString)
+          .order('event_date', { ascending: true })
+          .limit(10),
+        siblingOrFilter
+          ? safeRun(
+              'siblings',
+              async () =>
+                await supabase
+                  .from('students')
+                  .select('id, student_name, name_en, roll, registration_number, admission_number, photo_url, class_id, is_active, institution_id, guardian_phone, guardian_phone_2, section, classes(id, class_name), institutions(id, name, logo_url, is_active, config_json, phone)')
+                  .or(siblingOrFilter)
+                  .eq('is_active', true)
+                  .order('roll', { ascending: true }),
+              { data: [] as any[] }
+            )
+          : Promise.resolve({ data: [] as any[] }),
+        notifOrFilter
+          ? safeRun(
+              'notifications',
+              async () =>
+                await supabase
+                  .from('app_notifications')
+                  .select('*')
+                  .or(notifOrFilter)
+                  .order('created_at', { ascending: false })
+                  .limit(50),
+              { data: [] as any[] }
+            )
+          : Promise.resolve({ data: [] as any[] }),
+        safeRun(
+          'hifz_records',
+          async () =>
+            await supabase
+              .from('hifz_records')
+              .select('*')
+              .eq('student_id', studentId)
+              .eq('institution_id', student.institution_id)
+              .order('record_date', { ascending: false })
+              .limit(180),
+          { data: [] as any[] }
+        ),
+        safeRun(
+          'hostel_allocations',
+          async () =>
+            await supabase
+              .from('hostel_allocations')
+              .select('id, institution_id, student_id, room_id, seat_number, residential_type, fee_category, monthly_boarding_fee, status, allocated_at')
+              .eq('student_id', studentId)
+              .eq('institution_id', student.institution_id)
+              .eq('status', 'active')
+              .order('created_at', { ascending: false })
+              .limit(2),
+          { data: [] as any[] }
+        ),
+        safeRun(
+          'hostel_leaves',
+          async () =>
+            await supabase
+              .from('hostel_leaves')
+              .select('*')
+              .eq('student_id', studentId)
+              .eq('institution_id', student.institution_id)
+              .order('created_at', { ascending: false })
+              .limit(10),
+          { data: [] as any[] }
+        ),
+      ]);
+
+      const attendance = attendanceRes.data;
+      const fees = feesRes.data;
+      const feeStructures = feeStructuresRes.data;
+      const studentFeeSettings = studentFeeSettingsRes.data;
+      const classStudentsList: Array<{ id: string; roll: any; academic_year_id?: string | null }> = Array.isArray(studentsInClassRes.data)
+        ? studentsInClassRes.data
+        : [];
+      const classStudentIds: string[] = classStudentsList.map((s) => s.id);
+      const classStudentRollMap = new Map<string, number>();
+      classStudentsList.forEach((s) => {
+        classStudentRollMap.set(s.id, parseInt(String(s.roll ?? '0'), 10) || 0);
+      });
+
+      const befaqRows = befaqFetchResult.rows;
+      const befaqMarksTable = befaqFetchResult.table;
+      const rawNotices = rawNoticesRes.data;
+      const classTotal = classTotalRes.count;
+      const upcomingEvents = upcomingEventsRes.data;
+      const notifications: any[] = Array.isArray(notifRes.data) ? notifRes.data : [];
+      const hifzRecords: any[] = Array.isArray(hifzRes.data) ? hifzRes.data : [];
+      const hostelLeaves: any[] = Array.isArray(hostelLeaveRes.data) ? hostelLeaveRes.data : [];
+
+      // 3. Exam Results (Merge Befaq & School marks)
       type NormalizedResultRow = {
         source: 'befaq' | 'school';
         exam_id: string;
@@ -950,53 +1279,6 @@ export default async function handler(req, res) {
       };
 
       const mergedResultRows: NormalizedResultRow[] = [];
-      let befaqSubjectsAll: any[] = [];
-      let schoolSubjectsAll: any[] = [];
-      const befaqClassPeerMarks = new Map<string, Map<string, Map<string, any>>>();
-      const schoolClassPeerMarks = new Map<string, Map<string, Map<string, any>>>();
-
-      // Fetch class peers once (id + roll + academic_year_id for accurate tie-breaking & rank matching)
-      let classStudentsList: Array<{ id: string; roll: any; academic_year_id?: string | null }> = [];
-      let classStudentIds: string[] = [];
-      const classStudentRollMap = new Map<string, number>();
-      if (student.class_id) {
-        const { data: studentsInClass } = await supabase
-          .from('students')
-          .select('id, roll, academic_year_id')
-          .eq('class_id', student.class_id)
-          .eq('institution_id', student.institution_id);
-        classStudentsList = Array.isArray(studentsInClass) ? studentsInClass : [];
-        classStudentIds = classStudentsList.map((s) => s.id);
-        classStudentsList.forEach((s) => {
-          classStudentRollMap.set(s.id, parseInt(String(s.roll ?? '0'), 10) || 0);
-        });
-      }
-
-      // 3A. Fetch Befaq results (befaq_results, with safe fallback to befaq_exam_marks if table exists)
-      let befaqRows: any[] = [];
-      let befaqMarksTable: 'befaq_results' | 'befaq_exam_marks' = 'befaq_results';
-      try {
-        const { data: befaqData, error: befaqErr } = await supabase
-          .from('befaq_results')
-          .select('*, befaq_exams(exam_name, exam_year, created_at, is_published, institution_id, marhala_id, academic_year_id), befaq_subjects(subject_name, total_marks, passing_marks)')
-          .eq('student_id', studentId);
-        if (!befaqErr && Array.isArray(befaqData) && befaqData.length > 0) {
-          befaqRows = befaqData;
-          befaqMarksTable = 'befaq_results';
-        } else {
-          const { data: altBefaqData, error: altBefaqErr } = await supabase
-            .from('befaq_exam_marks')
-            .select('*, befaq_exams(exam_name, exam_year, created_at, is_published, institution_id, marhala_id, academic_year_id), befaq_subjects(subject_name, total_marks, passing_marks)')
-            .eq('student_id', studentId);
-          if (!altBefaqErr && Array.isArray(altBefaqData) && altBefaqData.length > 0) {
-            befaqRows = altBefaqData;
-            befaqMarksTable = 'befaq_exam_marks';
-          }
-        }
-      } catch (befaqFetchErr) {
-        console.warn('Parents API: optional befaq marks lookup skipped:', befaqFetchErr);
-      }
-
       befaqRows.forEach(r => {
         const examRec = Array.isArray(r.befaq_exams) ? r.befaq_exams[0] : r.befaq_exams;
         const subRec = Array.isArray(r.befaq_subjects) ? r.befaq_subjects[0] : r.befaq_subjects;
@@ -1015,71 +1297,6 @@ export default async function handler(req, res) {
           });
         }
       });
-
-      const befaqExamIds = Array.from(new Set(befaqRows.map(r => r.exam_id).filter(Boolean)));
-      if (befaqExamIds.length > 0) {
-        try {
-          const { data: subjects } = await supabase
-            .from('befaq_subjects')
-            .select('*')
-            .in('exam_id', befaqExamIds);
-          befaqSubjectsAll = subjects || [];
-
-          if (classStudentIds.length > 0) {
-            const { data: classMarks } = await supabase
-              .from(befaqMarksTable)
-              .select('student_id, exam_id, subject_id, marks_obtained')
-              .in('exam_id', befaqExamIds)
-              .in('student_id', classStudentIds);
-
-            classMarks?.forEach((m: any) => {
-              if (!befaqClassPeerMarks.has(m.exam_id)) {
-                befaqClassPeerMarks.set(m.exam_id, new Map());
-              }
-              const byStudent = befaqClassPeerMarks.get(m.exam_id)!;
-              if (!byStudent.has(m.student_id)) {
-                byStudent.set(m.student_id, new Map());
-              }
-              byStudent.get(m.student_id)!.set(m.subject_id, m);
-            });
-          }
-        } catch (befaqMetaErr) {
-          console.warn('Parents API: befaq subjects/ranks fetch error:', befaqMetaErr);
-        }
-      }
-
-      // 3B. Always also fetch standard exam_marks (exams + exam_subjects with full optional/paired/component fields)
-      let schoolRows: any[] = [];
-      try {
-        let schoolRes: any = await supabase
-          .from('exam_marks')
-          .select('*, exams(exam_name, exam_date, created_at, is_published, institution_id, class_id, academic_year_id), exam_subjects(id, subject_name, full_marks, pass_marks, cq_full_marks, mcq_full_marks, practical_full_marks, ct_full_marks, cq_pass_marks, mcq_pass_marks, practical_pass_marks, ct_pass_marks, is_optional, pair_with_id, sort_order)')
-          .eq('student_id', studentId);
-        if (schoolRes.error && isMissingColErr(schoolRes.error)) {
-          schoolRes = await supabase
-            .from('exam_marks')
-            .select('*, exams(exam_name, exam_date, created_at, is_published, institution_id, class_id, academic_year_id), exam_subjects(id, subject_name, full_marks, pass_marks, cq_full_marks, mcq_full_marks, practical_full_marks, cq_pass_marks, mcq_pass_marks, practical_pass_marks, is_optional, pair_with_id, sort_order)')
-            .eq('student_id', studentId);
-        }
-        if (schoolRes.error && isMissingColErr(schoolRes.error)) {
-          schoolRes = await supabase
-            .from('exam_marks')
-            .select('*, exams(exam_name, exam_date, is_published, institution_id, class_id), exam_subjects(id, subject_name, full_marks, pass_marks, is_optional, pair_with_id)')
-            .eq('student_id', studentId);
-        }
-        if (schoolRes.error && isMissingColErr(schoolRes.error)) {
-          schoolRes = await supabase
-            .from('exam_marks')
-            .select('*, exams(exam_name, exam_date, is_published, institution_id), exam_subjects(subject_name, full_marks, pass_marks)')
-            .eq('student_id', studentId);
-        }
-        if (!schoolRes.error && Array.isArray(schoolRes.data)) {
-          schoolRows = schoolRes.data;
-        }
-      } catch (schoolFetchErr) {
-        console.warn('Parents API: exam_marks lookup error:', schoolFetchErr);
-      }
-
       schoolRows.forEach(r => {
         const examRec = Array.isArray(r.exams) ? r.exams[0] : r.exams;
         const subRec = Array.isArray(r.exam_subjects) ? r.exam_subjects[0] : r.exam_subjects;
@@ -1099,62 +1316,112 @@ export default async function handler(req, res) {
         }
       });
 
+      const befaqExamIds = Array.from(new Set(befaqRows.map(r => r.exam_id).filter(Boolean)));
       const schoolExamIds = Array.from(new Set(schoolRows.map(r => r.exam_id).filter(Boolean)));
-      if (schoolExamIds.length > 0) {
-        try {
-          const { data: subjects } = await supabase
-            .from('exam_subjects')
-            .select('*')
-            .in('exam_id', schoolExamIds);
-          schoolSubjectsAll = subjects || [];
+      const allocRows = Array.isArray(hostelAllocRes.data) ? hostelAllocRes.data : [];
+      const activeHostelAlloc = allocRows.length > 0
+        ? (allocRows.find((a: any) => !!a.room_id) || allocRows[0])
+        : null;
 
-          if (classStudentIds.length > 0) {
-            let classMarksRes: any = await supabase
-              .from('exam_marks')
-              .select('student_id, exam_id, subject_id, marks_obtained, cq_marks, mcq_marks, practical_marks, ct_marks')
-              .in('exam_id', schoolExamIds)
-              .in('student_id', classStudentIds);
-            if (classMarksRes.error && isMissingColErr(classMarksRes.error)) {
-              classMarksRes = await supabase
-                .from('exam_marks')
-                .select('student_id, exam_id, subject_id, marks_obtained, cq_marks, mcq_marks, practical_marks')
-                .in('exam_id', schoolExamIds)
-                .in('student_id', classStudentIds);
-            }
-            if (classMarksRes.error && isMissingColErr(classMarksRes.error)) {
-              classMarksRes = await supabase
-                .from('exam_marks')
-                .select('student_id, exam_id, subject_id, marks_obtained')
-                .in('exam_id', schoolExamIds)
-                .in('student_id', classStudentIds);
-            }
+      // Parallel dependent queries (exam subjects, peer marks for ranking, hostel room details)
+      const [befaqMetaRes, schoolMetaRes, hostelRoomRes] = await Promise.all([
+        befaqExamIds.length > 0
+          ? safeRun(
+              'befaq subjects/ranks',
+              async () => {
+                const [subRes, marksRes] = await Promise.all([
+                  supabase.from('befaq_subjects').select('*').in('exam_id', befaqExamIds),
+                  classStudentIds.length > 0
+                    ? supabase
+                        .from(befaqMarksTable)
+                        .select('student_id, exam_id, subject_id, marks_obtained')
+                        .in('exam_id', befaqExamIds)
+                        .in('student_id', classStudentIds)
+                    : Promise.resolve({ data: [] as any[] }),
+                ]);
+                return { subjects: subRes.data || [], classMarks: marksRes.data || [] };
+              },
+              { subjects: [] as any[], classMarks: [] as any[] }
+            )
+          : Promise.resolve({ subjects: [] as any[], classMarks: [] as any[] }),
+        schoolExamIds.length > 0
+          ? safeRun(
+              'school subjects/ranks',
+              async () => {
+                const fetchSchoolPeerMarks = async () => {
+                  if (classStudentIds.length === 0) return [];
+                  let classMarksRes: any = await supabase
+                    .from('exam_marks')
+                    .select('student_id, exam_id, subject_id, marks_obtained, cq_marks, mcq_marks, practical_marks, ct_marks')
+                    .in('exam_id', schoolExamIds)
+                    .in('student_id', classStudentIds);
+                  if (classMarksRes.error && isMissingColErr(classMarksRes.error)) {
+                    classMarksRes = await supabase
+                      .from('exam_marks')
+                      .select('student_id, exam_id, subject_id, marks_obtained, cq_marks, mcq_marks, practical_marks')
+                      .in('exam_id', schoolExamIds)
+                      .in('student_id', classStudentIds);
+                  }
+                  if (classMarksRes.error && isMissingColErr(classMarksRes.error)) {
+                    classMarksRes = await supabase
+                      .from('exam_marks')
+                      .select('student_id, exam_id, subject_id, marks_obtained')
+                      .in('exam_id', schoolExamIds)
+                      .in('student_id', classStudentIds);
+                  }
+                  return classMarksRes.data || [];
+                };
+                const [subRes, classMarks] = await Promise.all([
+                  supabase.from('exam_subjects').select('*').in('exam_id', schoolExamIds),
+                  fetchSchoolPeerMarks(),
+                ]);
+                return { subjects: subRes.data || [], classMarks };
+              },
+              { subjects: [] as any[], classMarks: [] as any[] }
+            )
+          : Promise.resolve({ subjects: [] as any[], classMarks: [] as any[] }),
+        activeHostelAlloc?.room_id
+          ? safeRun(
+              'hostel_rooms',
+              async () =>
+                await supabase
+                  .from('hostel_rooms')
+                  .select('id, building_name, floor_name, room_number, room_title, warden_name, warden_phone')
+                  .eq('id', activeHostelAlloc.room_id)
+                  .eq('institution_id', student.institution_id)
+                  .maybeSingle(),
+              { data: null }
+            )
+          : Promise.resolve({ data: null }),
+      ]);
 
-            (classMarksRes.data || []).forEach((m: any) => {
-              if (!schoolClassPeerMarks.has(m.exam_id)) {
-                schoolClassPeerMarks.set(m.exam_id, new Map());
-              }
-              const byStudent = schoolClassPeerMarks.get(m.exam_id)!;
-              if (!byStudent.has(m.student_id)) {
-                byStudent.set(m.student_id, new Map());
-              }
-              byStudent.get(m.student_id)!.set(m.subject_id, m);
-            });
+      const befaqSubjectsAll: any[] = befaqMetaRes.subjects;
+      const schoolSubjectsAll: any[] = schoolMetaRes.subjects;
+      const befaqClassPeerMarks = new Map<string, Map<string, Map<string, any>>>();
+      const schoolClassPeerMarks = new Map<string, Map<string, Map<string, any>>>();
+
+      befaqMetaRes.classMarks.forEach((m: any) => {
+        if (!befaqClassPeerMarks.has(m.exam_id)) befaqClassPeerMarks.set(m.exam_id, new Map());
+        const byStudent = befaqClassPeerMarks.get(m.exam_id)!;
+        if (!byStudent.has(m.student_id)) byStudent.set(m.student_id, new Map());
+        byStudent.get(m.student_id)!.set(m.subject_id, m);
+      });
+      schoolMetaRes.classMarks.forEach((m: any) => {
+        if (!schoolClassPeerMarks.has(m.exam_id)) schoolClassPeerMarks.set(m.exam_id, new Map());
+        const byStudent = schoolClassPeerMarks.get(m.exam_id)!;
+        if (!byStudent.has(m.student_id)) byStudent.set(m.student_id, new Map());
+        byStudent.get(m.student_id)!.set(m.subject_id, m);
+      });
+
+      const hostelAllocation: any = activeHostelAlloc
+        ? {
+            ...activeHostelAlloc,
+            room: hostelRoomRes.data || null,
+            hostel_rooms: hostelRoomRes.data || null,
           }
-        } catch (schoolMetaErr) {
-          console.warn('Parents API: school subjects/ranks fetch error:', schoolMetaErr);
-        }
-      }
+        : null;
 
-      // 4. Notices & Diaries (Filtered by student's class or all classes, strictly excluding private parent feedback, public payment notices, and chat messages)
-      const { data: rawNotices } = await supabase
-        .from('messages')
-        .select('*')
-        .eq('institution_id', student.institution_id)
-        .is('conversation_id', null)
-        .or('class_name.is.null,and(class_name.neq.__PARENT_FEEDBACK__,class_name.neq.__PUBLIC_PAYMENT__)')
-        .order('created_at', { ascending: false })
-        .limit(150);
-
+      // 4. Filter Notices & Diaries (latest 25, stripping large inline base64 data URIs > 50 KB)
       const studentClassName = (student.classes?.class_name || student.class_name || student.class || '').trim().toLowerCase();
       const studentClassId = String(student.class_id || student.classes?.id || '').trim().toLowerCase();
 
@@ -1171,7 +1438,7 @@ export default async function handler(req, res) {
           norm === 'সকলের জন্য' || 
           norm === 'সব' || 
           norm === 'সব শ্রেণি' || 
-          norm === 'সব শ্রেণী' ||
+          norm === 'সব শ্রেণী' || 
           norm === 'all parents' ||
           norm === 'all students'
         ) {
@@ -1192,108 +1459,69 @@ export default async function handler(req, res) {
         return false;
       };
 
-      const notices = (rawNotices || []).filter(n => {
-        try {
-          if (isFeedbackRecord(n)) return false;
+      const notices = (rawNotices || [])
+        .filter(n => {
+          try {
+            if (isFeedbackRecord(n)) return false;
 
-          const payload = parseMessagePayload(n.message);
-          if (isFeedbackRecord(n, payload)) return false;
+            const payload = parseMessagePayload(n.message);
+            if (isFeedbackRecord(n, payload)) return false;
 
-          if (payload && payload.status === 'draft') return false;
+            if (payload && payload.status === 'draft') return false;
 
-          const msgClass = (n.class_name || '').trim();
-          const targetClassGroup = (payload?.classGroup || payload?.target_class || payload?.class || '').trim();
+            const msgClass = (n.class_name || '').trim();
+            const targetClassGroup = (payload?.classGroup || payload?.target_class || payload?.class || '').trim();
 
-          // 1. Notice types (APP_NOTICE, APP_HOLIDAY, APP_PTM, APP_EVENT, APP_DIARY, all, সকলের জন্য)
-          if (
-            msgClass === 'APP_NOTICE' || 
-            msgClass === 'APP_HOLIDAY' || 
-            msgClass === 'APP_PTM' || 
-            msgClass === 'APP_EVENT' ||
-            msgClass === 'APP_DIARY' ||
-            msgClass === 'all' || 
-            msgClass === 'সকলের জন্য'
-          ) {
-            return isForStudentClass(targetClassGroup);
+            if (
+              msgClass === 'APP_NOTICE' || 
+              msgClass === 'APP_HOLIDAY' || 
+              msgClass === 'APP_PTM' || 
+              msgClass === 'APP_EVENT' || 
+              msgClass === 'APP_DIARY' ||
+              msgClass === 'all' || 
+              msgClass === 'সকলের জন্য'
+            ) {
+              return isForStudentClass(targetClassGroup);
+            }
+
+            if (msgClass.startsWith('APP_SYLLABUS_')) {
+              return isForStudentClass(msgClass.replace('APP_SYLLABUS_', '').trim());
+            }
+            if (msgClass.startsWith('APP_SUGGESTION_')) {
+              return isForStudentClass(msgClass.replace('APP_SUGGESTION_', '').trim());
+            }
+            if (msgClass.startsWith('APP_ROUTINE_')) {
+              return isForStudentClass(msgClass.replace('APP_ROUTINE_', '').trim());
+            }
+
+            return isForStudentClass(msgClass);
+          } catch {
+            return false;
           }
-
-                    // 2. Syllabus type (APP_SYLLABUS_...)
-          if (msgClass.startsWith('APP_SYLLABUS_')) {
-            const syllabusClass = msgClass.replace('APP_SYLLABUS_', '').trim();
-            return isForStudentClass(syllabusClass);
-          }
-          if (msgClass.startsWith('APP_SUGGESTION_')) {
-            const suggestionClass = msgClass.replace('APP_SUGGESTION_', '').trim();
-            return isForStudentClass(suggestionClass);
-          }
-
-          // 3. Routine type (APP_ROUTINE_...)
-          if (msgClass.startsWith('APP_ROUTINE_')) {
-            const routineClass = msgClass.replace('APP_ROUTINE_', '').trim();
-            return isForStudentClass(routineClass);
-          }
-
-          // 4. Diary / Specific class message (class_name is the target class)
-          return isForStudentClass(msgClass);
-        } catch (e) {
-          return false;
-        }
-      }).slice(0, 50);
+        })
+        .slice(0, 25)
+        .map((n) => stripLargeDataUris(n));
 
       // 4b. Private Parent Feedback & Complaint Box (Strictly isolated per verified student_id)
-      let parentFeedbacks: any[] = [];
-      try {
-        let fbRows: any[] = [];
-        const fbRes = await supabase
-          .from('messages')
-          .select('*')
-          .eq('institution_id', student.institution_id)
-          .eq('class_name', '__PARENT_FEEDBACK__')
-          .order('created_at', { ascending: false })
-          .limit(200);
-
-        if (Array.isArray(fbRes.data)) {
-          fbRows = fbRes.data;
-        }
-
-        parentFeedbacks = fbRows
-          .map((row: any) => {
-            const parsed = parseMessagePayload(row.message);
-            if (parsed?.type !== 'parent_feedback') return null;
-            if (String(parsed.student_id || '') !== String(student.id)) return null;
-            return {
-              id: row.id,
-              ...parsed,
-              created_at: parsed.created_at || row.created_at,
-              updated_at: row.updated_at || null,
-            };
-          })
-          .filter(Boolean)
-          .sort((a: any, b: any) => {
-            const tB = new Date(b.created_at || 0).getTime() || 0;
-            const tA = new Date(a.created_at || 0).getTime() || 0;
-            return tB - tA;
-          });
-      } catch (fbErr) {
-        console.warn('Error fetching parent feedbacks in parents API:', fbErr);
-      }
-
-      // 5. Class Total
-      const { count: classTotal } = await supabase
-        .from('students')
-        .select('*', { count: 'exact', head: true })
-        .eq('class_id', student.class_id);
-
-      // 6. Upcoming Events (from calendar_events + notices)
-      // Only fetch future events
-      const todayString = new Date().toISOString().split('T')[0];
-      const { data: upcomingEvents } = await supabase
-        .from('calendar_events')
-        .select('*')
-        .eq('institution_id', student.institution_id)
-        .gte('event_date', todayString)
-        .order('event_date', { ascending: true })
-        .limit(10);
+      const fbRows: any[] = Array.isArray(fbRes.data) ? fbRes.data : [];
+      const parentFeedbacks = fbRows
+        .map((row: any) => {
+          const parsed = parseMessagePayload(row.message);
+          if (parsed?.type !== 'parent_feedback') return null;
+          if (String(parsed.student_id || '') !== String(student.id)) return null;
+          return {
+            id: row.id,
+            ...parsed,
+            created_at: parsed.created_at || row.created_at,
+            updated_at: row.updated_at || null,
+          };
+        })
+        .filter(Boolean)
+        .sort((a: any, b: any) => {
+          const tB = new Date(b.created_at || 0).getTime() || 0;
+          const tA = new Date(a.created_at || 0).getTime() || 0;
+          return tB - tA;
+        });
 
       // Group merged results by exam using the EXACT same Institution evaluation & ranking rules
       const examMap = new Map<string, any>();
@@ -1391,7 +1619,6 @@ export default async function handler(req, res) {
           });
         }
 
-        // Preserve any marks whose subject record was joined on the mark row but missing from examSubjects
         studentMarkBySubId.forEach((mk, subId) => {
           if (usedSubIds.has(subId)) return;
           const subInfo = mk.subjectRecord || {};
@@ -1427,7 +1654,6 @@ export default async function handler(req, res) {
         return entries;
       };
 
-      // Evaluate student results & exact class merit ranking for each exam
       examMap.forEach((exam) => {
         const source: 'befaq' | 'school' = exam._source;
         const isBefaqExam = source === 'befaq';
@@ -1456,7 +1682,6 @@ export default async function handler(req, res) {
           return resultSystem === 'grading_optional' ? Boolean(fallbackIsOptional) : false;
         };
 
-        // Compute class highest per subject from peer marks
         const peerMapForExam = peerMarksPool.get(examId);
         const classHighestBySub = new Map<string, number>();
         if (peerMapForExam) {
@@ -1471,7 +1696,6 @@ export default async function handler(req, res) {
           });
         }
 
-        // Build and evaluate this student's entries
         const studentEntries = buildEntriesForStudent(source, examSubjects, exam._studentMarkMap);
         const studentEval = evaluateStudentExam({
           entries: studentEntries,
@@ -1525,7 +1749,6 @@ export default async function handler(req, res) {
         exam.division = studentEval.division;
         exam.result_mode = studentEval.result_mode;
 
-        // Calculate Merit Position using the EXACT same ranking & tie rules as Institution Result Engine
         if (peerMapForExam && peerMapForExam.size > 0) {
           const manualAttMap = config?.exam_manual_attendance?.[examId] || {};
           const rankedPeers = Array.from(peerMapForExam.entries())
@@ -1607,9 +1830,7 @@ export default async function handler(req, res) {
                   prev.pass_status === curr.pass_status &&
                   Math.abs(prev.total_marks - curr.total_marks) < 0.001;
               }
-              if (!isTie) {
-                currentRank++;
-              }
+              if (!isTie) currentRank++;
             }
             if (curr.student_id === studentId) {
               foundPosition = String(currentRank);
@@ -1621,9 +1842,7 @@ export default async function handler(req, res) {
           exam.position = '--';
         }
 
-        // Dynamic remarks based on accurate pass/fail
         exam.remarks = student.remarks || (studentEval.is_passed ? 'অভিনন্দন! চমৎকার ফলাফল।' : 'অধ্যবসায়ে মনোযোগী হও।');
-
         delete exam._source;
         delete exam._studentMarkMap;
       });
@@ -1634,72 +1853,41 @@ export default async function handler(req, res) {
         return tB - tA;
       });
 
-      // Lookup all children associated with this guardian phone (siblings)
+      // Build children[] without duplicating heavy institution objects
       let children: any[] = [];
-      try {
-        const qPhoneEnSib = toEnDigits(qPhone);
-        const qPhoneBnSib = toBnDigits(qPhoneEnSib);
-        const cleanPhoneSib = qPhoneEnSib.replace(/\D/g, '');
-        const last10Digits = cleanPhoneSib.slice(-10);
-        const sPhone = toEnDigits(student.guardian_phone || '').replace(/\D/g, '').slice(-10);
-        const sPhone2 = toEnDigits(student.guardian_phone_2 || '').replace(/\D/g, '').slice(-10);
-
-        const conds = new Set<string>();
-        for (const p of [qPhoneEnSib, qPhoneBnSib]) {
-          const safeP = sanitizeOrFilterValue(p);
-          if (safeP) {
-            conds.add(`guardian_phone.eq.${safeP}`);
-            conds.add(`guardian_phone_2.eq.${safeP}`);
+      const siblings = siblingsRes.data;
+      if (siblings && siblings.length > 0) {
+        const activeSiblings = siblings.filter((s: any) => {
+          if (s.institutions?.is_active === false) return false;
+          let cfg: any = s.institutions?.config_json || {};
+          if (typeof cfg === 'string') {
+            try { cfg = JSON.parse(cfg); } catch { cfg = {}; }
           }
-        }
-        for (const tail of [last10Digits, sPhone, sPhone2]) {
-          if (tail) {
-            const tailBn = toBnDigits(tail);
-            conds.add(`guardian_phone.ilike.%${tail}`);
-            conds.add(`guardian_phone_2.ilike.%${tail}`);
-            conds.add(`guardian_phone.ilike.%${tailBn}`);
-            conds.add(`guardian_phone_2.ilike.%${tailBn}`);
-          }
-        }
+          return cfg.modules?.parent_portal !== false;
+        });
 
-        const orFilter = Array.from(conds).join(',');
-
-        const { data: siblings } = await supabase
-          .from('students')
-          .select('id, student_name, name_en, roll, registration_number, admission_number, photo_url, class_id, is_active, institution_id, guardian_phone, guardian_phone_2, section, classes(id, class_name), institutions(id, name, logo_url, is_active, config_json, phone)')
-          .or(orFilter)
-          .eq('is_active', true)
-          .order('roll', { ascending: true });
-
-        if (siblings && siblings.length > 0) {
-          const activeSiblings = siblings.filter((s: any) => {
-            if (s.institutions?.is_active === false) return false;
-            let cfg: any = s.institutions?.config_json || {};
-            if (typeof cfg === 'string') {
-              try { cfg = JSON.parse(cfg); } catch (e) { cfg = {}; }
-            }
-            return cfg.modules?.parent_portal !== false;
-          });
-
-          children = activeSiblings.map((s: any) => ({
-            id: s.id,
-            student_name: s.student_name,
-            name_en: s.name_en,
-            roll: s.roll,
-            registration_number: s.registration_number,
-            admission_number: s.admission_number,
-            class_id: s.class_id,
-            class_name: s.classes?.class_name || '',
-            section: s.section || '',
-            photo_url: s.photo_url,
-            institution_id: s.institution_id,
-            institution_name: s.institutions?.name || '',
-            institution_logo: s.institutions?.logo_url || '',
-            guardian_phone: s.guardian_phone || qPhone
-          }));
-        }
-      } catch (childErr) {
-        console.warn('Error fetching siblings in parents API:', childErr);
+        children = activeSiblings.map((s: any) => ({
+          id: s.id,
+          student_name: s.student_name,
+          name_en: s.name_en,
+          roll: s.roll,
+          registration_number: s.registration_number,
+          admission_number: s.admission_number,
+          class_id: s.class_id,
+          class_name: s.classes?.class_name || '',
+          section: s.section || '',
+          photo_url: s.photo_url,
+          institution_id: s.institution_id,
+          institution_name: s.institutions?.name || '',
+          institution_logo: s.institutions?.logo_url || '',
+          guardian_phone: s.guardian_phone || qPhone,
+          institutions: {
+            id: s.institutions?.id || s.institution_id,
+            name: s.institutions?.name || '',
+            logo_url: s.institutions?.logo_url || '',
+            phone: s.institutions?.phone || '',
+          },
+        }));
       }
 
       const currentChildObj = {
@@ -1716,126 +1904,77 @@ export default async function handler(req, res) {
         institution_id: student.institution_id,
         institution_name: student.institutions?.name || '',
         institution_logo: student.institutions?.logo_url || '',
-        guardian_phone: student.guardian_phone || qPhone
+        guardian_phone: student.guardian_phone || qPhone,
+        institutions: {
+          id: student.institutions?.id || student.institution_id,
+          name: student.institutions?.name || '',
+          logo_url: student.institutions?.logo_url || '',
+          phone: student.institutions?.phone || '',
+        },
       };
 
       if (!children.some(c => c.id === student.id)) {
         children.unshift(currentChildObj);
       }
 
-      // Fetch In-App Notifications
-      let notifications: any[] = [];
-      try {
-        const cleanPhone = qPhone.replace(/\D/g, '');
-        const last10 = cleanPhone.slice(-10);
-        const conds = new Set<string>();
-        if (student.id) conds.add(`student_id.eq.${student.id}`);
-        if (qPhone) conds.add(`guardian_phone.eq.${qPhone}`);
-        if (last10) conds.add(`guardian_phone.ilike.%${last10}`);
-        if (student.guardian_phone) conds.add(`guardian_phone.eq.${student.guardian_phone}`);
-
-        const { data: notifData } = await supabase
-          .from('app_notifications')
-          .select('*')
-          .or(Array.from(conds).join(','))
-          .order('created_at', { ascending: false })
-          .limit(50);
-
-        if (notifData && Array.isArray(notifData)) {
-          notifications = notifData;
+      // Strip heavy admin-only keys from config_json while preserving every key ParentPortal uses
+      const buildParentSafeConfig = (rawCfg: any): Record<string, any> => {
+        let parsedCfg: any = rawCfg;
+        if (typeof parsedCfg === 'string') {
+          try { parsedCfg = JSON.parse(parsedCfg); } catch { parsedCfg = {}; }
         }
-      } catch (notifErr) {
-        console.warn('Error fetching notifications in parents API:', notifErr);
-      }
+        if (!parsedCfg || typeof parsedCfg !== 'object') return {};
 
-      // 7. Hifz & Sabaq Records (Strictly scoped to verified student & institution)
-      let hifzRecords: any[] = [];
-      try {
-        const { data: hifzData } = await supabase
-          .from('hifz_records')
-          .select('*')
-          .eq('student_id', studentId)
-          .eq('institution_id', student.institution_id)
-          .order('record_date', { ascending: false })
-          .limit(180);
-
-        if (hifzData && Array.isArray(hifzData)) {
-          hifzRecords = hifzData;
+        const safe: Record<string, any> = {};
+        const allowKeys = [
+          'modules',
+          'features',
+          'active_academic_year_id',
+          'academic_year_start',
+          'fee_engine',
+          'result_engine',
+          'result_system',
+          'theme',
+          'phone',
+          'institution_type',
+          'account_type',
+          'optional_subject_total_mode',
+          'merit_ranking_mode',
+          'class_result_engines',
+          'class_result_systems',
+        ];
+        for (const k of allowKeys) {
+          if (parsedCfg[k] !== undefined) safe[k] = parsedCfg[k];
         }
-      } catch (hifzErr) {
-        console.warn('Error fetching hifz_records in parents API:', hifzErr);
-      }
 
-      // 8. Hostel Allocation (with room/warden details) & Recent Gate Passes / Leaves (Strictly scoped to verified student & institution)
-      let hostelAllocation: any = null;
-      let hostelLeaves: any[] = [];
-      try {
-        const { data: allocRows } = await supabase
-          .from('hostel_allocations')
-          .select('id, institution_id, student_id, room_id, seat_number, residential_type, fee_category, monthly_boarding_fee, status, allocated_at')
-          .eq('student_id', studentId)
-          .eq('institution_id', student.institution_id)
-          .eq('status', 'active')
-          .order('created_at', { ascending: false })
-          .limit(2);
-
-        if (allocRows && allocRows.length > 0) {
-          const activeAlloc = allocRows.find((a: any) => !!a.room_id) || allocRows[0];
-          let roomDetails: any = null;
-          if (activeAlloc.room_id) {
-            const { data: roomRow } = await supabase
-              .from('hostel_rooms')
-              .select('id, building_name, floor_name, room_number, room_title, warden_name, warden_phone')
-              .eq('id', activeAlloc.room_id)
-              .eq('institution_id', student.institution_id)
-              .maybeSingle();
-            if (roomRow) {
-              roomDetails = roomRow;
+        // Keep only published exam routines relevant to this student's class (ParentPortal renders them)
+        if (Array.isArray(parsedCfg.saved_exam_routines)) {
+          const cid = student.class_id || student.classes?.id;
+          safe.saved_exam_routines = parsedCfg.saved_exam_routines.filter((r: any) => {
+            if (!r || r.is_published === false) return false;
+            if (!cid) return true;
+            if (r.routineSelectionMode === 'class' && r.selectedRoutineClassId && r.selectedRoutineClassId !== cid) {
+              return false;
             }
-          }
-          hostelAllocation = {
-            ...activeAlloc,
-            room: roomDetails,
-            hostel_rooms: roomDetails,
-          };
+            if (
+              r.routineSelectionMode !== 'class' &&
+              Array.isArray(r.selectedMasterClassIds) &&
+              r.selectedMasterClassIds.length > 0 &&
+              !r.selectedMasterClassIds.includes(cid)
+            ) {
+              return false;
+            }
+            return true;
+          });
         }
-      } catch (hostelAllocErr) {
-        console.warn('Error fetching hostel_allocations in parents API:', hostelAllocErr);
-      }
+        return safe;
+      };
 
-      try {
-        const { data: leaveRows } = await supabase
-          .from('hostel_leaves')
-          .select('*')
-          .eq('student_id', studentId)
-          .eq('institution_id', student.institution_id)
-          .order('created_at', { ascending: false })
-          .limit(10);
-
-        if (leaveRows && Array.isArray(leaveRows)) {
-          hostelLeaves = leaveRows;
-        }
-      } catch (hostelLeaveErr) {
-        console.warn('Error fetching hostel_leaves in parents API:', hostelLeaveErr);
-      }
-
-      // Strip large public_site content (e.g. base64 gallery_urls) from returned institution payload
       let sanitizedInstitution = student.institutions;
       if (sanitizedInstitution && typeof sanitizedInstitution === 'object') {
         const instClone = { ...sanitizedInstitution };
-        if (instClone.config_json) {
-          let parsedCfg: any = instClone.config_json;
-          if (typeof parsedCfg === 'string') {
-            try {
-              parsedCfg = JSON.parse(parsedCfg);
-            } catch {
-              parsedCfg = {};
-            }
-          }
-          if (parsedCfg && typeof parsedCfg === 'object' && 'public_site' in parsedCfg) {
-            const { public_site: _omittedPublicSite, ...restCfg } = parsedCfg;
-            instClone.config_json = restCfg;
-          }
+        if (instClone.config_json !== undefined) {
+          instClone.config_json = buildParentSafeConfig(instClone.config_json);
         }
         sanitizedInstitution = instClone;
       }
@@ -1862,7 +2001,7 @@ export default async function handler(req, res) {
         fees: fees || [],
         feeStructures: feeStructures || [],
         studentFeeSettings: studentFeeSettings || [],
-        examResults: examResults,
+        examResults,
         notices: notices || [],
         parentFeedbacks: parentFeedbacks || [],
         events: upcomingEvents || [],
