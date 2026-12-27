@@ -839,7 +839,7 @@ const AuthenticatedApp: React.FC = () => {
 
   useEffect(() => {
     const themeColorMeta = document.querySelector('meta[name="theme-color"]');
-    const isAuth = !session && !madrasah;
+    const isAuth = !session && !madrasah && profile?.role !== 'parent';
     const isDark = madrasah?.theme === 'dark';
     const isSplash = loading || (session && !madrasah);
     const isParent = profile?.role === 'parent';
@@ -855,7 +855,7 @@ const AuthenticatedApp: React.FC = () => {
     } else {
       document.documentElement.classList.remove('dark');
     }
-  }, [loading, madrasah?.theme, session, madrasah]);
+  }, [loading, madrasah?.theme, session, madrasah, profile?.role]);
 
   useEffect(() => {
     const handleStatusChange = () => {
@@ -992,7 +992,7 @@ const AuthenticatedApp: React.FC = () => {
     );
   }
 
-  if (!session && !madrasah) return (
+  if (!session && !madrasah && profile?.role !== 'parent') return (
     <Suspense
       fallback={
         <div className="min-h-screen flex flex-col items-center justify-center bg-[#0F172A] p-4 text-center">

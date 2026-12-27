@@ -749,8 +749,19 @@ export const useAuth = () => {
               };
               setProfile(profileObj);
               OfflineService.setCache('user_profile', profileObj);
-              const { data: inst } = await supabase.from('institutions').select('*').eq('id', parentData.institution_id).maybeSingle();
-              if (inst) setMadrasah(inst);
+              const hydratedInst = parentData.institution
+                ? {
+                    ...parentData.institution,
+                    id: parentData.institution.id || parentData.institution_id,
+                    name: parentData.institution.name || localStorage.getItem('m_name') || '',
+                    is_active: parentData.institution.is_active ?? true,
+                  }
+                : {
+                    id: parentData.institution_id,
+                    name: localStorage.getItem('m_name') || '',
+                    is_active: true,
+                  };
+              setMadrasah(hydratedInst as any);
               setLoading(false);
               return;
             }
