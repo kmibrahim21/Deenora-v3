@@ -371,6 +371,13 @@ function toEnDigits(str: string): string {
   return String(str || '').replace(/[০-৯]/g, d => String(bn.indexOf(d)));
 }
 
+const toBnDigits = (str: string) =>
+  String(str || '').replace(/[0-9]/g, (d) => '০১২৩৪৫৬৭৮৯'[Number(d)]);
+
+function sanitizeOrFilterValue(val: string): string {
+  return String(val || '').replace(/[,()*\\"]/g, '').trim();
+}
+
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const VALID_FEEDBACK_CATEGORIES = new Set(['complaint', 'suggestion', 'leave_note', 'other']);
 
@@ -723,50 +730,99 @@ export default async function handler(req, res) {
     // Lookup student by student_id or credentials (registration_number, roll, or PIN)
     let student: any = null;
 
-    // Query students matching guardian phone and ID/RegNo
-    const { data: students, error: studentError } = await supabase
-      .from('students')
-      .select('*, institutions(*), classes(*)')
-      .or(`guardian_phone.eq.${qPhone},guardian_phone_2.eq.${qPhone}`)
-      .eq(qRegNo ? 'registration_number' : 'id', qRegNo || validStudentId);
+    const qPhoneEn = toEnDigits(qPhone);
+    const qPhoneBn = toBnDigits(qPhoneEn);
+    const cleanPhone = qPhoneEn.replace(/\D/g, '');
+    const last10En = cleanPhone.slice(-10);
+    const last10Bn = toBnDigits(last10En);
+    const regVariants = Array.from(new Set([qRegNo, toBnDigits(qRegNo)].filter(Boolean)));
 
-    if (studentError) {
-      console.warn('Parents API: student query error:', studentError);
-    }
+    const safePhoneEn = sanitizeOrFilterValue(qPhoneEn);
+    const safePhoneBn = sanitizeOrFilterValue(qPhoneBn);
+    const phoneFilter = Array.from(
+      new Set(
+        [
+          safePhoneEn ? `guardian_phone.eq.${safePhoneEn}` : null,
+          safePhoneEn ? `guardian_phone_2.eq.${safePhoneEn}` : null,
+          safePhoneBn ? `guardian_phone.eq.${safePhoneBn}` : null,
+          safePhoneBn ? `guardian_phone_2.eq.${safePhoneBn}` : null,
+          last10En ? `guardian_phone.ilike.%${last10En}` : null,
+          last10En ? `guardian_phone_2.ilike.%${last10En}` : null,
+          last10Bn ? `guardian_phone.ilike.%${last10Bn}` : null,
+          last10Bn ? `guardian_phone_2.ilike.%${last10Bn}` : null,
+        ].filter(Boolean) as string[]
+      )
+    ).join(',');
 
-    if (students && students.length > 0) {
-      student = students[0];
-    } else if (qPhone) {
-      // Fallback: match by last 10 digits of phone
-      const last10 = qPhone.replace(/\D/g, '').slice(-10);
-      const { data: fallbackStudents } = await supabase
+    // Primary query: match guardian phone (EN/BN exact + last10) and reg_no variants or student ID
+    const exactPhoneFilter = Array.from(
+      new Set(
+        [
+          safePhoneEn ? `guardian_phone.eq.${safePhoneEn}` : null,
+          safePhoneEn ? `guardian_phone_2.eq.${safePhoneEn}` : null,
+          safePhoneBn ? `guardian_phone.eq.${safePhoneBn}` : null,
+          safePhoneBn ? `guardian_phone_2.eq.${safePhoneBn}` : null,
+        ].filter(Boolean) as string[]
+      )
+    ).join(',');
+
+    if (exactPhoneFilter) {
+      let primaryQuery = supabase
         .from('students')
         .select('*, institutions(*), classes(*)')
-        .or(`guardian_phone.ilike.%${last10},guardian_phone_2.ilike.%${last10}`)
-        .eq(qRegNo ? 'registration_number' : 'id', qRegNo || validStudentId);
+        .or(exactPhoneFilter);
+      primaryQuery = qRegNo
+        ? primaryQuery.in('registration_number', regVariants)
+        : primaryQuery.eq('id', validStudentId);
+
+      const { data: students, error: studentError } = await primaryQuery;
+
+      if (studentError) {
+        console.warn('Parents API: student query error:', studentError);
+      }
+
+      if (students && students.length > 0) {
+        student = students[0];
+      }
+    }
+
+    if (!student && qPhone && phoneFilter) {
+      // Fallback: match by exact or last 10 digits (both English and Bengali)
+      let fallbackQuery = supabase
+        .from('students')
+        .select('*, institutions(*), classes(*)')
+        .or(phoneFilter);
+      fallbackQuery = qRegNo
+        ? fallbackQuery.in('registration_number', regVariants)
+        : fallbackQuery.eq('id', validStudentId);
+
+      const { data: fallbackStudents } = await fallbackQuery;
       if (fallbackStudents && fallbackStudents.length > 0) {
         student = fallbackStudents[0];
       }
     }
 
-    // Additional fallback: match by roll number or admission number if reg_no was not found
-    if (!student && qPhone && qRegNo) {
-      const cleanPhone = qPhone.replace(/\D/g, '');
-      const last10 = cleanPhone.slice(-10);
+    // Additional fallback: match by roll number or admission number (EN/BN) if reg_no was not found
+    if (!student && qPhone && qRegNo && phoneFilter) {
       const rollNum = parseInt(qRegNo, 10);
-      const phoneFilter = [
-        `guardian_phone.eq.${qPhone}`,
-        `guardian_phone_2.eq.${qPhone}`,
-        last10 ? `guardian_phone.ilike.%${last10}` : null,
-        last10 ? `guardian_phone_2.ilike.%${last10}` : null
-      ].filter(Boolean).join(',');
+      const admOrParts = Array.from(
+        new Set(
+          [
+            !isNaN(rollNum) ? `roll.eq.${rollNum}` : null,
+            ...regVariants.map((rv) => {
+              const safeRv = sanitizeOrFilterValue(rv);
+              return safeRv ? `admission_number.eq.${safeRv}` : null;
+            }),
+          ].filter(Boolean) as string[]
+        )
+      );
 
-      if (!isNaN(rollNum)) {
+      if (admOrParts.length > 0) {
         const { data: rollStudents } = await supabase
           .from('students')
           .select('*, institutions(*), classes(*)')
           .or(phoneFilter)
-          .or(`roll.eq.${rollNum},admission_number.eq.${qRegNo}`)
+          .or(admOrParts.join(','))
           .limit(5);
         if (rollStudents && rollStudents.length > 0) {
           student = rollStudents[0];
@@ -1581,27 +1637,29 @@ export default async function handler(req, res) {
       // Lookup all children associated with this guardian phone (siblings)
       let children: any[] = [];
       try {
-        const cleanPhone = qPhone.replace(/\D/g, '');
-        const last10Digits = cleanPhone.slice(-10);
-        const sPhone = (student.guardian_phone || '').replace(/\D/g, '').slice(-10);
-        const sPhone2 = (student.guardian_phone_2 || '').replace(/\D/g, '').slice(-10);
+        const qPhoneEnSib = toEnDigits(qPhone);
+        const qPhoneBnSib = toBnDigits(qPhoneEnSib);
+        const cleanPhoneSib = qPhoneEnSib.replace(/\D/g, '');
+        const last10Digits = cleanPhoneSib.slice(-10);
+        const sPhone = toEnDigits(student.guardian_phone || '').replace(/\D/g, '').slice(-10);
+        const sPhone2 = toEnDigits(student.guardian_phone_2 || '').replace(/\D/g, '').slice(-10);
 
         const conds = new Set<string>();
-        if (qPhone) {
-          conds.add(`guardian_phone.eq.${qPhone}`);
-          conds.add(`guardian_phone_2.eq.${qPhone}`);
+        for (const p of [qPhoneEnSib, qPhoneBnSib]) {
+          const safeP = sanitizeOrFilterValue(p);
+          if (safeP) {
+            conds.add(`guardian_phone.eq.${safeP}`);
+            conds.add(`guardian_phone_2.eq.${safeP}`);
+          }
         }
-        if (last10Digits) {
-          conds.add(`guardian_phone.ilike.%${last10Digits}`);
-          conds.add(`guardian_phone_2.ilike.%${last10Digits}`);
-        }
-        if (sPhone) {
-          conds.add(`guardian_phone.ilike.%${sPhone}`);
-          conds.add(`guardian_phone_2.ilike.%${sPhone}`);
-        }
-        if (sPhone2) {
-          conds.add(`guardian_phone.ilike.%${sPhone2}`);
-          conds.add(`guardian_phone_2.ilike.%${sPhone2}`);
+        for (const tail of [last10Digits, sPhone, sPhone2]) {
+          if (tail) {
+            const tailBn = toBnDigits(tail);
+            conds.add(`guardian_phone.ilike.%${tail}`);
+            conds.add(`guardian_phone_2.ilike.%${tail}`);
+            conds.add(`guardian_phone.ilike.%${tailBn}`);
+            conds.add(`guardian_phone_2.ilike.%${tailBn}`);
+          }
         }
 
         const orFilter = Array.from(conds).join(',');
