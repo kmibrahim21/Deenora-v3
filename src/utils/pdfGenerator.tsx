@@ -2480,9 +2480,7 @@ export const generateFinalMassMarksheetsPDF = async (
         });
 
         const wantDetailed = options?.includeTermBreakdown ?? true;
-        const anyDetailed =
-            wantDetailed && preppedStudents.some((item) => hasStudentTermBreakdown(item.studentWithFinalData));
-        const effectiveLayoutMode: 'a4_one' | 'a4_two' = anyDetailed ? 'a4_one' : layoutMode;
+        const effectiveLayoutMode: 'a4_one' | 'a4_two' = layoutMode;
 
         await new Promise<void>((resolve) => {
             root.render(

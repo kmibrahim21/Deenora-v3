@@ -635,66 +635,19 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
     localStorage.setItem('accounting_selectedHistoryMonth', selectedHistoryMonth);
   }, [selectedHistoryMonth]);
 
-  useEffect(() => {
-    if (madrasah?.id) {
-      fetchData();
-      fetchClasses();
-      
-      const unsubscribeLedger = requestManager.subscribe(`fetch_all:ledger:ledger:${madrasah.id}:`, (result) => {
-        if (result.data) setLedger(sanitizeLedgerEntries(filterLedgerByActiveYear(result.data)));
-      });
-      
-      const unsubscribeClasses = requestManager.subscribe(`fetch:classes:classes:${madrasah.id}`, (result) => {
-        if (result.data) {
-          let filteredClasses = result.data;
-          if (role === 'teacher' && profile?.permissions?.allowed_classes && profile.permissions.allowed_classes.length > 0) {
-            filteredClasses = result.data.filter((cls: any) => (profile.permissions.allowed_classes || []).includes(cls.id));
-          }
-          const sorted = sortMadrasahClasses(filteredClasses);
-          setClasses(sorted);
-        }
-      });
-
-      return () => {
-        unsubscribeLedger();
-        unsubscribeClasses();
-      };
-    }
-  }, [madrasah, activeTab]);
-
-  const fetchClasses = async () => {
-    if (!madrasah?.id) return;
-    try {
-      const { data } = await requestManager.cachedFetch(
-        'classes',
-        (q) => q.select('id, class_name, sort_order').eq('institution_id', madrasah.id),
-        `classes:${madrasah.id}`,
-        CACHE_TTLS.LONG
-      );
-      
-      if (data) {
-        let filteredClasses = data;
-        if (role === 'teacher' && profile?.permissions?.allowed_classes && profile.permissions.allowed_classes.length > 0) {
-          filteredClasses = data.filter(cls => (profile.permissions.allowed_classes || []).includes(cls.id));
-        }
-        const sorted = sortMadrasahClasses(filteredClasses);
-        setClasses(sorted);
-      }
-    } catch (err) {
-      console.error('Fetch Classes Error:', err);
-    }
-  };
-
   const activeYearId = React.useMemo(() => {
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (activeYear?.id && uuidRegex.test(String(activeYear.id))) {
+      return String(activeYear.id);
+    }
     if (!madrasah?.config_json) return null;
     let config = madrasah.config_json as any;
     if (typeof config === 'string') {
       try { config = JSON.parse(config); } catch (e) { config = {}; }
     }
     const yearId = config?.active_academic_year_id;
-    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     return uuidRegex.test(yearId) ? yearId : null;
-  }, [madrasah]);
+  }, [activeYear?.id, madrasah]);
 
   const filterLedgerByActiveYear = (rows: any[]) => {
     if (!rows || !activeYearId) return rows || [];
@@ -718,6 +671,56 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
       }
       return false;
     });
+  };
+
+  useEffect(() => {
+    if (madrasah?.id) {
+      fetchData();
+      fetchClasses();
+      
+      const unsubscribeLedger = requestManager.subscribe(`fetch_all:ledger:ledger:${madrasah.id}:${activeYearId || 'current'}`, (result) => {
+        if (result.data) setLedger(sanitizeLedgerEntries(filterLedgerByActiveYear(result.data)));
+      });
+      
+      const unsubscribeClasses = requestManager.subscribe(`fetch:classes:classes:${madrasah.id}`, (result) => {
+        if (result.data) {
+          let filteredClasses = result.data;
+          if (role === 'teacher' && profile?.permissions?.allowed_classes && profile.permissions.allowed_classes.length > 0) {
+            filteredClasses = result.data.filter((cls: any) => (profile.permissions.allowed_classes || []).includes(cls.id));
+          }
+          const sorted = sortMadrasahClasses(filteredClasses);
+          setClasses(sorted);
+        }
+      });
+
+      return () => {
+        unsubscribeLedger();
+        unsubscribeClasses();
+      };
+    }
+  }, [madrasah, activeTab, activeYearId]);
+
+  const fetchClasses = async () => {
+    if (!madrasah?.id) return;
+    try {
+      const { data } = await requestManager.cachedFetch(
+        'classes',
+        (q) => q.select('id, class_name, sort_order').eq('institution_id', madrasah.id),
+        `classes:${madrasah.id}`,
+        CACHE_TTLS.LONG
+      );
+      
+      if (data) {
+        let filteredClasses = data;
+        if (role === 'teacher' && profile?.permissions?.allowed_classes && profile.permissions.allowed_classes.length > 0) {
+          filteredClasses = data.filter(cls => (profile.permissions.allowed_classes || []).includes(cls.id));
+        }
+        const sorted = sortMadrasahClasses(filteredClasses);
+        setClasses(sorted);
+      }
+    } catch (err) {
+      console.error('Fetch Classes Error:', err);
+    }
   };
 
   const fetchData = async (force = false) => {
@@ -1646,6 +1649,7 @@ const Accounting: React.FC<AccountingProps> = ({ lang, madrasah, onBack, role, p
             madrasah={madrasah!}
             lang={lang}
             classes={classes}
+            activeYear={activeYear}
             readOnly={isAccountingReadOnly}
             onBack={() => {
               setSelectedStudentForDetail(null);

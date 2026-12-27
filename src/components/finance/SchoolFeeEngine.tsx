@@ -101,9 +101,11 @@ export const SchoolFeeEngine: React.FC<SchoolFeeEngineProps> = ({ activeTab, mad
       (configActiveYearId && String(activeYear.id) !== String(configActiveYearId) && activeYear?.status !== 'upcoming'))
   );
   
+  const effectiveYearStart = activeYear?.start_date || madrasah.config_json?.academic_year_start;
+
   const selectedClassInitial = () => localStorage.getItem('school_fee_selectedClass') || '';
   const selectedMonthInitial = () => localStorage.getItem('school_fee_selectedMonth') || new Date().toISOString().slice(0, 7);
-  const cacheKey = `${madrasah.id}_${selectedMonthInitial()}_${selectedClassInitial()}`;
+  const cacheKey = `${madrasah.id}_${activeYearId || 'current'}_${selectedMonthInitial()}_${selectedClassInitial()}`;
   
   const [feesReport, setFeesReport] = useState<any[]>(() => globalSchoolFeesReport[cacheKey] || []);
   const [structures, setStructures] = useState<any[]>(() => globalSchoolStructures[madrasah.id] || []);
@@ -125,6 +127,17 @@ export const SchoolFeeEngine: React.FC<SchoolFeeEngineProps> = ({ activeTab, mad
   useEffect(() => {
     localStorage.setItem('school_fee_selectedMonth', selectedMonth);
   }, [selectedMonth]);
+
+  useEffect(() => {
+    const startM = activeYear?.start_date ? String(activeYear.start_date).slice(0, 7) : '';
+    const endM = activeYear?.end_date ? String(activeYear.end_date).slice(0, 7) : '';
+    if (!startM && !endM) return;
+    setSelectedMonth((prev) => {
+      if (endM && prev > endM) return endM;
+      if (startM && prev < startM) return startM;
+      return prev;
+    });
+  }, [activeYear?.id, activeYear?.start_date, activeYear?.end_date]);
   
   // Collection Modal State
   const [showFeeCollection, setShowFeeCollection] = useState(false);
@@ -242,14 +255,18 @@ export const SchoolFeeEngine: React.FC<SchoolFeeEngineProps> = ({ activeTab, mad
 
         const classId = selectedClass;
         
-        const { data: feeStructures } = await requestManager.cachedFetch(
+        const { data: rawFeeStructures } = await requestManager.cachedFetch(
           'fee_structures',
           (q) => q.select('*').eq('institution_id', madrasah.id),
           `structures:${madrasah.id}`,
           CACHE_TTLS.MEDIUM
         );
 
-        const yearStart = madrasah.config_json?.academic_year_start;
+        const feeStructures = activeYearId
+          ? (rawFeeStructures || []).filter((fs: any) => !fs.academic_year_id || String(fs.academic_year_id) === String(activeYearId))
+          : (rawFeeStructures || []);
+
+        const yearStart = effectiveYearStart;
         const startMonth = yearStart ? yearStart.slice(0, 7) : `${selectedMonth.slice(0, 4)}-01`;
 
         // Fetch ALL fees for the madrasah for the current academic cycle and previous year to catch all relevant payments
@@ -511,7 +528,7 @@ export const SchoolFeeEngine: React.FC<SchoolFeeEngineProps> = ({ activeTab, mad
         }
 
         setFeesReport(correctedData || []);
-        const cacheKeyCurrent = `${madrasah.id}_${selectedMonth}_${selectedClass}`;
+        const cacheKeyCurrent = `${madrasah.id}_${activeYearId || 'current'}_${selectedMonth}_${selectedClass}`;
         globalSchoolFeesReport[cacheKeyCurrent] = correctedData || [];
 
         if (!data || data.length === 0) {
@@ -598,6 +615,9 @@ export const SchoolFeeEngine: React.FC<SchoolFeeEngineProps> = ({ activeTab, mad
     const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
     
     const enabledStructures: any[] = structures.filter(s => {
+        if (activeYearId && s.academic_year_id && String(s.academic_year_id) !== String(activeYearId)) {
+          return false;
+        }
         const setting = settings?.find(set => set.fee_structure_id === s.id);
         const isEnabled = setting ? setting.is_enabled : true;
         
@@ -637,7 +657,8 @@ export const SchoolFeeEngine: React.FC<SchoolFeeEngineProps> = ({ activeTab, mad
     setAvailableFeeItems(enabledStructures);
 
     // 2. Fetch ledger entries for this student/month to see what's paid
-    const yearStart = madrasah.config_json?.academic_year_start;
+    const yearStart = effectiveYearStart;
+    const ledgerYearId = activeYearId || madrasah.config_json?.active_academic_year_id;
     const className = classes.find(c => c.id === student.class_id)?.class_name || '';
     const roll = student.roll || '-';
     
@@ -645,12 +666,14 @@ export const SchoolFeeEngine: React.FC<SchoolFeeEngineProps> = ({ activeTab, mad
       'ledger',
       (q) => {
         let qry = q.select('description').eq('institution_id', madrasah.id).eq('type', 'income').eq('category', 'Student Fee').ilike('description', `%${student.student_name} (${className} | Roll: ${roll} | Month: ${selectedMonth})%`);
-        if (yearStart) {
+        if (ledgerYearId) {
+          qry = qry.eq('academic_year_id', ledgerYearId);
+        } else if (yearStart) {
           qry = qry.gte('created_at', yearStart);
         }
         return qry;
       },
-      `ledger_paid:${madrasah.id}:${student.student_id}:${selectedMonth}`,
+      `ledger_paid:${madrasah.id}:${student.student_id}:${selectedMonth}:${ledgerYearId || 'all'}`,
       CACHE_TTLS.SHORT
     );
 
@@ -1668,7 +1691,7 @@ export const SchoolFeeEngine: React.FC<SchoolFeeEngineProps> = ({ activeTab, mad
                             const studentSettings = historyStudentSettings;
                             const now = new Date();
                             const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-                            const yearStart = madrasah.config_json?.academic_year_start;
+                            const yearStart = effectiveYearStart;
                             const isBeforeYearStart = yearStart && monthStr < yearStart.slice(0, 7);
                             
                             const studentFeeStructures = structures.filter(fs => {
@@ -1854,7 +1877,7 @@ export const SchoolFeeEngine: React.FC<SchoolFeeEngineProps> = ({ activeTab, mad
                             setStartMonth(`${yr}-01`);
                             setEndMonth(`${yr}-12`);
                             setDueDate(activeYearEndDate);
-                            setStartDate(madrasah.config_json?.academic_year_start || '');
+                            setStartDate(effectiveYearStart || '');
                             setHasDateRange(defCat.frequency === 'monthly');
                             setExamFeeMode('same_all_year');
                             setSelectedExamMonths(['04', '08', '11']);

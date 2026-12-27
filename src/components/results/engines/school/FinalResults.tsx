@@ -1085,7 +1085,7 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
         madrasah,
         downloadLang,
         (p) => setDownloadProgress(p),
-        includeTermBreakdown ? 'a4_one' : layoutMode,
+        layoutMode,
         {
           classId: viewResult.class_id,
           className,
@@ -1505,8 +1505,8 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
               </div>
             )}
 
-            {/* Page Layout selection if downloading compact mass marksheets */}
-            {downloadModalType === 'marksheet' && marksheetDetailMode === 'compact' && (
+            {/* Page Layout selection if downloading mass marksheets */}
+            {downloadModalType === 'marksheet' && (
               <div className="mb-5 space-y-2 text-left">
                 <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest block px-1">
                   {lang === 'bn' ? '২. পেইজ ফরমেট নির্বাচন (Page Format)' : '2. Select Page Format'}
@@ -1551,17 +1551,9 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
               </div>
             )}
 
-            {downloadModalType === 'marksheet' && marksheetDetailMode === 'detailed' && (
-              <div className="mb-4 px-3 py-2 rounded-xl bg-indigo-50/80 dark:bg-indigo-950/40 border border-indigo-200/70 dark:border-indigo-800/60 text-[11px] font-bold text-indigo-800 dark:text-indigo-200 text-center">
-                {lang === 'bn'
-                  ? 'বিস্তারিত মার্কশিট স্পষ্টভাবে পড়ার জন্য স্বয়ংক্রিয়ভাবে A4 (১ পেজে ১জন) ফরম্যাটে তৈরি হবে।'
-                  : 'Detailed marksheets automatically export in A4 (1 per page) format for readability.'}
-              </div>
-            )}
-
             <div className="space-y-3">
               <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest block px-1">
-                {downloadModalType === 'marksheet' && marksheetDetailMode === 'compact'
+                {downloadModalType === 'marksheet'
                   ? (lang === 'bn' ? '৩. ভাষা নির্বাচন করুন:' : '3. Select Language:')
                   : (lang === 'bn' ? '২. ভাষা নির্বাচন করুন:' : '2. Select Language:')}
               </label>

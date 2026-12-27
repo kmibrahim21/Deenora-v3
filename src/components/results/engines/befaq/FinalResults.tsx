@@ -53,9 +53,10 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
   const [isDownloading, setIsDownloading] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState(0);
   const [showDownloadLangModal, setShowDownloadLangModal] = useState(false);
-  const [downloadModalPurpose, setDownloadModalPurpose] = useState<'resultlist' | 'marksheet'>('resultlist');
+  const [downloadModalPurpose, setDownloadModalPurpose] = useState<'resultlist' | 'marksheet' | 'single_marksheet'>('resultlist');
   const [marksheetDetailMode, setMarksheetDetailMode] = useState<'detailed' | 'compact'>('detailed');
-  const [downloadAction, setDownloadAction] = useState<((lang: 'en' | 'bn', includeBreakdown: boolean) => void) | null>(null);
+  const [marksheetLayoutMode, setMarksheetLayoutMode] = useState<'a4_one' | 'a4_two'>('a4_one');
+  const [downloadAction, setDownloadAction] = useState<((lang: 'en' | 'bn', includeBreakdown: boolean, layoutMode?: 'a4_one' | 'a4_two') => void) | null>(null);
 
   useEffect(() => {
     if (madrasah) {
@@ -599,7 +600,8 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
 
   const handleDownloadMassMarksheets = async (
     downloadLang: 'en' | 'bn' = lang,
-    includeTermBreakdown: boolean = marksheetDetailMode === 'detailed'
+    includeTermBreakdown: boolean = marksheetDetailMode === 'detailed',
+    layoutMode: 'a4_one' | 'a4_two' = marksheetLayoutMode
   ) => {
     if (!viewResult || !madrasah || calculatedData.length === 0) return;
     setIsDownloading(true);
@@ -613,7 +615,7 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
         madrasah,
         downloadLang,
         (p) => setDownloadProgress(p),
-        'a4_one',
+        layoutMode,
         {
           classId: viewResult.class_id,
           className,
@@ -722,8 +724,8 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
             <button
               onClick={() => {
                 setDownloadModalPurpose('marksheet');
-                setDownloadAction(() => (l: 'en' | 'bn', includeBreakdown: boolean) =>
-                  handleDownloadMassMarksheets(l, includeBreakdown)
+                setDownloadAction(() => (l: 'en' | 'bn', includeBreakdown: boolean, lMode?: 'a4_one' | 'a4_two') =>
+                  handleDownloadMassMarksheets(l, includeBreakdown, lMode)
                 );
                 setShowDownloadLangModal(true);
               }}
@@ -819,7 +821,7 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
                       <td className="py-4 px-2 text-center">
                         <button
                           onClick={() => {
-                            setDownloadModalPurpose('marksheet');
+                            setDownloadModalPurpose('single_marksheet');
                             setDownloadAction(() => (l: 'en' | 'bn', includeBreakdown: boolean) =>
                               handleDownloadIndividualMarksheet(student, l, includeBreakdown)
                             );
@@ -850,12 +852,12 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
           <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
               <div className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border border-slate-800' : 'bg-white'} rounded-[2rem] p-6 w-full max-w-md shadow-2xl`}>
                   <h3 className={`text-lg font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E293B]'} mb-4 text-center`}>
-                    {downloadModalPurpose === 'marksheet'
+                    {(downloadModalPurpose === 'marksheet' || downloadModalPurpose === 'single_marksheet')
                       ? (lang === 'bn' ? 'মার্কশীট ফরমেট ও ভাষা নির্বাচন করুন' : 'Select Marksheet Format & Language')
                       : 'Select Language / ভাষা নির্বাচন করুন'}
                   </h3>
 
-                  {downloadModalPurpose === 'marksheet' && (
+                  {(downloadModalPurpose === 'marksheet' || downloadModalPurpose === 'single_marksheet') && (
                     <div className="mb-5 space-y-2 text-left">
                       <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest block px-1">
                         {lang === 'bn' ? '১. মার্কশীটের ধরন নির্বাচন করুন:' : '1. Select Marksheet Format:'}
@@ -897,10 +899,62 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
                     </div>
                   )}
 
+                  {downloadModalPurpose === 'marksheet' && (
+                    <div className="mb-5 space-y-2 text-left">
+                      <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest block px-1">
+                        {lang === 'bn' ? '২. পেইজ ফরমেট নির্বাচন (Page Format)' : '2. Select Page Format'}
+                      </label>
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => setMarksheetLayoutMode('a4_one')}
+                          className={`p-3 rounded-2xl border text-left transition-all relative ${
+                            marksheetLayoutMode === 'a4_one'
+                              ? 'border-blue-600 bg-blue-50/80 dark:bg-blue-950/50 text-blue-900 dark:text-blue-200 ring-2 ring-blue-500/20 shadow-sm'
+                              : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                          }`}
+                        >
+                          <div className="font-bold text-xs flex items-center gap-1.5">
+                            <span className="w-2.5 h-2.5 rounded-full bg-blue-600 shrink-0"></span>
+                            {lang === 'bn' ? 'A4 ১টি (১ পেজে ১টি)' : 'A4 - 1 per page'}
+                          </div>
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 line-clamp-1 font-bold">
+                            {lang === 'bn' ? '১ পেজে ১জন শিক্ষার্থী' : '1 marksheet on 1 page'}
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setMarksheetLayoutMode('a4_two')}
+                          className={`p-3 rounded-2xl border text-left transition-all relative ${
+                            marksheetLayoutMode === 'a4_two'
+                              ? 'border-blue-600 bg-blue-50/80 dark:bg-blue-950/50 text-blue-900 dark:text-blue-200 ring-2 ring-blue-500/20 shadow-sm'
+                              : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                          }`}
+                        >
+                          <div className="font-bold text-xs flex items-center gap-1.5">
+                            <span className="w-2.5 h-2.5 rounded-full bg-blue-600 shrink-0"></span>
+                            {lang === 'bn' ? 'A4 ২টি (১ পেজে ২টি)' : 'A4 - 2 per page'}
+                          </div>
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 line-clamp-1 font-bold">
+                            {lang === 'bn' ? '১ পেজে ২জন শিক্ষার্থী' : '2 marksheets on 1 page'}
+                          </div>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   <div className="space-y-3">
+                      <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest block px-1 text-left">
+                        {downloadModalPurpose === 'marksheet'
+                          ? (lang === 'bn' ? '৩. ভাষা নির্বাচন করুন:' : '3. Select Language:')
+                          : downloadModalPurpose === 'single_marksheet'
+                            ? (lang === 'bn' ? '২. ভাষা নির্বাচন করুন:' : '2. Select Language:')
+                            : (lang === 'bn' ? 'ভাষা নির্বাচন করুন:' : 'Select Language:')}
+                      </label>
                       <button 
                           onClick={() => {
-                              if (downloadAction) downloadAction('en', marksheetDetailMode === 'detailed');
+                              if (downloadAction) downloadAction('en', marksheetDetailMode === 'detailed', marksheetLayoutMode);
                               setShowDownloadLangModal(false);
                           }}
                           className="w-full py-3 bg-blue-50 text-[#2563EB] dark:bg-blue-500/15 dark:text-blue-300 dark:border-blue-500/30 font-bold rounded-xl border border-blue-100 hover:bg-blue-100 transition-colors"
@@ -909,7 +963,7 @@ const BefaqFinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack
                       </button>
                       <button 
                           onClick={() => {
-                              if (downloadAction) downloadAction('bn', marksheetDetailMode === 'detailed');
+                              if (downloadAction) downloadAction('bn', marksheetDetailMode === 'detailed', marksheetLayoutMode);
                               setShowDownloadLangModal(false);
                           }}
                           className="w-full py-3 bg-emerald-50 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30 font-bold rounded-xl border border-emerald-100 hover:bg-emerald-100 transition-colors"

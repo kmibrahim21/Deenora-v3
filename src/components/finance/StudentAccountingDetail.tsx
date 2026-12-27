@@ -1,7 +1,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { supabase } from 'supabase';
-import { Institution, Language, Class, LedgerEntry, Fee } from 'types';
+import { Institution, Language, Class, LedgerEntry, Fee, AcademicYear } from 'types';
 import { X, ArrowLeft, Download, Calendar, DollarSign, ArrowUpCircle, FileText, Loader2, TrendingUp, TrendingDown, Clock, Trash2, User, ChevronRight, Check, Printer, Tag, Hash } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { CacheService } from '../../services/cacheService';
@@ -34,19 +34,28 @@ interface StudentAccountingDetailProps {
   onBack: () => void;
   classes: Class[];
   readOnly?: boolean;
+  activeYear?: AcademicYear | null;
 }
 
-const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ student, madrasah, lang, onBack, classes, readOnly = false }) => {
+const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ student, madrasah, lang, onBack, classes, readOnly = false, activeYear = null }) => {
+  const activeYearId = activeYear?.id || null;
+  const effectiveYearStart = activeYear?.start_date || madrasah.config_json?.academic_year_start;
   const [loading, setLoading] = useState(true);
   const [fees, setFees] = useState<Fee[]>([]);
   const [ledgerEntries, setLedgerEntries] = useState<LedgerEntry[]>([]);
   const [structures, setStructures] = useState<any[]>([]);
   const [studentFeeSettings, setStudentFeeSettings] = useState<any[]>([]);
   const [loadingFees, setLoadingFees] = useState(false);
-  const [selectedYear, setSelectedYear] = useState(new Date().getFullYear().toString());
+  const [selectedYear, setSelectedYear] = useState(() => activeYear?.start_date?.slice(0, 4) || new Date().getFullYear().toString());
   const [accStartDate, setAccStartDate] = useState<string>('');
   const [isUpdatingAccStart, setIsUpdatingAccStart] = useState(false);
   const isHostelEnabled = Boolean(madrasah?.config_json?.modules?.hostel_management === true);
+
+  useEffect(() => {
+    if (activeYear?.start_date) {
+      setSelectedYear(String(activeYear.start_date).slice(0, 4));
+    }
+  }, [activeYear?.id, activeYear?.start_date]);
   const [hostelInfo, setHostelInfo] = useState<StudentHostelFeeInfo | null>(() => student?.hostel_info || null);
 
   useEffect(() => {
@@ -123,7 +132,7 @@ const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ stude
       const actualPaid = monthFees.reduce((sum, f) => sum + (Number(f.amount_paid) || 0), 0);
       const discountAmt = monthFees.reduce((sum, f) => sum + (Number(f.discount) || 0), 0);
       
-      const yearStart = madrasah.config_json?.academic_year_start;
+      const yearStart = effectiveYearStart;
       const isBeforeYearStart = yearStart && monthStr < yearStart.slice(0, 7);
       const isBeforeAccStart = accStartDate && monthStr < accStartDate.slice(0, 7);
 
@@ -206,7 +215,7 @@ const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ stude
         if (typeof config === 'string') {
           try { config = JSON.parse(config); } catch (e) { config = {}; }
         }
-        const activeYearId = config?.active_academic_year_id;
+        const writeYearId = activeYear?.id || config?.active_academic_year_id;
 
         const sortedMonths = [...selectedMonthsToPay].sort();
 
@@ -238,7 +247,7 @@ const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ stude
                     amount_paid: paidForMonth,
                     discount: discountForMonth,
                     month: monthStr,
-                    academic_year_id: activeYearId,
+                    academic_year_id: writeYearId,
                     status: (paidForMonth + discountForMonth >= due) ? 'paid' : 'partial'
                 };
 
@@ -251,7 +260,7 @@ const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ stude
                           class_id: student.class_id,
                           amount_paid: paidForMonth,
                           month: monthStr,
-                          academic_year_id: activeYearId,
+                          academic_year_id: writeYearId,
                           status: (paidForMonth + discountForMonth >= due) ? 'paid' : 'partial'
                        }).select('id').single();
                        if (retryErr) throw retryErr;
@@ -286,7 +295,7 @@ const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ stude
         setShowMultiCollect(false);
         setVoucherNo('');
 
-        const ledgerPromise = bgInsertLedger(madrasah.id, totalPaid, finalDescription, activeYearId);
+        const ledgerPromise = bgInsertLedger(madrasah.id, totalPaid, finalDescription, writeYearId);
         const sId = student?.student_id;
 
         const cachePromise = Promise.all([
@@ -591,12 +600,12 @@ const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ stude
 
   useEffect(() => {
     fetchStudentAccountingData();
-  }, [student.student_id, selectedYear]);
+  }, [student.student_id, selectedYear, activeYear?.id]);
 
   const fetchStudentAccountingData = async () => {
     setLoading(true);
     try {
-      const yearStart = madrasah.config_json?.academic_year_start;
+      const yearStart = effectiveYearStart;
 
       // 1. Fetch all fees for the student in the selected year (Selective Cache)
       const { data: feesData } = await requestManager.cachedFetch(
@@ -635,15 +644,20 @@ const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ stude
       const { data: structureData } = await requestManager.cachedFetch(
         'fee_structures',
         (q) => {
-          const base = q.select('id, fee_name, amount, due_date, start_date').eq('institution_id', madrasah.id);
+          const base = q.select('id, fee_name, amount, due_date, start_date, academic_year_id').eq('institution_id', madrasah.id);
           const validClassId = (student?.class_id && student.class_id !== 'null' && student.class_id !== 'undefined') ? String(student.class_id).trim() : null;
           return validClassId ? base.or(`class_id.eq.${validClassId},class_id.is.null`) : base.is('class_id', null);
         },
-        `accounting-structures-${student.class_id || 'unassigned'}`,
+        `accounting-structures-${student.class_id || 'unassigned'}-${activeYearId || 'all'}`,
         CACHE_TTLS.LONG
       );
       
-      if (structureData) setStructures(structureData);
+      if (structureData) {
+        const filteredStructures = activeYearId
+          ? structureData.filter((s: any) => !s.academic_year_id || String(s.academic_year_id) === String(activeYearId))
+          : structureData;
+        setStructures(filteredStructures);
+      }
 
       // 4. Fetch student fee settings (Selective Cache)
       const { data: settingsData } = await requestManager.cachedFetch(
@@ -792,7 +806,7 @@ const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ stude
       maxMonthIdx = 0;
   }
 
-  const academicYearStart = madrasah.config_json?.academic_year_start;
+  const academicYearStart = effectiveYearStart;
   const acStart = academicYearStart ? new Date(academicYearStart) : null;
   const startMonthIdx = acStart && acStart.getFullYear().toString() === selectedYear ? acStart.getMonth() + 1 : 1;
 
@@ -1081,12 +1095,12 @@ const StudentAccountingDetail: React.FC<StudentAccountingDetailProps> = ({ stude
               <div className="p-1">
                 {readOnly ? (
                   <div className={`px-4 py-3 rounded-2xl border text-xs font-black font-noto ${isDark ? 'bg-slate-800 border-slate-700 text-slate-300' : 'bg-slate-50 border-slate-200 text-slate-600'}`}>
-                    {accStartDate || (madrasah.config_json?.academic_year_start?.slice(0, 7) || new Date().toISOString().slice(0, 7))}
+                    {accStartDate || (effectiveYearStart?.slice(0, 7) || new Date().toISOString().slice(0, 7))}
                   </div>
                 ) : (
                   <CompactMonthPicker
                     label={lang === 'bn' ? 'যেই মাস থেকে হিসাব শুরু হবে' : 'The month from which accounting starts'}
-                    value={accStartDate || (madrasah.config_json?.academic_year_start?.slice(0, 7) || new Date().toISOString().slice(0, 7))}
+                    value={accStartDate || (effectiveYearStart?.slice(0, 7) || new Date().toISOString().slice(0, 7))}
                     onChange={(val) => handleSaveAccStartDate(val)}
                     lang={lang}
                     isDark={isDark}
