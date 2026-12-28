@@ -1956,26 +1956,75 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         filterQuery += `&guardian_phone=ilike.*${encodeURIComponent(last10Phone)}*`;
       }
 
-      const patchRes = await fetch(`${SUPABASE_URL}/rest/v1/app_notifications?${filterQuery}`, {
-        method: 'PATCH',
+      const getRes = await fetch(`${SUPABASE_URL}/rest/v1/app_notifications?select=id,message&${filterQuery}`, {
+        method: 'GET',
         headers: {
           apikey: SUPABASE_KEY,
           Authorization: `Bearer ${SUPABASE_KEY}`,
-          'Content-Type': 'application/json',
-          Prefer: 'return=representation',
         },
-        body: JSON.stringify({ is_read: true }),
       });
 
-      if (!patchRes.ok) {
-        const errText = await patchRes.text().catch(() => '');
-        return res.status(500).json({ success: false, error: errText || 'Failed to update notification status' });
+      if (!getRes.ok) {
+        const errText = await getRes.text().catch(() => '');
+        return res.status(500).json({ success: false, error: errText || 'Failed to fetch notification status' });
       }
 
-      const patchedRows = await patchRes.json().catch(() => []);
+      const matchingRows = await getRes.json().catch(() => []);
+      if (!Array.isArray(matchingRows) || matchingRows.length === 0) {
+        return res.status(200).json({
+          success: true,
+          updated_count: 0,
+        });
+      }
+
+      const receivedAt = new Date().toISOString();
+      const patchResults = await Promise.all(
+        matchingRows.map(async (row: any) => {
+          if (!row?.id) return false;
+          let parsed: Record<string, any> = {};
+          if (row.message) {
+            if (typeof row.message === 'string') {
+              try {
+                const candidate = JSON.parse(row.message);
+                parsed = candidate && typeof candidate === 'object' ? candidate : { text: row.message };
+              } catch {
+                parsed = { text: row.message };
+              }
+            } else if (typeof row.message === 'object') {
+              parsed = { ...row.message };
+            }
+          }
+          parsed.received = true;
+          parsed.received_at = receivedAt;
+
+          const rowPatchRes = await fetch(
+            `${SUPABASE_URL}/rest/v1/app_notifications?id=eq.${encodeURIComponent(String(row.id))}`,
+            {
+              method: 'PATCH',
+              headers: {
+                apikey: SUPABASE_KEY,
+                Authorization: `Bearer ${SUPABASE_KEY}`,
+                'Content-Type': 'application/json',
+                Prefer: 'return=minimal',
+              },
+              body: JSON.stringify({
+                message: JSON.stringify(parsed),
+                is_read: true,
+              }),
+            }
+          );
+          if (!rowPatchRes.ok) {
+            const errText = await rowPatchRes.text().catch(() => '');
+            console.error('[Call API] mark_internet_voice_received row patch failed:', row.id, errText);
+            return false;
+          }
+          return true;
+        })
+      );
+
       return res.status(200).json({
         success: true,
-        updated_count: Array.isArray(patchedRows) ? patchedRows.length : 0,
+        updated_count: patchResults.filter(Boolean).length,
       });
     } catch (err: any) {
       console.error('[Call API] mark_internet_voice_received error:', err);
@@ -2570,7 +2619,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           const sId = row.student_id || null;
           const rKey = `${sId || ''}_${normLast10(gPhone) || row.id}`;
           const prevRecipient = bucket.recipientMap.get(rKey);
-          const isReceived = Boolean(row.is_read);
+          const isReceived = parsed?.received === true;
           if (prevRecipient) {
             prevRecipient.received = prevRecipient.received || isReceived;
           } else {
