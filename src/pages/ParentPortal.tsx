@@ -2410,12 +2410,12 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
         {activeTab === 'home' && (
           <div className="bg-white border border-slate-200/80 rounded-3xl overflow-hidden shadow-soft animate-in fade-in slide-in-from-top-4 duration-500">
             {/* Calm Gradient Header Strip */}
-            <div className="h-16 sm:h-20 bg-gradient-to-r from-blue-600 via-blue-700 to-indigo-700 relative px-4 sm:px-6 flex items-center justify-between">
-              <span className="text-[11px] sm:text-xs font-bold text-blue-100 font-noto truncate pr-2">
+            <div className="bg-gradient-to-r from-blue-600 via-blue-700 to-indigo-700 px-4 sm:px-6 py-3 sm:py-3.5 flex items-center justify-between gap-2.5">
+              <span className="text-[11px] sm:text-xs font-bold text-blue-50 font-noto truncate min-w-0">
                 {madrasah?.name || 'প্রতিষ্ঠানের নাম'}
               </span>
               {selectedAcademicYear && (
-                <span className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] sm:text-[11px] font-bold font-noto tabular-nums ${
+                <span className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] sm:text-[11px] font-bold font-noto tabular-nums whitespace-nowrap ${
                   isArchivedAcademicYear
                     ? 'bg-amber-400 text-amber-950'
                     : 'bg-white/20 text-white border border-white/25'
@@ -2426,10 +2426,10 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
               )}
             </div>
 
-            <div className="px-4 sm:px-6 pb-4 sm:pb-5 -mt-8 sm:-mt-9 relative z-10">
-              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3.5">
-                <div className="flex items-end gap-3.5 sm:gap-4 min-w-0">
-                  <div className="w-16 h-16 sm:w-20 sm:h-20 bg-gradient-to-br from-blue-50 to-indigo-100 rounded-2xl flex items-center justify-center ring-4 ring-white shadow-md overflow-hidden shrink-0 border border-blue-100">
+            <div className="px-4 sm:px-6 py-4 sm:py-5 bg-white">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
+                <div className="flex items-center gap-3.5 sm:gap-4 min-w-0">
+                  <div className="w-14 h-14 sm:w-16 sm:h-16 bg-gradient-to-br from-blue-50 to-indigo-100 rounded-2xl flex items-center justify-center ring-2 ring-blue-100 shadow-xs overflow-hidden shrink-0">
                     {((madrasah?.config_json?.modules?.student_photo === true) && student?.photo_url) ? (
                       <img src={student.photo_url} alt={student?.student_name || ''} className="w-full h-full object-cover" />
                     ) : (
@@ -2438,18 +2438,18 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
                       </span>
                     )}
                   </div>
-                  <div className="min-w-0 pb-0.5 flex-1 text-left">
-                    <h2 className="font-black text-slate-900 text-base sm:text-xl font-noto leading-tight truncate">
+                  <div className="min-w-0 flex-1 text-left">
+                    <h2 className="font-black text-slate-900 text-base sm:text-xl font-noto leading-snug truncate">
                       {student?.student_name}
                     </h2>
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mt-1.5 text-[11px] sm:text-xs font-semibold text-slate-600 font-noto tabular-nums">
-                      <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-bold">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mt-1 text-[11px] sm:text-xs font-semibold text-slate-600 font-noto tabular-nums">
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 text-slate-800 font-bold">
                         {displayClassName}{student?.section ? ` · ${student.section}` : ''}
                       </span>
                       <span className="text-slate-300" aria-hidden="true">·</span>
                       <span>রোল: <strong className="text-slate-900">{student?.roll || '—'}</strong></span>
                       <span className="text-slate-300" aria-hidden="true">·</span>
-                      <span className="truncate max-w-[140px]">আইডি: <strong className="text-slate-900">{student?.registration_number || 'N/A'}</strong></span>
+                      <span className="truncate max-w-[160px]">আইডি: <strong className="text-slate-900">{student?.registration_number || 'N/A'}</strong></span>
                     </div>
                   </div>
                 </div>
