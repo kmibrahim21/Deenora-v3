@@ -11,6 +11,8 @@ const RECENT_REG_TTL_MS = 5 * 60 * 1000; // 5 minutes
 const recentTokenRegistrations = new Map<string, number>();
 const lastTokenByDeviceId = new Map<string, string>();
 const MAX_TOKEN_CACHE_SIZE = 2000;
+const INTERNET_VOICE_COOLDOWN_MS = 120 * 1000; // 2 minutes per institution for bulk broadcasts
+const internetVoiceCooldownMap = new Map<string, number>();
 
 function buildPhoneVariants(rawPhone?: string | null): string[] {
   const trimmed = String(rawPhone || '').trim();
@@ -1663,6 +1665,26 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return res.status(400).json({ success: false, error: 'No target guardian phone numbers or students provided' });
       }
 
+      // 4b. 2-minute anti-spam / double-click cooldown per institution for bulk broadcasts (> 5 recipients)
+      const isBulkBroadcast =
+        targetAllStudents === true || uniquePhones.length > 5 || uniqueStudentIds.length > 5;
+      if (isBulkBroadcast) {
+        const nowMs = Date.now();
+        const lastSentAt = internetVoiceCooldownMap.get(institution_id) || 0;
+        if (lastSentAt > 0 && nowMs - lastSentAt < INTERNET_VOICE_COOLDOWN_MS) {
+          return res.status(429).json({
+            success: false,
+            error: 'একটি বাল্ক ভয়েস কল সবেমাত্র পাঠানো হয়েছে। ডুপ্লিকেট কল এড়াতে ২ মিনিট পর আবার চেষ্টা করুন।',
+          });
+        }
+        internetVoiceCooldownMap.set(institution_id, nowMs);
+        if (internetVoiceCooldownMap.size > 500) {
+          for (const [k, ts] of internetVoiceCooldownMap.entries()) {
+            if (nowMs - ts >= INTERNET_VOICE_COOLDOWN_MS) internetVoiceCooldownMap.delete(k);
+          }
+        }
+      }
+
       const callId = `ivc_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
       const cleanTitle = String(title || voiceTemplate.title || 'প্রতিষ্ঠান থেকে ভয়েস কল').trim();
       const cleanBody = String(body || `${institutionName} থেকে একটি জরুরি ভয়েস বার্তা এসেছে।`).trim();
@@ -1731,27 +1753,36 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         }
       }
 
-      let notificationsInserted = 0;
+      const notifBatches: Array<Array<Record<string, any>>> = [];
       for (let i = 0; i < notifRows.length; i += 100) {
-        const batch = notifRows.slice(i, i + 100);
-        try {
-          const insRes = await fetch(`${SUPABASE_URL}/rest/v1/app_notifications`, {
-            method: 'POST',
-            headers: { ...sbHeaders, Prefer: 'return=minimal' },
-            body: JSON.stringify(batch),
-          });
-          if (insRes.ok) {
-            notificationsInserted += batch.length;
-          } else {
-            const errTxt = await insRes.text().catch(() => '');
-            console.warn('[Call API] app_notifications insert warning:', errTxt.slice(0, 200));
-          }
-        } catch (insErr) {
-          console.warn('[Call API] app_notifications batch insert error:', insErr);
-        }
+        notifBatches.push(notifRows.slice(i, i + 100));
+      }
+      let notificationsInserted = 0;
+      const NOTIF_CONCURRENCY = 3;
+      for (let i = 0; i < notifBatches.length; i += NOTIF_CONCURRENCY) {
+        const wave = notifBatches.slice(i, i + NOTIF_CONCURRENCY);
+        await Promise.all(
+          wave.map(async (batch) => {
+            try {
+              const insRes = await fetch(`${SUPABASE_URL}/rest/v1/app_notifications`, {
+                method: 'POST',
+                headers: { ...sbHeaders, Prefer: 'return=minimal' },
+                body: JSON.stringify(batch),
+              });
+              if (insRes.ok) {
+                notificationsInserted += batch.length;
+              } else {
+                const errTxt = await insRes.text().catch(() => '');
+                console.warn('[Call API] app_notifications insert warning:', errTxt.slice(0, 200));
+              }
+            } catch (insErr) {
+              console.warn('[Call API] app_notifications batch insert error:', insErr);
+            }
+          })
+        );
       }
 
-      // 6. Lookup matching parent FCM tokens across memoryTokens, device_tokens, fcm_tokens, call_tokens
+      // 6. Lookup matching parent FCM tokens across memoryTokens and device_tokens only
       const tokenSet = new Set<string>();
 
       for (const l10 of uniqueLast10) {
@@ -1765,40 +1796,55 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         }
       }
 
-      for (let i = 0; i < uniqueLast10.length; i += 30) {
-        const chunk = uniqueLast10.slice(i, i + 30);
-        const orFilter = chunk.map((p) => `phone.ilike.*${p}*`).join(',');
-        const devRows = await sbGet(`device_tokens?select=fcm_token&or=(${orFilter})&order=updated_at.desc&limit=500`);
-        for (const row of devRows) {
-          if (row?.fcm_token) tokenSet.add(row.fcm_token);
+      const phoneChunks: string[][] = [];
+      for (let i = 0; i < uniqueLast10.length; i += 50) {
+        const l10Chunk = uniqueLast10.slice(i, i + 50);
+        const variants = new Set<string>();
+        for (const l10 of l10Chunk) {
+          variants.add(`0${l10}`);
+          variants.add(`880${l10}`);
+          variants.add(`+880${l10}`);
         }
-
-        const fcmRows = await sbGet(`fcm_tokens?select=token,fcm_token&or=(${orFilter})&limit=300`);
-        for (const row of fcmRows) {
-          const tok = row?.fcm_token || row?.token;
-          if (tok) tokenSet.add(tok);
-        }
-        const callTokRows = await sbGet(`call_tokens?select=token,fcm_token&or=(${orFilter})&limit=300`);
-        for (const row of callTokRows) {
-          const tok = row?.fcm_token || row?.token;
-          if (tok) tokenSet.add(tok);
-        }
+        if (variants.size > 0) phoneChunks.push(Array.from(variants));
       }
 
-      if (uniqueStudentIds.length > 0) {
-        for (let i = 0; i < uniqueStudentIds.length; i += 50) {
-          const sChunk = uniqueStudentIds.slice(i, i + 50);
-          const sDevRows = await sbGet(`device_tokens?select=fcm_token&student_id=in.(${sChunk.join(',')})&limit=300`);
-          for (const row of sDevRows) {
-            if (row?.fcm_token) tokenSet.add(row.fcm_token);
-          }
+      const studentIdChunks: string[][] = [];
+      for (let i = 0; i < uniqueStudentIds.length; i += 50) {
+        studentIdChunks.push(uniqueStudentIds.slice(i, i + 50));
+      }
+
+      const [phoneTokenResults, studentTokenResults] = await Promise.all([
+        Promise.all(
+          phoneChunks.map((variants) =>
+            sbGet(
+              `device_tokens?select=fcm_token&${buildPostgrestPhoneInFilter(variants)}&order=updated_at.desc&limit=500`
+            )
+          )
+        ),
+        Promise.all(
+          studentIdChunks.map((sChunk) =>
+            sbGet(
+              `device_tokens?select=fcm_token&student_id=in.(${sChunk.join(',')})&limit=300`
+            )
+          )
+        ),
+      ]);
+
+      for (const rows of phoneTokenResults) {
+        for (const row of rows) {
+          if (row?.fcm_token) tokenSet.add(row.fcm_token);
+        }
+      }
+      for (const rows of studentTokenResults) {
+        for (const row of rows) {
+          if (row?.fcm_token) tokenSet.add(row.fcm_token);
         }
       }
 
       const finalTokens = Array.from(tokenSet).filter(Boolean);
       let pushedDevicesCount = 0;
 
-      // 7. Send high-priority FCM v1 pushes (NO balance or voice_rate deduction)
+      // 7. Send high-priority FCM v1 pushes in controlled chunks of 30 (NO balance or voice_rate deduction)
       if (finalTokens.length > 0) {
         const effectiveSa = await resolveServiceAccount(institution_id);
         const fcmAccessToken = effectiveSa ? await getFirebaseV1AccessToken(effectiveSa) : null;
@@ -1818,42 +1864,50 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           };
 
           const deadTokens: string[] = [];
-          await Promise.all(
-            finalTokens.map(async (tok) => {
-              try {
-                const r = await fetch(`https://fcm.googleapis.com/v1/projects/${effectiveSa.project_id}/messages:send`, {
-                  method: 'POST',
-                  headers: {
-                    'Content-Type': 'application/json',
-                    Authorization: `Bearer ${fcmAccessToken}`,
-                  },
-                  body: JSON.stringify({
-                    message: {
-                      token: tok,
-                      android: {
-                        priority: 'HIGH',
-                        ttl: '120s',
-                      },
-                      data: fcmData,
+          const FCM_BATCH_SIZE = 30;
+          for (let i = 0; i < finalTokens.length; i += FCM_BATCH_SIZE) {
+            const chunk = finalTokens.slice(i, i + FCM_BATCH_SIZE);
+            await Promise.all(
+              chunk.map(async (tok) => {
+                try {
+                  const r = await fetch(`https://fcm.googleapis.com/v1/projects/${effectiveSa.project_id}/messages:send`, {
+                    method: 'POST',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      Authorization: `Bearer ${fcmAccessToken}`,
                     },
-                  }),
-                });
-                if (r.ok) {
-                  pushedDevicesCount++;
-                } else if (r.status === 404 || r.status === 410) {
-                  deadTokens.push(tok);
+                    body: JSON.stringify({
+                      message: {
+                        token: tok,
+                        android: {
+                          priority: 'HIGH',
+                          ttl: '120s',
+                        },
+                        data: fcmData,
+                      },
+                    }),
+                  });
+                  if (r.ok) {
+                    pushedDevicesCount++;
+                  } else if (r.status === 404 || r.status === 410) {
+                    deadTokens.push(tok);
+                  }
+                } catch {
+                  // continue other devices
                 }
-              } catch {
-                // continue other devices
-              }
-            })
-          );
+              })
+            );
+          }
 
           if (deadTokens.length > 0) {
-            fetch(`${SUPABASE_URL}/rest/v1/device_tokens?fcm_token=in.(${deadTokens.map((t) => encodeURIComponent(t)).join(',')})`, {
-              method: 'DELETE',
-              headers: sbHeaders,
-            }).catch(() => {});
+            const uniqueDead = Array.from(new Set(deadTokens));
+            for (let i = 0; i < uniqueDead.length; i += 50) {
+              const dChunk = uniqueDead.slice(i, i + 50);
+              fetch(`${SUPABASE_URL}/rest/v1/device_tokens?fcm_token=in.(${dChunk.map((t) => encodeURIComponent(t)).join(',')})`, {
+                method: 'DELETE',
+                headers: sbHeaders,
+              }).catch(() => {});
+            }
           }
         }
       }
