@@ -393,6 +393,10 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
   const [showHostelModal, setShowHostelModal] = useState<boolean>(false);
   const [hifzDeptFilter, setHifzDeptFilter] = useState<'all' | 'hifz' | 'nazera' | 'qaida'>('all');
   const [classTotal, setClassTotal] = useState<number>(() => initialCache?.classTotal || 0);
+  const [academicYears, setAcademicYears] = useState<any[]>(() => Array.isArray(initialCache?.academicYears) ? initialCache.academicYears : []);
+  const [activeAcademicYearId, setActiveAcademicYearId] = useState<string | null>(() => initialCache?.activeAcademicYearId || null);
+  const [selectedAcademicYear, setSelectedAcademicYear] = useState<any | null>(() => initialCache?.selectedAcademicYear || null);
+  const [selectedAcademicYearId, setSelectedAcademicYearId] = useState<string | null>(() => initialCache?.selectedAcademicYear?.id || null);
   const [loading, setLoading] = useState<boolean>(() => !initialCache?.student);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -646,6 +650,16 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
     setHostelAllocation(data.hostel_allocation || null);
     setHostelLeaves(Array.isArray(data.hostel_leaves) ? data.hostel_leaves : []);
     setClassTotal(data.classTotal || 0);
+    if (Array.isArray(data.academicYears)) {
+      setAcademicYears(data.academicYears);
+    }
+    if (data.activeAcademicYearId !== undefined) {
+      setActiveAcademicYearId(data.activeAcademicYearId || null);
+    }
+    if (data.selectedAcademicYear !== undefined) {
+      setSelectedAcademicYear(data.selectedAcademicYear || null);
+      setSelectedAcademicYearId(data.selectedAcademicYear?.id || null);
+    }
     if (data.notifications && Array.isArray(data.notifications)) {
       setAppNotifications(data.notifications);
     }
@@ -1073,9 +1087,10 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
     return matchedRoutines;
   }, [currentInstitution, madrasah, student]);
 
-  const fetchData = async (targetStudentId?: string, targetRegNo?: string) => {
+  const fetchData = async (targetStudentId?: string, targetRegNo?: string, targetAcademicYearId?: string) => {
     const sId = typeof targetStudentId === 'string' ? targetStudentId : (activeStudentId || studentId);
     const regNo = typeof targetRegNo === 'string' ? targetRegNo : undefined;
+    const yearIdToFetch = targetAcademicYearId !== undefined ? targetAcademicYearId : (selectedAcademicYearId || '');
     if (typeof targetStudentId === 'string' && targetStudentId !== student?.id) {
       setSwitchingChildId(targetStudentId);
     }
@@ -1093,6 +1108,7 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
       let url = `/api/parents/data?phone=${encodeURIComponent(phone)}`;
       if (sId) url += `&student_id=${encodeURIComponent(sId)}`;
       if (actualRegNo) url += `&reg_no=${encodeURIComponent(actualRegNo)}`;
+      if (yearIdToFetch) url += `&academic_year_id=${encodeURIComponent(yearIdToFetch)}`;
 
       const response = await fetch(url, {
         headers: getParentAuthHeaders()
@@ -1106,7 +1122,11 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
 
       setError(null);
       const currentSId = data.student?.id || sId;
-      localStorage.setItem(`parent_data_v2_${currentSId}`, JSON.stringify({
+      const isDefaultActiveResp = !yearIdToFetch || yearIdToFetch === data.activeAcademicYearId;
+      const cacheKeyToWrite = isDefaultActiveResp
+        ? `parent_data_v2_${currentSId}`
+        : `parent_data_v2_${currentSId}_${data.selectedAcademicYear?.id || yearIdToFetch}`;
+      localStorage.setItem(cacheKeyToWrite, JSON.stringify({
         data,
         timestamp: Date.now()
       }));
@@ -1119,6 +1139,7 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
           registration_number: data.student.registration_number,
           institution_id: data.student.institution_id,
           parent_token: data.parent_token || parentSession.parent_token || '',
+          institution: data.institution || parentSession.institution || null,
           role: 'parent'
         }));
         registerNativePushToken(data.student.id, data.student.guardian_phone || phone, data.student.institution_id);
@@ -1136,7 +1157,17 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
 
   const handleSwitchChild = (child: any) => {
     if (!child || child.id === student?.id || Boolean(switchingChildId)) return;
-    fetchData(child.id, child.registration_number);
+    setSelectedAcademicYearId(null);
+    setSelectedAcademicYear(null);
+    setSelectedExamId(null);
+    fetchData(child.id, child.registration_number, '');
+  };
+
+  const handleChangeAcademicYear = (newYearId: string) => {
+    if (!newYearId || newYearId === selectedAcademicYearId) return;
+    setSelectedAcademicYearId(newYearId);
+    setSelectedExamId(null);
+    fetchData(activeStudentId || studentId, undefined, newYearId);
   };
 
   const handleLogout = () => {
@@ -1224,7 +1255,52 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
   };
 
   const isTabActive = (tab: string) => activeTab === tab;
-  const academicYearStart = madrasah?.config_json?.academic_year_start;
+  const academicYearStart =
+    selectedAcademicYear?.start_date ||
+    currentInstitution?.config_json?.academic_year_start ||
+    madrasah?.config_json?.academic_year_start;
+  const isArchivedAcademicYear = Boolean(
+    selectedAcademicYear?.id &&
+    activeAcademicYearId &&
+    selectedAcademicYear.id !== activeAcademicYearId
+  );
+  const selectedYearNum = useMemo(() => {
+    const sd = selectedAcademicYear?.start_date;
+    if (sd && /^\d{4}/.test(String(sd))) {
+      const yr = Number(String(sd).slice(0, 4));
+      if (Number.isFinite(yr) && yr >= 2000 && yr <= 2100) return yr;
+    }
+    return new Date().getFullYear();
+  }, [selectedAcademicYear?.start_date]);
+  const selectedYearDisplayLabel = useMemo(() => {
+    const raw = selectedAcademicYear?.year_name || String(selectedYearNum);
+    return toBanglaNum(raw);
+  }, [selectedAcademicYear?.year_name, selectedYearNum]);
+  const displayClassName =
+    student?.display_class_name || student?.classes?.class_name || 'N/A';
+
+  useEffect(() => {
+    const sd = selectedAcademicYear?.start_date;
+    if (sd && /^\d{4}/.test(String(sd))) {
+      const yr = Number(String(sd).slice(0, 4));
+      if (Number.isFinite(yr) && yr >= 2000 && yr <= 2100) {
+        setViewYear(yr);
+        const now = new Date();
+        if (yr !== now.getFullYear()) {
+          const endDateStr = selectedAcademicYear?.end_date ? String(selectedAcademicYear.end_date) : '';
+          if (yr < now.getFullYear() && /^\d{4}-\d{2}/.test(endDateStr)) {
+            const em = Number(endDateStr.slice(5, 7)) - 1;
+            setViewMonth(em >= 0 && em <= 11 ? em : 11);
+          } else {
+            const sm = Number(String(sd).slice(5, 7)) - 1;
+            setViewMonth(sm >= 0 && sm <= 11 ? sm : 0);
+          }
+        } else {
+          setViewMonth(now.getMonth());
+        }
+      }
+    }
+  }, [selectedAcademicYear?.id, selectedAcademicYear?.start_date]);
 
   // Attendance Stats for the month
   const today = useMemo(() => new Date(), []);
@@ -1266,7 +1342,10 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
       const isMonthExpired = s.due_date && monthStr > s.due_date.slice(0, 7);
       const isMonthNotStarted = s.start_date && monthStr < s.start_date.slice(0, 7);
       
-      const yearStart = madrasah?.config_json?.academic_year_start;
+      const yearStart =
+        selectedAcademicYear?.start_date ||
+        currentInstitution?.config_json?.academic_year_start ||
+        madrasah?.config_json?.academic_year_start;
       const isBeforeYearStart = yearStart && monthStr < yearStart.slice(0, 7);
       
       // Respect individual student accounting start date
@@ -1295,7 +1374,7 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
       due: Math.max(0, monthPayable - actualPaid - discountAmt),
       status
     };
-  }, [fees, feeStructures, studentFeeSettings, madrasah, accStartDate]);
+  }, [fees, feeStructures, studentFeeSettings, selectedAcademicYear?.start_date, currentInstitution, madrasah, accStartDate]);
 
   const totalPaid = useMemo(() => {
     return fees.reduce((sum, f) => sum + (Number(f.amount_paid) || 0), 0);
@@ -1306,14 +1385,26 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
   }, [fees]);
   
   const feeStats = useMemo(() => {
-    const currentYearForFees = new Date().getFullYear().toString();
+    const currentYearForFees = String(selectedYearNum);
     const acStart = academicYearStart ? new Date(academicYearStart) : null;
-    const startMonthIdx = acStart && acStart.getFullYear().toString() === currentYearForFees ? acStart.getMonth() + 1 : 1;
+    const startMonthIdx = acStart && acStart.getFullYear() === selectedYearNum ? acStart.getMonth() + 1 : 1;
 
-    const currentMonthIdx = today.getMonth() + 1;
+    const currentCalYear = today.getFullYear();
+    let endMonthIdx = today.getMonth() + 1;
+    if (isArchivedAcademicYear || selectedYearNum < currentCalYear) {
+      const endDateStr = selectedAcademicYear?.end_date ? String(selectedAcademicYear.end_date) : '';
+      if (/^\d{4}-\d{2}/.test(endDateStr) && Number(endDateStr.slice(0, 4)) === selectedYearNum) {
+        endMonthIdx = Number(endDateStr.slice(5, 7));
+      } else {
+        endMonthIdx = 12;
+      }
+    } else if (selectedYearNum > currentCalYear) {
+      endMonthIdx = 0;
+    }
+
     let totalPayableTotal = 0;
 
-    for (let m = startMonthIdx; m <= currentMonthIdx; m++) {
+    for (let m = startMonthIdx; m <= endMonthIdx; m++) {
         const monthStr = `${currentYearForFees}-${String(m).padStart(2, '0')}`;
         const details = getFeeDetailsForMonth(monthStr);
         totalPayableTotal += details.payable;
@@ -1329,7 +1420,7 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
       totalPaid: tPaid,
       totalDiscount: tDiscount
     };
-  }, [fees, getFeeDetailsForMonth, academicYearStart, today]);
+  }, [fees, getFeeDetailsForMonth, academicYearStart, selectedYearNum, isArchivedAcademicYear, selectedAcademicYear?.end_date, today]);
 
   const stats = useMemo(() => {
     return {
@@ -1669,7 +1760,36 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
                 </div>
               </div>
             </div>
-            <div className="flex items-center gap-2 md:gap-3">
+            <div className="flex items-center gap-1.5 sm:gap-2 md:gap-3 shrink-0">
+              {academicYears.length > 1 && (
+                <div
+                  className={`relative flex items-center rounded-xl border px-2 py-1.5 md:px-3 md:py-2 text-xs font-black font-noto transition-all shadow-xs ${
+                    isArchivedAcademicYear
+                      ? 'bg-amber-50 border-amber-200 text-amber-800'
+                      : 'bg-blue-50 border-blue-200 text-blue-800'
+                  }`}
+                  title="শিক্ষাবর্ষ পরিবর্তন করুন"
+                >
+                  <Calendar size={14} className={`shrink-0 mr-1 ${isArchivedAcademicYear ? 'text-amber-600' : 'text-blue-600'}`} />
+                  <select
+                    aria-label="শিক্ষাবর্ষ নির্বাচন করুন"
+                    value={selectedAcademicYearId || activeAcademicYearId || ''}
+                    onChange={(e) => handleChangeAcademicYear(e.target.value)}
+                    disabled={refreshing}
+                    className="bg-transparent text-[11px] sm:text-xs font-black font-noto focus:outline-none cursor-pointer pr-1 max-w-[92px] sm:max-w-[140px]"
+                  >
+                    {academicYears.map((yr) => {
+                      const isArch = yr.id !== activeAcademicYearId;
+                      return (
+                        <option key={yr.id} value={yr.id} className="text-slate-900 bg-white">
+                          {toBanglaNum(yr.year_name || (yr.start_date ? String(yr.start_date).slice(0, 4) : ''))}
+                          {isArch ? ' (আর্কাইভ)' : ''}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+              )}
               {notifPermission === 'granted' && (
                 <button
                   onClick={handleTestPushNotification}
@@ -2286,12 +2406,22 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
               </div>
               <div>
                 <h2 className="font-black text-slate-900 text-base">{student?.student_name}</h2>
-                <p className="text-[10px] font-bold text-slate-500 flex items-center gap-2 uppercase">
-                  শ্রেণী: {student?.classes?.class_name || 'N/A'} {student?.section && <><span className="w-1 h-1 bg-slate-300 rounded-full" /> {student.section}</>} <span className="w-1 h-1 bg-slate-300 rounded-full" /> আইডি: {student?.registration_number || student?.roll || 'N/A'}
+                <p className="text-[10px] font-bold text-slate-500 flex flex-wrap items-center gap-1.5 sm:gap-2 uppercase">
+                  শ্রেণী: {displayClassName} {student?.section && <><span className="w-1 h-1 bg-slate-300 rounded-full" /> {student.section}</>} <span className="w-1 h-1 bg-slate-300 rounded-full" /> আইডি: {student?.registration_number || student?.roll || 'N/A'}
                 </p>
-                <div className="flex items-center gap-1.5 mt-1">
+                <div className="flex flex-wrap items-center gap-1.5 mt-1">
                   <GraduationCap size={10} className="text-blue-600" />
                   <span className="text-[9px] font-bold text-slate-400 truncate max-w-[120px]">{madrasah?.name || 'প্রতিষ্ঠানের নাম'}</span>
+                  {selectedAcademicYear && (
+                    <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[9px] font-black font-noto border ${
+                      isArchivedAcademicYear
+                        ? 'bg-amber-50 text-amber-700 border-amber-200'
+                        : 'bg-blue-50 text-blue-700 border-blue-200/70'
+                    }`}>
+                      <Calendar size={9} />
+                      {isArchivedAcademicYear ? `আর্কাইভ: ${selectedYearDisplayLabel}` : `শিক্ষাবর্ষ ${selectedYearDisplayLabel}`}
+                    </span>
+                  )}
                 </div>
               </div>
             </div>
@@ -3565,7 +3695,7 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
                       
                       <div className="flex flex-wrap items-center gap-1.5 mt-1">
                         <span className="px-2 py-0.5 bg-blue-50 text-blue-700 rounded-lg text-[9px] md:text-xs font-bold border border-blue-100/30">
-                          শ্রেণী: {student?.classes?.class_name || 'N/A'}
+                          শ্রেণী: {displayClassName}
                         </span>
                         <span className="px-2 py-0.5 bg-indigo-50 text-indigo-700 rounded-lg text-[9px] md:text-xs font-bold border border-indigo-100/30">
                           আইডি: {student?.registration_number || '---'}
@@ -3573,6 +3703,15 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
                         {student?.section && (
                           <span className="px-2 py-0.5 bg-purple-50 text-purple-700 rounded-lg text-[9px] md:text-xs font-bold border border-purple-100/30">
                              শাখা: {student.section}
+                          </span>
+                        )}
+                        {selectedAcademicYear && (
+                          <span className={`px-2 py-0.5 rounded-lg text-[9px] md:text-xs font-bold border ${
+                            isArchivedAcademicYear
+                              ? 'bg-amber-50 text-amber-700 border-amber-200'
+                              : 'bg-emerald-50 text-emerald-700 border-emerald-200/70'
+                          }`}>
+                            {isArchivedAcademicYear ? `আর্কাইভ: ${selectedYearDisplayLabel}` : `শিক্ষাবর্ষ ${selectedYearDisplayLabel}`}
                           </span>
                         )}
                       </div>
@@ -3948,7 +4087,7 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
 
           {activeTab === 'fees' && (() => {
             const currentMonthStr = new Date().toISOString().substring(0, 7);
-            const currentYearStr = currentMonthStr.substring(0, 4);
+            const currentYearStr = String(selectedYearNum);
 
             const feePaid = feeStats.totalPaid;
             const feeTotal = feeStats.totalPayable;

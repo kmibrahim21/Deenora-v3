@@ -680,6 +680,10 @@ export default async function handler(req, res) {
 
     const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     const validStudentId = UUID_RE.test(qStudentId) ? qStudentId : '';
+    const rawAcademicYearId = String(
+      body.academic_year_id || req.query.academic_year_id || url.searchParams.get('academic_year_id') || ''
+    ).trim();
+    const requestedAcademicYearId = UUID_RE.test(rawAcademicYearId) ? rawAcademicYearId : '';
 
     if (action === 'login') {
       const loginRl = checkSlidingRateLimit(
@@ -1028,15 +1032,6 @@ export default async function handler(req, res) {
       }
       const notifOrFilter = Array.from(notifConds).join(',');
 
-      // Fee structures query builder
-      let feeStructuresQuery = supabase
-        .from('fee_structures')
-        .select('*')
-        .eq('institution_id', student.institution_id);
-      feeStructuresQuery = student.class_id
-        ? feeStructuresQuery.or(`class_id.eq.${student.class_id},class_id.is.null`)
-        : feeStructuresQuery.is('class_id', null);
-
       // Parallel independent top-level queries
       const fetchBefaqRows = async (): Promise<{ rows: any[]; table: 'befaq_results' | 'befaq_exam_marks' }> => {
         try {
@@ -1102,6 +1097,203 @@ export default async function handler(req, res) {
         }
       };
 
+      // 1. Fetch institution academic years (strictly tenant-isolated) to resolve active vs requested archived year
+      const academicYearsRes = await safeRun(
+        'academic_years',
+        async () =>
+          await supabase
+            .from('academic_years')
+            .select('id, year_name, status, start_date, end_date')
+            .eq('institution_id', student.institution_id)
+            .order('start_date', { ascending: false }),
+        { data: [] as any[] }
+      );
+      const academicYears: any[] = Array.isArray(academicYearsRes.data) ? academicYearsRes.data : [];
+      const activeYearId: string | null =
+        config?.active_academic_year_id && academicYears.some((y) => y.id === config.active_academic_year_id)
+          ? config.active_academic_year_id
+          : academicYears.find((y) => y.status === 'active')?.id ||
+            config?.active_academic_year_id ||
+            academicYears[0]?.id ||
+            null;
+      const selectedYearId: string | null =
+        requestedAcademicYearId && academicYears.some((y) => y.id === requestedAcademicYearId)
+          ? requestedAcademicYearId
+          : activeYearId;
+      const selectedYearObj: any = selectedYearId
+        ? academicYears.find((y) => y.id === selectedYearId) || null
+        : null;
+      const isViewingArchivedYear = Boolean(
+        selectedYearId && activeYearId && selectedYearId !== activeYearId
+      );
+      const yearStartDate = selectedYearObj?.start_date ? String(selectedYearObj.start_date).slice(0, 10) : '';
+      const yearEndDate = selectedYearObj?.end_date ? String(selectedYearObj.end_date).slice(0, 10) : '';
+      const yearStartYm = yearStartDate ? yearStartDate.slice(0, 7) : '';
+      const yearEndYm = yearEndDate ? yearEndDate.slice(0, 7) : '';
+
+      // 1b. Historical class name & id for archived year (never mutates student.class_id)
+      let displayClassName: string = student.classes?.class_name || '';
+      let historicalClassId: string | null = null;
+      if (isViewingArchivedYear && selectedYearId) {
+        await safeRun(
+          'promotion_logs_history',
+          async () => {
+            let logRes: any = await supabase
+              .from('promotion_logs')
+              .select('from_class, to_class')
+              .eq('institution_id', student.institution_id)
+              .eq('student_id', studentId)
+              .eq('academic_year_from', selectedYearId)
+              .order('created_at', { ascending: false })
+              .limit(1);
+            if (logRes.error && isMissingColErr(logRes.error)) {
+              logRes = await supabase
+                .from('promotion_logs')
+                .select('from_class_id, to_class_id')
+                .eq('institution_id', student.institution_id)
+                .eq('student_id', studentId)
+                .eq('academic_year_from_id', selectedYearId)
+                .limit(1);
+            }
+            const logRow = !logRes.error && Array.isArray(logRes.data) ? logRes.data[0] : null;
+            if (logRow) {
+              const rawFrom = String(logRow.from_class ?? logRow.from_class_id ?? '').trim();
+              if (rawFrom) {
+                if (UUID_RE.test(rawFrom)) {
+                  historicalClassId = rawFrom;
+                  const { data: clsRow } = await supabase
+                    .from('classes')
+                    .select('class_name')
+                    .eq('id', rawFrom)
+                    .eq('institution_id', student.institution_id)
+                    .maybeSingle();
+                  if (clsRow?.class_name) {
+                    displayClassName = clsRow.class_name;
+                  }
+                } else {
+                  displayClassName = rawFrom;
+                  const { data: clsRow } = await supabase
+                    .from('classes')
+                    .select('id')
+                    .eq('institution_id', student.institution_id)
+                    .eq('class_name', rawFrom)
+                    .maybeSingle();
+                  if (clsRow?.id) {
+                    historicalClassId = clsRow.id;
+                  }
+                }
+              }
+            }
+            return null;
+          },
+          null
+        );
+      }
+
+      // Fee structures query builder (scoped to student's class — or historical class in archived year)
+      const effectiveFeeClassId = (isViewingArchivedYear && historicalClassId) ? historicalClassId : student.class_id;
+      let feeStructuresQuery = supabase
+        .from('fee_structures')
+        .select('*')
+        .eq('institution_id', student.institution_id);
+      feeStructuresQuery = effectiveFeeClassId
+        ? feeStructuresQuery.or(`class_id.eq.${effectiveFeeClassId},class_id.is.null`)
+        : feeStructuresQuery.is('class_id', null);
+
+      const fetchAttendanceScoped = async (): Promise<{ data: any[] }> => {
+        const buildBase = () =>
+          supabase
+            .from('attendance')
+            .select('*')
+            .eq('student_id', studentId)
+            .order('date', { ascending: false });
+
+        if (!selectedYearId && !(yearStartDate && yearEndDate)) {
+          const r = await buildBase();
+          return { data: r.data || [] };
+        }
+
+        let r: any;
+        if (selectedYearId && yearStartDate && yearEndDate) {
+          r = await buildBase().or(
+            `academic_year_id.eq.${selectedYearId},and(academic_year_id.is.null,date.gte.${yearStartDate},date.lte.${yearEndDate})`
+          );
+        } else if (selectedYearId) {
+          r = await buildBase().eq('academic_year_id', selectedYearId);
+        } else {
+          r = await buildBase().gte('date', yearStartDate).lte('date', yearEndDate);
+        }
+
+        if (r.error && isMissingColErr(r.error)) {
+          const fallback = yearStartDate && yearEndDate
+            ? await buildBase().gte('date', yearStartDate).lte('date', yearEndDate)
+            : await buildBase();
+          return { data: fallback.data || [] };
+        }
+        return { data: r.data || [] };
+      };
+
+      const fetchFeesScoped = async (): Promise<{ data: any[] }> => {
+        const buildBase = () =>
+          supabase
+            .from('fees')
+            .select('*')
+            .eq('student_id', studentId)
+            .order('month', { ascending: false });
+
+        if (!selectedYearId && !(yearStartYm && yearEndYm)) {
+          const r = await buildBase();
+          return { data: r.data || [] };
+        }
+
+        let r: any;
+        if (selectedYearId && yearStartYm && yearEndYm) {
+          r = await buildBase().or(
+            `academic_year_id.eq.${selectedYearId},and(academic_year_id.is.null,month.gte.${yearStartYm},month.lte.${yearEndYm})`
+          );
+        } else if (selectedYearId) {
+          r = await buildBase().eq('academic_year_id', selectedYearId);
+        } else {
+          r = await buildBase().gte('month', yearStartYm).lte('month', yearEndYm);
+        }
+
+        if (r.error && isMissingColErr(r.error)) {
+          const fallback = yearStartYm && yearEndYm
+            ? await buildBase().gte('month', yearStartYm).lte('month', yearEndYm)
+            : await buildBase();
+          return { data: fallback.data || [] };
+        }
+        return { data: r.data || [] };
+      };
+
+      const fetchClassTotalScoped = async (): Promise<{ count: number }> => {
+        const targetClassId = (isViewingArchivedYear && historicalClassId) ? historicalClassId : student.class_id;
+        if (!targetClassId) return { count: 0 };
+
+        if (selectedYearId && !isViewingArchivedYear) {
+          const r: any = await supabase
+            .from('students')
+            .select('*', { count: 'exact', head: true })
+            .eq('institution_id', student.institution_id)
+            .eq('class_id', targetClassId)
+            .eq('is_active', true)
+            .eq('academic_year_id', selectedYearId);
+          if (!r.error) return { count: r.count || 0 };
+        }
+
+        const fallback = await supabase
+          .from('students')
+          .select('*', { count: 'exact', head: true })
+          .eq('institution_id', student.institution_id)
+          .eq('class_id', targetClassId)
+          .eq('is_active', true);
+        return { count: fallback.count || 0 };
+      };
+
+      const peerClassIds = Array.from(
+        new Set([student.class_id, historicalClassId].filter(Boolean) as string[])
+      );
+
       const [
         attendanceRes,
         feesRes,
@@ -1120,26 +1312,18 @@ export default async function handler(req, res) {
         hostelAllocRes,
         hostelLeaveRes,
       ] = await Promise.all([
-        supabase
-          .from('attendance')
-          .select('*')
-          .eq('student_id', studentId)
-          .order('date', { ascending: false }),
-        supabase
-          .from('fees')
-          .select('*')
-          .eq('student_id', studentId)
-          .order('month', { ascending: false }),
+        safeRun('attendance', fetchAttendanceScoped, { data: [] as any[] }),
+        safeRun('fees', fetchFeesScoped, { data: [] as any[] }),
         feeStructuresQuery,
         supabase
           .from('student_fee_settings')
           .select('*')
           .eq('student_id', studentId),
-        student.class_id
+        peerClassIds.length > 0
           ? supabase
               .from('students')
               .select('id, roll, academic_year_id')
-              .eq('class_id', student.class_id)
+              .in('class_id', peerClassIds)
               .eq('institution_id', student.institution_id)
           : Promise.resolve({ data: [] as any[] }),
         fetchBefaqRows(),
@@ -1164,12 +1348,7 @@ export default async function handler(req, res) {
               .limit(50),
           { data: [] as any[] }
         ),
-        student.class_id
-          ? supabase
-              .from('students')
-              .select('*', { count: 'exact', head: true })
-              .eq('class_id', student.class_id)
-          : Promise.resolve({ count: 0 }),
+        safeRun('classTotal', fetchClassTotalScoped, { count: 0 }),
         supabase
           .from('calendar_events')
           .select('*')
@@ -1244,7 +1423,21 @@ export default async function handler(req, res) {
 
       const attendance = attendanceRes.data;
       const fees = feesRes.data;
-      const feeStructures = feeStructuresRes.data;
+      const rawFeeStructures: any[] = Array.isArray(feeStructuresRes.data) ? feeStructuresRes.data : [];
+      const feeStructures = rawFeeStructures.filter((fs) => {
+        if (!selectedYearId || !selectedYearObj) return true;
+        if (fs?.academic_year_id) {
+          return String(fs.academic_year_id) === String(selectedYearId);
+        }
+        // Legacy structure with academic_year_id IS NULL: keep only if start_date/due_date overlaps selected year
+        if (yearStartYm && yearEndYm) {
+          const fsStartYm = fs?.start_date ? String(fs.start_date).slice(0, 7) : '';
+          const fsDueYm = fs?.due_date ? String(fs.due_date).slice(0, 7) : '';
+          if (fsStartYm && fsStartYm > yearEndYm) return false;
+          if (fsDueYm && fsDueYm < yearStartYm) return false;
+        }
+        return true;
+      });
       const studentFeeSettings = studentFeeSettingsRes.data;
       const classStudentsList: Array<{ id: string; roll: any; academic_year_id?: string | null }> = Array.isArray(studentsInClassRes.data)
         ? studentsInClassRes.data
@@ -1264,7 +1457,23 @@ export default async function handler(req, res) {
       const hifzRecords: any[] = Array.isArray(hifzRes.data) ? hifzRes.data : [];
       const hostelLeaves: any[] = Array.isArray(hostelLeaveRes.data) ? hostelLeaveRes.data : [];
 
-      // 3. Exam Results (Merge Befaq & School marks)
+      const matchesSelectedYearForExam = (examRec: any, isBefaq: boolean): boolean => {
+        if (!selectedYearId || !selectedYearObj) return true;
+        if (examRec?.academic_year_id) {
+          return String(examRec.academic_year_id) === String(selectedYearId);
+        }
+        if (!yearStartDate || !yearEndDate) return true;
+        if (isBefaq && examRec?.exam_year && /^\d{4}$/.test(String(examRec.exam_year).trim())) {
+          const ey = String(examRec.exam_year).trim();
+          return ey >= yearStartDate.slice(0, 4) && ey <= yearEndDate.slice(0, 4);
+        }
+        const rawDate = isBefaq ? (examRec?.created_at || '') : (examRec?.exam_date || examRec?.created_at || '');
+        const dateOnly = rawDate ? String(rawDate).slice(0, 10) : '';
+        if (!dateOnly) return false;
+        return dateOnly >= yearStartDate && dateOnly <= yearEndDate;
+      };
+
+      // 3. Exam Results (Merge Befaq & School marks strictly scoped to selected academic year)
       type NormalizedResultRow = {
         source: 'befaq' | 'school';
         exam_id: string;
@@ -1282,7 +1491,11 @@ export default async function handler(req, res) {
       befaqRows.forEach(r => {
         const examRec = Array.isArray(r.befaq_exams) ? r.befaq_exams[0] : r.befaq_exams;
         const subRec = Array.isArray(r.befaq_subjects) ? r.befaq_subjects[0] : r.befaq_subjects;
-        if (examRec && (!examRec.institution_id || examRec.institution_id === student.institution_id)) {
+        if (
+          examRec &&
+          (!examRec.institution_id || examRec.institution_id === student.institution_id) &&
+          matchesSelectedYearForExam(examRec, true)
+        ) {
           mergedResultRows.push({
             source: 'befaq',
             exam_id: r.exam_id,
@@ -1300,7 +1513,11 @@ export default async function handler(req, res) {
       schoolRows.forEach(r => {
         const examRec = Array.isArray(r.exams) ? r.exams[0] : r.exams;
         const subRec = Array.isArray(r.exam_subjects) ? r.exam_subjects[0] : r.exam_subjects;
-        if (examRec && (!examRec.institution_id || examRec.institution_id === student.institution_id)) {
+        if (
+          examRec &&
+          (!examRec.institution_id || examRec.institution_id === student.institution_id) &&
+          matchesSelectedYearForExam(examRec, false)
+        ) {
           mergedResultRows.push({
             source: 'school',
             exam_id: r.exam_id,
@@ -1316,8 +1533,12 @@ export default async function handler(req, res) {
         }
       });
 
-      const befaqExamIds = Array.from(new Set(befaqRows.map(r => r.exam_id).filter(Boolean)));
-      const schoolExamIds = Array.from(new Set(schoolRows.map(r => r.exam_id).filter(Boolean)));
+      const befaqExamIds = Array.from(
+        new Set(mergedResultRows.filter(r => r.source === 'befaq').map(r => r.exam_id).filter(Boolean))
+      );
+      const schoolExamIds = Array.from(
+        new Set(mergedResultRows.filter(r => r.source === 'school').map(r => r.exam_id).filter(Boolean))
+      );
       const allocRows = Array.isArray(hostelAllocRes.data) ? hostelAllocRes.data : [];
       const activeHostelAlloc = allocRows.length > 0
         ? (allocRows.find((a: any) => !!a.room_id) || allocRows[0])
@@ -1980,6 +2201,7 @@ export default async function handler(req, res) {
       }
       const sanitizedStudent = {
         ...student,
+        display_class_name: displayClassName,
         institutions: sanitizedInstitution,
       };
 
@@ -1996,7 +2218,11 @@ export default async function handler(req, res) {
       return res.status(200).json({
         parent_token: parentToken,
         student: sanitizedStudent,
+        display_class_name: displayClassName,
         children,
+        academicYears,
+        activeAcademicYearId: activeYearId,
+        selectedAcademicYear: selectedYearObj,
         attendance: attendance || [],
         fees: fees || [],
         feeStructures: feeStructures || [],
