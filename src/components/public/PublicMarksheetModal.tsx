@@ -85,6 +85,7 @@ export interface PublicResultData {
   gpa: string;
   overall_grade: string;
   division: string;
+  attendance?: string;
   merit_position: number | null;
   total_class_students?: number;
   verification_code?: string;
@@ -204,7 +205,7 @@ const PublicMarksheetModal = forwardRef<PublicMarksheetHandle, PublicMarksheetMo
         photo_url: isSafeImageSrc(result.photo_url) ? result.photo_url : null,
         classes: { class_name: result.class_name || '' },
         class_name: result.class_name || '',
-        attendance: 'N/A',
+        attendance: result.attendance || 'N/A',
         merit_position: result.merit_position ?? '-',
         gpa: isDivisionSystem ? `${result.percentage}%` : result.gpa,
         grade: isDivisionSystem ? result.division : result.overall_grade,

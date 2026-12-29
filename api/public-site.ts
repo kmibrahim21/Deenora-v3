@@ -2065,7 +2065,7 @@ export default async function handler(req: any, res: any) {
       const academicYearRes = targetAcademicYearId
         ? await supabase
             .from('academic_years')
-            .select('year_name')
+            .select('year_name, start_date, end_date')
             .eq('id', targetAcademicYearId)
             .eq('institution_id', inst.id)
             .maybeSingle()
@@ -2381,12 +2381,105 @@ export default async function handler(req: any, res: any) {
         division,
       } = studentEval;
 
-      // 4. Lightweight class merit position among actual exam participants (works even after promotion)
+      // 4. Lightweight class merit position & attendance resolution (works even after promotion)
       let merit_position: number | null = null;
       let total_class_students = 0;
+      const attendanceByStudent = new Map<string, { display: string; pct: number }>();
+
+      const parseManualAttendance = (raw: unknown): { display: string; pct: number } | null => {
+        if (raw === null || raw === undefined) return null;
+        const cleaned = String(raw).trim();
+        if (!cleaned || cleaned.toUpperCase() === 'N/A' || cleaned === '-') return null;
+        const numMatch = cleaned.replace(/[০-৯]/g, (d) => '0123456789'['০১২৩৪৫৬৭৮৯'.indexOf(d)]).match(/-?\d+(?:\.\d+)?/);
+        if (!numMatch) return null;
+        const parsed = Number(numMatch[0]);
+        if (!Number.isFinite(parsed)) return null;
+        const clamped = Math.max(0, Math.min(100, parsed));
+        const pct = Math.round(clamped);
+        return {
+          display: `${pct}%`,
+          pct,
+        };
+      };
+
+      const manualAttMap =
+        cfg?.exam_manual_attendance &&
+        typeof cfg.exam_manual_attendance === 'object' &&
+        cfg.exam_manual_attendance[examId] &&
+        typeof cfg.exam_manual_attendance[examId] === 'object'
+          ? (cfg.exam_manual_attendance[examId] as Record<string, unknown>)
+          : null;
 
       try {
         const classStudentIds = scopedParticipantIds;
+        const attLookupIds = Array.from(new Set([...classStudentIds, studentRow.id].filter(Boolean)));
+
+        if (attLookupIds.length > 0) {
+          const missingAttIds: string[] = [];
+          for (const sid of attLookupIds) {
+            const parsedManual = manualAttMap ? parseManualAttendance(manualAttMap[sid]) : null;
+            if (parsedManual) {
+              attendanceByStudent.set(sid, parsedManual);
+            } else {
+              missingAttIds.push(sid);
+            }
+          }
+
+          if (missingAttIds.length > 0) {
+            const yearStartDate =
+              academicYearRes.data?.start_date ? String(academicYearRes.data.start_date).slice(0, 10) : null;
+            const yearEndDate =
+              academicYearRes.data?.end_date ? String(academicYearRes.data.end_date).slice(0, 10) : null;
+            const attCounts = new Map<string, { presentOrLate: number; total: number }>();
+            const ATT_CHUNK = 150;
+            const ATT_PAGE = 1000;
+
+            for (let i = 0; i < missingAttIds.length; i += ATT_CHUNK) {
+              const chunk = missingAttIds.slice(i, i + ATT_CHUNK);
+              let from = 0;
+              while (true) {
+                let attQuery = supabase
+                  .from('attendance')
+                  .select('student_id, status')
+                  .eq('institution_id', inst.id)
+                  .in('student_id', chunk)
+                  .range(from, from + ATT_PAGE - 1);
+
+                if (yearStartDate) attQuery = attQuery.gte('date', yearStartDate);
+                if (yearEndDate) attQuery = attQuery.lte('date', yearEndDate);
+
+                const { data: attRows, error: attErr } = await attQuery;
+                if (attErr || !Array.isArray(attRows) || attRows.length === 0) break;
+
+                for (const row of attRows) {
+                  const sid = String(row.student_id || '');
+                  if (!sid) continue;
+                  const status = String(row.status || '').trim().toLowerCase();
+                  const rec = attCounts.get(sid) || { presentOrLate: 0, total: 0 };
+                  rec.total += 1;
+                  if (status === 'present' || status === 'late' || status === 'p' || status === 'l') {
+                    rec.presentOrLate += 1;
+                  }
+                  attCounts.set(sid, rec);
+                }
+
+                if (attRows.length < ATT_PAGE) break;
+                from += ATT_PAGE;
+              }
+            }
+
+            for (const [sid, rec] of attCounts.entries()) {
+              if (rec.total > 0) {
+                const pct = Math.round((rec.presentOrLate / rec.total) * 100);
+                attendanceByStudent.set(sid, {
+                  display: `${pct}%`,
+                  pct,
+                });
+              }
+            }
+          }
+        }
+
         if (classStudentIds.length > 0) {
           let allClassMarks: any[] = [];
           const MARK_CHUNK = 250;
@@ -2522,6 +2615,7 @@ export default async function handler(req: any, res: any) {
                   passed: ev.is_passed,
                   total: ev.total_marks,
                   gpaNum: ev.gpaNum,
+                  attendancePct: attendanceByStudent.get(sid)?.pct ?? 0,
                   count: entries.length,
                 };
               })
@@ -2539,6 +2633,8 @@ export default async function handler(req: any, res: any) {
                   const gpaDiff = b.gpaNum - a.gpaNum;
                   if (Math.abs(gpaDiff) > 0.001) return gpaDiff;
                 }
+                const attDiff = b.attendancePct - a.attendancePct;
+                if (Math.abs(attDiff) > 0.001) return attDiff;
                 return 0;
               });
 
@@ -2550,7 +2646,8 @@ export default async function handler(req: any, res: any) {
                 const isTie =
                   prev.passed === curr.passed &&
                   Math.abs(prev.total - curr.total) <= 0.001 &&
-                  (meritRankingMode === 'off' || Math.abs(prev.gpaNum - curr.gpaNum) <= 0.001);
+                  (meritRankingMode === 'off' || Math.abs(prev.gpaNum - curr.gpaNum) <= 0.001) &&
+                  Math.abs(curr.attendancePct - prev.attendancePct) <= 0.001;
                 if (!isTie) {
                   currentRank++;
                 }
@@ -2587,6 +2684,8 @@ export default async function handler(req: any, res: any) {
           : '';
       const psCfg = cfg?.public_site && typeof cfg.public_site === 'object' ? cfg.public_site : {};
 
+      const targetAttendanceDisplay = attendanceByStudent.get(studentRow.id)?.display || 'N/A';
+
       res.setHeader('Cache-Control', 'public, s-maxage=60, stale-while-revalidate=120');
       return res.status(200).json({
         student_name: sanitizeText(studentRow.student_name, 140),
@@ -2613,6 +2712,7 @@ export default async function handler(req: any, res: any) {
         gpa,
         overall_grade,
         division,
+        attendance: targetAttendanceDisplay,
         merit_position,
         total_class_students,
         verification_code,
