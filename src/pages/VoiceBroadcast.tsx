@@ -153,15 +153,8 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
   // Upload & Preview & Recording state
   const [uploadName, setUploadName] = useState('');
   const [uploadFile, setUploadFile] = useState<File | null>(null);
-  const [uploadMode, setUploadMode] = useState<'internet_only' | 'gsm'>(canUseInternetVoiceCall ? 'internet_only' : 'gsm');
   const [isUploading, setIsUploading] = useState(false);
   const [showUploadModal, setShowUploadModal] = useState(false);
-
-  useEffect(() => {
-    if (!canUseInternetVoiceCall && uploadMode === 'internet_only') {
-      setUploadMode('gsm');
-    }
-  }, [canUseInternetVoiceCall, uploadMode]);
 
   // Recording state
   const [isRecording, setIsRecording] = useState(false);
@@ -305,7 +298,7 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
   const [isFetchingTransactions, setIsFetchingTransactions] = useState(false);
 
   // Broadcast state
-  const [broadcastMode, setBroadcastMode] = useState<'internet_voice' | 'gsm_voice'>(canUseInternetVoiceCall ? 'internet_voice' : 'gsm_voice');
+  const [broadcastMode, setBroadcastMode] = useState<'internet_voice' | 'gsm_voice'>('gsm_voice');
   const [classes, setClasses] = useState<Class[]>([]);
   const [teachers, setTeachers] = useState<any[]>([]);
   const [allInstitutions, setAllInstitutions] = useState<Institution[]>([]);
@@ -314,7 +307,7 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
   const [allStudentsForBroadcast, setAllStudentsForBroadcast] = useState<Array<{ id: string; student_name: string; roll?: any; class_id?: string; guardian_phone?: string; guardian_phone_2?: string }>>([]);
   const [internetCallTitle, setInternetCallTitle] = useState<string>('');
   const [internetCallBody, setInternetCallBody] = useState<string>('');
-  const [historySubTab, setHistorySubTab] = useState<'internet_voice' | 'direct_voice'>('internet_voice');
+  const [historySubTab, setHistorySubTab] = useState<'internet_voice' | 'direct_voice'>('direct_voice');
   const [internetVoiceHistory, setInternetVoiceHistory] = useState<Array<{
     call_id: string;
     institution_id: string;
@@ -431,6 +424,15 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
 
   const [selectedClassId, setSelectedClassId] = useState<string>('');
   const [selectedVoiceId, setSelectedVoiceId] = useState<string>('');
+
+  useEffect(() => {
+    if (broadcastMode === 'gsm_voice' && selectedVoiceId) {
+      const selected = voices.find(v => v.id === selectedVoiceId);
+      if (selected && (selected.provider_status === 'internet_only' || !selected.provider_voice_id)) {
+        setSelectedVoiceId('');
+      }
+    }
+  }, [broadcastMode, selectedVoiceId, voices]);
   const [senders, setSenders] = useState<any[]>([]);
   const [selectedSenderId, setSelectedSenderId] = useState<string>('');
   const [isBroadcasting, setIsBroadcasting] = useState(false);
@@ -2107,8 +2109,14 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
   };
 
   const dropdownVoices = useMemo(() => {
-    return voices.filter(v => (v.admin_status || v.provider_status) !== 'rejected');
-  }, [voices]);
+    return voices.filter(v => {
+      if ((v.admin_status || v.provider_status) === 'rejected') return false;
+      if (broadcastMode === 'gsm_voice') {
+        return v.provider_status !== 'internet_only' && Boolean(v.provider_voice_id);
+      }
+      return true;
+    });
+  }, [voices, broadcastMode]);
 
   const isTargetingInstitutions = isSuperAdmin && (targetType === 'all_institutions' || targetType === 'specific_institution');
   const isTargetingAllStudents = !isSuperAdmin && targetType === 'all';
@@ -2443,6 +2451,12 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
       const voice = voices.find(v => v.id === selectedVoiceId);
       if (!voice) throw new Error('Selected voice not found.');
 
+      if (voice.provider_status === 'internet_only' || !voice.provider_voice_id) {
+        throw new Error(lang === 'bn'
+          ? 'এই ভয়েসটি শুধুমাত্র ফ্রি ইন্টারনেট ভয়েস কলের জন্য। ডিরেক্ট মোবাইল (GSM) কলে পাঠাতে হলে জিএসএম ডিরেক্ট কল মোডে আপলোড করুন।'
+          : 'This voice is for Free Internet Voice Call only. Please upload a GSM Direct Call voice.');
+      }
+
       if (!canApproveVoice) {
         const voiceStatus = voice.admin_status || voice.provider_status || 'approved';
         if (voiceStatus !== 'approved') {
@@ -2612,16 +2626,6 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       let recorderOptions: MediaRecorderOptions | undefined;
       let recordedMimeType = 'audio/webm';
-      if (uploadMode === 'internet_only' && typeof MediaRecorder !== 'undefined') {
-        if (MediaRecorder.isTypeSupported?.('audio/webm;codecs=opus')) {
-          recorderOptions = { mimeType: 'audio/webm;codecs=opus', audioBitsPerSecond: 24000 };
-          recordedMimeType = 'audio/webm;codecs=opus';
-        } else if (MediaRecorder.isTypeSupported?.('audio/webm')) {
-          recorderOptions = { mimeType: 'audio/webm', audioBitsPerSecond: 24000 };
-        } else {
-          recorderOptions = { audioBitsPerSecond: 24000 };
-        }
-      }
       const mediaRecorder = recorderOptions ? new MediaRecorder(stream, recorderOptions) : new MediaRecorder(stream);
       mediaRecorderRef.current = mediaRecorder;
       audioChunksRef.current = [];
@@ -2716,7 +2720,7 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
           audio_base64: base64Audio,
           filename: uploadFile.name,
           institution_id: madrasah.id,
-          upload_mode: uploadMode,
+          upload_mode: 'gsm',
           duration: originalDuration
         })
       });
@@ -2731,7 +2735,7 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
       const providerVoiceId = resData.id || resData.voice_id || resData.data?.id || resData.result?.id || '';
       const providerVoiceName = resData.name || resData.title || cleanTitle;
       const initialStatus = isSuperAdmin ? 'approved' : 'pending';
-      const initialProviderStatus = uploadMode === 'internet_only' ? 'internet_only' : initialStatus;
+      const initialProviderStatus = initialStatus;
 
       let newVoiceRecord = resData.voice_template;
       if (newVoiceRecord) {
@@ -3100,35 +3104,6 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <button
                   type="button"
-                  onClick={() => setBroadcastMode('internet_voice')}
-                  className={`p-4 rounded-[1.8rem] border-2 text-left transition-all flex items-center gap-3.5 cursor-pointer ${
-                    broadcastMode === 'internet_voice'
-                      ? 'bg-emerald-50/90 border-emerald-500 shadow-md shadow-emerald-500/10'
-                      : 'bg-white border-slate-100 hover:border-slate-200'
-                  }`}
-                >
-                  <div className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${
-                    broadcastMode === 'internet_voice' ? 'bg-emerald-600 text-white shadow-sm' : 'bg-slate-100 text-slate-500'
-                  }`}>
-                    <Wifi size={20} />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className={`text-sm font-black font-noto ${broadcastMode === 'internet_voice' ? 'text-emerald-900' : 'text-slate-700'}`}>
-                        {lang === 'bn' ? 'ইন্টারনেট ভয়েস কল' : 'Internet Voice Call'}
-                      </span>
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-600 text-white font-noto">
-                        {lang === 'bn' ? '০ টাকা / ফ্রি' : 'FREE'}
-                      </span>
-                    </div>
-                    <p className="text-[11px] font-bold text-slate-500 font-noto mt-0.5 truncate">
-                      {lang === 'bn' ? 'অভিভাবক পোর্টালে সরাসরি রিং ও অডিও প্লেব্যাক' : 'Direct app alert & audio playback'}
-                    </p>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
                   onClick={() => setBroadcastMode('gsm_voice')}
                   className={`p-4 rounded-[1.8rem] border-2 text-left transition-all flex items-center gap-3.5 cursor-pointer ${
                     broadcastMode === 'gsm_voice'
@@ -3152,6 +3127,35 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
                     </div>
                     <p className="text-[11px] font-bold text-slate-500 font-noto mt-0.5 truncate">
                       {lang === 'bn' ? '০৯৬ কলার আইডি থেকে সরাসরি মোবাইল সিম কল' : 'Direct mobile GSM call via 096 sender'}
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setBroadcastMode('internet_voice')}
+                  className={`p-4 rounded-[1.8rem] border-2 text-left transition-all flex items-center gap-3.5 cursor-pointer ${
+                    broadcastMode === 'internet_voice'
+                      ? 'bg-emerald-50/90 border-emerald-500 shadow-md shadow-emerald-500/10'
+                      : 'bg-white border-slate-100 hover:border-slate-200'
+                  }`}
+                >
+                  <div className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${
+                    broadcastMode === 'internet_voice' ? 'bg-emerald-600 text-white shadow-sm' : 'bg-slate-100 text-slate-500'
+                  }`}>
+                    <Wifi size={20} />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className={`text-sm font-black font-noto ${broadcastMode === 'internet_voice' ? 'text-emerald-900' : 'text-slate-700'}`}>
+                        {lang === 'bn' ? 'ইন্টারনেট ভয়েস কল' : 'Internet Voice Call'}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-600 text-white font-noto">
+                        {lang === 'bn' ? '০ টাকা / ফ্রি' : 'FREE'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] font-bold text-slate-500 font-noto mt-0.5 truncate">
+                      {lang === 'bn' ? 'অভিভাবক পোর্টালে সরাসরি রিং ও অডিও প্লেব্যাক' : 'Direct app alert & audio playback'}
                     </p>
                   </div>
                 </button>
@@ -3373,7 +3377,9 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
                                     {' · '}
                                     {chosenVoice.provider_status === 'internet_only'
                                       ? (lang === 'bn' ? 'ইন্টারনেট (ফ্রি)' : 'Internet (Free)')
-                                      : (lang === 'bn' ? 'জিএসএম' : 'GSM')}
+                                      : canUseInternetVoiceCall
+                                        ? (lang === 'bn' ? 'জিএসএম ও ইন্টারনেট' : 'GSM & Internet')
+                                        : (lang === 'bn' ? 'জিএসএম' : 'GSM')}
                                   </p>
                                 )}
                               </div>
@@ -3686,7 +3692,11 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
                                <span className={`text-[9px] font-black px-2 py-0.5 rounded-full border font-noto ${
                                  isInternetTpl ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-blue-50 text-blue-700 border-blue-200'
                                }`}>
-                                 {isInternetTpl ? 'ইন্টারনেট (ফ্রি)' : 'জিএসএম'}
+                                 {isInternetTpl
+                                   ? (lang === 'bn' ? 'ইন্টারনেট (ফ্রি)' : 'Internet (Free)')
+                                   : canUseInternetVoiceCall
+                                     ? (lang === 'bn' ? 'জিএসএম ও ইন্টারনেট' : 'GSM & Internet')
+                                     : (lang === 'bn' ? 'জিএসএম' : 'GSM')}
                                </span>
                                <span className="text-[9px] font-black text-[#2563EB] bg-blue-50 border border-blue-200/80 px-2 py-0.5 rounded-full flex items-center gap-1 w-fit font-noto">
                                  <Clock size={10} className="text-blue-500" />
@@ -3942,18 +3952,6 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
               <div className="grid grid-cols-2 gap-2.5 bg-slate-100/90 p-1.5 rounded-[1.8rem] border border-slate-200/80 max-w-xl">
                 <button
                   type="button"
-                  onClick={() => setHistorySubTab('internet_voice')}
-                  className={`py-3 px-4 rounded-[1.4rem] text-xs sm:text-sm font-black font-noto flex items-center justify-center gap-2 transition-all cursor-pointer ${
-                    historySubTab === 'internet_voice'
-                      ? 'bg-emerald-600 text-white shadow-md shadow-emerald-600/20'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
-                  }`}
-                >
-                  <Wifi size={15} className="shrink-0" />
-                  <span>{lang === 'bn' ? 'ইন্টারনেট ভয়েস কল' : 'Internet Voice Call'}</span>
-                </button>
-                <button
-                  type="button"
                   onClick={() => setHistorySubTab('direct_voice')}
                   className={`py-3 px-4 rounded-[1.4rem] text-xs sm:text-sm font-black font-noto flex items-center justify-center gap-2 transition-all cursor-pointer ${
                     historySubTab === 'direct_voice'
@@ -3963,6 +3961,18 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
                 >
                   <PhoneCall size={15} className="shrink-0" />
                   <span>{lang === 'bn' ? 'ডিরেক্ট ভয়েস কল' : 'Direct Voice Call'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setHistorySubTab('internet_voice')}
+                  className={`py-3 px-4 rounded-[1.4rem] text-xs sm:text-sm font-black font-noto flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                    historySubTab === 'internet_voice'
+                      ? 'bg-emerald-600 text-white shadow-md shadow-emerald-600/20'
+                      : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
+                  }`}
+                >
+                  <Wifi size={15} className="shrink-0" />
+                  <span>{lang === 'bn' ? 'ইন্টারনেট ভয়েস কল' : 'Internet Voice Call'}</span>
                 </button>
               </div>
             )}
@@ -5055,36 +5065,13 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
 
             <div className="space-y-4">
               {canUseInternetVoiceCall && (
-                <div>
-                  <label className="text-[11px] font-black text-slate-500 uppercase tracking-widest px-1 mb-1.5 block font-noto">
-                    {lang === 'bn' ? 'ভয়েস ধরন নির্বাচন করুন *' : 'Voice Type *'}
-                  </label>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setUploadMode('internet_only')}
-                      className={`p-3 rounded-2xl border-2 text-left transition-all cursor-pointer ${
-                        uploadMode === 'internet_only'
-                          ? 'bg-emerald-50 border-emerald-500 text-emerald-900'
-                          : 'bg-slate-50 border-slate-200 text-slate-600'
-                      }`}
-                    >
-                      <p className="text-xs font-black font-noto">ইন্টারনেট ভয়েস</p>
-                      <p className="text-[10px] font-bold text-emerald-600 font-noto">০ টাকা / সম্পূর্ণ ফ্রি</p>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setUploadMode('gsm')}
-                      className={`p-3 rounded-2xl border-2 text-left transition-all cursor-pointer ${
-                        uploadMode === 'gsm'
-                          ? 'bg-blue-50 border-blue-500 text-[#1E3A8A]'
-                          : 'bg-slate-50 border-slate-200 text-slate-600'
-                      }`}
-                    >
-                      <p className="text-xs font-black font-noto">জিএসএম ডিরেক্ট কল</p>
-                      <p className="text-[10px] font-bold text-blue-600 font-noto">পেইড মোবাইল কল</p>
-                    </button>
-                  </div>
+                <div className="p-3.5 rounded-2xl bg-blue-50/80 border border-blue-200/80 flex items-start gap-2.5 text-left">
+                  <Info size={16} className="text-blue-600 shrink-0 mt-0.5" />
+                  <p className="text-xs font-bold text-blue-900 font-noto leading-relaxed">
+                    {lang === 'bn'
+                      ? 'একবার ভয়েস আপলোড করলেই অনুমোদনের পর ডিরেক্ট মোবাইল কল (জিএসএম) এবং ফ্রি ইন্টারনেট ভয়েস কল — উভয় জায়গাতেই ব্যবহার করা যাবে।'
+                      : 'Once approved, this voice can be used for both Direct Mobile Call (GSM) and Free Internet Voice Call.'}
+                  </p>
                 </div>
               )}
 
@@ -5103,15 +5090,15 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
 
               <div className="space-y-3">
                 <label className="text-[11px] font-black text-slate-500 uppercase tracking-widest px-1 block font-noto">
-                  {(canApproveVoice || uploadMode === 'internet_only')
+                  {canApproveVoice
                     ? (lang === 'bn' ? 'অডিও ইনপুট বা সরাসরি রেকর্ড করুন *' : 'Audio Input or Live Record *')
                     : (lang === 'bn' ? 'অডিও ফাইল নির্বাচন করুন (MP3, WAV, M4A, OGG) *' : 'Select Audio File (MP3, WAV, M4A, OGG) *')}
                 </label>
 
                 {/* Sleek Recording & Upload Zone Card */}
                 <div className="bg-gradient-to-br from-slate-50 to-blue-50/40 p-5 rounded-[2rem] border-2 border-dashed border-blue-200/80 text-center space-y-4 shadow-xs">
-                  {/* Live Recording: Available for Super Admin and for Internet-Only Free Voice messages */}
-                  {(canApproveVoice || uploadMode === 'internet_only') && (
+                  {/* Live Recording: Available for Super Admin / Voice Approvers */}
+                  {canApproveVoice && (
                     <div className="flex items-center justify-center gap-3">
                       {!isRecording ? (
                         <button 
@@ -5137,7 +5124,7 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
 
                   {!uploadFile && (
                     <>
-                      {(canApproveVoice || uploadMode === 'internet_only') && (
+                      {canApproveVoice && (
                         <div className="relative flex items-center justify-center my-2">
                           <div className="border-t border-slate-200 w-full" />
                           <span className="bg-slate-50 px-3 text-[10px] font-black text-slate-400 uppercase tracking-widest absolute font-noto">
@@ -5146,7 +5133,7 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
                         </div>
                       )}
 
-                      {!(canApproveVoice || uploadMode === 'internet_only') ? (
+                      {!canApproveVoice ? (
                         <label className="cursor-pointer flex flex-col items-center justify-center gap-2.5 px-5 py-6 rounded-2xl bg-white border-2 border-blue-100 hover:border-blue-400 text-slate-700 font-bold text-xs shadow-sm transition-all w-full font-noto group hover:shadow-md">
                           <div className="w-12 h-12 rounded-2xl bg-blue-50 text-[#2563EB] flex items-center justify-center group-hover:scale-110 transition-transform shadow-xs">
                             <Upload size={22} />

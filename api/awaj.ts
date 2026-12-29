@@ -1706,6 +1706,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
                 }
               }
 
+              if (matched.provider_status === 'internet_only') {
+                return res.status(400).json({
+                  error: 'এই ভয়েস টেমপ্লেটটি শুধুমাত্র ফ্রি ইন্টারনেট ভয়েস কলের জন্য। ডিরেক্ট মোবাইল (GSM) কলে পাঠাতে হলে জিএসএম মোডে ভয়েস আপলোড করুন।'
+                });
+              }
+              if (!matched.provider_voice_id) {
+                return res.status(400).json({
+                  error: 'এই ভয়েস টেমপ্লেটটি Awaj সার্ভারে রেজিস্টার্ড নয়। অনুগ্রহ করে জিএসএম ডিরেক্ট কল মোডে ভয়েস আপলোড করুন।'
+                });
+              }
+
               if (matched.file_url && matched.file_url.trim().startsWith('http')) {
                 dbResolvedFileUrl = matched.file_url.trim();
                 if (voicesList.length === 0) {
@@ -1729,6 +1740,19 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         }
 
         // Live resolution from Awaj Digital /voices list:
+        const isUuidString = (val: string) =>
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
+
+        const numericIdCandidates = [
+          dbResolvedVoiceId,
+          body.provider_voice_id,
+          body.voice_id,
+          vKey
+        ]
+          .filter(Boolean)
+          .map(x => String(x).trim())
+          .filter(x => x && !isUuidString(x));
+
         const voiceCandidates = [
           body.provider_voice_name,
           dbResolvedVoiceName,
@@ -1740,7 +1764,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           body.provider_voice_id,
           body.voice_id,
           vKey
-        ].filter(Boolean).map(x => String(x).trim());
+        ]
+          .filter(Boolean)
+          .map(x => String(x).trim())
+          .filter(x => x && !isUuidString(x));
 
         let awajMatchedVoiceName: string | null = null;
         let awajMatchedVoiceId: string | null = null;
@@ -1759,8 +1786,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
               const awajData = await awajRes.json();
               awajVoiceList = Array.isArray(awajData) ? awajData : (awajData.voices || awajData.data || []);
               
-              // 1. Try match by numeric ID first (e.g. 3592, 4731)
-              for (const c of voiceCandidates) {
+              // 1. Try match strictly by numeric ID first (prioritizing dbResolvedVoiceId & body.provider_voice_id)
+              const idMatchList = Array.from(new Set([...numericIdCandidates, ...voiceCandidates]));
+              for (const c of idMatchList) {
                 const foundById = awajVoiceList.find((v: any) => v.id?.toString() === c);
                 if (foundById && foundById.name) {
                   awajMatchedVoiceName = foundById.name;
@@ -1772,9 +1800,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
                 }
               }
 
-              // 2. Try match by exact name or name without extension (e.g. DNRA0148 vs DNRA0148.wav)
-              if (!awajMatchedVoiceName) {
+              // 2. Try match by exact name or name without extension (NEVER override a known dbResolvedVoiceId, skip pure digits)
+              if (!awajMatchedVoiceName && !dbResolvedVoiceId) {
                 for (const c of voiceCandidates) {
+                  if (/^\d+$/.test(c)) continue;
                   const cleanC = c.replace(/\.(mp3|wav|ogg|m4a|aac)$/i, '').toLowerCase();
                   const foundByName = awajVoiceList.find((v: any) => {
                     const cleanVName = (v.name || '').replace(/\.(mp3|wav|ogg|m4a|aac)$/i, '').toLowerCase();
@@ -1785,25 +1814,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
                     awajMatchedVoiceId = foundByName.id?.toString();
                     if (foundByName.previewUrl && voicesList.length === 0) {
                       voicesList = [foundByName.previewUrl];
-                    }
-                    break;
-                  }
-                }
-              }
-
-              // 3. Try partial substring match (excluding pure digits)
-              if (!awajMatchedVoiceName) {
-                for (const c of voiceCandidates) {
-                  if (/^\d+$/.test(c)) continue;
-                  const foundByPartial = awajVoiceList.find((v: any) => 
-                    (v.name && v.name.toLowerCase().includes(c.toLowerCase())) || 
-                    (c.toLowerCase().includes((v.name || '').toLowerCase()))
-                  );
-                  if (foundByPartial && foundByPartial.name) {
-                    awajMatchedVoiceName = foundByPartial.name;
-                    awajMatchedVoiceId = foundByPartial.id?.toString();
-                    if (foundByPartial.previewUrl && voicesList.length === 0) {
-                      voicesList = [foundByPartial.previewUrl];
                     }
                     break;
                   }
@@ -1952,27 +1962,29 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             }
           }
 
-          // C) Try alternative candidate names from list
-          for (const cand of voiceCandidates) {
-            if (cand && cand !== effectiveVoiceKey && !/^\d+$/.test(cand) && !cand.startsWith('http')) {
-              try {
-                console.log(`Trying alternative candidate voice key "${cand}"...`);
-                const altRes = await fetchWithTimeout(`${AWAJ_BASE_URL}/broadcasts`, {
-                  method: 'POST',
-                  headers: headers as any,
-                  body: JSON.stringify({
-                    request_id: `alt_${requestId}`.substring(0, 64),
-                    sender: senderNum,
-                    phone_numbers: phoneNumbers,
-                    voice: cand
-                  })
-                });
-                const altData = await altRes.json().catch(() => ({}));
-                if (altRes.ok) {
-                  return res.status(200).json(altData);
+          // C) Try alternative candidate names from list (only when no DB/Awaj voice ID is resolved, never UUIDs)
+          if (!dbResolvedVoiceId && !awajMatchedVoiceId) {
+            for (const cand of voiceCandidates) {
+              if (cand && cand !== effectiveVoiceKey && !/^\d+$/.test(cand) && !cand.startsWith('http') && !isUuidString(cand)) {
+                try {
+                  console.log(`Trying alternative candidate voice key "${cand}"...`);
+                  const altRes = await fetchWithTimeout(`${AWAJ_BASE_URL}/broadcasts`, {
+                    method: 'POST',
+                    headers: headers as any,
+                    body: JSON.stringify({
+                      request_id: `alt_${requestId}`.substring(0, 64),
+                      sender: senderNum,
+                      phone_numbers: phoneNumbers,
+                      voice: cand
+                    })
+                  });
+                  const altData = await altRes.json().catch(() => ({}));
+                  if (altRes.ok) {
+                    return res.status(200).json(altData);
+                  }
+                } catch (altErr: any) {
+                  if (altErr.message?.includes('Awaj Gateway Timeout')) throw altErr;
                 }
-              } catch (altErr: any) {
-                if (altErr.message?.includes('Awaj Gateway Timeout')) throw altErr;
               }
             }
           }
