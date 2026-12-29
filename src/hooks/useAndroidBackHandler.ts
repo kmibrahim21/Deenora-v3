@@ -63,14 +63,27 @@ export const useAndroidBackHandler = (
   const currentViewRef = useRef(currentView);
   const userRoleRef = useRef(userRole);
   const onStepBackRef = useRef(onStepBack);
+  const hasPushedGuardRef = useRef(false);
 
   useEffect(() => {
     currentViewRef.current = currentView;
     userRoleRef.current = userRole;
     onStepBackRef.current = onStepBack;
+
+    if (typeof window === 'undefined') return;
+    const isNativeAndroidWebView =
+      Boolean((window as any).AndroidInterface) || Boolean((window as any).AndroidCallBridge);
+
+    if (!isNativeAndroidWebView && hasPushedGuardRef.current) {
+      window.history.replaceState({ view: currentView, deenoraGuard: true }, '');
+    }
   }, [currentView, userRole, onStepBack]);
 
   useEffect(() => {
+    const isNativeAndroidWebView =
+      typeof window !== 'undefined' &&
+      (Boolean((window as any).AndroidInterface) || Boolean((window as any).AndroidCallBridge));
+
     // Universal native back bridge function called directly by Android MainActivity
     window.handleNativeBackPressed = (): boolean => {
       // 1. Execute handlers from priority-sorted stack (modals, zoomed images, sub-tabs)
@@ -117,7 +130,7 @@ export const useAndroidBackHandler = (
       // 4. Double-back to exit on root page
       const now = Date.now();
       if (now - lastRootBackPress < 2000) {
-        return false; // Return false to signal Android native code to exit/minimize app
+        return false; // Return false to signal Android native code / browser to exit
       }
       lastRootBackPress = now;
 
@@ -127,17 +140,27 @@ export const useAndroidBackHandler = (
       return true;
     };
 
-    // Keep a browser history entry so web/gesture popstate triggers step-by-step navigation
-    // without letting window.history.back() jump multiple levels.
-    if (typeof window !== 'undefined' && window.history.state?.view !== currentView) {
-      window.history.pushState({ view: currentView }, '');
+    // Inside Android WebView, MainActivity.kt intercepts hardware Back directly and calls
+    // window.handleNativeBackPressed(). Never pushState here so webView.canGoBack() stays false
+    // and double-back exits immediately on the root screen.
+    if (isNativeAndroidWebView) {
+      return;
+    }
+
+    // Regular mobile browser / PWA: push at most ONE sentinel entry on initial mount,
+    // and use replaceState on subsequent view changes.
+    if (typeof window !== 'undefined' && !hasPushedGuardRef.current) {
+      hasPushedGuardRef.current = true;
+      if (!window.history.state?.deenoraGuard) {
+        window.history.pushState({ view: currentViewRef.current, deenoraGuard: true }, '');
+      }
     }
 
     const handlePopState = (_event: PopStateEvent) => {
       if (window.handleNativeBackPressed) {
         const handled = window.handleNativeBackPressed();
         if (handled) {
-          window.history.pushState({ view: currentViewRef.current }, '');
+          window.history.pushState({ view: currentViewRef.current, deenoraGuard: true }, '');
         }
       }
     };
@@ -146,5 +169,5 @@ export const useAndroidBackHandler = (
     return () => {
       window.removeEventListener('popstate', handlePopState);
     };
-  }, [currentView, setView, lang]);
+  }, [setView, lang]);
 };
