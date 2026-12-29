@@ -781,7 +781,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
       ai_voice_autopilot: false,
     };
 
-    // 10. Ultimate package: Attendance, exam, Accounting, sms, voice, certificate, students photo, ID card, class routine, parent portal, messages
+    // 10. Ultimate package: Attendance, exam, Accounting, sms, voice, certificate, students photo, ID card, class routine, parent portal, messages, internet voice call
     if (normName.includes('ultimate') || normName.includes('আলটিমেট')) {
       return {
         ...baseModules,
@@ -796,6 +796,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
         class_routine: true,
         parent_portal: true,
         messages: true,
+        internet_voice_call: true,
       };
     }
 
