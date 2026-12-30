@@ -668,29 +668,29 @@ export const DetailedFinalMarksheetTemplate: React.FC<DetailedFinalMarksheetProp
           <div className={`bg-slate-50/95 border border-slate-200/90 rounded-xl ${density === "ultra" ? "px-3 py-1.5 mb-2 text-[11px]" : "px-3.5 py-2 mb-2.5 text-[12px]"} grid grid-cols-12 gap-x-3 shadow-sm`}>
             {/* Personal */}
             <div className="col-span-5 space-y-1 border-r border-slate-200 pr-2.5">
-              <div className="flex items-center">
+              <div className="flex items-start">
                 <span className="w-[84px] text-slate-600 font-bold text-[10.5px] shrink-0 whitespace-nowrap">{t.name}</span>
                 <span className="text-slate-400 font-bold mx-1">:</span>
-                <span className="flex-1 font-black text-[#1E3A8A] truncate">{student?.student_name || "-"}</span>
+                <span className={`flex-1 font-black text-[#1E3A8A] whitespace-normal break-words leading-tight min-w-0 ${(student?.student_name || '').length > 24 ? 'text-[10.5px]' : ''}`}>{student?.student_name || "-"}</span>
               </div>
-              <div className="flex items-center">
+              <div className="flex items-start">
                 <span className="w-[84px] text-slate-600 font-bold text-[10.5px] shrink-0 whitespace-nowrap">{t.fname}</span>
                 <span className="text-slate-400 font-bold mx-1">:</span>
-                <span className="flex-1 font-bold text-slate-900 truncate">{resolvedFatherName}</span>
+                <span className="flex-1 font-bold text-slate-900 whitespace-normal break-words leading-tight min-w-0">{resolvedFatherName}</span>
               </div>
-              <div className="flex items-center">
+              <div className="flex items-start">
                 <span className="w-[84px] text-slate-600 font-bold text-[10.5px] shrink-0 whitespace-nowrap">{t.mname}</span>
                 <span className="text-slate-400 font-bold mx-1">:</span>
-                <span className="flex-1 font-bold text-slate-900 truncate">{resolvedMotherName}</span>
+                <span className="flex-1 font-bold text-slate-900 whitespace-normal break-words leading-tight min-w-0">{resolvedMotherName}</span>
               </div>
             </div>
 
             {/* Academic */}
             <div className="col-span-4 space-y-1 border-r border-slate-200 pr-2.5">
-              <div className="flex items-center">
+              <div className="flex items-start">
                 <span className="w-[74px] text-slate-600 font-bold text-[10.5px] shrink-0 whitespace-nowrap">{t.class}</span>
                 <span className="text-slate-400 font-bold mx-1">:</span>
-                <span className="flex-1 font-bold text-slate-900 truncate">
+                <span className="flex-1 font-bold text-slate-900 whitespace-normal break-words leading-tight min-w-0">
                   {student?.classes?.class_name || student?.class_name || "-"}
                 </span>
               </div>

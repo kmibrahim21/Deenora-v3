@@ -171,7 +171,7 @@ export const ClassResultTemplate: React.FC<ClassResultProps> = ({ exam, subjects
                     <thead>
                       <tr className="bg-[#1E3A8A] text-white text-[11px]">
                         <th className="px-1 py-1.5 text-left font-black uppercase border-r border-white/10 w-12 text-[11px]">{t.roll}</th>
-                        <th className="px-2 py-1.5 text-left font-black uppercase border-r border-white/10 w-48 text-[11px]">{t.name}</th>
+                        <th className={`px-2 py-1.5 text-left font-black uppercase border-r border-white/10 text-[11px] ${visibleSubjects.length <= 7 ? 'w-[240px]' : visibleSubjects.length <= 10 ? 'w-[210px]' : 'w-[180px]'}`}>{t.name}</th>
                         {visibleSubjects.map(s => {
                           return (
                             <th key={s.id} className="px-0.5 py-1.5 text-center border-r border-white/10">
@@ -221,7 +221,7 @@ export const ClassResultTemplate: React.FC<ClassResultProps> = ({ exam, subjects
                         return (
                           <tr key={student.id} className={idx % 2 === 0 ? 'bg-white' : 'bg-slate-50/60'}>
                             <td className={`px-1 py-1 font-black text-slate-900 border-r border-slate-200 ${cellFontClass}`}>{toBnNum(student.roll)}</td>
-                            <td className="px-2 py-1 font-black text-slate-900 border-r border-slate-200 uppercase tracking-tight break-words max-w-[220px] text-[14px] leading-snug">{student.student_name}</td>
+                            <td className={`px-2 py-1 font-black text-slate-900 border-r border-slate-200 uppercase tracking-tight whitespace-normal break-words leading-tight align-middle ${(student.student_name || '').length > 26 ? 'text-[11.5px]' : (student.student_name || '').length > 20 ? 'text-[12.5px]' : 'text-[13.5px]'}`}>{student.student_name}</td>
                             {visibleSubjects.map(s => {
                               const rawVal = typeof studentMarks[s.id] === 'object' ? studentMarks[s.id]?.obtained : studentMarks[s.id];
                               const hasMark = rawVal !== undefined && rawVal !== '' && rawVal !== null;

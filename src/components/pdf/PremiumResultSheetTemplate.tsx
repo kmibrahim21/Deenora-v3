@@ -627,7 +627,7 @@ export const PremiumResultSheetTemplate: React.FC<PremiumResultSheetProps> = ({
                         numStudentsOnPage > 22 ? 'text-[11px]' : 'text-[12.5px]'
                       } font-black uppercase tracking-wider`}>
                         <th className={`${numStudentsOnPage > 22 ? 'py-1 px-0.5' : 'py-1.5 px-0.5'} w-[34px] border-r border-white/20 align-middle`} rowSpan={2}>{t.sl}</th>
-                        <th className={`${numStudentsOnPage > 22 ? 'py-1 px-1' : 'py-1.5 px-1.5'} w-[140px] border-r border-white/20 text-left align-middle truncate whitespace-nowrap`} rowSpan={2}>{t.studentName}</th>
+                        <th className={`${numStudentsOnPage > 22 ? 'py-1 px-1' : 'py-1.5 px-1.5'} ${subjects.length <= 7 ? 'w-[175px]' : subjects.length <= 10 ? 'w-[155px]' : 'w-[140px]'} border-r border-white/20 text-left align-middle whitespace-normal leading-tight`} rowSpan={2}>{t.studentName}</th>
                         <th className="py-1 px-0.5 border-r border-white/20 text-center align-middle" colSpan={subjects.length}>
                           {t.subjectMarks}
                         </th>
@@ -684,7 +684,7 @@ export const PremiumResultSheetTemplate: React.FC<PremiumResultSheetProps> = ({
                             <td className={`${numStudentsOnPage > 22 ? 'py-1 px-0.5 text-[11.5px]' : 'py-1.5 px-0.5 text-[13px]'} font-bold text-slate-900 border-r border-slate-200 text-center truncate`}>
                               {toBnNum(globalIndex)}
                             </td>
-                            <td className={`${numStudentsOnPage > 22 ? 'py-1 px-1 text-[11.5px]' : 'py-1.5 px-1.5 text-[13px]'} text-left font-bold text-slate-900 border-r border-slate-200 truncate whitespace-nowrap`} title={std.student_name}>
+                            <td className={`${numStudentsOnPage > 22 ? 'py-1 px-1' : 'py-1.5 px-1.5'} ${(std.student_name || '').length > 22 ? (numStudentsOnPage > 22 ? 'text-[10.5px]' : 'text-[11.5px]') : (numStudentsOnPage > 22 ? 'text-[11.5px]' : 'text-[13px]')} text-left font-bold text-slate-900 border-r border-slate-200 whitespace-normal break-words leading-tight align-middle`} title={std.student_name}>
                               {std.student_name}
                             </td>
 

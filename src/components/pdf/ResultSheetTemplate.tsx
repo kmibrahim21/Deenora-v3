@@ -392,29 +392,29 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
           <div className="bg-slate-50/90 px-3.5 py-2.5 rounded-xl border border-slate-200 mb-3 grid grid-cols-12 gap-x-3 text-[13.5px] shadow-sm">
             {/* First Column: Personal Info (col-span-5) */}
             <div className="space-y-1.5 border-r border-slate-200 pr-2.5 col-span-5">
-              <div className="flex items-center">
+              <div className="flex items-start">
                 <span className="w-[96px] whitespace-nowrap text-slate-600 font-bold uppercase text-[11px] shrink-0 leading-tight">{t.name}</span>
                 <span className="text-slate-400 font-bold mx-1">:</span>
-                <span className="flex-1 font-black text-[#1E3A8A] text-[14.5px] truncate">{student.student_name}</span>
+                <span className={`flex-1 font-black text-[#1E3A8A] whitespace-normal break-words leading-snug min-w-0 ${(student.student_name || '').length > 26 ? 'text-[12.5px]' : (student.student_name || '').length > 20 ? 'text-[13.5px]' : 'text-[14.5px]'}`}>{student.student_name}</span>
               </div>
-              <div className="flex items-center">
+              <div className="flex items-start">
                 <span className="w-[96px] whitespace-nowrap text-slate-600 font-bold uppercase text-[11px] shrink-0 leading-tight">{t.fname}</span>
                 <span className="text-slate-400 font-bold mx-1">:</span>
-                <span className="flex-1 font-black text-slate-900 text-[14px] truncate">{resolvedFatherName}</span>
+                <span className={`flex-1 font-black text-slate-900 whitespace-normal break-words leading-snug min-w-0 ${(resolvedFatherName || '').length > 24 ? 'text-[12.5px]' : 'text-[13.5px]'}`}>{resolvedFatherName}</span>
               </div>
-              <div className="flex items-center">
+              <div className="flex items-start">
                 <span className="w-[96px] whitespace-nowrap text-slate-600 font-bold uppercase text-[11px] shrink-0 leading-tight">{t.mname}</span>
                 <span className="text-slate-400 font-bold mx-1">:</span>
-                <span className="flex-1 font-black text-slate-900 text-[14px] truncate">{resolvedMotherName}</span>
+                <span className={`flex-1 font-black text-slate-900 whitespace-normal break-words leading-snug min-w-0 ${(resolvedMotherName || '').length > 24 ? 'text-[12.5px]' : 'text-[13.5px]'}`}>{resolvedMotherName}</span>
               </div>
             </div>
 
             {/* Middle Column: Academic Info (col-span-4) */}
             <div className="space-y-1.5 border-r border-slate-200 pr-2.5 col-span-4">
-              <div className="flex items-center">
+              <div className="flex items-start">
                 <span className="w-[78px] whitespace-nowrap text-slate-600 font-bold uppercase text-[11px] shrink-0 leading-tight">{t.class}</span>
                 <span className="text-slate-400 font-bold mx-1">:</span>
-                <span className="flex-1 font-black text-slate-900 text-[14px] truncate">{student.classes?.class_name || student.class_name || '-'}</span>
+                <span className="flex-1 font-black text-slate-900 text-[14px] whitespace-normal break-words leading-snug min-w-0">{student.classes?.class_name || student.class_name || '-'}</span>
               </div>
               <div className="flex items-center">
                 <span className="w-[78px] whitespace-nowrap text-slate-600 font-bold uppercase text-[11px] shrink-0 leading-tight">{t.roll}</span>
