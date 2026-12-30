@@ -294,7 +294,10 @@ export const QawmiFeeEngine: React.FC<QawmiFeeEngineProps> = ({ activeTab, madra
           return months;
         };
 
-        const previousMonths = getMonthsInRange(startMonth, selectedMonth).filter(m => m < selectedMonth);
+        const now = new Date();
+        const currentMonthStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+        const isFutureMonth = selectedMonth > currentMonthStr;
+        const previousMonths = getMonthsInRange(startMonth, selectedMonth).filter(m => m < selectedMonth && m <= currentMonthStr);
 
         // Fetch student fee settings for the whole institution
         const { data: allSettings } = await requestManager.cachedFetchAll(
@@ -385,7 +388,6 @@ export const QawmiFeeEngine: React.FC<QawmiFeeEngineProps> = ({ activeTab, madra
           filteredData = data.filter((student: any) => profile.permissions?.allowed_classes?.includes(student.class_id));
         }
 
-        const now = new Date();
         const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 
         const hostelFeeMap: Map<string, StudentHostelFeeInfo> = isHostelEnabled
@@ -462,13 +464,14 @@ export const QawmiFeeEngine: React.FC<QawmiFeeEngineProps> = ({ activeTab, madra
             const studentDiscount = studentFees.reduce((sum, f) => sum + Number(f.discount || 0), 0);
             const totalSettled = cashPaid + studentDiscount;
             
-            const balanceDue = Math.max(0, previousDue + totalPayable - totalSettled);
+            const effectiveCurrentPayableForDue = isFutureMonth ? 0 : totalPayable;
+            const balanceDue = Math.max(0, previousDue + effectiveCurrentPayableForDue - totalSettled);
             
             let status = 'unpaid';
             if (totalPayable > 0) {
                 if (totalSettled >= totalPayable) status = 'paid';
                 else if (totalSettled > 0) status = 'partial';
-                else status = 'unpaid';
+                else status = isFutureMonth ? 'upcoming' : 'unpaid';
             } else {
                 status = totalSettled > 0 ? 'paid' : 'no_fee';
             }
@@ -1268,6 +1271,7 @@ export const QawmiFeeEngine: React.FC<QawmiFeeEngineProps> = ({ activeTab, madra
                         const isNoFeeSet = item.status === 'no_fee';
                         const isPartial = item.status === 'partial';
                         const isUnpaid = item.status === 'unpaid';
+                        const isUpcoming = item.status === 'upcoming';
                         const hasBalance = balance > 0;
                         const hostelInfo: StudentHostelFeeInfo | null = isHostelEnabled ? (item.hostel_info || null) : null;
                         const canCollectHostelOnly = isNoFeeSet && Boolean(hostelInfo && hostelInfo.suggested_hostel_fee > 0);
@@ -1287,7 +1291,12 @@ export const QawmiFeeEngine: React.FC<QawmiFeeEngineProps> = ({ activeTab, madra
                            </h5>
                            <div className="flex items-center gap-2 flex-wrap">
                               <p className="text-[10px] text-slate-400 font-bold uppercase whitespace-nowrap">জমা: ৳{paid}</p>
-                              <p className="text-[10px] text-red-500 font-bold uppercase whitespace-nowrap">বকেয়া: ৳{Math.max(0, balance)}</p>
+                              <p className={`text-[10px] font-bold uppercase whitespace-nowrap ${isUpcoming && balance === 0 ? (madrasah.theme === 'dark' ? 'text-slate-400' : 'text-slate-500') : 'text-red-500'}`}>বকেয়া: ৳{Math.max(0, balance)}</p>
+                              {isUpcoming && (
+                                <span className={`text-[9px] px-1.5 py-0.5 rounded-md font-black uppercase whitespace-nowrap ${madrasah.theme === 'dark' ? 'bg-indigo-500/20 text-indigo-300' : 'bg-blue-50 text-blue-700'}`}>
+                                  {lang === 'bn' ? 'আসন্ন' : 'Upcoming'}
+                                </span>
+                              )}
                            </div>
                         </div>
                      </div>
@@ -1325,11 +1334,12 @@ export const QawmiFeeEngine: React.FC<QawmiFeeEngineProps> = ({ activeTab, madra
                          <span
                            className={`px-3.5 sm:px-4 py-2 sm:py-2.5 rounded-xl text-[10px] font-black uppercase whitespace-nowrap shrink-0 border ${
                              (isFullyPaid || isPartial) ? (madrasah.theme === 'dark' ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30' : 'bg-emerald-100 text-emerald-700 border-emerald-200') :
+                             isUpcoming ? (madrasah.theme === 'dark' ? 'bg-indigo-500/20 text-indigo-300 border-indigo-500/30' : 'bg-blue-50 text-blue-700 border-blue-200') :
                              (isNoFeeSet && !canCollectHostelOnly) ? (madrasah.theme === 'dark' ? 'bg-slate-700/60 text-slate-400 border-slate-600' : 'bg-slate-100 text-slate-500 border-slate-200') :
                              (madrasah.theme === 'dark' ? 'bg-amber-500/15 text-amber-300 border-amber-500/30' : 'bg-amber-50 text-amber-700 border-amber-200')
                            }`}
                          >
-                           {(isFullyPaid || isPartial) ? (lang === 'bn' ? 'পরিশোধিত' : 'PAID') : (isNoFeeSet && !canCollectHostelOnly) ? (lang === 'bn' ? 'ফি নেই' : 'No Fee') : (lang === 'bn' ? 'বকেয়া' : 'DUE')}
+                           {(isFullyPaid || isPartial) ? (lang === 'bn' ? 'পরিশোধিত' : 'PAID') : isUpcoming ? (lang === 'bn' ? 'আসন্ন' : 'Upcoming') : (isNoFeeSet && !canCollectHostelOnly) ? (lang === 'bn' ? 'ফি নেই' : 'No Fee') : (lang === 'bn' ? 'বকেয়া' : 'DUE')}
                          </span>
                        ) : (
                          <button 

@@ -31,7 +31,8 @@ export const ClassFeeReportTemplate: React.FC<ClassFeeReportProps> = ({ classNam
     signature: isBangla ? 'কর্তৃপক্ষের স্বাক্ষর' : 'Authorized Signature',
     paid: isBangla ? 'পরিশোধিত' : 'Paid',
     unpaid: isBangla ? 'বকেয়া' : 'Unpaid',
-    partial: isBangla ? 'আংশিক' : 'Partial'
+    partial: isBangla ? 'আংশিক' : 'Partial',
+    upcoming: isBangla ? 'আসন্ন' : 'Upcoming'
   };
 
   const currentPayable = students.reduce((sum, s) => sum + (Number(s.total_payable) || 0), 0);
@@ -94,8 +95,8 @@ export const ClassFeeReportTemplate: React.FC<ClassFeeReportProps> = ({ classNam
           <tbody>
             {students.map((student, index) => {
               const status = student.status?.toLowerCase();
-              const statusText = status === 'paid' ? t.paid : status === 'partial' ? t.partial : t.unpaid;
-              const statusColor = status === 'paid' ? 'text-emerald-600 bg-emerald-50' : status === 'partial' ? 'text-orange-600 bg-orange-50' : 'text-red-600 bg-red-50';
+              const statusText = status === 'paid' ? t.paid : status === 'partial' ? t.partial : status === 'upcoming' ? t.upcoming : t.unpaid;
+              const statusColor = status === 'paid' ? 'text-emerald-600 bg-emerald-50' : status === 'partial' ? 'text-orange-600 bg-orange-50' : status === 'upcoming' ? 'bg-blue-100 text-blue-700' : 'text-red-600 bg-red-50';
 
               return (
                 <tr key={student.id || index} className={index % 2 === 0 ? 'bg-white' : 'bg-slate-50/50'}>
