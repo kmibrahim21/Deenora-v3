@@ -34,6 +34,11 @@ import {
   isPaidAddonEnabled,
   resolveSubscriptionBillingState,
 } from '../utils/subscriptionBilling';
+import {
+  getSupportedBoards,
+  normalizeBoardId,
+  QuestionBankService,
+} from '../services/questionBankService';
 
 interface InstitutionWithStats extends Institution {
   student_count?: number;
@@ -678,6 +683,43 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
   const [editRecurringDiscount, setEditRecurringDiscount] = useState<number>(0);
   const [editAddonPrices, setEditAddonPrices] = useState<Partial<Record<PaidAddonKey, number>>>({});
   const [editStudentLimit, setEditStudentLimit] = useState<number>(0);
+  const [editAllowedQbBoards, setEditAllowedQbBoards] = useState<string[]>([]);
+  const [qbBoardOptions, setQbBoardOptions] = useState<Array<{ id: string; name: string }>>(() =>
+    getSupportedBoards('bn').filter((b) => b.id !== 'all')
+  );
+
+  useEffect(() => {
+    let alive = true;
+    QuestionBankService.getDistinctBoards()
+      .then((dbBoards) => {
+        if (!alive || !Array.isArray(dbBoards) || dbBoards.length === 0) return;
+        const base = getSupportedBoards('bn').filter((b) => b.id !== 'all');
+        const existingNorms = new Set(base.map((b) => normalizeBoardId(b.id)));
+        const merged = [...base];
+        dbBoards.forEach((boardName) => {
+          const clean = String(boardName || '').trim();
+          if (!clean) return;
+          const isExplicitNctb =
+            clean.includes('NCTB প্রাথমিক') || clean.includes('NCTB মাধ্যমিক');
+          const norm = normalizeBoardId(clean);
+          if (isExplicitNctb) {
+            if (!merged.some((m) => m.id === clean || m.name === clean)) {
+              merged.push({ id: clean, name: clean });
+            }
+          } else if (!existingNorms.has(norm) && !merged.some((m) => m.name === clean)) {
+            merged.push({ id: clean, name: clean });
+            existingNorms.add(norm);
+          }
+        });
+        setQbBoardOptions(merged);
+      })
+      .catch(() => {
+        // fallback already initialized from getSupportedBoards
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
   const [editBranchLimit, setEditBranchLimit] = useState<number>(0);
   const [editSharedBranchStudentLimit, setEditSharedBranchStudentLimit] = useState<boolean>(true);
   const [editAllowSelfPromotion, setEditAllowSelfPromotion] = useState<boolean>(true);
@@ -2670,6 +2712,9 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
       setEditResultSystem(userConfig?.result_system || 'grading');
       setEditFeeStructure(userConfig?.fee_structure || 'monthly');
       setEditInstitutionType(inst.institution_type || 'madrasah');
+      setEditAllowedQbBoards(
+        Array.isArray(userConfig?.allowed_qb_boards) ? userConfig.allowed_qb_boards : []
+      );
       setEditFeeEngine(userConfig?.fee_engine || 'school');
       setEditAccountingMode(userConfig?.accounting_mode || 'school_system');
       setEditReveApiKey(inst.reve_api_key || '');
@@ -2930,6 +2975,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
         branch_limit: editBranchLimit,
         shared_branch_student_limit: editSharedBranchStudentLimit,
         allow_self_promotion: editAllowSelfPromotion,
+        allowed_qb_boards: editAllowedQbBoards,
         institute_code: editInstituteCode.trim(),
         marketer_id: editMarketerId || null,
         marketer_name: editMarketerId ? (selectedMarketerObj?.full_name || latestConfig?.marketer_name || '') : null,
@@ -5749,6 +5795,124 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                                               </p>
                                            </div>
                                         </label>
+                                     </div>
+                                  </div>
+
+                                  <div className="col-span-full space-y-2.5 pt-1">
+                                     <div className={`p-3.5 sm:p-4 rounded-xl sm:rounded-2xl border space-y-3 transition-all ${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-700' : 'bg-slate-50/80 border-slate-200'}`}>
+                                        <div className="flex flex-wrap items-start justify-between gap-2">
+                                           <div className="space-y-0.5 min-w-0">
+                                              <span className="text-xs font-black text-[#1E3A8A] dark:text-blue-300 font-noto flex flex-wrap items-center gap-1.5 sm:gap-2">
+                                                 <span>প্রশ্ন ব্যাংকের অনুমোদিত বোর্ড (Question Bank Boards)</span>
+                                                 <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ${editAllowedQbBoards.length > 0 ? 'bg-teal-100 dark:bg-teal-900/40 text-teal-700 dark:text-teal-300' : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'}`}>
+                                                    {editAllowedQbBoards.length > 0 ? `${editAllowedQbBoards.length}টি সীমিত` : 'সব বোর্ড অনুমোদিত'}
+                                                 </span>
+                                              </span>
+                                              <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 font-noto leading-relaxed">
+                                                 কোনো বোর্ড নির্বাচন না করলে প্রতিষ্ঠানটি সব বোর্ডের প্রশ্নব্যাংক দেখতে পাবে। নির্দিষ্ট বোর্ড নির্বাচন করলে কেবল সেগুলোই দেখা যাবে।
+                                              </p>
+                                           </div>
+                                        </div>
+
+                                        <div className="flex flex-wrap gap-1.5">
+                                           {[
+                                              {
+                                                 label: 'শুধু স্কুল (NCTB)',
+                                                 onClick: () => {
+                                                    const nctbIds = qbBoardOptions
+                                                       .filter((b) => normalizeBoardId(b.id) === 'nctb' || normalizeBoardId(b.name) === 'nctb' || b.name.includes('NCTB'))
+                                                       .map((b) => b.id);
+                                                    const fallback = ['NCTB প্রাথমিক শিক্ষা বোর্ড (সরকারি)', 'NCTB মাধ্যমিক / হাই স্কুল (সরকারি)'];
+                                                    setEditAllowedQbBoards(Array.from(new Set(nctbIds.length > 0 ? nctbIds : fallback)));
+                                                 },
+                                              },
+                                              {
+                                                 label: 'নূরানী',
+                                                 onClick: () => {
+                                                    const targets = new Set(['noorani_ctg', 'noorani_jatrabari', 'jamjam', 'salsabil_jamjam']);
+                                                    const ids = qbBoardOptions
+                                                       .filter((b) => targets.has(normalizeBoardId(b.id)) || targets.has(normalizeBoardId(b.name)))
+                                                       .map((b) => b.id);
+                                                    setEditAllowedQbBoards(ids.length > 0 ? ids : Array.from(targets));
+                                                 },
+                                              },
+                                              {
+                                                 label: 'বেফাক / কওমি',
+                                                 onClick: () => {
+                                                    const targets = new Set(['befaq', 'kawmi', 'hayatul_ulya']);
+                                                    const ids = qbBoardOptions
+                                                       .filter((b) => targets.has(normalizeBoardId(b.id)) || targets.has(normalizeBoardId(b.name)))
+                                                       .map((b) => b.id);
+                                                    setEditAllowedQbBoards(ids.length > 0 ? ids : Array.from(targets));
+                                                 },
+                                              },
+                                              {
+                                                 label: 'আলিয়া (ইবতেদায়ী + দাখিল)',
+                                                 onClick: () => {
+                                                    const ids = qbBoardOptions
+                                                       .filter((b) => normalizeBoardId(b.id) === 'alia' || normalizeBoardId(b.name) === 'alia')
+                                                       .map((b) => b.id);
+                                                    setEditAllowedQbBoards(ids.length > 0 ? ids : ['alia']);
+                                                 },
+                                              },
+                                              {
+                                                 label: 'সব বোর্ড',
+                                                 onClick: () => setEditAllowedQbBoards([]),
+                                              },
+                                           ].map((preset) => (
+                                              <button
+                                                 key={preset.label}
+                                                 type="button"
+                                                 disabled={!canWrite('institution_info')}
+                                                 onClick={preset.onClick}
+                                                 className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold font-noto border transition-colors ${
+                                                    preset.label === 'সব বোর্ড' && editAllowedQbBoards.length === 0
+                                                       ? 'bg-teal-600 text-white border-teal-600'
+                                                       : madrasah?.theme === 'dark'
+                                                       ? 'bg-slate-800 border-slate-600 text-slate-200 hover:bg-slate-700'
+                                                       : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+                                                 } ${!canWrite('institution_info') ? 'opacity-60 cursor-not-allowed' : ''}`}
+                                              >
+                                                 {preset.label}
+                                              </button>
+                                           ))}
+                                        </div>
+
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-1">
+                                           {qbBoardOptions.map((board) => {
+                                              const checked = editAllowedQbBoards.includes(board.id);
+                                              return (
+                                                 <label
+                                                    key={board.id}
+                                                    className={`flex items-center gap-2 px-3 py-2 rounded-xl border text-[11px] font-bold font-noto cursor-pointer select-none transition-colors ${
+                                                       checked
+                                                          ? madrasah?.theme === 'dark'
+                                                             ? 'bg-teal-950/50 border-teal-600 text-teal-200'
+                                                             : 'bg-teal-50 border-teal-500 text-teal-900'
+                                                          : madrasah?.theme === 'dark'
+                                                          ? 'bg-slate-800/60 border-slate-700 text-slate-300 hover:bg-slate-800'
+                                                          : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                                                    } ${!canWrite('institution_info') ? 'opacity-70 cursor-not-allowed' : ''}`}
+                                                 >
+                                                    <input
+                                                       type="checkbox"
+                                                       disabled={!canWrite('institution_info')}
+                                                       checked={checked}
+                                                       onChange={(e) => {
+                                                          const isChecked = e.target.checked;
+                                                          setEditAllowedQbBoards((prev) =>
+                                                             isChecked
+                                                                ? Array.from(new Set([...prev, board.id]))
+                                                                : prev.filter((id) => id !== board.id)
+                                                          );
+                                                       }}
+                                                       className="w-4 h-4 rounded accent-teal-600 shrink-0"
+                                                    />
+                                                    <span className="truncate">{board.name}</span>
+                                                 </label>
+                                              );
+                                           })}
+                                        </div>
                                      </div>
                                   </div>
                               </div>

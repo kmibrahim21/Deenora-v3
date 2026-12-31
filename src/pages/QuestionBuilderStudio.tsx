@@ -8,6 +8,7 @@ import {
   Crown,
   Eye,
   EyeOff,
+  FileCheck2,
   FileDown,
   FileText,
   FolderOpen,
@@ -24,6 +25,7 @@ import {
   SlidersHorizontal,
   Trash2,
   Undo2,
+  Upload,
   X,
 } from 'lucide-react';
 import type { Institution, Language, Profile } from '../types';
@@ -42,6 +44,7 @@ import {
   doesClassMatch,
   normalizeBoardId,
   normalizeCategoryType,
+  formatQuestionSourceTag,
   toBnNum,
   toArabicNum,
   getNumberingLabel,
@@ -61,6 +64,8 @@ import {
   stripSectionNumberPrefix,
   hasArabicOrUrdu,
 } from '../services/examPatternEngine';
+import OmrSheetModal from '../components/question-bank/OmrSheetModal';
+import QuestionUploaderModal from '../components/question-bank/QuestionUploaderModal';
 
 interface QuestionBuilderStudioProps {
   madrasah: Institution | null;
@@ -118,7 +123,15 @@ interface PickerDrawerState {
 }
 
 function getDefaultPaperConfig(madrasah: Institution | null): PaperConfig {
+  const allowedRaw = (madrasah?.config_json as any)?.allowed_qb_boards;
+  const allowedBoards: string[] = Array.isArray(allowedRaw)
+    ? allowedRaw.map((b) => String(b || '').trim()).filter(Boolean)
+    : [];
+  const isNctbOnly =
+    allowedBoards.length > 0 &&
+    allowedBoards.every((b) => normalizeBoardId(b) === 'nctb');
   const isSchool =
+    isNctbOnly ||
     madrasah?.institution_type === 'school' ||
     madrasah?.institution_type === 'kindergarten' ||
     madrasah?.institution_type === 'choching';
@@ -154,6 +167,67 @@ function getDefaultPaperConfig(madrasah: Institution | null): PaperConfig {
     show_logo: Boolean(madrasah?.logo_url),
     question_set: 'none',
     print_bw_mode: false,
+    paper_mode: 'mixed',
+    show_source_tags: false,
+  };
+}
+
+type PaperModeId = 'mixed' | 'mcq_only' | 'cq_only';
+
+const PAPER_MODE_OPTIONS: Array<{ id: PaperModeId; labelBn: string; labelEn: string }> = [
+  { id: 'mixed', labelBn: 'মিশ্র / পূর্ণাঙ্গ', labelEn: 'Mixed' },
+  { id: 'mcq_only', labelBn: 'শুধু MCQ', labelEn: 'MCQ Only' },
+  { id: 'cq_only', labelBn: 'শুধু CQ', labelEn: 'CQ Only' },
+];
+
+const COGNITIVE_LABELS: Record<string, { bn: string; en: string }> = {
+  knowledge: { bn: 'জ্ঞানমূলক', en: 'Knowledge' },
+  comprehension: { bn: 'অনুধাবন', en: 'Comprehension' },
+  application: { bn: 'প্রয়োগ', en: 'Application' },
+  higher_order: { bn: 'উচ্চতর দক্ষতা', en: 'Higher Order' },
+};
+
+const DIFFICULTY_LABELS: Record<string, { bn: string; en: string }> = {
+  easy: { bn: 'সহজ', en: 'Easy' },
+  medium: { bn: 'মধ্যম', en: 'Medium' },
+  hard: { bn: 'কঠিন', en: 'Hard' },
+};
+
+const SOURCE_TYPE_LABELS: Record<string, { bn: string; en: string }> = {
+  textbook: { bn: 'পাঠ্যবই', en: 'Textbook' },
+  board: { bn: 'বোর্ড প্রশ্ন', en: 'Board' },
+  top_institution: { bn: 'শীর্ষ প্রতিষ্ঠান', en: 'Top School' },
+  custom: { bn: 'নিজস্ব প্রশ্ন', en: 'Custom' },
+};
+
+const CQ_SUB_LABELS_BN = ['ক', 'খ', 'গ', 'ঘ', 'ঙ'];
+
+function toPaperQuestionPayload(qbQ: QBQuestion, id: string, marks: number): PaperQuestion {
+  const resolvedMarks =
+    qbQ.question_format === 'cq' && Array.isArray(qbQ.cq_sub_questions) && qbQ.cq_sub_questions.length > 0
+      ? qbQ.cq_sub_questions.reduce((sum, sq) => sum + (Number(sq.marks) || 0), 0) || marks
+      : marks;
+  return {
+    id,
+    original_id: qbQ.id,
+    question_text: qbQ.question_text,
+    category_type: qbQ.category_type,
+    options: qbQ.options,
+    answer_text: qbQ.answer_text,
+    marks: resolvedMarks,
+    left_items: qbQ.left_items,
+    right_items: qbQ.right_items,
+    question_format: qbQ.question_format,
+    cq_stem: qbQ.cq_stem,
+    cq_sub_questions: qbQ.cq_sub_questions,
+    cognitive_level: qbQ.cognitive_level,
+    mcq_subtype: qbQ.mcq_subtype,
+    source_type: qbQ.source_type,
+    source_name: qbQ.source_name,
+    exam_year: qbQ.exam_year,
+    difficulty: qbQ.difficulty,
+    image_url: qbQ.image_url,
+    institution_id: qbQ.institution_id,
   };
 }
 
@@ -236,6 +310,19 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
 
   // Pro / Subscription gating (preserved intact)
   const isSuperAdmin = role === 'super_admin';
+  const allowedBoards = useMemo<string[]>(() => {
+    const raw = (madrasah?.config_json as any)?.allowed_qb_boards;
+    if (!Array.isArray(raw)) return [];
+    return raw.map((b) => String(b || '').trim()).filter(Boolean);
+  }, [madrasah?.config_json]);
+  const allowedBoardsKey = useMemo(() => allowedBoards.join('|'), [allowedBoards]);
+  const isNctbOnlyAllowed = useMemo(
+    () =>
+      allowedBoards.length > 0 &&
+      allowedBoards.every((b) => normalizeBoardId(b) === 'nctb'),
+    [allowedBoards]
+  );
+
   const hasActiveSubscription = useMemo(() => {
     if (isSuperAdmin) return true;
     if (!madrasah) return false;
@@ -290,7 +377,9 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
   const [selectedChapterIds, setSelectedChapterIds] = useState<string[]>([]); // empty = All Chapters
   const [selectedMarks, setSelectedMarks] = useState<number>(100);
   const [selectedPattern, setSelectedPattern] = useState<ExamPatternId>('auto');
+  const [paperMode, setPaperMode] = useState<PaperModeId>('mixed');
   const [shuffleSeed, setShuffleSeed] = useState<number>(1);
+  const [bookReloadTick, setBookReloadTick] = useState<number>(0);
 
   // Live Paper State
   const [currentPaperId, setCurrentPaperId] = useState<string>(() => `paper-${Date.now()}`);
@@ -330,12 +419,20 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
   });
   const [pickerShowAllCategories, setPickerShowAllCategories] = useState(false);
   const [pickerSearch, setPickerSearch] = useState('');
+  const [filterFormat, setFilterFormat] = useState<string>('all');
+  const [filterCognitive, setFilterCognitive] = useState<string>('all');
+  const [filterSourceType, setFilterSourceType] = useState<string>('all');
+  const [filterSourceName, setFilterSourceName] = useState<string>('all');
+  const [filterYear, setFilterYear] = useState<string>('all');
+  const [filterDifficulty, setFilterDifficulty] = useState<string>('all');
   const [pickerLimit, setPickerLimit] = useState(DRAWER_PAGE_SIZE);
   const [pickerSelectedIds, setPickerSelectedIds] = useState<Set<string>>(new Set());
 
   const [showAddSectionMenu, setShowAddSectionMenu] = useState(false);
   const [showSavedModal, setShowSavedModal] = useState(false);
   const [showDesignModal, setShowDesignModal] = useState(false);
+  const [showOmrModal, setShowOmrModal] = useState(false);
+  const [showUploaderModal, setShowUploaderModal] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   // Refs for race-condition safety & stable layout_design access
@@ -445,16 +542,25 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
           QuestionBankService.getSavedPapers(madrasah?.id),
         ]);
         if (!active) return;
-        setBooks(allBooks);
+        const permittedBooks =
+          !isSuperAdmin && allowedBoards.length > 0
+            ? allBooks.filter((b) =>
+                allowedBoards.some((ab) => doesBoardMatch(b.board, ab))
+              )
+            : allBooks;
+
+        setBooks(permittedBooks);
         setSavedPapers(saved);
 
-        if (allBooks.length > 0) {
+        if (permittedBooks.length > 0) {
           const instType = (madrasah?.institution_type || '').toLowerCase();
-          const populated = allBooks.filter((b) => (b.total_questions || 0) > 0);
-          const pool = populated.length > 0 ? populated : allBooks;
+          const populated = permittedBooks.filter((b) => (b.total_questions || 0) > 0);
+          const pool = populated.length > 0 ? populated : permittedBooks;
 
           let preferredBoards: string[] = ['noorani_ctg', 'noorani_jatrabari', 'befaq', 'alia', 'nctb'];
-          if (instType.includes('qawmi') || instType.includes('kawmi')) {
+          if (!isSuperAdmin && allowedBoards.length > 0) {
+            preferredBoards = allowedBoards.map((ab) => normalizeBoardId(ab));
+          } else if (instType.includes('qawmi') || instType.includes('kawmi')) {
             preferredBoards = ['befaq', 'kawmi', 'hayatul_ulya'];
           } else if (instType.includes('nurani') || instType.includes('noorani')) {
             preferredBoards = ['noorani_ctg', 'noorani_jatrabari', 'jamjam', 'salsabil_jamjam'];
@@ -472,16 +578,28 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
           }
 
           let defaultBook: QBBook | undefined;
-          for (const targetBoard of preferredBoards) {
-            defaultBook = pool.find((b) => normalizeBoardId(b.board) === targetBoard);
-            if (defaultBook) break;
+          if (!isSuperAdmin && allowedBoards.length > 0) {
+            defaultBook = pool.find((b) =>
+              allowedBoards.some((ab) => doesBoardMatch(b.board, ab))
+            );
+          }
+          if (!defaultBook) {
+            for (const targetBoard of preferredBoards) {
+              defaultBook = pool.find((b) => normalizeBoardId(b.board) === targetBoard);
+              if (defaultBook) break;
+            }
           }
           if (!defaultBook) defaultBook = pool[0];
 
-          const defaultBoard = normalizeBoardId(defaultBook.board);
-          setSelectedBoardId((prev) => (prev === 'all' ? defaultBoard || 'all' : prev));
+          const defaultBoard =
+            !isSuperAdmin && allowedBoards.length === 1
+              ? normalizeBoardId(allowedBoards[0]) || normalizeBoardId(defaultBook.board)
+              : normalizeBoardId(defaultBook.board);
+          setSelectedBoardId(defaultBoard || 'all');
           setSelectedClass('all');
           setSelectedBookId(defaultBook.id);
+        } else {
+          setSelectedBookId('');
         }
       } catch (err) {
         console.error('Failed loading books:', err);
@@ -493,10 +611,24 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
     return () => {
       active = false;
     };
-  }, [madrasah?.id, madrasah?.institution_type]);
+  }, [madrasah?.id, madrasah?.institution_type, isSuperAdmin, allowedBoardsKey]);
 
   // Derived Board / Class / Book lists
-  const boardOptions = useMemo(() => getSupportedBoards(lang), [lang]);
+  const boardOptions = useMemo(() => {
+    const all = getSupportedBoards(lang);
+    if (isSuperAdmin || allowedBoards.length === 0) return all;
+    const filtered = all.filter((opt) => {
+      if (opt.id === 'all') return false;
+      return allowedBoards.some(
+        (ab) => doesBoardMatch(opt.id, ab) || doesBoardMatch(opt.name, ab) || normalizeBoardId(opt.id) === normalizeBoardId(ab)
+      );
+    });
+    if (filtered.length > 1) {
+      return [all.find((o) => o.id === 'all') || { id: 'all', name: lang === 'en' ? 'All Allowed' : 'সব অনুমোদিত' }, ...filtered];
+    }
+    return filtered.length > 0 ? filtered : all;
+  }, [lang, isSuperAdmin, allowedBoards]);
+
   const classOptions = useMemo(
     () => getClassesForBoard(selectedBoardId, lang),
     [selectedBoardId, lang]
@@ -507,10 +639,11 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
     return books.filter(
       (b) =>
         (b.total_questions || 0) > 0 &&
+        (isSuperAdmin || allowedBoards.length === 0 || allowedBoards.some((ab) => doesBoardMatch(b.board, ab))) &&
         doesBoardMatch(b.board, selectedBoardId) &&
         doesClassMatch(b.class_name, selectedClass)
     );
-  }, [books, selectedBoardId, selectedClass]);
+  }, [books, selectedBoardId, selectedClass, isSuperAdmin, allowedBoards]);
 
   // Instant search across populated books (no extra DB queries while typing)
   const filteredBooks = useMemo(() => {
@@ -580,7 +713,10 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
       try {
         const [chs, qs] = await Promise.all([
           QuestionBankService.getChapters(selectedBookId),
-          QuestionBankService.getQuestions({ bookId: selectedBookId }),
+          QuestionBankService.getQuestions({
+            bookId: selectedBookId,
+            institutionId: isSuperAdmin ? undefined : madrasah?.id,
+          }),
         ]);
         if (cancelled || seq !== fetchSeqRef.current) return;
         setChapters(chs);
@@ -597,10 +733,10 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [selectedBookId]);
+  }, [selectedBookId, isSuperAdmin, madrasah?.id, bookReloadTick]);
 
   // ------------------------------------------------------------------
-  // 3. AUTO-BUILD COMPLETE READY BANGLADESHI PAPER WHENEVER BOOK / MARKS / PATTERN / CHAPTERS / SEED CHANGES
+  // 3. AUTO-BUILD COMPLETE READY BANGLADESHI PAPER WHENEVER BOOK / MARKS / PATTERN / MODE / CHAPTERS / SEED CHANGES
   // ------------------------------------------------------------------
   useEffect(() => {
     if (!currentBook || bookQuestions.length === 0) return;
@@ -613,6 +749,7 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
       chapterIds: selectedChapterIds,
       targetMarks: selectedMarks,
       patternId: selectedPattern,
+      paperMode,
       shuffleSeed,
       currentLayoutDesign: layoutDesignRef.current,
     });
@@ -626,7 +763,14 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
       madrasah_address: prev.madrasah_address,
       exam_title: prev.exam_title,
       exam_date: prev.exam_date,
-      layout_design: prev.layout_design || 'standard',
+      bismillah_type:
+        isNctbOnlyAllowed && prev.layout_design !== 'madrasah_border'
+          ? 'none'
+          : prev.bismillah_type,
+      layout_design:
+        paperMode === 'mcq_only'
+          ? 'two_col_press'
+          : built.configPatch.layout_design || prev.layout_design || 'standard',
       bangla_font: prev.bangla_font || 'Kalpurush',
       arabic_font: prev.arabic_font || 'Amiri',
       paper_size: prev.paper_size || 'A4',
@@ -634,10 +778,12 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
       show_logo: prev.show_logo ?? Boolean(madrasah?.logo_url),
       question_set: prev.question_set || 'none',
       print_bw_mode: Boolean(prev.print_bw_mode),
+      paper_mode: paperMode,
+      show_source_tags: Boolean(prev.show_source_tags),
     }));
     setHistoryPast([]);
     setHistoryFuture([]);
-  }, [currentBook?.id, bookQuestions, selectedChapterIds, selectedMarks, selectedPattern, shuffleSeed]);
+  }, [currentBook?.id, bookQuestions, selectedChapterIds, selectedMarks, selectedPattern, paperMode, shuffleSeed, isNctbOnlyAllowed]);
 
   // Derived Totals & Used Question IDs
   const totalPaperMarks = useMemo(
@@ -718,17 +864,11 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
               ...sec,
               questions: sec.questions.map((q) =>
                 q.id === questionId
-                  ? {
-                      id: `pq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                      original_id: replacement.id,
-                      question_text: replacement.question_text,
-                      category_type: replacement.category_type,
-                      options: replacement.options,
-                      answer_text: replacement.answer_text,
-                      marks: q.marks || replacement.default_marks || 1,
-                      left_items: replacement.left_items,
-                      right_items: replacement.right_items,
-                    }
+                  ? toPaperQuestionPayload(
+                      replacement,
+                      `pq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                      q.marks || replacement.default_marks || 1
+                    )
                   : q
               ),
             };
@@ -738,6 +878,24 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
     },
     [sections, bookQuestions, usedOriginalIds, selectedChapterIds, applySectionUpdate, showToast, isBn]
   );
+
+  // Dynamic NCTB filter dropdown values from loaded bookQuestions
+  const availableExamYears = useMemo(() => {
+    const yrs = new Set<number>();
+    bookQuestions.forEach((q) => {
+      if (q.exam_year) yrs.add(Number(q.exam_year));
+    });
+    return Array.from(yrs).filter((y) => !Number.isNaN(y)).sort((a, b) => b - a);
+  }, [bookQuestions]);
+
+  const availableSourceNames = useMemo(() => {
+    const names = new Set<string>();
+    bookQuestions.forEach((q) => {
+      const n = (q.source_name || '').trim();
+      if (n) names.add(n);
+    });
+    return Array.from(names).sort((a, b) => a.localeCompare(b));
+  }, [bookQuestions]);
 
   // Open Paginated Question Bank Picker Drawer ("বাছাই" or "+ প্রশ্নব্যাংক থেকে যোগ")
   const openPickerDrawer = useCallback(
@@ -752,6 +910,12 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
       });
       setPickerShowAllCategories(false);
       setPickerSearch('');
+      setFilterFormat('all');
+      setFilterCognitive('all');
+      setFilterSourceType('all');
+      setFilterSourceName('all');
+      setFilterYear('all');
+      setFilterDifficulty('all');
       setPickerLimit(DRAWER_PAGE_SIZE);
       setPickerSelectedIds(new Set());
     },
@@ -768,7 +932,15 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
     let pool = bookQuestions.filter((q) => !chSet || chSet.has(q.chapter_id));
     if (pool.length === 0) pool = bookQuestions;
 
-    if (!pickerShowAllCategories && targetSec) {
+    const hasNctbFilters =
+      filterFormat !== 'all' ||
+      filterCognitive !== 'all' ||
+      filterSourceType !== 'all' ||
+      filterSourceName !== 'all' ||
+      filterYear !== 'all' ||
+      filterDifficulty !== 'all';
+
+    if (!pickerShowAllCategories && !hasNctbFilters && targetSec) {
       const targetRawKey = mergeCategoryKey(pickerDrawer.categoryLabel);
       const targetNorm = pickerDrawer.categoryNorm;
       const matched = pool.filter(
@@ -779,11 +951,40 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
       if (matched.length > 0) pool = matched;
     }
 
+    if (filterFormat !== 'all') {
+      pool = pool.filter((q) => {
+        const fmt = q.question_format || '';
+        const normCat = normalizeCategoryType(q.category_type);
+        if (filterFormat === 'mcq') return fmt === 'mcq' || normCat === 'mcq';
+        if (filterFormat === 'cq') return fmt === 'cq' || normCat === 'broad';
+        if (filterFormat === 'short') return fmt === 'short' || normCat === 'short';
+        if (filterFormat === 'written') return fmt === 'written' || normCat === 'essay' || normCat === 'broad';
+        return true;
+      });
+    }
+    if (filterCognitive !== 'all') {
+      pool = pool.filter((q) => q.cognitive_level === filterCognitive);
+    }
+    if (filterSourceType !== 'all') {
+      pool = pool.filter((q) => q.source_type === filterSourceType);
+    }
+    if (filterSourceName !== 'all') {
+      pool = pool.filter((q) => (q.source_name || '').includes(filterSourceName));
+    }
+    if (filterYear !== 'all') {
+      pool = pool.filter((q) => String(q.exam_year || '') === filterYear);
+    }
+    if (filterDifficulty !== 'all') {
+      pool = pool.filter((q) => q.difficulty === filterDifficulty);
+    }
+
     if (pickerSearch.trim()) {
       const s = pickerSearch.trim().toLowerCase();
       pool = pool.filter(
         (q) =>
           q.question_text?.toLowerCase().includes(s) ||
+          q.cq_stem?.toLowerCase().includes(s) ||
+          q.source_name?.toLowerCase().includes(s) ||
           q.category_type?.toLowerCase().includes(s) ||
           q.answer_text?.toLowerCase().includes(s)
       );
@@ -802,6 +1003,12 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
     selectedChapterIds,
     pickerShowAllCategories,
     pickerSearch,
+    filterFormat,
+    filterCognitive,
+    filterSourceType,
+    filterSourceName,
+    filterYear,
+    filterDifficulty,
     usedOriginalIds,
   ]);
 
@@ -816,17 +1023,11 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
                 ...sec,
                 questions: sec.questions.map((q) =>
                   q.id === pickerDrawer.questionId
-                    ? {
-                        id: `pq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                        original_id: qbQ.id,
-                        question_text: qbQ.question_text,
-                        category_type: qbQ.category_type,
-                        options: qbQ.options,
-                        answer_text: qbQ.answer_text,
-                        marks: q.marks || qbQ.default_marks || 1,
-                        left_items: qbQ.left_items,
-                        right_items: qbQ.right_items,
-                      }
+                    ? toPaperQuestionPayload(
+                        qbQ,
+                        `pq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                        q.marks || qbQ.default_marks || 1
+                      )
                     : q
                 ),
               };
@@ -845,17 +1046,11 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
                 ...sec,
                 questions: [
                   ...sec.questions,
-                  {
-                    id: `pq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                    original_id: qbQ.id,
-                    question_text: qbQ.question_text,
-                    category_type: qbQ.category_type,
-                    options: qbQ.options,
-                    answer_text: qbQ.answer_text,
-                    marks: defaultUnit,
-                    left_items: qbQ.left_items,
-                    right_items: qbQ.right_items,
-                  },
+                  toPaperQuestionPayload(
+                    qbQ,
+                    `pq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                    defaultUnit
+                  ),
                 ],
               };
             }),
@@ -876,17 +1071,13 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
         prev.map((sec) => {
           if (sec.id !== pickerDrawer.sectionId) return sec;
           const defaultUnit = sec.questions[0]?.marks || 1;
-          const newItems: PaperQuestion[] = toAdd.map((qbQ, idx) => ({
-            id: `pq-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
-            original_id: qbQ.id,
-            question_text: qbQ.question_text,
-            category_type: qbQ.category_type,
-            options: qbQ.options,
-            answer_text: qbQ.answer_text,
-            marks: defaultUnit,
-            left_items: qbQ.left_items,
-            right_items: qbQ.right_items,
-          }));
+          const newItems: PaperQuestion[] = toAdd.map((qbQ, idx) =>
+            toPaperQuestionPayload(
+              qbQ,
+              `pq-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+              defaultUnit
+            )
+          );
           return {
             ...sec,
             questions: [...sec.questions, ...newItems],
@@ -1195,6 +1386,8 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
 
   const handleLoadSavedPaper = (saved: QBSavedPaper) => {
     skipNextAutoBuildRef.current = true;
+    const nextMode = saved.paper_config?.paper_mode || 'mixed';
+    setPaperMode(nextMode);
     setCurrentPaperId(saved.id);
     setPaperConfig({
       ...getDefaultPaperConfig(madrasah),
@@ -1205,6 +1398,8 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
       show_logo: saved.paper_config?.show_logo ?? Boolean(madrasah?.logo_url),
       question_set: saved.paper_config?.question_set || 'none',
       print_bw_mode: Boolean(saved.paper_config?.print_bw_mode),
+      paper_mode: nextMode,
+      show_source_tags: Boolean(saved.paper_config?.show_source_tags),
     });
     setSections(saved.sections_data || []);
     setShowSavedModal(false);
@@ -1326,8 +1521,38 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
                 ? `<div style="font-size:11px;color:#333;margin-top:2px;">উত্তর: ${escapeHtml(q.answer_text)}</div>`
                 : '';
 
+            const srcTag = paperConfig.show_source_tags
+              ? formatQuestionSourceTag(q, lang)
+              : '';
+            const srcTagHtml = srcTag
+              ? ` <span style="font-size:10px;color:#444;">${escapeHtml(srcTag)}</span>`
+              : '';
+            const imgHtml = q.image_url
+              ? `<div style="margin:4px 0;"><img src="${escapeHtml(q.image_url)}" style="max-height:140px;object-fit:contain;" /></div>`
+              : '';
+            const isCq =
+              q.question_format === 'cq' &&
+              (q.cq_stem || (Array.isArray(q.cq_sub_questions) && q.cq_sub_questions.length > 0));
+            let cqHtml = '';
+            if (isCq) {
+              const stemHtml = q.cq_stem
+                ? `<div style="margin-bottom:4px;">${escapeHtml(q.cq_stem)}${srcTagHtml}</div>`
+                : '';
+              const subRows = (q.cq_sub_questions || [])
+                .map((sq, si) => {
+                  const lbl = sq.label || CQ_SUB_LABELS_BN[si] || String(si + 1);
+                  return `<tr><td style="padding:1px 0 1px 14px;vertical-align:top;">${escapeHtml(lbl)}. ${escapeHtml(sq.text)}</td><td style="width:36px;text-align:right;vertical-align:top;white-space:nowrap;">${toBnNum(sq.marks || 0)}</td></tr>`;
+                })
+                .join('');
+              cqHtml = `${imgHtml}${stemHtml}${subRows ? `<table style="width:100%;border-collapse:collapse;">${subRows}</table>` : ''}`;
+            }
+
             return `<div style="margin-bottom:${paperConfig.question_gap}px;${isRtl ? `direction:rtl;text-align:right;font-family:'${arFont}',serif;` : ''}">
-              <span>${escapeHtml(numLabel)} ${escapeHtml(q.question_text)}</span>
+              ${
+                isCq
+                  ? `<span>${escapeHtml(numLabel)}</span> ${cqHtml}`
+                  : `${imgHtml}<span>${escapeHtml(numLabel)} ${escapeHtml(q.question_text)}</span>${srcTagHtml}`
+              }
               ${optsHtml}${matchHtml}${linesHtml}${ansHtml}
             </div>`;
           })
@@ -1854,9 +2079,56 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
                               <span className="shrink-0 font-normal">{numLabel}</span>
                             )}
                             <div className="flex-1 min-w-0">
-                              <div className="whitespace-pre-wrap break-words">
-                                {q.question_text}
-                              </div>
+                              {q.image_url && (
+                                <img
+                                  src={q.image_url}
+                                  alt=""
+                                  crossOrigin="anonymous"
+                                  className="max-h-40 object-contain my-1.5 block"
+                                />
+                              )}
+
+                              {q.question_format === 'cq' &&
+                              (q.cq_stem || (Array.isArray(q.cq_sub_questions) && q.cq_sub_questions.length > 0)) ? (
+                                <div className="space-y-1">
+                                  {(q.cq_stem || q.question_text) && (
+                                    <div className="whitespace-pre-wrap break-words">
+                                      {q.cq_stem || q.question_text}
+                                      {paperConfig.show_source_tags && formatQuestionSourceTag(q, lang) && (
+                                        <span className="ml-1.5 text-[0.78em] text-gray-600 font-normal whitespace-nowrap">
+                                          {formatQuestionSourceTag(q, lang)}
+                                        </span>
+                                      )}
+                                    </div>
+                                  )}
+                                  {Array.isArray(q.cq_sub_questions) && q.cq_sub_questions.length > 0 && (
+                                    <div className="pl-3 space-y-0.5 text-[0.95em]">
+                                      {q.cq_sub_questions.map((sq, si) => (
+                                        <div key={si} className="flex items-start justify-between gap-3">
+                                          <div className="flex-1 min-w-0 whitespace-pre-wrap break-words">
+                                            <span className="font-medium mr-1">
+                                              {sq.label || CQ_SUB_LABELS_BN[si] || si + 1}.
+                                            </span>
+                                            <span>{sq.text}</span>
+                                          </div>
+                                          <span className="shrink-0 text-right tabular-nums text-[0.92em]">
+                                            {toBnNum(sq.marks || 0)}
+                                          </span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              ) : (
+                                <div className="whitespace-pre-wrap break-words">
+                                  {q.question_text}
+                                  {paperConfig.show_source_tags && formatQuestionSourceTag(q, lang) && (
+                                    <span className="ml-1.5 text-[0.78em] text-gray-600 font-normal whitespace-nowrap">
+                                      {formatQuestionSourceTag(q, lang)}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
 
                               {/* MCQ Options */}
                               {q.options && q.options.length > 0 && (
@@ -3005,6 +3277,39 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
           </div>
         </div>
 
+        {/* NCTB Exam Paper Mode Switcher (Mixed / MCQ Only / CQ Only) */}
+        <div>
+          <label className={`block text-[11px] font-semibold mb-1.5 ${uiLabel}`}>
+            {isBn ? 'প্রশ্নপত্রের ধরন (Exam Mode)' : 'Exam Paper Mode'}
+          </label>
+          <div className="grid grid-cols-3 gap-1">
+            {PAPER_MODE_OPTIONS.map((modeOpt) => {
+              const active = paperMode === modeOpt.id;
+              return (
+                <button
+                  key={modeOpt.id}
+                  type="button"
+                  onClick={() => {
+                    setPaperMode(modeOpt.id);
+                    if (modeOpt.id === 'mcq_only' && selectedMarks === 100) {
+                      setSelectedMarks(30);
+                    }
+                  }}
+                  className={`min-h-[32px] px-1.5 py-1 text-[10.5px] font-semibold leading-tight rounded-md border transition-colors ${
+                    active
+                      ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                      : isDark
+                      ? 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700'
+                      : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
+                  }`}
+                >
+                  {isBn ? modeOpt.labelBn : modeOpt.labelEn}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         {/* Quick 1-Click Bangladeshi School Style Switcher */}
         <div>
           <div className="flex items-center justify-between gap-2 mb-1.5">
@@ -3336,6 +3641,21 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
             checked={paperConfig.show_student_info_box}
             onChange={(e) =>
               setPaperConfig((p) => ({ ...p, show_student_info_box: e.target.checked }))
+            }
+            className="w-4 h-4 accent-[#0F766E] rounded"
+          />
+        </label>
+
+        {/* Source Tag Badge Toggle */}
+        <label className={`flex items-center justify-between px-3 py-2.5 border rounded-lg cursor-pointer ${uiCard}`}>
+          <span className={`text-xs font-medium ${isDark ? 'text-slate-200' : 'text-gray-800'}`}>
+            {isBn ? 'প্রশ্নের পাশে বোর্ড/প্রতিষ্ঠান ট্যাগ দেখান' : 'Show Board / Source Tags'}
+          </span>
+          <input
+            type="checkbox"
+            checked={Boolean(paperConfig.show_source_tags)}
+            onChange={(e) =>
+              setPaperConfig((p) => ({ ...p, show_source_tags: e.target.checked }))
             }
             className="w-4 h-4 accent-[#0F766E] rounded"
           />
@@ -3965,8 +4285,32 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
                   <Plus size={13} />
                   <span>{isBn ? 'প্রশ্ন যোগ/বদলান' : 'Add / Swap Q'}</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setShowUploaderModal(true)}
+                  className={`h-8 px-2.5 rounded-lg border text-xs font-medium flex items-center gap-1 whitespace-nowrap transition-colors ${uiBtnSecondary}`}
+                >
+                  <Upload size={13} className={isDark ? 'text-teal-400' : 'text-[#0F766E]'} />
+                  <span>
+                    {isSuperAdmin
+                      ? isBn
+                        ? 'প্রশ্ন যোগ / আপলোড'
+                        : 'Upload Q'
+                      : isBn
+                      ? 'নিজস্ব প্রশ্ন যোগ'
+                      : 'Add Custom Q'}
+                  </span>
+                </button>
               </div>
-              <div className="flex items-center gap-1.5 ml-auto">
+              <div className="flex flex-wrap items-center gap-1.5 ml-auto">
+                <button
+                  type="button"
+                  onClick={() => setShowOmrModal(true)}
+                  className={`h-8 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors ${uiBtnSecondary}`}
+                >
+                  <FileCheck2 size={13} className={isDark ? 'text-teal-400' : 'text-[#0F766E]'} />
+                  <span>{isBn ? 'OMR শিট' : 'OMR Sheet'}</span>
+                </button>
                 <button
                   type="button"
                   onClick={handleExportWord}
@@ -4232,6 +4576,101 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
                   className={`w-full h-8 pl-8 pr-3 text-xs border rounded-md ${uiInput}`}
                 />
               </div>
+              {/* NCTB Smart Filters Grid */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                <select
+                  value={filterFormat}
+                  onChange={(e) => {
+                    setFilterFormat(e.target.value);
+                    setPickerLimit(DRAWER_PAGE_SIZE);
+                  }}
+                  className={`h-7 px-1.5 text-[11px] border rounded ${uiInput}`}
+                  title={isBn ? 'প্রশ্নের ধরন' : 'Question Format'}
+                >
+                  <option value="all">{isBn ? 'ধরন: সব' : 'Format: All'}</option>
+                  <option value="mcq">{isBn ? 'MCQ (বহুনির্বাচনী)' : 'MCQ'}</option>
+                  <option value="cq">{isBn ? 'সৃজনশীল (CQ)' : 'CQ'}</option>
+                  <option value="short">{isBn ? 'সংক্ষিপ্ত' : 'Short'}</option>
+                  <option value="written">{isBn ? 'লিখিত' : 'Written'}</option>
+                </select>
+                <select
+                  value={filterCognitive}
+                  onChange={(e) => {
+                    setFilterCognitive(e.target.value);
+                    setPickerLimit(DRAWER_PAGE_SIZE);
+                  }}
+                  className={`h-7 px-1.5 text-[11px] border rounded ${uiInput}`}
+                  title={isBn ? 'দক্ষতার স্তর' : 'Cognitive Level'}
+                >
+                  <option value="all">{isBn ? 'স্তর: সব' : 'Level: All'}</option>
+                  <option value="knowledge">{isBn ? 'জ্ঞানমূলক' : 'Knowledge'}</option>
+                  <option value="comprehension">{isBn ? 'অনুধাবন' : 'Comprehension'}</option>
+                  <option value="application">{isBn ? 'প্রয়োগ' : 'Application'}</option>
+                  <option value="higher_order">{isBn ? 'উচ্চতর দক্ষতা' : 'Higher Order'}</option>
+                </select>
+                <select
+                  value={filterSourceType}
+                  onChange={(e) => {
+                    setFilterSourceType(e.target.value);
+                    setPickerLimit(DRAWER_PAGE_SIZE);
+                  }}
+                  className={`h-7 px-1.5 text-[11px] border rounded ${uiInput}`}
+                  title={isBn ? 'উৎস' : 'Source'}
+                >
+                  <option value="all">{isBn ? 'উৎস: সব' : 'Source: All'}</option>
+                  <option value="textbook">{isBn ? 'পাঠ্যবই' : 'Textbook'}</option>
+                  <option value="board">{isBn ? 'বোর্ড প্রশ্ন' : 'Board'}</option>
+                  <option value="top_institution">{isBn ? 'শীর্ষ প্রতিষ্ঠান' : 'Top School'}</option>
+                  <option value="custom">{isBn ? 'নিজস্ব প্রশ্ন' : 'Custom'}</option>
+                </select>
+                {availableSourceNames.length > 0 && (
+                  <select
+                    value={filterSourceName}
+                    onChange={(e) => {
+                      setFilterSourceName(e.target.value);
+                      setPickerLimit(DRAWER_PAGE_SIZE);
+                    }}
+                    className={`h-7 px-1.5 text-[11px] border rounded ${uiInput}`}
+                  >
+                    <option value="all">{isBn ? 'বোর্ড/স্কুল: সব' : 'Name: All'}</option>
+                    {availableSourceNames.map((sn) => (
+                      <option key={sn} value={sn}>
+                        {sn}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {availableExamYears.length > 0 && (
+                  <select
+                    value={filterYear}
+                    onChange={(e) => {
+                      setFilterYear(e.target.value);
+                      setPickerLimit(DRAWER_PAGE_SIZE);
+                    }}
+                    className={`h-7 px-1.5 text-[11px] border rounded ${uiInput}`}
+                  >
+                    <option value="all">{isBn ? 'সাল: সব' : 'Year: All'}</option>
+                    {availableExamYears.map((yr) => (
+                      <option key={yr} value={String(yr)}>
+                        {isBn ? toBnNum(yr) : yr}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <select
+                  value={filterDifficulty}
+                  onChange={(e) => {
+                    setFilterDifficulty(e.target.value);
+                    setPickerLimit(DRAWER_PAGE_SIZE);
+                  }}
+                  className={`h-7 px-1.5 text-[11px] border rounded ${uiInput}`}
+                >
+                  <option value="all">{isBn ? 'কঠিন্য: সব' : 'Difficulty: All'}</option>
+                  <option value="easy">{isBn ? 'সহজ' : 'Easy'}</option>
+                  <option value="medium">{isBn ? 'মধ্যম' : 'Medium'}</option>
+                  <option value="hard">{isBn ? 'কঠিন' : 'Hard'}</option>
+                </select>
+              </div>
               <div className="flex items-center justify-between gap-2">
                 <label className={`flex items-center gap-1.5 text-xs cursor-pointer ${isDark ? 'text-slate-300' : 'text-gray-700'}`}>
                   <input
@@ -4297,7 +4736,9 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
                           className="flex-1 min-w-0 cursor-pointer"
                         >
                           <div className={`text-xs leading-relaxed break-words ${uiHeading}`}>
-                            {q.question_text}
+                            {q.question_format === 'cq' && q.cq_stem
+                              ? q.cq_stem
+                              : q.question_text}
                           </div>
                           {q.options && q.options.length > 0 && (
                             <div className={`mt-1 text-[11px] flex flex-wrap gap-x-3 ${uiLabel}`}>
@@ -4308,8 +4749,28 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
                               ))}
                             </div>
                           )}
-                          <div className={`mt-1 text-[11px] flex items-center gap-2 ${isDark ? 'text-slate-400' : 'text-gray-400'}`}>
+                          <div className={`mt-1 text-[11px] flex flex-wrap items-center gap-1.5 ${isDark ? 'text-slate-400' : 'text-gray-400'}`}>
                             <span className="truncate">{q.category_type}</span>
+                            {q.cognitive_level && COGNITIVE_LABELS[q.cognitive_level] && (
+                              <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${isDark ? 'bg-slate-800 text-slate-300' : 'bg-slate-100 text-slate-700'}`}>
+                                {isBn ? COGNITIVE_LABELS[q.cognitive_level].bn : COGNITIVE_LABELS[q.cognitive_level].en}
+                              </span>
+                            )}
+                            {q.difficulty && DIFFICULTY_LABELS[q.difficulty] && (
+                              <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${isDark ? 'bg-amber-950/50 text-amber-300' : 'bg-amber-50 text-amber-700'}`}>
+                                {isBn ? DIFFICULTY_LABELS[q.difficulty].bn : DIFFICULTY_LABELS[q.difficulty].en}
+                              </span>
+                            )}
+                            {formatQuestionSourceTag(q, lang) && (
+                              <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${isDark ? 'bg-teal-950/50 text-teal-300' : 'bg-teal-50 text-teal-700'}`}>
+                                {formatQuestionSourceTag(q, lang)}
+                              </span>
+                            )}
+                            {q.source_type && !q.source_name && SOURCE_TYPE_LABELS[q.source_type] && (
+                              <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${isDark ? 'bg-slate-800 text-slate-300' : 'bg-slate-100 text-slate-600'}`}>
+                                {isBn ? SOURCE_TYPE_LABELS[q.source_type].bn : SOURCE_TYPE_LABELS[q.source_type].en}
+                              </span>
+                            )}
                             {isUsed && (
                               <>
                                 <span>·</span>
@@ -4957,6 +5418,50 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
           </div>
         </div>
       )}
+
+      {/* PRINT-READY A4 OMR SHEET MODAL */}
+      <OmrSheetModal
+        open={showOmrModal}
+        onClose={() => setShowOmrModal(false)}
+        madrasah={madrasah}
+        paperConfig={paperConfig}
+        sections={displayedSections}
+        lang={lang}
+        isDark={isDark}
+      />
+
+      {/* SUPER ADMIN / INSTITUTION QUESTION UPLOADER MODAL */}
+      <QuestionUploaderModal
+        open={showUploaderModal}
+        onClose={() => setShowUploaderModal(false)}
+        books={books}
+        initialBookId={selectedBookId}
+        initialBoardId={selectedBoardId !== 'all' ? selectedBoardId : undefined}
+        institutionId={isSuperAdmin ? undefined : madrasah?.id}
+        isSuperAdmin={isSuperAdmin}
+        lang={lang}
+        isDark={isDark}
+        onUploaded={(bookId, count) => {
+          QuestionBankService.clearBookQuestionsCache(bookId);
+          setBooks((prev) =>
+            prev.map((b) =>
+              b.id === bookId
+                ? { ...b, total_questions: (b.total_questions || 0) + count }
+                : b
+            )
+          );
+          if (bookId === selectedBookId) {
+            setBookReloadTick((t) => t + 1);
+          } else {
+            setSelectedBookId(bookId);
+          }
+          showToast(
+            isBn
+              ? `${toBnNum(count)}টি প্রশ্ন সফলভাবে যোগ হয়েছে`
+              : `${count} question(s) added`
+          );
+        }}
+      />
 
       {/* SUBTLE TOAST NOTIFICATION */}
       {toastMsg && (

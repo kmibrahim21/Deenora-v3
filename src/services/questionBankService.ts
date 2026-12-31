@@ -2301,6 +2301,13 @@ export const questionBankService = {
     categoryType?: string;
     search?: string;
     limit?: number;
+    institutionId?: string;
+    questionFormat?: string;
+    cognitiveLevel?: string;
+    sourceType?: string;
+    sourceName?: string;
+    examYear?: string | number;
+    difficulty?: string;
   }): Promise<QBQuestion[]> {
     const hasSingleBook = Boolean(filter.bookId && filter.bookId !== 'all');
     const targetBookIds = hasSingleBook
@@ -2423,13 +2430,47 @@ export const questionBankService = {
       );
     }
 
+    if (filter.institutionId) {
+      results = results.filter(
+        (q) => !q.institution_id || q.institution_id === filter.institutionId
+      );
+    }
+
+    if (filter.questionFormat && filter.questionFormat !== 'all') {
+      results = results.filter((q) => q.question_format === filter.questionFormat);
+    }
+
+    if (filter.cognitiveLevel && filter.cognitiveLevel !== 'all') {
+      results = results.filter((q) => q.cognitive_level === filter.cognitiveLevel);
+    }
+
+    if (filter.sourceType && filter.sourceType !== 'all') {
+      results = results.filter((q) => q.source_type === filter.sourceType);
+    }
+
+    if (filter.sourceName && filter.sourceName !== 'all') {
+      const targetSrc = filter.sourceName.toLowerCase();
+      results = results.filter((q) => (q.source_name || '').toLowerCase().includes(targetSrc));
+    }
+
+    if (filter.examYear && filter.examYear !== 'all') {
+      const yr = String(filter.examYear);
+      results = results.filter((q) => String(q.exam_year || '') === yr);
+    }
+
+    if (filter.difficulty && filter.difficulty !== 'all') {
+      results = results.filter((q) => q.difficulty === filter.difficulty);
+    }
+
     if (filter.search && filter.search.trim()) {
       const s = filter.search.toLowerCase().trim();
       results = results.filter(
         (q) =>
           q.question_text?.toLowerCase().includes(s) ||
+          q.cq_stem?.toLowerCase().includes(s) ||
           q.answer_text?.toLowerCase().includes(s) ||
           q.category_type?.toLowerCase().includes(s) ||
+          q.source_name?.toLowerCase().includes(s) ||
           q.options?.some((opt) => opt.toLowerCase().includes(s))
       );
     }
@@ -2439,6 +2480,143 @@ export const questionBankService = {
     }
 
     return results;
+  },
+
+  /**
+   * Clear in-memory cached questions for a book (or all books) after upload/edit
+   */
+  clearBookQuestionsCache(bookId?: string): void {
+    if (bookId) {
+      bookQuestionsCache.delete(bookId);
+    } else {
+      bookQuestionsCache.clear();
+    }
+  },
+
+  /**
+   * Insert a single question into Supabase qb_questions
+   */
+  async insertQuestion(
+    payload: Omit<QBQuestion, 'id'>
+  ): Promise<{ success: boolean; data?: QBQuestion; error?: string }> {
+    try {
+      const cleanPayload: Record<string, any> = {
+        book_id: payload.book_id,
+        chapter_id: payload.chapter_id || null,
+        category_type: payload.category_type,
+        question_text: payload.question_text,
+        options: payload.options && payload.options.length > 0 ? payload.options : null,
+        answer_text: payload.answer_text || null,
+        default_marks: Number(payload.default_marks) || 1,
+        left_items: payload.left_items || null,
+        right_items: payload.right_items || null,
+        question_format: payload.question_format || null,
+        cq_stem: payload.cq_stem || null,
+        cq_sub_questions:
+          payload.cq_sub_questions && payload.cq_sub_questions.length > 0
+            ? payload.cq_sub_questions
+            : null,
+        cognitive_level: payload.cognitive_level || null,
+        mcq_subtype: payload.mcq_subtype || null,
+        source_type: payload.source_type || null,
+        source_name: payload.source_name || null,
+        exam_year: payload.exam_year ? Number(payload.exam_year) || null : null,
+        difficulty: payload.difficulty || null,
+        image_url: payload.image_url || null,
+        institution_id: payload.institution_id || null,
+      };
+      const { data, error } = await supabase
+        .from('qb_questions')
+        .insert(cleanPayload)
+        .select('*')
+        .single();
+      if (error) return { success: false, error: error.message };
+      this.clearBookQuestionsCache(payload.book_id);
+      return { success: true, data: data as QBQuestion };
+    } catch (e: any) {
+      return { success: false, error: e?.message || 'Insert failed' };
+    }
+  },
+
+  /**
+   * Bulk insert questions in chunks of 100 into Supabase qb_questions
+   */
+  async bulkInsertQuestions(
+    rows: Array<Omit<QBQuestion, 'id'>>,
+    onProgress?: (inserted: number, total: number) => void
+  ): Promise<{ success: boolean; inserted: number; failed: number; error?: string }> {
+    const CHUNK = 100;
+    let inserted = 0;
+    let failed = 0;
+    let lastErr: string | undefined;
+    const touchedBooks = new Set<string>();
+
+    for (let i = 0; i < rows.length; i += CHUNK) {
+      const slice = rows.slice(i, i + CHUNK).map((r) => {
+        if (r.book_id) touchedBooks.add(r.book_id);
+        return {
+          book_id: r.book_id,
+          chapter_id: r.chapter_id || null,
+          category_type: r.category_type,
+          question_text: r.question_text,
+          options: r.options && r.options.length > 0 ? r.options : null,
+          answer_text: r.answer_text || null,
+          default_marks: Number(r.default_marks) || 1,
+          left_items: r.left_items || null,
+          right_items: r.right_items || null,
+          question_format: r.question_format || null,
+          cq_stem: r.cq_stem || null,
+          cq_sub_questions:
+            r.cq_sub_questions && r.cq_sub_questions.length > 0
+              ? r.cq_sub_questions
+              : null,
+          cognitive_level: r.cognitive_level || null,
+          mcq_subtype: r.mcq_subtype || null,
+          source_type: r.source_type || null,
+          source_name: r.source_name || null,
+          exam_year: r.exam_year ? Number(r.exam_year) || null : null,
+          difficulty: r.difficulty || null,
+          image_url: r.image_url || null,
+          institution_id: r.institution_id || null,
+        };
+      });
+      try {
+        const { error } = await supabase.from('qb_questions').insert(slice);
+        if (error) {
+          failed += slice.length;
+          lastErr = error.message;
+        } else {
+          inserted += slice.length;
+        }
+      } catch (e: any) {
+        failed += slice.length;
+        lastErr = e?.message || 'Chunk insert error';
+      }
+      onProgress?.(inserted + failed, rows.length);
+    }
+
+    touchedBooks.forEach((bId) => this.clearBookQuestionsCache(bId));
+    return { success: inserted > 0 && failed === 0, inserted, failed, error: lastErr };
+  },
+
+  /**
+   * Distinct board values directly from qb_books (gracefully falls back to SUPPORTED_BOARDS)
+   */
+  async getDistinctBoards(): Promise<string[]> {
+    try {
+      const { data, error } = await supabase.from('qb_books').select('board').limit(2000);
+      if (!error && data && data.length > 0) {
+        const set = new Set<string>();
+        data.forEach((r: any) => {
+          const b = String(r?.board || '').trim();
+          if (b) set.add(b);
+        });
+        if (set.size > 0) return Array.from(set).sort();
+      }
+    } catch {
+      // ignore fallback below
+    }
+    return SUPPORTED_BOARDS.filter((b) => b.id !== 'all').map((b) => b.name);
   },
 
   /**
@@ -2856,6 +3034,56 @@ export const questionBankService = {
 };
 
 export const QuestionBankService = questionBankService;
+
+export const BOARD_SHORT_NAMES: Array<{ match: string; shortBn: string; shortEn: string }> = [
+  { match: 'ঢাকা', shortBn: 'ঢা. বো.', shortEn: 'D.B.' },
+  { match: 'রাজশাহী', shortBn: 'রা. বো.', shortEn: 'R.B.' },
+  { match: 'চট্টগ্রাম', shortBn: 'চ. বো.', shortEn: 'Ctg.B.' },
+  { match: 'কুমিল্লা', shortBn: 'কু. বো.', shortEn: 'C.B.' },
+  { match: 'যশোর', shortBn: 'য. বো.', shortEn: 'J.B.' },
+  { match: 'সিলেট', shortBn: 'সি. বো.', shortEn: 'S.B.' },
+  { match: 'দিনাজপুর', shortBn: 'দি. বো.', shortEn: 'Din.B.' },
+  { match: 'বরিশাল', shortBn: 'ব. বো.', shortEn: 'B.B.' },
+  { match: 'ময়মনসিংহ', shortBn: 'ম. বো.', shortEn: 'M.B.' },
+  { match: 'ময়মনসিংহ', shortBn: 'ম. বো.', shortEn: 'M.B.' },
+  { match: 'মাদ্রাসা', shortBn: 'মা. বো.', shortEn: 'Mad.B.' },
+  { match: 'রাজউক', shortBn: 'রাজউক', shortEn: 'RAJUK' },
+  { match: 'ভিকারুননিসা', shortBn: 'ভি. নূ.', shortEn: 'VNSC' },
+  { match: 'আইডিয়াল', shortBn: 'আইডিয়াল', shortEn: 'Ideal' },
+  { match: 'আইডিয়াল', shortBn: 'আইডিয়াল', shortEn: 'Ideal' },
+  { match: 'নটর ডেম', shortBn: 'এনডিসি', shortEn: 'NDC' },
+];
+
+export function formatQuestionSourceTag(
+  q: { source_type?: string; source_name?: string; exam_year?: number | string },
+  lang: string = 'bn'
+): string {
+  const isBn = lang !== 'en';
+  const yrRaw = q.exam_year ? String(q.exam_year).trim() : '';
+  const shortYr = yrRaw.length >= 2 ? yrRaw.slice(-2) : yrRaw;
+  const yrLabel = shortYr ? ` '${isBn ? toBnNum(shortYr) : shortYr}` : '';
+
+  if (q.source_type === 'custom') {
+    return isBn ? `[নিজস্ব${yrLabel}]` : `[Custom${yrLabel}]`;
+  }
+  const srcName = (q.source_name || '').trim();
+  if (srcName) {
+    const matched = BOARD_SHORT_NAMES.find((item) => srcName.includes(item.match));
+    const display = matched
+      ? isBn
+        ? matched.shortBn
+        : matched.shortEn
+      : srcName.length > 14
+      ? srcName.slice(0, 14)
+      : srcName;
+    return `[${display}${yrLabel}]`;
+  }
+  if (q.source_type === 'textbook') {
+    return isBn ? '[পাঠ্যবই]' : '[Textbook]';
+  }
+  if (yrLabel) return `[${yrLabel.trim()}]`;
+  return '';
+}
 
 export const toBnNum = (n: number | string): string => {
   return String(n).replace(/\d/g, (d) => '০১২৩৪৫৬৭৮৯'[Number(d)]);

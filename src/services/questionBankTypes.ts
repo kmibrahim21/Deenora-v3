@@ -18,6 +18,13 @@ export interface QBChapter {
   title: string;
 }
 
+export interface CQSubQuestion {
+  label: string; // 'ক' | 'খ' | 'গ' | 'ঘ'
+  text: string;
+  marks: number;
+  answer?: string;
+}
+
 export interface QBQuestion {
   id: string;
   book_id: string;
@@ -29,6 +36,18 @@ export interface QBQuestion {
   default_marks: number;
   left_items?: string[];
   right_items?: string[];
+  // NCTB extended columns
+  question_format?: 'mcq' | 'cq' | 'short' | 'written' | 'fill_blank' | 'matching' | 'true_false' | string;
+  cq_stem?: string;
+  cq_sub_questions?: CQSubQuestion[];
+  cognitive_level?: 'knowledge' | 'comprehension' | 'application' | 'higher_order' | string;
+  mcq_subtype?: 'simple' | 'multiple_completion' | 'situation_based' | string;
+  source_type?: 'textbook' | 'board' | 'top_school' | 'custom' | string;
+  source_name?: string;
+  exam_year?: number | string;
+  difficulty?: 'easy' | 'medium' | 'hard' | string;
+  image_url?: string;
+  institution_id?: string | null;
 }
 
 export interface PaperQuestion {
@@ -41,6 +60,18 @@ export interface PaperQuestion {
   marks?: number;
   left_items?: string[];
   right_items?: string[];
+  // NCTB extended fields preserved on paper
+  question_format?: string;
+  cq_stem?: string;
+  cq_sub_questions?: CQSubQuestion[];
+  cognitive_level?: string;
+  mcq_subtype?: string;
+  source_type?: string;
+  source_name?: string;
+  exam_year?: number | string;
+  difficulty?: string;
+  image_url?: string;
+  institution_id?: string | null;
 }
 
 export interface PaperSection {
@@ -97,6 +128,8 @@ export interface PaperConfig {
   show_logo?: boolean;
   question_set?: 'ক' | 'খ' | 'গ' | 'ঘ' | 'none';
   print_bw_mode?: boolean;
+  paper_mode?: 'mixed' | 'mcq_only' | 'cq_only';
+  show_source_tags?: boolean;
 }
 
 export interface QBSavedPaper {

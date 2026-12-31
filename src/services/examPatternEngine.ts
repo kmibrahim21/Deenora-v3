@@ -846,6 +846,7 @@ export function buildReadyPaperFromBook(
     patternId?: ExamPatternId;
     shuffleSeed?: number;
     currentLayoutDesign?: LayoutDesignId;
+    paperMode?: 'mixed' | 'mcq_only' | 'cq_only';
   }
 ): {
   sections: PaperSection[];
@@ -854,13 +855,31 @@ export function buildReadyPaperFromBook(
   totalMarks: number;
 } {
   const targetMarks = options.targetMarks || 100;
+  const paperMode = options.paperMode || 'mixed';
   const resolvedPattern: Exclude<ExamPatternId, 'auto'> =
     !options.patternId || options.patternId === 'auto'
       ? detectPatternForBook(book, targetMarks)
       : options.patternId;
 
   const subjectType = detectSubjectType(book);
-  const groups = groupBookCategories(bookQuestions, options.chapterIds);
+
+  let effectivePool = bookQuestions;
+  if (paperMode === 'mcq_only') {
+    const mcqOnly = bookQuestions.filter(
+      (q) => q.question_format === 'mcq' || normalizeCategoryType(q.category_type) === 'mcq'
+    );
+    if (mcqOnly.length > 0) effectivePool = mcqOnly;
+  } else if (paperMode === 'cq_only') {
+    const cqOnly = bookQuestions.filter(
+      (q) =>
+        q.question_format === 'cq' ||
+        Boolean(q.cq_stem && q.cq_sub_questions && q.cq_sub_questions.length > 0) ||
+        normalizeCategoryType(q.category_type) === 'broad_question'
+    );
+    if (cqOnly.length > 0) effectivePool = cqOnly;
+  }
+
+  const groups = groupBookCategories(effectivePool, options.chapterIds);
 
   // Subject-aware priority order for school_classic, objective-first for school_board_objective, compact for school_short_creative
   const priorityOrder =
@@ -1093,17 +1112,42 @@ export function buildReadyPaperFromBook(
       lastPartLabel = partLabel;
     }
 
-    const paperQuestions: PaperQuestion[] = d.picked.map((q, qIdx) => ({
-      id: `pq-${Date.now()}-${idx}-${qIdx}-${Math.random().toString(36).slice(2, 6)}`,
-      original_id: q.id,
-      question_text: q.question_text,
-      category_type: q.category_type,
-      options: q.options,
-      answer_text: q.answer_text,
-      marks: d.unitMark,
-      left_items: q.left_items,
-      right_items: q.right_items,
-    }));
+    const paperQuestions: PaperQuestion[] = d.picked.map((q, qIdx) => {
+      const cqMarksSum =
+        q.cq_sub_questions && q.cq_sub_questions.length > 0
+          ? q.cq_sub_questions.reduce((s, sq) => s + (Number(sq.marks) || 0), 0)
+          : 0;
+      const itemMarks =
+        paperMode === 'mcq_only'
+          ? 1
+          : paperMode === 'cq_only' && cqMarksSum > 0
+          ? cqMarksSum
+          : q.question_format === 'cq' && cqMarksSum > 0
+          ? cqMarksSum
+          : d.unitMark;
+      return {
+        id: `pq-${Date.now()}-${idx}-${qIdx}-${Math.random().toString(36).slice(2, 6)}`,
+        original_id: q.id,
+        question_text: q.question_text,
+        category_type: q.category_type,
+        options: q.options,
+        answer_text: q.answer_text,
+        marks: itemMarks,
+        left_items: q.left_items,
+        right_items: q.right_items,
+        question_format: q.question_format,
+        cq_stem: q.cq_stem,
+        cq_sub_questions: q.cq_sub_questions,
+        cognitive_level: q.cognitive_level,
+        mcq_subtype: q.mcq_subtype,
+        source_type: q.source_type,
+        source_name: q.source_name,
+        exam_year: q.exam_year,
+        difficulty: q.difficulty,
+        image_url: q.image_url,
+        institution_id: q.institution_id,
+      };
+    });
 
     return {
       id: `sec-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1135,8 +1179,12 @@ export function buildReadyPaperFromBook(
     target_marks: totalMarks || targetMarks,
     time_duration: getTimeDuration(resolvedPattern, targetMarks),
     pattern_id: resolvedPattern,
-    // Keep 'standard' (সাধারণ) by default unless user explicitly switched designs
-    layout_design: options.currentLayoutDesign || 'standard',
+    // Keep 'standard' (সাধারণ) by default unless user switched designs or picked MCQ-only mode
+    layout_design:
+      paperMode === 'mcq_only'
+        ? 'two_col_press'
+        : options.currentLayoutDesign || 'standard',
+    paper_mode: paperMode,
     bismillah_type: isMadrasahBook ? 'arabic' : 'none',
     show_student_info_box:
       resolvedPattern === 'play_nursery' ||
