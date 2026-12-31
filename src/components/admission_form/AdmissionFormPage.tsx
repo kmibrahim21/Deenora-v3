@@ -645,8 +645,12 @@ const AdmissionFormPage: React.FC<Props> = ({ madrasah, onBack, lang: appLang, a
           .from('students')
           .select('id, student_name, roll')
           .eq('class_id', targetClassId)
+          .eq('is_active', true)
           .eq('roll', currentPayload.roll)
           .limit(1);
+        if (currentPayload.academic_year_id) {
+          rollCheckQuery = rollCheckQuery.eq('academic_year_id', currentPayload.academic_year_id);
+        }
         if (effectiveIsEditing && effectiveStudentId) {
           rollCheckQuery = rollCheckQuery.neq('id', effectiveStudentId);
         }
@@ -707,14 +711,18 @@ const AdmissionFormPage: React.FC<Props> = ({ madrasah, onBack, lang: appLang, a
             innerErr.message?.includes('students_class_id_roll_key') ||
             innerErr.message?.includes('duplicate key')
           ) {
-            const { data: maxRollRow } = await supabase
+            let maxRollQuery = supabase
               .from('students')
               .select('roll')
               .eq('class_id', targetClassId)
+              .eq('is_active', true)
               .not('roll', 'is', null)
               .order('roll', { ascending: false })
-              .limit(1)
-              .maybeSingle();
+              .limit(1);
+            if (currentPayload.academic_year_id) {
+              maxRollQuery = maxRollQuery.eq('academic_year_id', currentPayload.academic_year_id);
+            }
+            const { data: maxRollRow } = await maxRollQuery.maybeSingle();
             const nextRoll = (Number(maxRollRow?.roll) || 0) + 1;
             currentPayload.roll = currentPayload.roll === nextRoll ? null : nextRoll;
             payload.roll = currentPayload.roll;

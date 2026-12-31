@@ -809,14 +809,21 @@ const StudentForm: React.FC<StudentFormProps> = ({
         'previous_institution', 'previous_class', 'biometric_id'
       ];
 
-      // Pre-check (class_id, roll) uniqueness before writing to avoid 23505 Postgres constraint errors
+      // Pre-check (class_id, academic_year_id, roll) uniqueness for active students before writing
       if (!effectivePromotedEnrollment && navigator.onLine && classId && currentPayload.roll !== null && !Number.isNaN(currentPayload.roll)) {
         let rollCheckQuery = supabase
           .from('students')
           .select('id, student_name')
+          .eq('institution_id', madrasah.id)
           .eq('class_id', classId)
           .eq('roll', currentPayload.roll)
           .limit(1);
+        if ((window as any)._hasIsActive !== false) {
+          rollCheckQuery = rollCheckQuery.eq('is_active', true);
+        }
+        if (currentPayload.academic_year_id) {
+          rollCheckQuery = rollCheckQuery.eq('academic_year_id', currentPayload.academic_year_id);
+        }
         if (isEditing && student?.id) {
           rollCheckQuery = rollCheckQuery.neq('id', student.id);
         }
