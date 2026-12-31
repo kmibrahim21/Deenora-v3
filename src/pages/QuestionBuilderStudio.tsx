@@ -3864,7 +3864,7 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
   // ------------------------------------------------------------------
   return (
     <div
-      className={`h-[100dvh] w-full flex flex-col overflow-hidden select-none md:select-auto ${
+      className={`h-full flex-1 min-h-0 w-full flex flex-col overflow-hidden select-none md:select-auto ${
         isDark ? 'bg-slate-950 text-slate-100' : 'bg-[#F3F4F6] text-[#111827]'
       }`}
     >

@@ -369,8 +369,8 @@ const Layout: React.FC<LayoutProps> = ({
 
       <div className="flex flex-col flex-1 w-full h-full relative overflow-hidden">
         {/* Mobile Header */}
-        {role !== 'parent' && currentView !== 'question-builder' && (
-          <header className={`md:hidden flex-none px-6 pt-[calc(env(safe-area-inset-top)+8px)] pb-3 flex items-center justify-between relative z-10 ${madrasah?.theme === 'dark' ? 'bg-slate-900/80 border-slate-800' : 'bg-[#EBF5FF]/80 border-blue-100'} backdrop-blur-md border-b`}>
+        {role !== 'parent' && (
+          <header className={`md:hidden print:hidden no-print flex-none px-6 pt-[calc(env(safe-area-inset-top)+8px)] pb-3 flex items-center justify-between relative z-10 ${madrasah?.theme === 'dark' ? 'bg-slate-900/80 border-slate-800' : 'bg-[#EBF5FF]/80 border-blue-100'} backdrop-blur-md border-b`}>
             <div className="flex items-center gap-4 flex-1 min-w-0">
             <div className="relative shrink-0">
               <div className={`w-11 h-11 rounded-full flex items-center justify-center shadow-sm border overflow-hidden ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700' : 'bg-slate-50 border-slate-100'}`}>
@@ -415,7 +415,7 @@ const Layout: React.FC<LayoutProps> = ({
         )}
 
         {/* Desktop Top Bar */}
-        {role !== 'parent' && currentView !== 'question-builder' && (
+        {role !== 'parent' && (
           <header className={`hidden md:flex print:hidden no-print flex-none h-20 px-6 lg:px-8 items-center justify-between gap-4 relative z-30 border-b ${madrasah?.theme === 'dark' ? 'bg-slate-900/80 border-slate-800' : 'bg-[#EBF5FF]/80 border-blue-100'} backdrop-blur-md`}>
             <div className="min-w-0 flex-1 flex items-center gap-3">
               <h1 className={`text-base lg:text-lg font-black font-noto tracking-tight truncate ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E293B]'}`}>
@@ -604,14 +604,14 @@ const Layout: React.FC<LayoutProps> = ({
           </div>
         )}
 
-        <main className={`flex-1 w-full ${currentView === 'question-builder' ? 'p-0 overflow-hidden flex flex-col h-[100dvh] md:h-auto' : `overflow-y-auto custom-scrollbar ${(role === 'parent' || currentView === 'chat') ? 'p-0' : 'px-5 md:px-6 lg:px-8 pt-4 pb-[calc(11rem+env(safe-area-inset-bottom,0px))] md:pb-8'}`}`}>
+        <main className={`flex-1 w-full ${currentView === 'question-builder' ? 'p-0 overflow-hidden flex flex-col flex-1 min-h-0 pb-[calc(5.25rem+env(safe-area-inset-bottom,0px))] md:pb-0' : `overflow-y-auto custom-scrollbar ${(role === 'parent' || currentView === 'chat') ? 'p-0' : 'px-5 md:px-6 lg:px-8 pt-4 pb-[calc(11rem+env(safe-area-inset-bottom,0px))] md:pb-8'}`}`}>
           {children}
         </main>
 
         {/* Mobile Bottom Nav */}
-        {role !== 'parent' && currentView !== 'question-builder' && !(currentView === 'chat' && isMobileChatActive) && (
+        {role !== 'parent' && !(currentView === 'chat' && isMobileChatActive) && (
           <div 
-            className="fixed md:hidden bottom-3 sm:bottom-4 left-1/2 -translate-x-1/2 w-[98%] sm:w-[95%] max-w-lg z-[200]"
+            className="fixed md:hidden print:hidden no-print bottom-3 sm:bottom-4 left-1/2 -translate-x-1/2 w-[98%] sm:w-[95%] max-w-lg z-[200]"
             style={{ bottom: 'calc(0.75rem + env(safe-area-inset-bottom, 0px))' }}
           >
             <nav className={`backdrop-blur-[25px] border py-2 sm:py-2.5 rounded-[2.5rem] shadow-2xl flex justify-between items-end px-1 sm:px-2 overflow-visible relative gap-0.5 sm:gap-1 ${madrasah?.theme === 'dark' ? 'bg-slate-900/95 border-slate-800' : 'bg-white/95 border-slate-200'}`}>

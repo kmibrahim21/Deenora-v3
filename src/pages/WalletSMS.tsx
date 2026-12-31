@@ -15,6 +15,7 @@ import SmsReadyTemplatesPicker, { SelectedSmsTemplatePayload } from '../componen
 import SmsTemplatePickerModal from '../components/sms/SmsTemplatePickerModal';
 
 import { requestManager } from 'services/RequestManager';
+import { fetchStudentsForAcademicYear } from '../utils/historicalYearStudents';
 
 interface WalletSMSProps {
   lang: Language;
@@ -321,7 +322,7 @@ const WalletSMS: React.FC<WalletSMSProps> = ({ lang, madrasah, triggerRefresh, d
 
   useEffect(() => {
     if (selectedClassId) fetchClassStudents(selectedClassId); else setClassStudents([]);
-  }, [selectedClassId]);
+  }, [selectedClassId, activeYear?.id, madrasah?.id]);
 
   useEffect(() => {
     if (targetType === 'all_institutions' && isSuperAdmin) {
@@ -447,8 +448,29 @@ const WalletSMS: React.FC<WalletSMSProps> = ({ lang, madrasah, triggerRefresh, d
   };
 
   const fetchClassStudents = async (cid: string) => {
+    const activeInstYearId = (madrasah?.config_json as any)?.active_academic_year_id;
+    const isArchivedYear = Boolean(
+      activeYear &&
+        (activeYear.status === 'archived' ||
+          (activeInstYearId &&
+            String(activeYear.id) !== String(activeInstYearId) &&
+            activeYear.status !== 'upcoming'))
+    );
+    if (isArchivedYear && activeYear?.id && madrasah?.id) {
+      const reconstructed = await fetchStudentsForAcademicYear({
+        institutionId: madrasah.id,
+        targetYear: activeYear,
+        isArchivedYear: true,
+        classes,
+        classId: cid,
+        includeInactive: true,
+      });
+      setClassStudents(reconstructed);
+      return;
+    }
+
     let query = supabase.from('students').select('*').eq('class_id', cid);
-    const targetYearId = activeYear?.id || (madrasah?.config_json as any)?.active_academic_year_id;
+    const targetYearId = activeYear?.id || activeInstYearId;
     const isAdvanceOrHistorical = Boolean(activeYear && activeYear.status !== 'active');
     if (isAdvanceOrHistorical && targetYearId) {
       query = query.eq('academic_year_id', targetYearId);
@@ -811,7 +833,7 @@ const WalletSMS: React.FC<WalletSMSProps> = ({ lang, madrasah, triggerRefresh, d
         const teacherTargets = teachers.map(t => ({ ...t, guardian_phone: t.phone, student_name: t.name }));
         await smsApi.sendBulk(madrasah.id, teacherTargets, bulkMessage);
       } else {
-        await smsApi.sendBulk(madrasah.id, classStudents, bulkMessage);
+        await smsApi.sendBulk(madrasah.id, classStudents, bulkMessage, { academicYear: activeYear });
       }
       
       setBulkSuccess(true); 

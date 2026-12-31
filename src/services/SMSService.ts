@@ -186,8 +186,36 @@ export const SMSService = {
     institutionId: string,
     students: Student[],
     message: string,
-    smsType: 'masking' | 'non_masking' | 'unknown' = 'unknown'
+    smsTypeOrOptions:
+      | 'masking'
+      | 'non_masking'
+      | 'unknown'
+      | {
+          smsType?: 'masking' | 'non_masking' | 'unknown';
+          academicYear?: { id?: string; start_date?: string; end_date?: string; year_name?: string; status?: string } | null;
+          examId?: string;
+        } = 'unknown'
   ) => {
+    const smsType: 'masking' | 'non_masking' | 'unknown' =
+      typeof smsTypeOrOptions === 'string'
+        ? smsTypeOrOptions
+        : (smsTypeOrOptions?.smsType || 'unknown');
+    const classIdByStudentId: Record<string, string> = {};
+    if (typeof smsTypeOrOptions === 'object' && smsTypeOrOptions !== null && smsTypeOrOptions.academicYear) {
+      students.forEach((s: any) => {
+        if (s?.id && s?.class_id) {
+          classIdByStudentId[String(s.id)] = String(s.class_id);
+        }
+      });
+    }
+    const shortcodeOptions =
+      typeof smsTypeOrOptions === 'object' && smsTypeOrOptions !== null
+        ? {
+            academicYear: smsTypeOrOptions.academicYear || undefined,
+            examId: smsTypeOrOptions.examId || undefined,
+            ...(Object.keys(classIdByStudentId).length > 0 ? { classIdByStudentId } : {}),
+          }
+        : undefined;
     const [mRes, global] = await Promise.all([
       supabase.from('institutions').select('*').eq('id', institutionId).maybeSingle(),
       SMSService.getGlobalSettings()
@@ -248,7 +276,11 @@ export const SMSService = {
     let totalSmsNeeded = 0;
 
     if (hasShortcodes) {
-      const shortcodeData = await ShortcodeService.fetchShortcodeData(institutionId, students.map(s => s.id));
+      const shortcodeData = await ShortcodeService.fetchShortcodeData(
+        institutionId,
+        students.map(s => s.id),
+        shortcodeOptions
+      );
       
       personalizedMessages = students.map(s => {
         const fetchedData = shortcodeData.find(d => d.id === s.id) || { student_name: s.student_name, guardian_phone: s.guardian_phone };

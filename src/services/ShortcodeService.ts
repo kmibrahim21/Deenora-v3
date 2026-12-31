@@ -189,7 +189,15 @@ export const ShortcodeService = {
   /**
    * Fetches all necessary data for shortcode replacement for a list of students.
    */
-  fetchShortcodeData: async (institutionId: string, studentIds: string[]) => {
+  fetchShortcodeData: async (
+    institutionId: string,
+    studentIds: string[],
+    options?: {
+      academicYear?: { id?: string; start_date?: string; end_date?: string; year_name?: string; status?: string } | null;
+      examId?: string;
+      classIdByStudentId?: Record<string, string>;
+    }
+  ) => {
     if (studentIds.length === 0) return [];
 
     const currentMonth = getTodayMonthString(); // YYYY-MM
@@ -341,7 +349,40 @@ export const ShortcodeService = {
         ? instConfig.optional_subject_total_mode
         : 'include';
 
-    const classIds: string[] = [...new Set<string>(students.map((s: any) => String(s.class_id || '')).filter(Boolean))];
+    const getStudentClassId = (s: any): string =>
+      options?.classIdByStudentId?.[String(s.id)] || String(s.class_id || '');
+    const optYear = options?.academicYear || null;
+    const hasYearDateRange = Boolean(optYear?.start_date && optYear?.end_date);
+    const hasYearFilter = Boolean(optYear?.id || hasYearDateRange);
+
+    const sortExamRows = (rows: any[]) =>
+      [...rows].sort((a, b) => {
+        const pubDiff = (b?.is_published ? 1 : 0) - (a?.is_published ? 1 : 0);
+        if (pubDiff !== 0) return pubDiff;
+        const dateDiff = String(b?.exam_date || '').localeCompare(String(a?.exam_date || ''));
+        if (dateDiff !== 0) return dateDiff;
+        return String(b?.created_at || '').localeCompare(String(a?.created_at || ''));
+      });
+
+    const matchesAcademicYearFilter = (exam: any, dateField: 'exam_date' | 'created_at'): boolean => {
+      if (!hasYearFilter) return true;
+      if (optYear?.id && exam?.academic_year_id && String(exam.academic_year_id) === String(optYear.id)) {
+        return true;
+      }
+      if (hasYearDateRange) {
+        const rawDate = String(exam?.[dateField] || '').slice(0, 10);
+        if (rawDate) {
+          return rawDate >= String(optYear!.start_date).slice(0, 10) && rawDate <= String(optYear!.end_date).slice(0, 10);
+        }
+      }
+      // If exam explicitly belongs to a different academic year, exclude it
+      if (optYear?.id && exam?.academic_year_id && String(exam.academic_year_id) !== String(optYear.id)) {
+        return false;
+      }
+      return true;
+    };
+
+    const classIds: string[] = [...new Set<string>(students.map((s: any) => getStudentClassId(s)).filter(Boolean))];
     const examsMap: Record<string, string> = {}; // student_id -> latest exam name
     const meritPositions: Record<string, number> = {}; // student_id -> rank
     const computedExamSummary: Record<
@@ -356,6 +397,8 @@ export const ShortcodeService = {
     > = {};
 
     for (const cid of classIds) {
+      const classStudentsInReq = students.filter((s: any) => getStudentClassId(s) === cid);
+      const classStudentIds = classStudentsInReq.map((s: any) => String(s.id));
       const classEngineToken = instConfig?.class_result_engines?.[cid];
       const effectiveClassEngine =
         classEngineToken === 'befaq'
@@ -372,39 +415,94 @@ export const ShortcodeService = {
       (classStudentsRows || []).forEach((st: any) => {
         rollByStudentId.set(String(st.id), parseRollNum(st.roll));
       });
-      students
-        .filter((s: any) => s.class_id === cid)
-        .forEach((s: any) => {
-          if (!rollByStudentId.has(String(s.id))) {
-            rollByStudentId.set(String(s.id), parseRollNum(s.roll));
-          }
-        });
+      classStudentsInReq.forEach((s: any) => {
+        if (!rollByStudentId.has(String(s.id))) {
+          rollByStudentId.set(String(s.id), parseRollNum(s.roll));
+        }
+      });
 
       if (effectiveClassEngine === 'school') {
         let latestExam: any = null;
-        const { data: pubExam, error: pubErr } = await supabase
-          .from('exams')
-          .select('id, exam_name, exam_date, academic_year_id')
-          .eq('class_id', cid)
-          .eq('is_published', true)
-          .order('exam_date', { ascending: false })
-          .limit(1)
-          .maybeSingle();
-
-        if (!pubErr && pubExam) {
-          latestExam = pubExam;
-        } else {
-          const { data: anyExam } = await supabase
+        if (options?.examId) {
+          const { data: exactExam } = await supabase
             .from('exams')
-            .select('id, exam_name, exam_date, academic_year_id')
+            .select('id, exam_name, exam_date, academic_year_id, class_id, is_published, created_at')
+            .eq('id', options.examId)
+            .maybeSingle();
+          latestExam = exactExam || null;
+        } else {
+          let candRes: any = await supabase
+            .from('exams')
+            .select('id, exam_name, exam_date, academic_year_id, class_id, is_published, created_at')
             .eq('class_id', cid)
             .order('exam_date', { ascending: false })
-            .limit(1)
-            .maybeSingle();
-          latestExam = anyExam;
+            .limit(15);
+          if (candRes.error && isMissingColErr(candRes.error)) {
+            candRes = await supabase
+              .from('exams')
+              .select('id, exam_name, exam_date, class_id, created_at')
+              .eq('class_id', cid)
+              .order('exam_date', { ascending: false })
+              .limit(15);
+          }
+
+          let candidates: any[] = sortExamRows(
+            (candRes.data || []).filter((ex: any) => matchesAcademicYearFilter(ex, 'exam_date'))
+          );
+
+          if (candidates.length > 0 && classStudentIds.length > 0) {
+            const candidateIds = candidates.map((e: any) => e.id);
+            const { data: existingMarkRows } = await supabase
+              .from('exam_marks')
+              .select('exam_id')
+              .in('exam_id', candidateIds)
+              .in('student_id', classStudentIds)
+              .limit(500);
+            const markedExamIds = new Set<string>(
+              (existingMarkRows || []).map((r: any) => String(r.exam_id))
+            );
+            latestExam = candidates.find((e: any) => markedExamIds.has(String(e.id))) || null;
+          }
+
+          // Promoted-student fallback: when not locked to an archived year and no marked exam exists under current class_id
+          if (!latestExam && optYear?.status !== 'archived' && classStudentIds.length > 0) {
+            const { data: studentMarkExamRows } = await supabase
+              .from('exam_marks')
+              .select('exam_id')
+              .in('student_id', classStudentIds)
+              .limit(500);
+            const fallbackExamIds = [
+              ...new Set<string>((studentMarkExamRows || []).map((r: any) => String(r.exam_id)).filter(Boolean)),
+            ];
+            if (fallbackExamIds.length > 0) {
+              let fbRes: any = await supabase
+                .from('exams')
+                .select('id, exam_name, exam_date, academic_year_id, class_id, is_published, created_at')
+                .in('id', fallbackExamIds);
+              if (fbRes.error && isMissingColErr(fbRes.error)) {
+                fbRes = await supabase
+                  .from('exams')
+                  .select('id, exam_name, exam_date, class_id, created_at')
+                  .in('id', fallbackExamIds);
+              }
+              const fbSorted = sortExamRows(fbRes.data || []);
+              latestExam = fbSorted[0] || null;
+            }
+          }
         }
 
         if (latestExam) {
+          // If fallback resolved an exam from a previous class, supplement roll map for tie-breaking
+          if (latestExam.class_id && String(latestExam.class_id) !== cid) {
+            const { data: origClassStudents } = await fetchAllPaginated(() =>
+              supabase.from('students').select('id, roll').eq('class_id', latestExam.class_id)
+            );
+            (origClassStudents || []).forEach((st: any) => {
+              if (!rollByStudentId.has(String(st.id))) {
+                rollByStudentId.set(String(st.id), parseRollNum(st.roll));
+              }
+            });
+          }
           // Fetch full subjects (with safe fallback for older schemas)
           let subsRes: any = await supabase
             .from('exam_subjects')
@@ -748,35 +846,90 @@ export const ShortcodeService = {
             };
           });
 
-          const classStudentsInReq = students.filter(s => s.class_id === cid);
           classStudentsInReq.forEach(s => { examsMap[s.id] = latestExam.exam_name; });
         }
       } else {
         // Befaq / Qawmi engine (matches BefaqResultEngine.tsx division-based pass/fail + pagination)
         let latestExam: any = null;
-        const { data: pubExam, error: pubErr } = await supabase
-          .from('befaq_exams')
-          .select('id, exam_name')
-          .eq('marhala_id', cid)
-          .eq('is_published', true)
-          .order('created_at', { ascending: false })
-          .limit(1)
-          .maybeSingle();
-
-        if (!pubErr && pubExam) {
-          latestExam = pubExam;
-        } else {
-          const { data: anyExam } = await supabase
+        if (options?.examId) {
+          const { data: exactExam } = await supabase
             .from('befaq_exams')
-            .select('id, exam_name')
+            .select('id, exam_name, marhala_id, created_at')
+            .eq('id', options.examId)
+            .maybeSingle();
+          latestExam = exactExam || null;
+        } else {
+          let candRes: any = await supabase
+            .from('befaq_exams')
+            .select('id, exam_name, marhala_id, is_published, academic_year_id, created_at')
             .eq('marhala_id', cid)
             .order('created_at', { ascending: false })
-            .limit(1)
-            .maybeSingle();
-          latestExam = anyExam;
+            .limit(15);
+          if (candRes.error && isMissingColErr(candRes.error)) {
+            candRes = await supabase
+              .from('befaq_exams')
+              .select('id, exam_name, marhala_id, created_at')
+              .eq('marhala_id', cid)
+              .order('created_at', { ascending: false })
+              .limit(15);
+          }
+
+          const candidates: any[] = sortExamRows(
+            (candRes.data || []).filter((ex: any) => matchesAcademicYearFilter(ex, 'created_at'))
+          );
+
+          if (candidates.length > 0 && classStudentIds.length > 0) {
+            const candidateIds = candidates.map((e: any) => e.id);
+            const { data: existingMarkRows } = await supabase
+              .from('befaq_results')
+              .select('exam_id')
+              .in('exam_id', candidateIds)
+              .in('student_id', classStudentIds)
+              .limit(500);
+            const markedExamIds = new Set<string>(
+              (existingMarkRows || []).map((r: any) => String(r.exam_id))
+            );
+            latestExam = candidates.find((e: any) => markedExamIds.has(String(e.id))) || null;
+          }
+
+          // Promoted-student fallback for Befaq when not locked to an archived year
+          if (!latestExam && optYear?.status !== 'archived' && classStudentIds.length > 0) {
+            const { data: studentMarkExamRows } = await supabase
+              .from('befaq_results')
+              .select('exam_id')
+              .in('student_id', classStudentIds)
+              .limit(500);
+            const fallbackExamIds = [
+              ...new Set<string>((studentMarkExamRows || []).map((r: any) => String(r.exam_id)).filter(Boolean)),
+            ];
+            if (fallbackExamIds.length > 0) {
+              let fbRes: any = await supabase
+                .from('befaq_exams')
+                .select('id, exam_name, marhala_id, is_published, academic_year_id, created_at')
+                .in('id', fallbackExamIds);
+              if (fbRes.error && isMissingColErr(fbRes.error)) {
+                fbRes = await supabase
+                  .from('befaq_exams')
+                  .select('id, exam_name, marhala_id, created_at')
+                  .in('id', fallbackExamIds);
+              }
+              const fbSorted = sortExamRows(fbRes.data || []);
+              latestExam = fbSorted[0] || null;
+            }
+          }
         }
 
         if (latestExam) {
+          if (latestExam.marhala_id && String(latestExam.marhala_id) !== cid) {
+            const { data: origClassStudents } = await fetchAllPaginated(() =>
+              supabase.from('students').select('id, roll').eq('class_id', latestExam.marhala_id)
+            );
+            (origClassStudents || []).forEach((st: any) => {
+              if (!rollByStudentId.has(String(st.id))) {
+                rollByStudentId.set(String(st.id), parseRollNum(st.roll));
+              }
+            });
+          }
           const [{ data: befaqSubs }, { data: allMarksData }] = await Promise.all([
             supabase
               .from('befaq_subjects')
@@ -880,7 +1033,6 @@ export const ShortcodeService = {
             };
           });
 
-          const classStudentsInReq = students.filter(s => s.class_id === cid);
           classStudentsInReq.forEach(s => { examsMap[s.id] = latestExam.exam_name; });
         }
       }

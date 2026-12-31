@@ -77,6 +77,7 @@ export interface QrAttendanceScannerModalProps {
   lang: Language;
   isDark?: boolean;
   allowedClassIds?: string[];
+  inlineMode?: boolean;
   onAttendanceUpdated: () => void | Promise<void>;
 }
 
@@ -257,6 +258,7 @@ export const QrAttendanceScannerModal: React.FC<QrAttendanceScannerModalProps> =
   lang,
   isDark = false,
   allowedClassIds,
+  inlineMode = false,
   onAttendanceUpdated,
 }) => {
   const isBn = lang === 'bn';
@@ -1641,9 +1643,19 @@ export const QrAttendanceScannerModal: React.FC<QrAttendanceScannerModalProps> =
   const fmtNum = (n: number) => (isBn ? n.toLocaleString('bn-BD') : String(n));
 
   return (
-    <div className="fixed inset-0 z-[1000] bg-slate-950/90 backdrop-blur-md flex items-center justify-center sm:p-4 animate-in fade-in duration-200">
+    <div
+      className={
+        inlineMode
+          ? 'w-full max-w-lg mx-auto animate-in fade-in duration-200'
+          : 'fixed inset-0 z-[1000] bg-slate-950/90 backdrop-blur-md flex items-center justify-center sm:p-4 animate-in fade-in duration-200'
+      }
+    >
       <div
-        className={`w-full h-full sm:h-auto sm:max-h-[94vh] sm:max-w-lg sm:rounded-3xl border flex flex-col overflow-hidden shadow-2xl ${
+        className={`${
+          inlineMode
+            ? 'w-full rounded-3xl shadow-xl'
+            : 'w-full h-full sm:h-auto sm:max-h-[94vh] sm:max-w-lg sm:rounded-3xl shadow-2xl'
+        } border flex flex-col overflow-hidden ${
           isDark
             ? 'bg-slate-900 border-slate-700 text-slate-100'
             : 'bg-white border-slate-200 text-slate-900'
