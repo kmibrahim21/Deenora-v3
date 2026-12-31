@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Camera, User, Phone, Briefcase, Calendar, CheckCircle2, Shield, X, Lock, Edit3, Trash2, ArrowLeft, Mail, MapPin, CreditCard, GraduationCap } from 'lucide-react';
+import { Camera, User, Phone, Briefcase, Calendar, CheckCircle2, Shield, X, Lock, Edit3, Trash2, ArrowLeft, Mail, MapPin, CreditCard, GraduationCap, Droplet } from 'lucide-react';
 import { supabase } from 'supabase';
 import { Teacher, Language, Institution } from 'types';
 
@@ -133,6 +133,19 @@ export const TeacherProfile: React.FC<TeacherProfileProps> = ({ teacher, madrasa
       e.target.value = '';
     }
   };
+
+  const tp = (teacher.permissions || {}) as any;
+  const fatherName = String(teacher.father_name || tp?.father_name || '').trim();
+  const motherName = String(teacher.mother_name || tp?.mother_name || '').trim();
+  const dateOfBirth = String(teacher.date_of_birth || tp?.date_of_birth || '').trim();
+  const bloodGroup = String(teacher.blood_group || tp?.blood_group || '').trim();
+  const nidNumber = String(teacher.nid_number || tp?.nid_number || '').trim();
+  const gender = String(teacher.gender || tp?.gender || '').trim();
+  const email = String(teacher.email || tp?.email || '').trim();
+  const emergencyPhone = String(teacher.emergency_phone || tp?.emergency_phone || '').trim();
+  const hasPersonalInfo = Boolean(
+    fatherName || motherName || dateOfBirth || bloodGroup || nidNumber || gender || email || emergencyPhone
+  );
 
   return (
     <div className="max-w-3xl mx-auto animate-in slide-in-from-bottom-4 duration-500">
@@ -309,6 +322,123 @@ export const TeacherProfile: React.FC<TeacherProfileProps> = ({ teacher, madrasa
             </div>
           </div>
         </div>
+
+        {/* Personal Information Card (rendered only if at least one optional field is populated) */}
+        {hasPersonalInfo && (
+          <div className={`mt-6 p-6 rounded-3xl border ${isDark ? 'bg-slate-800/30 border-slate-700' : 'bg-white border-slate-100 shadow-sm'}`}>
+            <h4 className="font-black uppercase tracking-widest text-[10px] text-slate-400 mb-5 flex items-center gap-2">
+              <div className="w-2 h-2 rounded-full bg-indigo-500" />
+              {lang === 'bn' ? 'ব্যক্তিগত তথ্য' : 'Personal Information'}
+            </h4>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {fatherName && (
+                <div className={`p-3.5 rounded-2xl border ${isDark ? 'bg-slate-800/50 border-slate-700/70' : 'bg-slate-50/70 border-slate-100'}`}>
+                  <div className="text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">
+                    {lang === 'bn' ? 'পিতার নাম' : "Father's Name"}
+                  </div>
+                  <div className="text-sm font-bold flex items-center gap-2">
+                    <User size={14} className="text-blue-500 shrink-0" />
+                    <span>{fatherName}</span>
+                  </div>
+                </div>
+              )}
+
+              {motherName && (
+                <div className={`p-3.5 rounded-2xl border ${isDark ? 'bg-slate-800/50 border-slate-700/70' : 'bg-slate-50/70 border-slate-100'}`}>
+                  <div className="text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">
+                    {lang === 'bn' ? 'মাতার নাম' : "Mother's Name"}
+                  </div>
+                  <div className="text-sm font-bold flex items-center gap-2">
+                    <User size={14} className="text-blue-500 shrink-0" />
+                    <span>{motherName}</span>
+                  </div>
+                </div>
+              )}
+
+              {dateOfBirth && (
+                <div className={`p-3.5 rounded-2xl border ${isDark ? 'bg-slate-800/50 border-slate-700/70' : 'bg-slate-50/70 border-slate-100'}`}>
+                  <div className="text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">
+                    {lang === 'bn' ? 'জন্ম তারিখ' : 'Date of Birth'}
+                  </div>
+                  <div className="text-sm font-bold flex items-center gap-2">
+                    <Calendar size={14} className="text-purple-500 shrink-0" />
+                    <span>
+                      {new Date(dateOfBirth).toLocaleDateString(lang === 'bn' ? 'bn-BD' : 'en-US', {
+                        year: 'numeric',
+                        month: 'long',
+                        day: 'numeric',
+                      })}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {bloodGroup && (
+                <div className={`p-3.5 rounded-2xl border ${isDark ? 'bg-slate-800/50 border-slate-700/70' : 'bg-slate-50/70 border-slate-100'}`}>
+                  <div className="text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">
+                    {lang === 'bn' ? 'রক্তের গ্রুপ' : 'Blood Group'}
+                  </div>
+                  <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black ${isDark ? 'bg-red-500/15 text-red-400 border border-red-500/30' : 'bg-red-50 text-red-600 border border-red-200'}`}>
+                    <Droplet size={12} />
+                    <span>{bloodGroup}</span>
+                  </span>
+                </div>
+              )}
+
+              {gender && (
+                <div className={`p-3.5 rounded-2xl border ${isDark ? 'bg-slate-800/50 border-slate-700/70' : 'bg-slate-50/70 border-slate-100'}`}>
+                  <div className="text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">
+                    {lang === 'bn' ? 'লিঙ্গ' : 'Gender'}
+                  </div>
+                  <div className="text-sm font-bold">
+                    {gender === 'male'
+                      ? (lang === 'bn' ? 'পুরুষ' : 'Male')
+                      : gender === 'female'
+                        ? (lang === 'bn' ? 'মহিলা' : 'Female')
+                        : gender}
+                  </div>
+                </div>
+              )}
+
+              {nidNumber && (
+                <div className={`p-3.5 rounded-2xl border ${isDark ? 'bg-slate-800/50 border-slate-700/70' : 'bg-slate-50/70 border-slate-100'}`}>
+                  <div className="text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">
+                    {lang === 'bn' ? 'এনআইডি নম্বর' : 'NID Number'}
+                  </div>
+                  <div className="text-sm font-bold font-mono flex items-center gap-2 break-all">
+                    <CreditCard size={14} className="text-indigo-500 shrink-0" />
+                    <span>{nidNumber}</span>
+                  </div>
+                </div>
+              )}
+
+              {emergencyPhone && (
+                <div className={`p-3.5 rounded-2xl border ${isDark ? 'bg-slate-800/50 border-slate-700/70' : 'bg-slate-50/70 border-slate-100'}`}>
+                  <div className="text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">
+                    {lang === 'bn' ? 'জরুরি যোগাযোগ' : 'Emergency Contact'}
+                  </div>
+                  <a href={`tel:${emergencyPhone}`} className="text-sm font-bold font-mono flex items-center gap-2 text-blue-600 dark:text-blue-400 hover:underline">
+                    <Phone size={14} className="shrink-0" />
+                    <span>{emergencyPhone}</span>
+                  </a>
+                </div>
+              )}
+
+              {email && (
+                <div className={`p-3.5 rounded-2xl border ${isDark ? 'bg-slate-800/50 border-slate-700/70' : 'bg-slate-50/70 border-slate-100'}`}>
+                  <div className="text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">
+                    {lang === 'bn' ? 'ইমেইল' : 'Email'}
+                  </div>
+                  <a href={`mailto:${email}`} className="text-sm font-bold flex items-center gap-2 text-blue-600 dark:text-blue-400 hover:underline break-all">
+                    <Mail size={14} className="shrink-0" />
+                    <span>{email}</span>
+                  </a>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
       </div>
     </div>

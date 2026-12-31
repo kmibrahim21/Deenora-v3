@@ -42,6 +42,7 @@ export interface IdCardDesignSettings {
   showPhone: boolean;
   showAddress: boolean;
   showDesignation?: boolean;
+  showJoinDate?: boolean;
   
   // Backside
   showQrCode: boolean;
@@ -88,6 +89,7 @@ export const DEFAULT_ID_CARD_DESIGN: IdCardDesignSettings = {
   showPhone: true,
   showAddress: true,
   showDesignation: true,
+  showJoinDate: true,
   
   showQrCode: true,
   qrSize: 65,

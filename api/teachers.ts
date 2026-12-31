@@ -381,6 +381,14 @@ export default async function handler(req, res) {
           sort_order: parsedPermissions.sort_order ?? t.sort_order ?? 0,
           teacher_id_number: parsedPermissions.teacher_id_number || t.teacher_id_number || t.teacher_id || "",
           biometric_id: parsedPermissions.biometric_id || t.biometric_id || "",
+          father_name: parsedPermissions.father_name || t.father_name || "",
+          mother_name: parsedPermissions.mother_name || t.mother_name || "",
+          date_of_birth: parsedPermissions.date_of_birth || t.date_of_birth || "",
+          blood_group: parsedPermissions.blood_group || t.blood_group || "",
+          nid_number: parsedPermissions.nid_number || t.nid_number || "",
+          gender: parsedPermissions.gender || t.gender || "",
+          email: parsedPermissions.email || t.email || "",
+          emergency_phone: parsedPermissions.emergency_phone || t.emergency_phone || "",
           salary_type: t.salary_type === 'per_class' ? 'per_class' : 'monthly',
           per_class_rate: t.per_class_rate != null ? Number(t.per_class_rate) : 0,
           permissions: parsedPermissions
@@ -390,7 +398,11 @@ export default async function handler(req, res) {
     }
 
     if (action === 'create' && req.method === 'POST') {
-      const { institute_id, name, phone, pin, designation, qualification, basic_salary, salary_type, per_class_rate, photo_url, permissions, address, join_date, leave_date, sort_order, teacher_id_number, biometric_id } = body;
+      const {
+        institute_id, name, phone, pin, designation, qualification, basic_salary, salary_type, per_class_rate,
+        photo_url, permissions, address, join_date, leave_date, sort_order, teacher_id_number, biometric_id,
+        father_name, mother_name, date_of_birth, blood_group, nid_number, gender, email, emergency_phone
+      } = body;
       if (!isUuid(institute_id) || !name || !phone || !pin) return res.status(400).json({ error: 'Required fields missing or invalid institute_id' });
       
       const normalizedSalaryType = salary_type === 'per_class' ? 'per_class' : 'monthly';
@@ -401,6 +413,14 @@ export default async function handler(req, res) {
 
       const passwordHash = crypto.createHash('sha256').update(pin).digest('hex');
       const cleanQualification = qualification ? String(qualification).trim() : "";
+      const cleanFatherName = father_name ? String(father_name).trim() : "";
+      const cleanMotherName = mother_name ? String(mother_name).trim() : "";
+      const cleanDateOfBirth = date_of_birth ? String(date_of_birth).trim() : "";
+      const cleanBloodGroup = blood_group ? String(blood_group).trim() : "";
+      const cleanNidNumber = nid_number ? String(nid_number).trim() : "";
+      const cleanGender = gender ? String(gender).trim() : "";
+      const cleanEmail = email ? String(email).trim() : "";
+      const cleanEmergencyPhone = emergency_phone ? String(emergency_phone).trim() : "";
 
       const finalPermissions: Record<string, any> = {
         ...permissions,
@@ -411,6 +431,14 @@ export default async function handler(req, res) {
         sort_order,
         teacher_id_number: teacher_id_number ? String(teacher_id_number).trim() : "",
         biometric_id: biometric_id ? String(biometric_id).trim() : "",
+        father_name: cleanFatherName,
+        mother_name: cleanMotherName,
+        date_of_birth: cleanDateOfBirth,
+        blood_group: cleanBloodGroup,
+        nid_number: cleanNidNumber,
+        gender: cleanGender,
+        email: cleanEmail,
+        emergency_phone: cleanEmergencyPhone,
         raw_password: pin
       };
       if (Array.isArray(permissions?.assigned_sessions)) {
@@ -461,6 +489,14 @@ export default async function handler(req, res) {
         per_class_rate: teacher.per_class_rate != null ? Number(teacher.per_class_rate) : 0,
         teacher_id_number: teacher_id_number ? String(teacher_id_number).trim() : "",
         biometric_id: biometric_id ? String(biometric_id).trim() : "",
+        father_name: cleanFatherName,
+        mother_name: cleanMotherName,
+        date_of_birth: cleanDateOfBirth,
+        blood_group: cleanBloodGroup,
+        nid_number: cleanNidNumber,
+        gender: cleanGender,
+        email: cleanEmail,
+        emergency_phone: cleanEmergencyPhone,
         permissions: finalPermissions
       }});
     }
@@ -773,12 +809,25 @@ export default async function handler(req, res) {
     }
 
     if (action === 'update' && req.method === 'PUT') {
-      const { id, name, phone, pin, designation, qualification, basic_salary, salary_type, per_class_rate, photo_url, is_active, permissions, address, join_date, leave_date, sort_order, teacher_id_number, biometric_id } = body;
+      const {
+        id, name, phone, pin, designation, qualification, basic_salary, salary_type, per_class_rate,
+        photo_url, is_active, permissions, address, join_date, leave_date, sort_order, teacher_id_number, biometric_id,
+        father_name, mother_name, date_of_birth, blood_group, nid_number, gender, email, emergency_phone
+      } = body;
       if (!isUuid(id)) return res.status(400).json({ error: 'Valid Teacher ID is required' });
       
-      const cleanQualification = qualification !== undefined
-        ? String(qualification).trim()
-        : (typeof permissions?.qualification === 'string' ? permissions.qualification.trim() : "");
+      const resolveOptString = (val: any, permVal: any) =>
+        val !== undefined ? String(val ?? "").trim() : (typeof permVal === 'string' ? permVal.trim() : "");
+
+      const cleanQualification = resolveOptString(qualification, permissions?.qualification);
+      const cleanFatherName = resolveOptString(father_name, permissions?.father_name);
+      const cleanMotherName = resolveOptString(mother_name, permissions?.mother_name);
+      const cleanDateOfBirth = resolveOptString(date_of_birth, permissions?.date_of_birth);
+      const cleanBloodGroup = resolveOptString(blood_group, permissions?.blood_group);
+      const cleanNidNumber = resolveOptString(nid_number, permissions?.nid_number);
+      const cleanGender = resolveOptString(gender, permissions?.gender);
+      const cleanEmail = resolveOptString(email, permissions?.email);
+      const cleanEmergencyPhone = resolveOptString(emergency_phone, permissions?.emergency_phone);
 
       const finalPermissions: Record<string, any> = {
         ...permissions,
@@ -788,7 +837,15 @@ export default async function handler(req, res) {
         leave_date,
         sort_order,
         teacher_id_number: teacher_id_number !== undefined ? String(teacher_id_number).trim() : (permissions?.teacher_id_number || ""),
-        biometric_id: biometric_id !== undefined ? String(biometric_id).trim() : (permissions?.biometric_id || "")
+        biometric_id: biometric_id !== undefined ? String(biometric_id).trim() : (permissions?.biometric_id || ""),
+        father_name: cleanFatherName,
+        mother_name: cleanMotherName,
+        date_of_birth: cleanDateOfBirth,
+        blood_group: cleanBloodGroup,
+        nid_number: cleanNidNumber,
+        gender: cleanGender,
+        email: cleanEmail,
+        emergency_phone: cleanEmergencyPhone
       };
       if (Array.isArray(permissions?.assigned_sessions)) {
         finalPermissions.assigned_sessions = sanitizeAssignedSessions(permissions.assigned_sessions);
@@ -854,7 +911,15 @@ export default async function handler(req, res) {
         success: true,
         qualification: finalPermissions.qualification || "",
         teacher_id_number: finalPermissions.teacher_id_number || "",
-        biometric_id: finalPermissions.biometric_id || ""
+        biometric_id: finalPermissions.biometric_id || "",
+        father_name: finalPermissions.father_name || "",
+        mother_name: finalPermissions.mother_name || "",
+        date_of_birth: finalPermissions.date_of_birth || "",
+        blood_group: finalPermissions.blood_group || "",
+        nid_number: finalPermissions.nid_number || "",
+        gender: finalPermissions.gender || "",
+        email: finalPermissions.email || "",
+        emergency_phone: finalPermissions.emergency_phone || ""
       });
     }
 

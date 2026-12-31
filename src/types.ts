@@ -732,6 +732,14 @@ export interface Teacher {
   join_date?: string;
   leave_date?: string;
   sort_order?: number;
+  father_name?: string;
+  mother_name?: string;
+  date_of_birth?: string;
+  blood_group?: string;
+  nid_number?: string;
+  gender?: string;
+  email?: string;
+  emergency_phone?: string;
   is_active: boolean;
   photo_url?: string;
   permissions?: TeacherPermissions;

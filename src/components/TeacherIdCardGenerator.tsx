@@ -513,14 +513,27 @@ const TeacherIdCardGenerator: React.FC<TeacherIdCardGeneratorProps> = ({
     "#18181B", // Charcoal
   ];
 
+  const extPerms = (currentRenderTeacher?.permissions || {}) as any;
+  const fatherName = String(currentRenderTeacher?.father_name || extPerms?.father_name || '').trim();
+  const motherName = String(currentRenderTeacher?.mother_name || extPerms?.mother_name || '').trim();
+  const dob = String(currentRenderTeacher?.date_of_birth || extPerms?.date_of_birth || '').trim();
+  const bloodGroup = String(currentRenderTeacher?.blood_group || extPerms?.blood_group || '').trim();
+  const nidNumber = String(currentRenderTeacher?.nid_number || extPerms?.nid_number || '').trim();
+  const emergencyPhone = String(currentRenderTeacher?.emergency_phone || extPerms?.emergency_phone || '').trim();
+
   const t = {
     title: isBangla ? "শিক্ষক আইডি কার্ড" : "Teacher ID Card",
     id: isBangla ? "আইডি নম্বর" : "ID No",
     designation: isBangla ? "পদবী" : "Designation",
+    father: isBangla ? "পিতার নাম" : "Father",
+    mother: isBangla ? "মাতার নাম" : "Mother",
+    dob: isBangla ? "জন্ম তারিখ" : "DOB",
     blood: isBangla ? "রক্তের গ্রুপ" : "Blood",
     phone: isBangla ? "মোবাইল" : "Phone",
     address: isBangla ? "ঠিকানা" : "Address",
-    joinDate: isBangla ? "যোগদানের তারিখ" : "Join Date",
+    joinDate: isBangla ? "যোগদান" : "Join Date",
+    nid: isBangla ? "এনআইডি" : "NID",
+    emergencyShort: isBangla ? "জরুরি কল" : "Emergency",
     principal: isBangla ? "প্রতিষ্ঠান প্রধান" : "Principal",
     instructions: isBangla ? "নিয়মাবলি" : "Instructions",
     rules: isBangla
@@ -543,6 +556,31 @@ const TeacherIdCardGenerator: React.FC<TeacherIdCardGeneratorProps> = ({
     motto: isBangla ? "শিক্ষাই আলো, শিক্ষাই শক্তি" : "Education is Light",
     idBadge: isBangla ? "পরিচয় পত্র" : "TEACHER ID CARD",
   };
+
+  const showFatherRow = designSettings.showFather !== false && Boolean(fatherName);
+  const showMotherRow = designSettings.showMother !== false && Boolean(motherName);
+  const showDobRow = designSettings.showDob !== false;
+  const showExtraJoinDateRow = Boolean(dob && currentRenderTeacher.join_date && designSettings.showJoinDate === true);
+
+  const frontRowCount =
+    (designSettings.showId !== false ? 1 : 0) +
+    (designSettings.showDesignation !== false ? 1 : 0) +
+    (showFatherRow ? 1 : 0) +
+    (showMotherRow ? 1 : 0) +
+    (designSettings.showBlood !== false ? 1 : 0) +
+    (showDobRow ? 1 : 0) +
+    (showExtraJoinDateRow ? 1 : 0) +
+    (designSettings.showPhone !== false ? 1 : 0) +
+    (designSettings.showAddress !== false ? 1 : 0);
+
+  const isCompactFront = frontRowCount >= 6;
+  const rowPadClass = isCompactFront ? "py-0 leading-tight" : "py-0.5 leading-snug";
+  const labelFontPx = isCompactFront
+    ? Math.max(8, (designSettings.fieldFontSize || 10) - 0.75)
+    : (designSettings.fieldFontSize || 10);
+  const valueFontPx = isCompactFront
+    ? Math.max(8.5, (designSettings.fieldValueSize || 11.5) - 1)
+    : (designSettings.fieldValueSize || 11.5);
 
   const [activeSide, setActiveSide] = useState<'front' | 'back'>('front');
 
@@ -945,22 +983,22 @@ const TeacherIdCardGenerator: React.FC<TeacherIdCardGeneratorProps> = ({
                      </div>
                  </div>
 
-                 <div className="pl-10 pr-4 w-full flex flex-col gap-[1px] mt-0.5 z-10 relative">
+                 <div className={`pl-10 pr-4 w-full flex flex-col ${isCompactFront ? 'gap-0' : 'gap-[1px]'} mt-0.5 z-10 relative`}>
                       {designSettings.showId !== false && (
                         <div className="flex items-start">
                            <span 
-                             className="font-semibold text-slate-600 font-solaiman shrink-0 py-0.5 leading-snug"
+                             className={`font-semibold text-slate-600 font-solaiman shrink-0 ${rowPadClass}`}
                              style={{ 
                                width: `${designSettings.labelWidth || 75}px`,
-                               fontSize: `${designSettings.fieldFontSize || 10}px` 
+                               fontSize: `${labelFontPx}px` 
                              }}
                            >
                              {t.id}
                            </span>
-                           <span className="font-semibold text-slate-400 mr-2 shrink-0 py-0.5 leading-snug" style={{ fontSize: `${designSettings.fieldFontSize || 10}px` }}>:</span>
+                           <span className={`font-semibold text-slate-400 mr-2 shrink-0 ${rowPadClass}`} style={{ fontSize: `${labelFontPx}px` }}>:</span>
                            <span 
-                             className="font-extrabold text-slate-800 leading-snug py-0.5 font-solaiman tracking-tight whitespace-nowrap overflow-hidden text-ellipsis max-w-[150px] uppercase"
-                             style={{ fontSize: `${designSettings.fieldValueSize || 11.5}px` }}
+                             className={`font-extrabold text-slate-800 ${rowPadClass} font-solaiman tracking-tight whitespace-nowrap overflow-hidden text-ellipsis max-w-[150px] uppercase`}
+                             style={{ fontSize: `${valueFontPx}px` }}
                            >
                              {currentRenderTeacher.teacher_id_number || currentRenderTeacher.id.substring(0, 8)}
                            </span>
@@ -970,20 +1008,62 @@ const TeacherIdCardGenerator: React.FC<TeacherIdCardGeneratorProps> = ({
                       {designSettings.showDesignation !== false && (
                         <div className="flex items-start">
                            <span 
-                             className="font-semibold text-slate-600 font-solaiman shrink-0 py-0.5 leading-snug"
+                             className={`font-semibold text-slate-600 font-solaiman shrink-0 ${rowPadClass}`}
                              style={{ 
                                width: `${designSettings.labelWidth || 75}px`,
-                               fontSize: `${designSettings.fieldFontSize || 10}px` 
+                               fontSize: `${labelFontPx}px` 
                              }}
                            >
                              {t.designation}
                            </span>
-                           <span className="font-semibold text-slate-400 mr-2 shrink-0 py-0.5 leading-snug" style={{ fontSize: `${designSettings.fieldFontSize || 10}px` }}>:</span>
+                           <span className={`font-semibold text-slate-400 mr-2 shrink-0 ${rowPadClass}`} style={{ fontSize: `${labelFontPx}px` }}>:</span>
                            <span 
-                             className="font-extrabold text-slate-800 leading-snug py-0.5 font-solaiman whitespace-nowrap overflow-hidden text-ellipsis max-w-[150px]"
-                             style={{ fontSize: `${designSettings.fieldValueSize || 11.5}px` }}
+                             className={`font-extrabold text-slate-800 ${rowPadClass} font-solaiman whitespace-nowrap overflow-hidden text-ellipsis max-w-[150px]`}
+                             style={{ fontSize: `${valueFontPx}px` }}
                            >
                              {currentRenderTeacher.designation || (isBangla ? 'শিক্ষক' : 'Teacher')}
+                           </span>
+                        </div>
+                      )}
+
+                      {showFatherRow && (
+                        <div className="flex items-start">
+                           <span 
+                             className={`font-semibold text-slate-600 font-solaiman shrink-0 ${rowPadClass}`}
+                             style={{ 
+                               width: `${designSettings.labelWidth || 75}px`,
+                               fontSize: `${labelFontPx}px` 
+                             }}
+                           >
+                             {t.father}
+                           </span>
+                           <span className={`font-semibold text-slate-400 mr-2 shrink-0 ${rowPadClass}`} style={{ fontSize: `${labelFontPx}px` }}>:</span>
+                           <span 
+                             className={`font-extrabold text-slate-800 ${rowPadClass} font-solaiman whitespace-nowrap overflow-hidden text-ellipsis max-w-[150px]`}
+                             style={{ fontSize: `${valueFontPx}px` }}
+                           >
+                             {fatherName}
+                           </span>
+                        </div>
+                      )}
+
+                      {showMotherRow && (
+                        <div className="flex items-start">
+                           <span 
+                             className={`font-semibold text-slate-600 font-solaiman shrink-0 ${rowPadClass}`}
+                             style={{ 
+                               width: `${designSettings.labelWidth || 75}px`,
+                               fontSize: `${labelFontPx}px` 
+                             }}
+                           >
+                             {t.mother}
+                           </span>
+                           <span className={`font-semibold text-slate-400 mr-2 shrink-0 ${rowPadClass}`} style={{ fontSize: `${labelFontPx}px` }}>:</span>
+                           <span 
+                             className={`font-extrabold text-slate-800 ${rowPadClass} font-solaiman whitespace-nowrap overflow-hidden text-ellipsis max-w-[150px]`}
+                             style={{ fontSize: `${valueFontPx}px` }}
+                           >
+                             {motherName}
                            </span>
                         </div>
                       )}
@@ -991,41 +1071,66 @@ const TeacherIdCardGenerator: React.FC<TeacherIdCardGeneratorProps> = ({
                       {designSettings.showBlood !== false && (
                         <div className="flex items-start">
                            <span 
-                             className="font-semibold text-slate-600 font-solaiman shrink-0 py-0.5 leading-snug"
+                             className={`font-semibold text-slate-600 font-solaiman shrink-0 ${rowPadClass}`}
                              style={{ 
                                width: `${designSettings.labelWidth || 75}px`,
-                               fontSize: `${designSettings.fieldFontSize || 10}px` 
+                               fontSize: `${labelFontPx}px` 
                              }}
                            >
                              {t.blood}
                            </span>
-                           <span className="font-semibold text-slate-400 mr-2 shrink-0 py-0.5 leading-snug" style={{ fontSize: `${designSettings.fieldFontSize || 10}px` }}>:</span>
+                           <span className={`font-semibold text-slate-400 mr-2 shrink-0 ${rowPadClass}`} style={{ fontSize: `${labelFontPx}px` }}>:</span>
                            <span 
-                             className="font-black text-red-600 leading-snug py-0.5 font-solaiman"
-                             style={{ fontSize: `${designSettings.fieldValueSize || 11.5}px` }}
+                             className={`font-black text-red-600 ${rowPadClass} font-solaiman`}
+                             style={{ fontSize: `${valueFontPx}px` }}
                            >
-                             {(currentRenderTeacher as any).blood_group || "-"}
+                             {bloodGroup || "-"}
                            </span>
                         </div>
                       )}
 
-                      {designSettings.showDob !== false && (
+                      {showDobRow && (
                         <div className="flex items-start">
                            <span 
-                             className="font-semibold text-slate-600 font-solaiman shrink-0 py-0.5 leading-snug"
+                             className={`font-semibold text-slate-600 font-solaiman shrink-0 ${rowPadClass}`}
                              style={{ 
                                width: `${designSettings.labelWidth || 75}px`,
-                               fontSize: `${designSettings.fieldFontSize || 10}px` 
+                               fontSize: `${labelFontPx}px` 
+                             }}
+                           >
+                             {dob ? t.dob : (currentRenderTeacher.join_date && designSettings.showJoinDate !== false ? t.joinDate : t.dob)}
+                           </span>
+                           <span className={`font-semibold text-slate-400 mr-2 shrink-0 ${rowPadClass}`} style={{ fontSize: `${labelFontPx}px` }}>:</span>
+                           <span 
+                             className={`font-extrabold text-slate-800 ${rowPadClass} font-solaiman tracking-wide`}
+                             style={{ fontSize: `${valueFontPx}px` }}
+                           >
+                             {dob
+                               ? new Date(dob).toLocaleDateString('en-GB')
+                               : (currentRenderTeacher.join_date && designSettings.showJoinDate !== false
+                                 ? new Date(currentRenderTeacher.join_date).toLocaleDateString('en-GB')
+                                 : "-")}
+                           </span>
+                        </div>
+                      )}
+
+                      {showExtraJoinDateRow && (
+                        <div className="flex items-start">
+                           <span 
+                             className={`font-semibold text-slate-600 font-solaiman shrink-0 ${rowPadClass}`}
+                             style={{ 
+                               width: `${designSettings.labelWidth || 75}px`,
+                               fontSize: `${labelFontPx}px` 
                              }}
                            >
                              {t.joinDate}
                            </span>
-                           <span className="font-semibold text-slate-400 mr-2 shrink-0 py-0.5 leading-snug" style={{ fontSize: `${designSettings.fieldFontSize || 10}px` }}>:</span>
+                           <span className={`font-semibold text-slate-400 mr-2 shrink-0 ${rowPadClass}`} style={{ fontSize: `${labelFontPx}px` }}>:</span>
                            <span 
-                             className="font-extrabold text-slate-800 leading-snug py-0.5 font-solaiman tracking-wide"
-                             style={{ fontSize: `${designSettings.fieldValueSize || 11.5}px` }}
+                             className={`font-extrabold text-slate-800 ${rowPadClass} font-solaiman tracking-wide`}
+                             style={{ fontSize: `${valueFontPx}px` }}
                            >
-                             {currentRenderTeacher.join_date ? new Date(currentRenderTeacher.join_date).toLocaleDateString('en-GB') : "-"}
+                             {new Date(currentRenderTeacher.join_date!).toLocaleDateString('en-GB')}
                            </span>
                         </div>
                       )}
@@ -1033,18 +1138,18 @@ const TeacherIdCardGenerator: React.FC<TeacherIdCardGeneratorProps> = ({
                       {designSettings.showPhone !== false && (
                         <div className="flex items-start">
                            <span 
-                             className="font-semibold text-slate-600 font-solaiman shrink-0 py-0.5 leading-snug"
+                             className={`font-semibold text-slate-600 font-solaiman shrink-0 ${rowPadClass}`}
                              style={{ 
                                width: `${designSettings.labelWidth || 75}px`,
-                               fontSize: `${designSettings.fieldFontSize || 10}px` 
+                               fontSize: `${labelFontPx}px` 
                              }}
                            >
                              {t.phone}
                            </span>
-                           <span className="font-semibold text-slate-400 mr-2 shrink-0 py-0.5 leading-snug" style={{ fontSize: `${designSettings.fieldFontSize || 10}px` }}>:</span>
+                           <span className={`font-semibold text-slate-400 mr-2 shrink-0 ${rowPadClass}`} style={{ fontSize: `${labelFontPx}px` }}>:</span>
                            <span 
-                             className="font-extrabold text-slate-800 leading-snug py-0.5 font-solaiman tracking-wide"
-                             style={{ fontSize: `${Math.max(9.5, (designSettings.fieldValueSize || 11.5) - 0.5)}px` }}
+                             className={`font-extrabold text-slate-800 ${rowPadClass} font-solaiman tracking-wide`}
+                             style={{ fontSize: `${Math.max(8.5, valueFontPx - 0.5)}px` }}
                            >
                              {currentRenderTeacher.phone || "-"}
                            </span>
@@ -1054,18 +1159,18 @@ const TeacherIdCardGenerator: React.FC<TeacherIdCardGeneratorProps> = ({
                       {designSettings.showAddress !== false && (
                         <div className="flex items-start">
                            <span 
-                             className="font-semibold text-slate-600 font-solaiman shrink-0 py-0.5 leading-snug"
+                             className={`font-semibold text-slate-600 font-solaiman shrink-0 ${rowPadClass}`}
                              style={{ 
                                width: `${designSettings.labelWidth || 75}px`,
-                               fontSize: `${designSettings.fieldFontSize || 10}px` 
+                               fontSize: `${labelFontPx}px` 
                              }}
                            >
                              {t.address}
                            </span>
-                           <span className="font-semibold text-slate-400 mr-2 shrink-0 py-0.5 leading-snug" style={{ fontSize: `${designSettings.fieldFontSize || 10}px` }}>:</span>
+                           <span className={`font-semibold text-slate-400 mr-2 shrink-0 ${rowPadClass}`} style={{ fontSize: `${labelFontPx}px` }}>:</span>
                            <span 
-                             className="font-extrabold text-slate-800 leading-tight py-0.5 line-clamp-2 max-w-[155px] font-solaiman break-words"
-                             style={{ fontSize: `${Math.max(9, (designSettings.fieldValueSize || 11.5) - 1.5)}px` }}
+                             className={`font-extrabold text-slate-800 leading-tight ${isCompactFront ? 'py-0 line-clamp-1' : 'py-0.5 line-clamp-2'} max-w-[155px] font-solaiman break-words`}
+                             style={{ fontSize: `${Math.max(8, valueFontPx - 1.25)}px` }}
                            >
                              {currentRenderTeacher.address || "-"}
                            </span>
@@ -1184,7 +1289,22 @@ const TeacherIdCardGenerator: React.FC<TeacherIdCardGeneratorProps> = ({
                 </div>
               )}
 
-              <div className="mt-1.5 mb-2 w-full bg-slate-50 border border-slate-100/80 rounded-lg p-2 shadow-sm">
+              {(nidNumber || emergencyPhone) && (
+                <div className="mt-1 mb-0.5 w-full bg-slate-50/90 border border-slate-200/80 rounded-md px-2 py-1 text-[7.5px] font-solaiman text-slate-700 flex flex-wrap items-center justify-center gap-x-2.5 gap-y-0.5 leading-tight">
+                  {nidNumber && (
+                    <span className="font-bold whitespace-nowrap">
+                      {t.nid}: <span className="text-slate-900">{nidNumber}</span>
+                    </span>
+                  )}
+                  {emergencyPhone && (
+                    <span className="font-bold whitespace-nowrap">
+                      {t.emergencyShort}: <span className="text-slate-900">{emergencyPhone}</span>
+                    </span>
+                  )}
+                </div>
+              )}
+
+              <div className="mt-1 mb-2 w-full bg-slate-50 border border-slate-100/80 rounded-lg p-2 shadow-sm">
                 <div
                   className="inline-block px-2 py-0.5 rounded text-white text-[8px] font-bold font-solaiman mb-1 leading-snug"
                   style={{ backgroundColor: themeColor }}

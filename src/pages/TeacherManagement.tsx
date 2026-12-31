@@ -48,7 +48,10 @@ import {
   Globe,
   Library,
   Plus,
-  Layers
+  Layers,
+  Droplet,
+  Mail,
+  PhoneCall
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { SmartDatePicker } from '../components/common/SmartDatePicker';
@@ -237,6 +240,14 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
     join_date: getTodayDateString(),
     leave_date: "",
     sort_order: 0,
+    father_name: "",
+    mother_name: "",
+    date_of_birth: "",
+    blood_group: "",
+    nid_number: "",
+    gender: "",
+    email: "",
+    emergency_phone: "",
     is_active: true,
   });
 
@@ -1587,6 +1598,14 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
       join_date: getTodayDateString(),
       leave_date: "",
       sort_order: 0,
+      father_name: "",
+      mother_name: "",
+      date_of_birth: "",
+      blood_group: "",
+      nid_number: "",
+      gender: "",
+      email: "",
+      emergency_phone: "",
       is_active: true,
     });
     setPendingPhotoBase64(null);
@@ -1597,14 +1616,15 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
 
   const openEditModal = (teacher: Teacher) => {
     setSelectedTeacher(teacher);
+    const tp = (teacher.permissions || {}) as any;
     setFormData({
-      teacher_id_number: teacher.teacher_id_number || (teacher.permissions as any)?.teacher_id_number || "",
-      biometric_id: teacher.biometric_id || (teacher.permissions as any)?.biometric_id || "",
+      teacher_id_number: teacher.teacher_id_number || tp?.teacher_id_number || "",
+      biometric_id: teacher.biometric_id || tp?.biometric_id || "",
       name: teacher.name || "",
       phone: teacher.phone || "",
       pin: teacher.pin || "", 
       designation: teacher.designation || "",
-      qualification: teacher.qualification || (teacher.permissions as any)?.qualification || "",
+      qualification: teacher.qualification || tp?.qualification || "",
       basic_salary: (teacher.basic_salary || teacher.monthly_salary) ? (teacher.basic_salary || teacher.monthly_salary)!.toString() : "",
       salary_type: teacher.salary_type === "per_class" ? "per_class" : "monthly",
       per_class_rate: teacher.per_class_rate ? String(teacher.per_class_rate) : "",
@@ -1612,6 +1632,14 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
       join_date: teacher.join_date || getTodayDateString(),
       leave_date: teacher.leave_date || "",
       sort_order: teacher.sort_order || 0,
+      father_name: teacher.father_name || tp?.father_name || "",
+      mother_name: teacher.mother_name || tp?.mother_name || "",
+      date_of_birth: teacher.date_of_birth || tp?.date_of_birth || "",
+      blood_group: teacher.blood_group || tp?.blood_group || "",
+      nid_number: teacher.nid_number || tp?.nid_number || "",
+      gender: teacher.gender || tp?.gender || "",
+      email: teacher.email || tp?.email || "",
+      emergency_phone: teacher.emergency_phone || tp?.emergency_phone || "",
       is_active: teacher.is_active,
     });
     setPendingPhotoBase64(null);
@@ -2812,6 +2840,137 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
                           )}
                         </button>
                       </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Personal & ID Card Info (Optional) */}
+                <div className={`rounded-[1.6rem] border p-4 sm:p-5 space-y-4 ${isDark ? 'bg-slate-900/60 border-slate-700/80' : 'bg-slate-50/70 border-slate-200/80'}`}>
+                  <h3 className={`text-[10px] font-black uppercase tracking-[0.18em] px-1 flex items-center gap-2 ${isDark ? 'text-blue-400' : 'text-[#1E40AF]'}`}>
+                    <CreditCard size={13} className="text-[#2563EB]" />
+                    <span>{lang === 'bn' ? 'ব্যক্তিগত ও আইডি কার্ডের তথ্য (ঐচ্ছিক)' : 'Personal & ID Card Info (Optional)'}</span>
+                  </h3>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div className="space-y-2">
+                      <label className={`flex items-center gap-2 text-[9px] font-black ${isDark ? 'text-blue-400' : 'text-[#1E40AF]'} uppercase tracking-wider px-2`}>
+                        <User size={11} className="text-[#2563EB]" />
+                        {lang === 'bn' ? 'পিতার নাম' : "Father's Name"}
+                      </label>
+                      <input
+                        type="text"
+                        placeholder={lang === 'bn' ? 'পিতার নাম লিখুন' : "Enter father's name"}
+                        className={`w-full h-[50px] px-4 ${isDark ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500 focus:border-blue-500' : 'bg-white border-slate-200 text-[#1E293B] focus:border-[#2563EB]'} border-2 rounded-[1.1rem] outline-none font-bold text-sm focus:ring-4 focus:ring-[#2563EB]/5 transition-all`}
+                        value={formData.father_name || ""}
+                        onChange={(e) => setFormData({ ...formData, father_name: e.target.value })}
+                      />
+                    </div>
+
+                    <div className="space-y-2">
+                      <label className={`flex items-center gap-2 text-[9px] font-black ${isDark ? 'text-blue-400' : 'text-[#1E40AF]'} uppercase tracking-wider px-2`}>
+                        <User size={11} className="text-[#2563EB]" />
+                        {lang === 'bn' ? 'মাতার নাম' : "Mother's Name"}
+                      </label>
+                      <input
+                        type="text"
+                        placeholder={lang === 'bn' ? 'মাতার নাম লিখুন' : "Enter mother's name"}
+                        className={`w-full h-[50px] px-4 ${isDark ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500 focus:border-blue-500' : 'bg-white border-slate-200 text-[#1E293B] focus:border-[#2563EB]'} border-2 rounded-[1.1rem] outline-none font-bold text-sm focus:ring-4 focus:ring-[#2563EB]/5 transition-all`}
+                        value={formData.mother_name || ""}
+                        onChange={(e) => setFormData({ ...formData, mother_name: e.target.value })}
+                      />
+                    </div>
+
+                    <div className="space-y-2">
+                      <label className={`flex items-center gap-2 text-[9px] font-black ${isDark ? 'text-blue-400' : 'text-[#1E40AF]'} uppercase tracking-wider px-2`}>
+                        <Calendar size={11} className="text-[#2563EB]" />
+                        {lang === 'bn' ? 'জন্ম তারিখ' : 'Date of Birth'}
+                      </label>
+                      <input
+                        type="date"
+                        className={`w-full h-[50px] px-4 ${isDark ? 'bg-slate-900 border-slate-700 text-white focus:border-blue-500' : 'bg-white border-slate-200 text-[#1E293B] focus:border-[#2563EB]'} border-2 rounded-[1.1rem] outline-none font-bold text-sm focus:ring-4 focus:ring-[#2563EB]/5 transition-all`}
+                        value={formData.date_of_birth || ""}
+                        onChange={(e) => setFormData({ ...formData, date_of_birth: e.target.value })}
+                      />
+                    </div>
+
+                    <div className="space-y-2">
+                      <label className={`flex items-center gap-2 text-[9px] font-black ${isDark ? 'text-blue-400' : 'text-[#1E40AF]'} uppercase tracking-wider px-2`}>
+                        <Droplet size={11} className="text-red-500" />
+                        {lang === 'bn' ? 'রক্তের গ্রুপ' : 'Blood Group'}
+                      </label>
+                      <select
+                        className={`w-full h-[50px] px-4 ${isDark ? 'bg-slate-900 border-slate-700 text-white focus:border-blue-500' : 'bg-white border-slate-200 text-[#1E293B] focus:border-[#2563EB]'} border-2 rounded-[1.1rem] outline-none font-bold text-sm focus:ring-4 focus:ring-[#2563EB]/5 transition-all`}
+                        value={formData.blood_group || ""}
+                        onChange={(e) => setFormData({ ...formData, blood_group: e.target.value })}
+                      >
+                        <option value="">{lang === 'bn' ? 'নির্বাচন করুন' : 'Select'}</option>
+                        <option value="A+">A+</option>
+                        <option value="A-">A-</option>
+                        <option value="B+">B+</option>
+                        <option value="B-">B-</option>
+                        <option value="O+">O+</option>
+                        <option value="O-">O-</option>
+                        <option value="AB+">AB+</option>
+                        <option value="AB-">AB-</option>
+                      </select>
+                    </div>
+
+                    <div className="space-y-2">
+                      <label className={`flex items-center gap-2 text-[9px] font-black ${isDark ? 'text-blue-400' : 'text-[#1E40AF]'} uppercase tracking-wider px-2`}>
+                        <Users size={11} className="text-[#2563EB]" />
+                        {lang === 'bn' ? 'লিঙ্গ' : 'Gender'}
+                      </label>
+                      <select
+                        className={`w-full h-[50px] px-4 ${isDark ? 'bg-slate-900 border-slate-700 text-white focus:border-blue-500' : 'bg-white border-slate-200 text-[#1E293B] focus:border-[#2563EB]'} border-2 rounded-[1.1rem] outline-none font-bold text-sm focus:ring-4 focus:ring-[#2563EB]/5 transition-all`}
+                        value={formData.gender || ""}
+                        onChange={(e) => setFormData({ ...formData, gender: e.target.value })}
+                      >
+                        <option value="">{lang === 'bn' ? 'নির্বাচন করুন' : 'Select'}</option>
+                        <option value="male">{lang === 'bn' ? 'পুরুষ' : 'Male'}</option>
+                        <option value="female">{lang === 'bn' ? 'মহিলা' : 'Female'}</option>
+                      </select>
+                    </div>
+
+                    <div className="space-y-2">
+                      <label className={`flex items-center gap-2 text-[9px] font-black ${isDark ? 'text-blue-400' : 'text-[#1E40AF]'} uppercase tracking-wider px-2`}>
+                        <CreditCard size={11} className="text-[#2563EB]" />
+                        {lang === 'bn' ? 'এনআইডি / জন্ম নিবন্ধন নম্বর' : 'NID / Birth Reg No'}
+                      </label>
+                      <input
+                        type="text"
+                        placeholder={lang === 'bn' ? 'এনআইডি নম্বর লিখুন' : 'Enter NID number'}
+                        className={`w-full h-[50px] px-4 ${isDark ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500 focus:border-blue-500' : 'bg-white border-slate-200 text-[#1E293B] focus:border-[#2563EB]'} border-2 rounded-[1.1rem] outline-none font-bold text-sm focus:ring-4 focus:ring-[#2563EB]/5 transition-all`}
+                        value={formData.nid_number || ""}
+                        onChange={(e) => setFormData({ ...formData, nid_number: e.target.value })}
+                      />
+                    </div>
+
+                    <div className="space-y-2">
+                      <label className={`flex items-center gap-2 text-[9px] font-black ${isDark ? 'text-blue-400' : 'text-[#1E40AF]'} uppercase tracking-wider px-2`}>
+                        <PhoneCall size={11} className="text-[#2563EB]" />
+                        {lang === 'bn' ? 'জরুরি মোবাইল নম্বর' : 'Emergency Phone'}
+                      </label>
+                      <input
+                        type="tel"
+                        placeholder={lang === 'bn' ? 'জরুরি যোগাযোগের নম্বর' : 'Emergency mobile number'}
+                        className={`w-full h-[50px] px-4 ${isDark ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500 focus:border-blue-500' : 'bg-white border-slate-200 text-[#1E293B] focus:border-[#2563EB]'} border-2 rounded-[1.1rem] outline-none font-bold text-sm focus:ring-4 focus:ring-[#2563EB]/5 transition-all`}
+                        value={formData.emergency_phone || ""}
+                        onChange={(e) => setFormData({ ...formData, emergency_phone: e.target.value })}
+                      />
+                    </div>
+
+                    <div className="space-y-2">
+                      <label className={`flex items-center gap-2 text-[9px] font-black ${isDark ? 'text-blue-400' : 'text-[#1E40AF]'} uppercase tracking-wider px-2`}>
+                        <Mail size={11} className="text-[#2563EB]" />
+                        {lang === 'bn' ? 'ইমেইল' : 'Email'}
+                      </label>
+                      <input
+                        type="email"
+                        placeholder={lang === 'bn' ? 'ইমেইল ঠিকানা' : 'Email address'}
+                        className={`w-full h-[50px] px-4 ${isDark ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-500 focus:border-blue-500' : 'bg-white border-slate-200 text-[#1E293B] focus:border-[#2563EB]'} border-2 rounded-[1.1rem] outline-none font-bold text-sm focus:ring-4 focus:ring-[#2563EB]/5 transition-all`}
+                        value={formData.email || ""}
+                        onChange={(e) => setFormData({ ...formData, email: e.target.value })}
+                      />
                     </div>
                   </div>
                 </div>

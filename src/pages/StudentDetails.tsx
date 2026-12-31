@@ -640,6 +640,91 @@ const StudentDetails: React.FC<StudentDetailsProps> = ({ student, madrasah, onEd
         .eq('id', student.id);
       
       if (error) throw error;
+
+      // Auto-shift remaining active primary roll numbers if enabled in institution config
+      let parsedConfig: Record<string, any> = {};
+      const rawCfg = madrasah?.config_json as any;
+      if (typeof rawCfg === 'string') {
+        try { parsedConfig = JSON.parse(rawCfg); } catch { parsedConfig = {}; }
+      } else if (rawCfg && typeof rawCfg === 'object') {
+        parsedConfig = rawCfg;
+      }
+
+      if (
+        parsedConfig?.auto_roll_reorder_on_delete === true &&
+        student.class_id &&
+        student.roll != null
+      ) {
+        try {
+          let q = supabase
+            .from('students')
+            .select('id, roll')
+            .eq('class_id', student.class_id)
+            .eq('is_active', true)
+            .not('roll', 'is', null)
+            .gt('roll', 0)
+            .order('roll', { ascending: true });
+          if (effectiveInstitutionId) {
+            q = q.eq('institution_id', effectiveInstitutionId);
+          }
+          if (student.academic_year_id) {
+            q = q.eq('academic_year_id', student.academic_year_id);
+          }
+          const { data: remaining, error: remError } = await q;
+          if (remError) throw remError;
+
+          const changes = (remaining || [])
+            .map((row: any, idx: number) => ({
+              row,
+              newRoll: idx + 1,
+            }))
+            .filter(item => Number(item.row.roll) !== item.newRoll);
+
+          if (changes.length > 0) {
+            const CHUNK_SIZE = 10;
+
+            // Pass 1: move changing rows to collision-free temporary rolls
+            for (let i = 0; i < changes.length; i += CHUNK_SIZE) {
+              const chunk = changes.slice(i, i + CHUNK_SIZE);
+              const results = await Promise.all(
+                chunk.map((item, offset) => {
+                  let uq = supabase
+                    .from('students')
+                    .update({ roll: 100000 + i + offset })
+                    .eq('id', item.row.id);
+                  if (effectiveInstitutionId) {
+                    uq = uq.eq('institution_id', effectiveInstitutionId);
+                  }
+                  return uq;
+                })
+              );
+              const failed = results.find(r => r.error);
+              if (failed?.error) throw failed.error;
+            }
+
+            // Pass 2: assign final sequential rolls (1..N)
+            for (let i = 0; i < changes.length; i += CHUNK_SIZE) {
+              const chunk = changes.slice(i, i + CHUNK_SIZE);
+              const results = await Promise.all(
+                chunk.map(item => {
+                  let uq = supabase
+                    .from('students')
+                    .update({ roll: item.newRoll })
+                    .eq('id', item.row.id);
+                  if (effectiveInstitutionId) {
+                    uq = uq.eq('institution_id', effectiveInstitutionId);
+                  }
+                  return uq;
+                })
+              );
+              const failed = results.find(r => r.error);
+              if (failed?.error) throw failed.error;
+            }
+          }
+        } catch (err) {
+          console.warn('Auto roll reorder error:', err);
+        }
+      }
       
       // Invalidate Patterns
       if (madrasah) {
@@ -648,12 +733,8 @@ const StudentDetails: React.FC<StudentDetailsProps> = ({ student, madrasah, onEd
         requestManager.invalidatePattern(`fees:${madrasah.id}`);
         requestManager.invalidatePattern(`dashboard_`);
         
-        // Remove from local IndexedDB cache
-        const cached = await CacheService.getCachedData('students', madrasah.id);
-        if (Array.isArray(cached)) {
-          const updated = cached.filter((s: any) => s.id !== student.id);
-          await CacheService.cacheData('students', madrasah.id, updated);
-        }
+        // Clear students cache so refreshed list immediately reflects compacted rolls
+        await CacheService.clearCache('students', madrasah.id);
       }
       
       if (triggerRefresh) triggerRefresh();

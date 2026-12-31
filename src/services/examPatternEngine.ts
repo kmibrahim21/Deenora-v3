@@ -14,8 +14,20 @@ import {
 
 export type LayoutDesignId = 'standard' | 'two_col_press' | 'madrasah_border';
 
+export type SubjectType =
+  | 'bangla'
+  | 'english'
+  | 'math'
+  | 'science_social'
+  | 'kids'
+  | 'arabic_madrasah'
+  | 'general';
+
 export type ExamPatternId =
   | 'auto'
+  | 'school_classic'
+  | 'school_board_objective'
+  | 'school_short_creative'
   | 'play_nursery'
   | 'primary_1_2'
   | 'primary_3_5'
@@ -60,6 +72,21 @@ export const LAYOUT_DESIGNS: LayoutDesignOption[] = [
 
 export const EXAM_PATTERNS: ExamPatternOption[] = [
   { id: 'auto', labelBn: 'অটো (শ্রেণি অনুযায়ী)', labelEn: 'Auto (By Class)' },
+  {
+    id: 'school_classic',
+    labelBn: 'স্কুল আদর্শ স্টাইল (কবিতা → শব্দার্থ → বাক্য → শূন্যস্থান → প্রশ্ন)',
+    labelEn: 'School Classic Style',
+  },
+  {
+    id: 'school_board_objective',
+    labelBn: 'স্কুল বোর্ড / অবজেক্টিভ স্টাইল (টিক ও শূন্যস্থান আগে)',
+    labelEn: 'School Board / Objective Style',
+  },
+  {
+    id: 'school_short_creative',
+    labelBn: 'স্কুল সংক্ষিপ্ত / সৃজনশীল স্টাইল (কম বিভাগে দ্রুত প্রশ্ন)',
+    labelEn: 'School Short / Creative Style',
+  },
   { id: 'play_nursery', labelBn: 'প্লে / নার্সারি / কেজি', labelEn: 'Play / Nursery / KG' },
   { id: 'primary_1_2', labelBn: 'প্রাথমিক — ১ম ও ২য় শ্রেণি', labelEn: 'Primary (Class 1-2)' },
   { id: 'primary_3_5', labelBn: 'প্রাথমিক — ৩য় থেকে ৫ম শ্রেণি', labelEn: 'Primary (Class 3-5)' },
@@ -78,12 +105,19 @@ export interface CategoryGroup {
 }
 
 const DEFAULT_CATEGORY_TITLES: Record<string, string> = {
+  poem: 'কবির নামসহ কবিতার প্রথম ৮ লাইন লেখো।',
   mcq: 'সঠিক উত্তরে টিক (✓) চিহ্ন দাও।',
   fill_in_the_blanks: 'উপযুক্ত শব্দ দিয়ে শূন্যস্থান পূরণ করো।',
   true_false: 'সত্য / মিথ্যা নির্ণয় করো।',
   matching: 'বাম পাশের অংশের সাথে ডান পাশের অংশ মিল করো।',
+  juktoborno: 'যুক্তবর্ণ ভেঙে একটি করে শব্দ গঠন করো।',
+  antonym_synonym: 'বিপরীত / সমার্থক শব্দ লেখো।',
+  rearrange: 'এলোমেলো বর্ণ / শব্দ সাজিয়ে লেখো।',
   word_meaning: 'নিচের শব্দগুলোর অর্থ লেখো।',
   sentence_making: 'নিচের শব্দগুলো দিয়ে বাক্য রচনা করো।',
+  translation: 'অনুবাদ করো।',
+  number_words: 'কথায় / সংখ্যায় লেখো।',
+  geometry: 'চিত্রসহ সংজ্ঞা লেখো।',
   kids_letters_numbers: 'নিচের প্রশ্নগুলোর উত্তর লেখো।',
   math_solve: 'সমাধান করো।',
   grammar_translation: 'ব্যাকরণ ও অনুবাদ অংশের উত্তর দাও।',
@@ -94,10 +128,148 @@ const DEFAULT_CATEGORY_TITLES: Record<string, string> = {
   general: 'নিচের প্রশ্নগুলোর উত্তর দাও।',
 };
 
+const SCHOOL_CLASSIC_PRIORITY: Record<SubjectType, string[]> = {
+  bangla: [
+    'poem',
+    'word_meaning',
+    'sentence_making',
+    'fill_in_the_blanks',
+    'juktoborno',
+    'antonym_synonym',
+    'rearrange',
+    'one_word',
+    'mcq',
+    'true_false',
+    'matching',
+    'short_question',
+    'broad_question',
+    'general',
+  ],
+  english: [
+    'word_meaning',
+    'sentence_making',
+    'fill_in_the_blanks',
+    'rearrange',
+    'matching',
+    'true_false',
+    'mcq',
+    'translation',
+    'grammar_translation',
+    'short_question',
+    'broad_question',
+    'general',
+  ],
+  math: [
+    'number_words',
+    'fill_in_the_blanks',
+    'mcq',
+    'true_false',
+    'math_solve',
+    'short_question',
+    'geometry',
+    'broad_question',
+    'general',
+  ],
+  science_social: [
+    'mcq',
+    'fill_in_the_blanks',
+    'true_false',
+    'matching',
+    'one_word',
+    'short_question',
+    'broad_question',
+    'general',
+  ],
+  kids: [
+    'kids_letters_numbers',
+    'rearrange',
+    'fill_in_the_blanks',
+    'number_words',
+    'matching',
+    'word_meaning',
+    'math_solve',
+    'one_word',
+    'short_question',
+    'general',
+  ],
+  arabic_madrasah: [
+    'arabic_writing',
+    'word_meaning',
+    'sentence_making',
+    'fill_in_the_blanks',
+    'translation',
+    'grammar_translation',
+    'short_question',
+    'broad_question',
+    'general',
+  ],
+  general: [
+    'poem',
+    'word_meaning',
+    'sentence_making',
+    'fill_in_the_blanks',
+    'juktoborno',
+    'antonym_synonym',
+    'rearrange',
+    'number_words',
+    'one_word',
+    'mcq',
+    'true_false',
+    'matching',
+    'translation',
+    'math_solve',
+    'geometry',
+    'short_question',
+    'broad_question',
+    'general',
+  ],
+};
+
+const SCHOOL_BOARD_OBJECTIVE_PRIORITY: string[] = [
+  'mcq',
+  'fill_in_the_blanks',
+  'true_false',
+  'matching',
+  'one_word',
+  'poem',
+  'word_meaning',
+  'sentence_making',
+  'juktoborno',
+  'antonym_synonym',
+  'rearrange',
+  'number_words',
+  'translation',
+  'grammar_translation',
+  'math_solve',
+  'geometry',
+  'short_question',
+  'broad_question',
+  'general',
+];
+
 const PATTERN_CATEGORY_PRIORITY: Record<Exclude<ExamPatternId, 'auto'>, string[]> = {
+  school_classic: SCHOOL_CLASSIC_PRIORITY.general,
+  school_board_objective: SCHOOL_BOARD_OBJECTIVE_PRIORITY,
+  school_short_creative: [
+    'mcq',
+    'fill_in_the_blanks',
+    'true_false',
+    'matching',
+    'one_word',
+    'word_meaning',
+    'math_solve',
+    'translation',
+    'sentence_making',
+    'poem',
+    'short_question',
+    'broad_question',
+    'general',
+  ],
   play_nursery: [
     'kids_letters_numbers',
+    'rearrange',
     'fill_in_the_blanks',
+    'number_words',
     'math_solve',
     'word_meaning',
     'arabic_writing',
@@ -330,6 +502,77 @@ export function groupBookCategories(
 }
 
 /**
+ * Detect subject type from a book (and optional explicit subjectName) for subject-aware school ordering.
+ */
+export function detectSubjectType(book?: QBBook | null, subjectName?: string): SubjectType {
+  const cls = normalizeBengaliText(book?.class_name || '');
+  const combined = normalizeBengaliText(`${book?.title || ''} ${subjectName || ''}`);
+  const boardNorm = normalizeBoardId(book?.board);
+
+  const hasCls = (...terms: string[]) =>
+    terms.some((t) => cls.includes(normalizeBengaliText(t)));
+  const hasSub = (...terms: string[]) =>
+    terms.some((t) => combined.includes(normalizeBengaliText(t)));
+
+  if (
+    hasCls('প্লে', 'play', 'নার্সারী', 'নার্সারি', 'nursery', 'kg', 'কেজি', 'প্রাক-প্রাথমিক', 'pre-primary')
+  ) {
+    return 'kids';
+  }
+
+  if (
+    hasSub('বাংলা', 'আমার বাংলা বই', 'সাহিত্য', 'ব্যাকরণ', 'বাংলাদেশী বাংলা', 'bangla', 'bengali') &&
+    !hasSub('বাংলাদেশ ও বিশ্বপরিচয়', 'বাংলাদেশ ও বিশ্বপরিচয়', 'বাংলাদেশ ও বিশ্ব')
+  ) {
+    return 'bangla';
+  }
+
+  if (hasSub('english', 'ইংরেজি', 'grammar', 'english for today')) {
+    return 'english';
+  }
+
+  if (hasSub('গণিত', 'অঙ্ক', 'অংক', 'math', 'mathematics')) {
+    return 'math';
+  }
+
+  if (
+    hasSub(
+      'বিজ্ঞান',
+      'বাংলাদেশ ও বিশ্বপরিচয়',
+      'বাংলাদেশ ও বিশ্বপরিচয়',
+      'বাংলাদেশ ও বিশ্ব',
+      'সমাজ',
+      'ইসলাম ও নৈতিক',
+      'হিন্দু ও নৈতিক',
+      'খ্রিষ্টধর্ম',
+      'বৌদ্ধধর্ম',
+      'ধর্ম',
+      'science',
+      'social',
+      'bgs'
+    )
+  ) {
+    return 'science_social';
+  }
+
+  if (
+    boardNorm === 'noorani_ctg' ||
+    boardNorm === 'noorani_jatrabari' ||
+    boardNorm === 'jamjam' ||
+    boardNorm === 'salsabil_jamjam' ||
+    boardNorm === 'befaq' ||
+    boardNorm === 'kawmi' ||
+    boardNorm === 'hayatul_ulya' ||
+    boardNorm === 'hafizi' ||
+    hasSub('আরবি', 'কুরআন', 'তাজবীদ', 'হাদীস', 'ফিকহ', 'উর্দু', 'ফারসি', 'আকায়েদ')
+  ) {
+    return 'arabic_madrasah';
+  }
+
+  return 'general';
+}
+
+/**
  * Auto-detect the most authentic Bangladeshi exam pattern from book board + class + title.
  */
 export function detectPatternForBook(
@@ -343,7 +586,7 @@ export function detectPatternForBook(
   const hasCls = (...terms: string[]) =>
     terms.some((t) => cls.includes(normalizeBengaliText(t)));
 
-  if (hasCls('প্লে', 'play', 'নার্সারী', 'নার্সারি', 'nursery', 'kg', 'প্রাক-প্রাথমিক', 'pre-primary')) {
+  if (hasCls('প্লে', 'play', 'নার্সারী', 'নার্সারি', 'nursery', 'kg', 'কেজি', 'প্রাক-প্রাথমিক', 'pre-primary')) {
     return 'play_nursery';
   }
 
@@ -367,12 +610,17 @@ export function detectPatternForBook(
     return 'secondary_dakhil';
   }
 
-  if (hasCls('প্রথম', 'দ্বিতীয়', 'দ্বিতিয়', '১ম', '২য়', '২য়', 'class 1', 'class 2', 'grade 1', 'grade 2')) {
-    return 'primary_1_2';
+  // Default to authentic Bangladeshi School Classic Style for NCTB / English Medium Primary (Class 1–5)
+  if (boardNorm === 'nctb' || boardNorm === 'english_medium') {
+    return 'school_classic';
   }
 
   if (targetMarks <= 30) {
     return 'class_test';
+  }
+
+  if (hasCls('প্রথম', 'দ্বিতীয়', 'দ্বিতিয়', '১ম', '২য়', '২য়', 'class 1', 'class 2', 'grade 1', 'grade 2')) {
+    return 'primary_1_2';
   }
 
   return 'primary_3_5';
@@ -386,8 +634,24 @@ function getDefaultPerQuestionMark(
   if (normType === 'mcq' || normType === 'fill_in_the_blanks' || normType === 'true_false') {
     return 1;
   }
-  if (normType === 'word_meaning' || normType === 'one_word' || normType === 'sentence_making') {
+  if (
+    normType === 'word_meaning' ||
+    normType === 'one_word' ||
+    normType === 'sentence_making' ||
+    normType === 'antonym_synonym' ||
+    normType === 'rearrange' ||
+    normType === 'number_words'
+  ) {
     return targetMarks >= 100 ? 2 : 1;
+  }
+  if (normType === 'juktoborno' || normType === 'translation') {
+    return targetMarks >= 100 ? 2 : 1;
+  }
+  if (normType === 'poem') {
+    return targetMarks >= 100 ? 10 : targetMarks >= 50 ? 8 : 5;
+  }
+  if (normType === 'geometry') {
+    return targetMarks >= 100 ? 5 : 4;
   }
   if (normType === 'kids_letters_numbers') {
     return targetMarks >= 50 ? 2 : 1;
@@ -407,7 +671,7 @@ function getDefaultPerQuestionMark(
   if (normType === 'broad_question') {
     if (pattern === 'befaq_qawmi') return targetMarks >= 100 ? 10 : 5;
     if (pattern === 'secondary_dakhil') return targetMarks >= 100 ? 10 : 5;
-    return 5;
+    return targetMarks >= 100 ? 10 : 5;
   }
   if (normType === 'arabic_writing') {
     return 5;
@@ -424,15 +688,27 @@ function getIdealQuestionCount(
   let desired = 5;
   if (normType === 'mcq') {
     desired = targetMarks >= 100 ? 10 : targetMarks >= 50 ? 8 : 5;
-  } else if (normType === 'fill_in_the_blanks' || normType === 'true_false' || normType === 'word_meaning') {
+  } else if (
+    normType === 'fill_in_the_blanks' ||
+    normType === 'true_false' ||
+    normType === 'word_meaning' ||
+    normType === 'antonym_synonym' ||
+    normType === 'juktoborno' ||
+    normType === 'rearrange' ||
+    normType === 'number_words'
+  ) {
     desired = targetMarks >= 100 ? 8 : targetMarks >= 50 ? 5 : 4;
-  } else if (normType === 'matching') {
+  } else if (normType === 'matching' || normType === 'poem') {
     desired = 1;
+  } else if (normType === 'geometry') {
+    desired = targetMarks >= 100 ? 2 : 1;
   } else if (normType === 'broad_question') {
     if (pattern === 'befaq_qawmi') {
       desired = targetMarks >= 100 ? 6 : 4;
+    } else if (pattern === 'school_short_creative') {
+      desired = targetMarks >= 100 ? 4 : targetMarks >= 50 ? 2 : 1;
     } else {
-      desired = targetMarks >= 100 ? 5 : targetMarks >= 50 ? 3 : 2;
+      desired = targetMarks >= 100 ? 4 : targetMarks >= 50 ? 3 : 2;
     }
   } else if (normType === 'short_question' || normType === 'math_solve') {
     desired = targetMarks >= 100 ? 6 : targetMarks >= 50 ? 5 : 3;
@@ -552,8 +828,14 @@ export function buildReadyPaperFromBook(
       ? detectPatternForBook(book, targetMarks)
       : options.patternId;
 
+  const subjectType = detectSubjectType(book);
   const groups = groupBookCategories(bookQuestions, options.chapterIds);
-  const priorityOrder = PATTERN_CATEGORY_PRIORITY[resolvedPattern] || PATTERN_CATEGORY_PRIORITY.primary_3_5;
+
+  // Subject-aware priority order for school_classic, objective-first for school_board_objective, compact for school_short_creative
+  const priorityOrder =
+    resolvedPattern === 'school_classic'
+      ? SCHOOL_CLASSIC_PRIORITY[subjectType] || SCHOOL_CLASSIC_PRIORITY.general
+      : PATTERN_CATEGORY_PRIORITY[resolvedPattern] || PATTERN_CATEGORY_PRIORITY.primary_3_5;
 
   // Sort the book's actual categories by the pattern's authentic priority order
   const sortedGroups = [...groups].sort((a, b) => {
@@ -565,16 +847,62 @@ export function buildReadyPaperFromBook(
     return b.questions.length - a.questions.length;
   });
 
-  const maxSections =
-    targetMarks <= 20
-      ? 3
-      : targetMarks <= 30
-      ? 3
-      : targetMarks <= 50
-      ? 5
-      : 6;
+  let chosenGroups: CategoryGroup[];
+  if (resolvedPattern === 'school_short_creative') {
+    // Compact 4–5 sections max: 1-2 quick objectives + 1 core skill + short_question + broad_question
+    const targetMax = targetMarks >= 100 ? 5 : 4;
+    const picked: CategoryGroup[] = [];
+    const usedKeys = new Set<string>();
+    const addFirstMatching = (types: string[]) => {
+      const match = sortedGroups.find(
+        (g) => !usedKeys.has(g.key) && types.includes(g.normalizedType)
+      );
+      if (match) {
+        picked.push(match);
+        usedKeys.add(match.key);
+        return true;
+      }
+      return false;
+    };
 
-  const chosenGroups = sortedGroups.slice(0, Math.min(maxSections, sortedGroups.length));
+    // 1-2 quick objective sections
+    addFirstMatching(['mcq']);
+    addFirstMatching(['fill_in_the_blanks', 'true_false', 'matching', 'one_word']);
+    // 1 core subject skill section
+    addFirstMatching(['word_meaning', 'math_solve', 'translation', 'sentence_making', 'poem', 'juktoborno']);
+    // Short + broad question
+    addFirstMatching(['short_question']);
+    addFirstMatching(['broad_question']);
+
+    // Fill any remaining slot up to targetMax from sortedGroups
+    for (const g of sortedGroups) {
+      if (picked.length >= targetMax) break;
+      if (!usedKeys.has(g.key)) {
+        picked.push(g);
+        usedKeys.add(g.key);
+      }
+    }
+    chosenGroups = picked.slice(0, targetMax);
+  } else {
+    const maxSections =
+      resolvedPattern === 'school_classic' || resolvedPattern === 'school_board_objective'
+        ? targetMarks <= 20
+          ? 3
+          : targetMarks <= 30
+          ? 4
+          : targetMarks <= 50
+          ? 6
+          : 8
+        : targetMarks <= 20
+        ? 3
+        : targetMarks <= 30
+        ? 3
+        : targetMarks <= 50
+        ? 5
+        : 6;
+
+    chosenGroups = sortedGroups.slice(0, Math.min(maxSections, sortedGroups.length));
+  }
 
   // First pass: pick balanced questions and realistic per-question marks per section
   interface DraftSection {
@@ -616,7 +944,9 @@ export function buildReadyPaperFromBook(
     }
 
     const dottedLines =
-      resolvedPattern === 'play_nursery' && group.normalizedType !== 'mcq' && group.normalizedType !== 'matching'
+      (resolvedPattern === 'play_nursery' || (resolvedPattern === 'school_classic' && subjectType === 'kids')) &&
+      group.normalizedType !== 'mcq' &&
+      group.normalizedType !== 'matching'
         ? 1
         : 0;
 
@@ -777,8 +1107,14 @@ export function buildReadyPaperFromBook(
     // Keep 'standard' (সাধারণ) by default unless user explicitly switched designs
     layout_design: options.currentLayoutDesign || 'standard',
     bismillah_type: isMadrasahBook ? 'arabic' : 'none',
-    show_student_info_box: resolvedPattern === 'play_nursery',
-    font_size: resolvedPattern === 'play_nursery' ? 15 : 14,
+    show_student_info_box:
+      resolvedPattern === 'play_nursery' ||
+      (resolvedPattern === 'school_classic' && subjectType === 'kids'),
+    font_size:
+      resolvedPattern === 'play_nursery' ||
+      (resolvedPattern === 'school_classic' && subjectType === 'kids')
+        ? 15
+        : 14,
     notice_text:
       resolvedPattern === 'secondary_dakhil'
         ? '[দ্রষ্টব্য: ডানপাশের সংখ্যা প্রশ্নের পূর্ণমান জ্ঞাপক।]'

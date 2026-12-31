@@ -1723,50 +1723,194 @@ export const normalizeCategoryType = (raw?: string): string => {
   const matches = (...terms: string[]) =>
     terms.some((t) => str.includes(normalizeBengaliText(t)));
 
+  // 1. Poem / Rhyme (before broad_question)
+  if (
+    str === 'poem' ||
+    matches('poem', 'rhyme', 'কবিতা', 'কবির নাম', '৮ লাইন', 'ছড়া', 'ছড়া')
+  ) {
+    return 'poem';
+  }
+
+  // 2. Objective / MCQ
   if (
     str === 'mcq' ||
-    matches('mcq', 'সঠিক উত্তর', 'টিক', 'বহুনির্বাচনি', 'বহুনির্বাচ', 'multiple choice', 'choose the correct', 'objective', 'সঠিকটির পাশে')
+    matches(
+      'mcq',
+      'সঠিক উত্তর',
+      'টিক',
+      'বহুনির্বাচনি',
+      'বহুনির্বাচনী',
+      'বহুনির্বাচ',
+      'multiple choice',
+      'choose the correct',
+      'objective',
+      'সঠিকটির পাশে'
+    )
   ) {
     return 'mcq';
   }
+
+  // 3. Fill in the blanks
   if (
     str === 'fill_in_the_blanks' ||
-    matches('fill_in_the_blanks', 'শূন্যস্থান', 'fill in', 'blank', 'fill-gap', 'খালি ঘর', 'ফাঁকা ঘর', 'ঘর পূরণ')
+    matches(
+      'fill_in_the_blanks',
+      'শূন্যস্থান',
+      'খালিঘর',
+      'খালি ঘর',
+      'ফাঁকা ঘর',
+      'ঘর পূরণ',
+      'fill in the blank',
+      'fill in',
+      'fill-gap',
+      'blank',
+      'gaps'
+    )
   ) {
     return 'fill_in_the_blanks';
   }
+
+  // 4. True / False
   if (
     str === 'true_false' ||
     matches('true_false', 'সত্য', 'মিথ্যা', 'শুদ্ধ', 'অশুদ্ধ', 'true', 'false')
   ) {
     return 'true_false';
   }
+
+  // 5. Matching
   if (
     str === 'matching' ||
-    matches('matching', 'মিলকরণ', 'মিল কর', 'ডান-বাম', 'বাম পাশের', 'match')
+    matches('matching', 'মিলকরণ', 'মিল কর', 'ডান-বাম', 'বাম পাশ', 'column', 'match')
   ) {
     return 'matching';
   }
+
+  // 6. Juktoborno (before grammar_translation)
+  if (
+    str === 'juktoborno' ||
+    matches('juktoborno', 'যুক্তবর্ণ', 'বর্ণ বিশ্লেষণ')
+  ) {
+    return 'juktoborno';
+  }
+
+  // 7. Antonym / Synonym (before word_meaning)
+  if (
+    str === 'antonym_synonym' ||
+    matches(
+      'antonym_synonym',
+      'বিপরীত শব্দ',
+      'সমার্থক',
+      'প্রতিশব্দ',
+      'opposite',
+      'synonym',
+      'antonym'
+    )
+  ) {
+    return 'antonym_synonym';
+  }
+
+  // 8. Sentence making (before broad_question 'রচনা')
   if (
     str === 'sentence_making' ||
-    matches('sentence_making', 'বাক্য রচনা', 'বাক্য তৈরি', 'বাক্য গঠন', 'make sentence', 'make sentences', 'sentences with')
+    matches(
+      'sentence_making',
+      'বাক্য রচনা',
+      'বাক্য তৈরি',
+      'বাক্য গঠন',
+      'make sentence',
+      'make sentences',
+      'sentences with'
+    )
   ) {
     return 'sentence_making';
   }
+
+  // 9. Word meaning
   if (
     str === 'word_meaning' ||
-    matches('word_meaning', 'শব্দার্থ', 'শব্দের অর্থ', 'বিপরীত শব্দ', 'সমার্থক', 'word meaning', 'write the meaning', 'meaning', 'opposite', 'antonym', 'synonym')
+    matches(
+      'word_meaning',
+      'শব্দার্থ',
+      'শব্দের অর্থ',
+      'মর্মার্থ',
+      'word meaning',
+      'meanings of the following words',
+      'write the meaning',
+      'meaning'
+    )
   ) {
     return 'word_meaning';
   }
+
+  // 10. Rearrange (before kids_letters_numbers)
   if (
-    str === 'kids_letters_numbers' ||
+    str === 'rearrange' ||
+    matches('rearrange', 're-arrange', 'এলোমেলো', 'সাজিয়ে লেখ', 'সাজিয়ে লেখ', 'বর্ণ সাজিয়ে')
+  ) {
+    return 'rearrange';
+  }
+
+  // 11. Translation (before grammar_translation)
+  if (
+    str === 'translation' ||
+    matches('translation', 'অনুবাদ', 'তরজমা', 'translate into', 'translate')
+  ) {
+    return 'translation';
+  }
+
+  // 12. Number words / figures (before kids_letters_numbers)
+  if (
+    str === 'number_words' ||
     matches(
-      'kids_letters_numbers',
+      'number_words',
       'কথায় লেখ',
       'কথায় লেখ',
       'সংখ্যায় লিখ',
       'সংখ্যায় লিখ',
+      'সংখ্যায় লেখ',
+      'সংখ্যায় লেখ',
+      'in words',
+      'in figures'
+    )
+  ) {
+    return 'number_words';
+  }
+
+  // 13. Geometry (before math_solve)
+  if (
+    str === 'geometry' ||
+    matches('geometry', 'জ্যামিতি', 'চিত্রসহ সংজ্ঞা')
+  ) {
+    return 'geometry';
+  }
+
+  // 14. Math solve
+  if (
+    str === 'math_solve' ||
+    matches(
+      'math_solve',
+      'সমাধান',
+      'অঙ্ক',
+      'যোগ',
+      'বিয়োগ',
+      'বিয়োগ',
+      'গুণ',
+      'ভাগ',
+      'সরল',
+      'নামতা',
+      'solve',
+      'calculate'
+    )
+  ) {
+    return 'math_solve';
+  }
+
+  // 15. Kids letters & early numbers (Play/Nursery)
+  if (
+    str === 'kids_letters_numbers' ||
+    matches(
+      'kids_letters_numbers',
       'আগের বর্ণ',
       'পরের বর্ণ',
       '১১ ভাগের বর্ণ',
@@ -1774,8 +1918,6 @@ export const normalizeCategoryType = (raw?: string): string => {
       'জোড় সংখ্যা',
       'বিজোড় সংখ্যা',
       'বিজোড় সংখ্যা',
-      'এলোমেলো বর্ণ',
-      'বর্ণ সাজিয়ে',
       'বর্ণ দিয়ে শব্দ',
       'স্বরবর্ণ',
       'ব্যঞ্জনবর্ণ',
@@ -1785,12 +1927,8 @@ export const normalizeCategoryType = (raw?: string): string => {
   ) {
     return 'kids_letters_numbers';
   }
-  if (
-    str === 'math_solve' ||
-    matches('math_solve', 'সমাধান কর', 'সমাধান:', 'সমাধানঃ', 'যোগ কর', 'বিয়োগ কর', 'বিয়োগ কর', 'গুণ কর', 'ভাগ কর', 'নামতা', 'অঙ্ক', 'solve', 'calculate')
-  ) {
-    return 'math_solve';
-  }
+
+  // 16. Grammar (Madrasah/English/Bangla grammar)
   if (
     str === 'grammar_translation' ||
     matches(
@@ -1798,12 +1936,7 @@ export const normalizeCategoryType = (raw?: string): string => {
       'বচন পরিবর্তন',
       'লিঙ্গ পরিবর্তন',
       'সন্ধি',
-      'যুক্তবর্ণ',
       'ব্যাকরণ',
-      'অনুবাদ',
-      'তরজমা',
-      'translate',
-      'translation',
       'grammar',
       'তাহকীক',
       'তারকীব',
@@ -1814,29 +1947,73 @@ export const normalizeCategoryType = (raw?: string): string => {
   ) {
     return 'grammar_translation';
   }
+
+  // 17. Arabic writing
   if (
     str === 'arabic_writing' ||
     matches('arabic_writing', 'আরবি হরফ', 'হরফ', 'ইবারত', 'arabic', 'হরকত', 'ক্যালিগ্রাফি', 'আয়াত', 'সূরা')
   ) {
     return 'arabic_writing';
   }
+
+  // 18. One word
   if (
     str === 'one_word' ||
-    matches('one_word', 'এক কথায়', 'এক কথায়', 'এক বাক্যে', 'one word', 'অল্প কথায়', 'অল্প কথায়')
+    matches('one_word', 'এক কথায়', 'এক কথায়', 'এককথায়', 'এককথায়', 'এক বাক্যে', 'one word')
   ) {
     return 'one_word';
   }
-  if (
-    str === 'broad_question' ||
-    matches('broad_question', 'রচনামুলক', 'রচনামূলক', 'বর্ণনামূলক', 'বিস্তারিত', 'সৃজনশীল', 'broad', 'essay', 'creative', 'কবিতা', 'অনুচ্ছেদ', 'দরখাস্ত', 'রচনা', 'ভাবসম্প্রসারণ', 'সারাংশ', 'পত্র')
-  ) {
-    return 'broad_question';
-  }
+
+  // 19. Short question
   if (
     str === 'short_question' ||
-    matches('short_question', 'সংক্ষিপ্ত', 'প্রশ্নগুলোর উত্তর', 'প্রশ্ন গুলোর উত্তর', 'প্রশ্নের উত্তর', 'short', 'মৌখিক', 'সাধারণ প্রশ্ন', 'answer the question', 'answer the following')
+    matches(
+      'short_question',
+      'সংক্ষিপ্ত',
+      'অল্প কথায়',
+      'অল্প কথায়',
+      'short question',
+      'প্রশ্নগুলোর উত্তর',
+      'প্রশ্ন গুলোর উত্তর',
+      'প্রশ্নের উত্তর',
+      'short',
+      'মৌখিক',
+      'সাধারণ প্রশ্ন',
+      'answer the question',
+      'answer the following'
+    )
   ) {
     return 'short_question';
+  }
+
+  // 20. Broad / Creative / Essay / Letter / Paragraph
+  if (
+    str === 'broad_question' ||
+    matches(
+      'broad_question',
+      'বর্ণনামূলক',
+      'রচনামূলক',
+      'রচনামুলক',
+      'বিস্তারিত',
+      'সৃজনশীল',
+      'ভাবসম্প্রসারণ',
+      'সারাংশ',
+      'রচনা',
+      'অনুচ্ছেদ',
+      'দরখাস্ত',
+      'আবেদনপত্র',
+      'চিঠি',
+      'পত্র',
+      'paragraph',
+      'letter',
+      'application',
+      'essay',
+      'composition',
+      'broad',
+      'creative'
+    )
+  ) {
+    return 'broad_question';
   }
 
   return 'general';

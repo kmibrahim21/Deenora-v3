@@ -1,7 +1,7 @@
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowLeft, Plus, Search, CheckCircle2, MessageSquare, X, BookOpen, ChevronDown, Check, PhoneCall, Smartphone, Loader2, ListChecks, MessageCircle, Phone, AlertCircle, AlertTriangle, Zap, UserX, Mic, Hash, Sparkles, Trash2, Eye, RefreshCw, Settings2, Users, Fingerprint, UserCheck, ArrowRightLeft } from 'lucide-react';
+import { ArrowLeft, Plus, Search, CheckCircle2, MessageSquare, X, BookOpen, ChevronDown, Check, PhoneCall, Smartphone, Loader2, ListChecks, ListOrdered, MessageCircle, Phone, AlertCircle, AlertTriangle, Zap, UserX, Mic, Hash, Sparkles, Trash2, Eye, RefreshCw, Settings2, Users, Fingerprint, UserCheck, ArrowRightLeft } from 'lucide-react';
 import { supabase, offlineApi, smsApi, getAuthHeaders } from 'supabase';
 import { Class, Student, Language, Institution, AdmissionInquiry } from 'types';
 import { t } from 'translations';
@@ -87,6 +87,18 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
     }
     return cfg && typeof cfg === 'object' ? cfg : {};
   }, [madrasah?.config_json]);
+
+  // Roll Serial Manager Modal States
+  const [showRollReorderModal, setShowRollReorderModal] = useState(false);
+  const [isReorderingRolls, setIsReorderingRolls] = useState(false);
+  const [isSavingAutoRollToggle, setIsSavingAutoRollToggle] = useState(false);
+  const [autoRollReorderOnDelete, setAutoRollReorderOnDelete] = useState<boolean>(
+    () => parsedMadrasahConfig?.auto_roll_reorder_on_delete === true
+  );
+
+  useEffect(() => {
+    setAutoRollReorderOnDelete(parsedMadrasahConfig?.auto_roll_reorder_on_delete === true);
+  }, [parsedMadrasahConfig?.auto_roll_reorder_on_delete]);
 
   const isMainAccountAdmin = useMemo(() => {
     if (!effectiveInstitutionId || readOnly) return false;
@@ -1037,6 +1049,173 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
     fetchStudents(true);
   }, [effectiveInstitutionId, triggerRefresh, fetchChildBranches, fetchStudents]);
 
+  const primaryActiveClassStudents = useMemo(() => {
+    return students
+      .filter(
+        s =>
+          s.class_id === selectedClass.id &&
+          s.is_active !== false &&
+          s.roll !== null &&
+          s.roll !== undefined &&
+          Number(s.roll) > 0
+      )
+      .sort((a, b) => Number(a.roll) - Number(b.roll));
+  }, [students, selectedClass.id]);
+
+  const rollReorderChanges = useMemo(() => {
+    return primaryActiveClassStudents
+      .map((student, idx) => ({
+        student,
+        oldRoll: Number(student.roll),
+        newRoll: idx + 1,
+      }))
+      .filter(item => item.oldRoll !== item.newRoll);
+  }, [primaryActiveClassStudents]);
+
+  const handleToggleAutoRollReorder = async (nextValue: boolean) => {
+    if (!effectiveInstitutionId) return;
+    if (!isOnline) {
+      setStatusModal({
+        show: true,
+        type: 'error',
+        title: lang === 'bn' ? 'অফলাইন' : 'Offline',
+        message: lang === 'bn' ? 'সেটিংস পরিবর্তন করতে ইন্টারনেট সংযোগ প্রয়োজন।' : 'Internet connection is required to update settings.',
+      });
+      return;
+    }
+
+    const prevValue = autoRollReorderOnDelete;
+    setAutoRollReorderOnDelete(nextValue);
+    setIsSavingAutoRollToggle(true);
+    try {
+      const { data: instRow, error: fetchErr } = await supabase
+        .from('institutions')
+        .select('config_json')
+        .eq('id', effectiveInstitutionId)
+        .single();
+      if (fetchErr) throw fetchErr;
+
+      let currentConfig: Record<string, any> = {};
+      if (typeof instRow?.config_json === 'string') {
+        try { currentConfig = JSON.parse(instRow.config_json); } catch { currentConfig = {}; }
+      } else if (instRow?.config_json && typeof instRow.config_json === 'object') {
+        currentConfig = instRow.config_json;
+      }
+
+      const updatedConfig = {
+        ...currentConfig,
+        auto_roll_reorder_on_delete: nextValue,
+      };
+
+      const { error: updateErr } = await supabase
+        .from('institutions')
+        .update({ config_json: updatedConfig })
+        .eq('id', effectiveInstitutionId);
+      if (updateErr) throw updateErr;
+
+      triggerRefresh();
+    } catch (err: any) {
+      setAutoRollReorderOnDelete(prevValue);
+      console.error('Auto roll reorder toggle error:', err);
+      setStatusModal({
+        show: true,
+        type: 'error',
+        title: lang === 'bn' ? 'ত্রুটি' : 'Error',
+        message: err?.message || (lang === 'bn' ? 'সেটিংস সেভ করা যায়নি।' : 'Could not save setting.'),
+      });
+    } finally {
+      setIsSavingAutoRollToggle(false);
+    }
+  };
+
+  const handleCompactRollNumbers = async () => {
+    if (!effectiveInstitutionId) return;
+    if (!isOnline) {
+      setStatusModal({
+        show: true,
+        type: 'error',
+        title: lang === 'bn' ? 'অফলাইন' : 'Offline',
+        message: lang === 'bn' ? 'রোল সিরিয়াল ঠিক করতে ইন্টারনেট সংযোগ প্রয়োজন।' : 'Internet connection is required to re-order roll numbers.',
+      });
+      return;
+    }
+    if (rollReorderChanges.length === 0) return;
+
+    setIsReorderingRolls(true);
+    try {
+      const CHUNK_SIZE = 10;
+
+      // Pass 1: Move all changing students to temporary collision-free rolls (100000 + idx)
+      for (let i = 0; i < rollReorderChanges.length; i += CHUNK_SIZE) {
+        const chunk = rollReorderChanges.slice(i, i + CHUNK_SIZE);
+        const results = await Promise.all(
+          chunk.map((item, offset) =>
+            supabase
+              .from('students')
+              .update({ roll: 100000 + i + offset })
+              .eq('id', item.student.id)
+              .eq('institution_id', effectiveInstitutionId)
+          )
+        );
+        const failed = results.find(r => r.error);
+        if (failed?.error) throw failed.error;
+      }
+
+      // Pass 2: Assign final compacted rolls (1..N)
+      for (let i = 0; i < rollReorderChanges.length; i += CHUNK_SIZE) {
+        const chunk = rollReorderChanges.slice(i, i + CHUNK_SIZE);
+        const results = await Promise.all(
+          chunk.map(item =>
+            supabase
+              .from('students')
+              .update({ roll: item.newRoll })
+              .eq('id', item.student.id)
+              .eq('institution_id', effectiveInstitutionId)
+          )
+        );
+        const failed = results.find(r => r.error);
+        if (failed?.error) throw failed.error;
+      }
+
+      requestManager.invalidatePattern('fetch:students:');
+      requestManager.invalidatePattern('v6_students:');
+      requestManager.invalidatePattern('v10_students:');
+      requestManager.invalidatePattern('v10_sub_students:');
+      requestManager.invalidatePattern('students');
+      requestManager.invalidatePattern('stats:');
+      requestManager.invalidatePattern('dashboard_');
+      offlineApi.removeCache(`students_${effectiveInstitutionId}`);
+      try {
+        await CacheService.clearCache('students', effectiveInstitutionId);
+      } catch (cacheErr) {
+        console.warn('CacheService clear warning after roll reorder:', cacheErr);
+      }
+
+      await fetchStudents(true);
+      triggerRefresh();
+      setShowRollReorderModal(false);
+      setStatusModal({
+        show: true,
+        type: 'success',
+        title: lang === 'bn' ? 'সফল হয়েছে' : 'Success',
+        message:
+          lang === 'bn'
+            ? `${rollReorderChanges.length} জন শিক্ষার্থীর রোল সিরিয়াল সফলভাবে ঠিক করা হয়েছে।`
+            : `Successfully re-ordered roll numbers for ${rollReorderChanges.length} students.`,
+      });
+    } catch (err: any) {
+      console.error('Roll reorder error:', err);
+      setStatusModal({
+        show: true,
+        type: 'error',
+        title: lang === 'bn' ? 'ত্রুটি' : 'Error',
+        message: err?.message || (lang === 'bn' ? 'রোল সিরিয়াল ঠিক করা যায়নি।' : 'Failed to re-order roll numbers.'),
+      });
+    } finally {
+      setIsReorderingRolls(false);
+    }
+  };
+
   const canSendSystemSMS = true;
   const canSendFreeSMS = true;
   const isDark = madrasah?.theme === 'dark';
@@ -1128,22 +1307,13 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
           >
             {isSelectionMode ? <X size={22} strokeWidth={3} /> : <MessageSquare size={22} strokeWidth={2.5} />}
           </button>
-          {!isSelectionMode && isMainAccountAdmin && childBranches.length > 0 && (
-            <button
-              onClick={() => setShowBranchTransferModal(true)}
-              title={lang === 'bn' ? 'শাখায় ট্রান্সফার' : 'Transfer to Branch'}
-              className="w-11 h-11 rounded-[1.2rem] bg-emerald-500/90 hover:bg-emerald-500 backdrop-blur-2xl text-white border border-white/30 flex items-center justify-center active:scale-90 transition-all shadow-xl"
-            >
-              <ArrowRightLeft size={19} strokeWidth={2.5} />
-            </button>
-          )}
           {!isSelectionMode && canAdd && !readOnly && (
-            <button 
-              onClick={() => setShowRegNoModal(true)}
-              title={lang === 'bn' ? 'অটো রেজিষ্ট্রেশন নম্বর জেনারেটর' : 'Auto Registration Generator'}
+            <button
+              onClick={() => setShowRollReorderModal(true)}
+              title={lang === 'bn' ? 'রোল সিরিয়াল ঠিক করুন' : 'Re-order Roll Numbers'}
               className="w-11 h-11 rounded-[1.2rem] bg-white/20 backdrop-blur-2xl text-white border border-white/30 flex items-center justify-center active:scale-90 transition-all shadow-xl hover:bg-white/30"
             >
-              <Hash size={20} strokeWidth={2.5} />
+              <ListOrdered size={20} strokeWidth={2.5} />
             </button>
           )}
           {!isSelectionMode && isCoachingInstitution(madrasah) && (
@@ -1913,6 +2083,151 @@ const Students: React.FC<StudentsProps> = ({ selectedClass, onStudentClick, onAd
                 )}
               </div>
             )}
+          </div>
+        </div>,
+        document.body
+      )}
+
+      {showRollReorderModal && createPortal(
+        <div
+          className="modal-overlay bg-[#080A12]/60 backdrop-blur-3xl animate-in fade-in duration-300"
+          onClick={() => { if (!isReorderingRolls) setShowRollReorderModal(false); }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-md rounded-[2.5rem] p-6 shadow-[0_40px_100px_rgba(37,99,235,0.25)] border animate-in zoom-in-95 duration-300 max-h-[88dvh] flex flex-col ${isDark ? 'bg-slate-900 border-slate-800 text-slate-100' : 'bg-white border-[#2563EB]/10 text-slate-900'}`}
+          >
+            {/* Header */}
+            <div className={`flex items-center justify-between gap-3 pb-4 border-b shrink-0 ${isDark ? 'border-slate-800' : 'border-slate-200/70'}`}>
+              <div className="flex items-center gap-3 min-w-0">
+                <div className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${isDark ? 'bg-blue-500/15 text-blue-400' : 'bg-blue-50 text-[#2563EB]'}`}>
+                  <ListOrdered size={22} strokeWidth={2.5} />
+                </div>
+                <div className="min-w-0">
+                  <h3 className={`text-lg font-black font-noto truncate ${isDark ? 'text-white' : 'text-[#1E3A8A]'}`}>
+                    {lang === 'bn' ? 'রোল সিরিয়াল ম্যানেজার' : 'Roll Serial Manager'}
+                  </h3>
+                  <p className={`text-[11px] font-bold font-noto truncate ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                    {selectedClass.class_name}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isReorderingRolls}
+                onClick={() => setShowRollReorderModal(false)}
+                className={`w-9 h-9 rounded-xl flex items-center justify-center transition-colors shrink-0 disabled:opacity-40 ${isDark ? 'bg-slate-800 text-slate-300 hover:bg-slate-700' : 'bg-slate-100 text-slate-500 hover:bg-slate-200'}`}
+              >
+                <X size={18} strokeWidth={2.5} />
+              </button>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto py-4 space-y-4">
+              {/* Part A: Auto-Shift on Delete Setting */}
+              <div className={`p-4 rounded-2xl border ${isDark ? 'bg-slate-800/60 border-slate-700' : 'bg-slate-50 border-slate-200/80'}`}>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="space-y-1 min-w-0">
+                    <div className={`text-sm font-black font-noto leading-snug ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>
+                      {lang === 'bn' ? 'শিক্ষার্থী ডিলিট করলে অটো রোল সিরিয়াল' : 'Auto-shift rolls on student delete'}
+                    </div>
+                    <p className={`text-[11px] font-bold font-noto leading-relaxed ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                      {lang === 'bn'
+                        ? 'চালু থাকলে মাঝখান থেকে কোনো শিক্ষার্থী মুছলে পরবর্তী রোলগুলো অটোমেটিক উপরে উঠে সিরিয়াল ঠিক হয়ে যাবে (যেমন ৫ বাদ গেলে ৬→৫, ৭→৬...)'
+                        : 'When enabled, deleting a student automatically shifts subsequent rolls up to eliminate gaps (e.g., 6→5, 7→6...).'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={autoRollReorderOnDelete}
+                    disabled={isSavingAutoRollToggle}
+                    onClick={() => handleToggleAutoRollReorder(!autoRollReorderOnDelete)}
+                    className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus:outline-none disabled:opacity-50 ${autoRollReorderOnDelete ? 'bg-emerald-500' : isDark ? 'bg-slate-600' : 'bg-slate-300'}`}
+                  >
+                    <span
+                      className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${autoRollReorderOnDelete ? 'translate-x-5' : 'translate-x-0.5'}`}
+                    />
+                  </button>
+                </div>
+              </div>
+
+              {/* Part B: Instant Manual Re-sequence Preview */}
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className={`text-xs font-black font-noto uppercase tracking-wide ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>
+                    {lang === 'bn' ? 'বর্তমান শ্রেণির রোল অবস্থা' : 'Current Class Roll Status'}
+                  </h4>
+                  <span className={`text-[11px] font-black font-noto ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                    {lang === 'bn'
+                      ? `মোট: ${primaryActiveClassStudents.length} জন`
+                      : `Total: ${primaryActiveClassStudents.length}`}
+                  </span>
+                </div>
+
+                {rollReorderChanges.length === 0 ? (
+                  <div className={`p-4 rounded-2xl border flex items-center gap-3 ${isDark ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300' : 'bg-emerald-50 border-emerald-200 text-emerald-700'}`}>
+                    <CheckCircle2 size={20} strokeWidth={2.5} className="shrink-0" />
+                    <span className="text-xs font-black font-noto leading-snug">
+                      {lang === 'bn'
+                        ? 'এই শ্রেণির রোল সিরিয়াল ইতোমধ্যেই ঠিক আছে (কোনো ফাঁকা রোল নেই)।'
+                        : 'Roll numbers in this class are already sequential (no gaps).'}
+                    </span>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <div className={`text-[11px] font-bold font-noto ${isDark ? 'text-amber-400' : 'text-amber-700'}`}>
+                      {lang === 'bn'
+                        ? `নিচের ${rollReorderChanges.length} জন শিক্ষার্থীর রোল পরিবর্তিত হবে:`
+                        : `${rollReorderChanges.length} students will be shifted:`}
+                    </div>
+                    <div className={`max-h-56 overflow-y-auto rounded-2xl border divide-y ${isDark ? 'bg-slate-800/40 border-slate-700 divide-slate-700/60' : 'bg-white border-slate-200 divide-slate-100'}`}>
+                      {rollReorderChanges.map((item) => (
+                        <div
+                          key={item.student.id}
+                          className="px-3.5 py-2.5 flex items-center gap-2.5 text-xs font-noto"
+                        >
+                          <span className={`px-2 py-0.5 rounded-lg font-black shrink-0 tabular-nums ${isDark ? 'bg-blue-500/15 text-blue-300' : 'bg-blue-50 text-[#1D4ED8]'}`}>
+                            {lang === 'bn' ? `রোল ${item.oldRoll} → ${item.newRoll}` : `${item.oldRoll} → ${item.newRoll}`}
+                          </span>
+                          <span className={`font-bold truncate ${isDark ? 'text-slate-200' : 'text-slate-800'}`}>
+                            — {item.student.student_name}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Footer Actions */}
+            <div className={`pt-3 border-t flex items-center gap-2.5 shrink-0 ${isDark ? 'border-slate-800' : 'border-slate-200/70'}`}>
+              <button
+                type="button"
+                disabled={isReorderingRolls}
+                onClick={() => setShowRollReorderModal(false)}
+                className={`h-12 px-5 rounded-2xl font-black font-noto text-xs transition-all active:scale-95 disabled:opacity-50 ${isDark ? 'bg-slate-800 text-slate-300 hover:bg-slate-700' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
+              >
+                {lang === 'bn' ? 'বন্ধ করুন' : 'Close'}
+              </button>
+              {rollReorderChanges.length > 0 && (
+                <button
+                  type="button"
+                  disabled={isReorderingRolls}
+                  onClick={handleCompactRollNumbers}
+                  className="flex-1 h-12 px-4 rounded-2xl bg-gradient-to-r from-[#2563EB] to-[#1D4ED8] text-white font-black font-noto text-xs shadow-lg shadow-blue-500/25 flex items-center justify-center gap-2 active:scale-95 transition-all disabled:opacity-60"
+                >
+                  {isReorderingRolls ? (
+                    <>
+                      <Loader2 size={16} className="animate-spin" />
+                      <span>{lang === 'bn' ? 'ঠিক করা হচ্ছে...' : 'Re-ordering...'}</span>
+                    </>
+                  ) : (
+                    <span>{lang === 'bn' ? 'এখনই রোল সিরিয়াল ঠিক করুন' : 'Compact Roll Numbers Now'}</span>
+                  )}
+                </button>
+              )}
+            </div>
           </div>
         </div>,
         document.body

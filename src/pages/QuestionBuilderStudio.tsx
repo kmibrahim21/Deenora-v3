@@ -50,6 +50,8 @@ import {
   EXAM_PATTERNS,
   LayoutDesignId,
   ExamPatternId,
+  SubjectType,
+  detectSubjectType,
   buildReadyPaperFromBook,
   recalculatePaper,
   findReplacementQuestions,
@@ -83,6 +85,20 @@ const ARABIC_FONTS = [
 ];
 
 const MARKS_PRESETS = [100, 50, 30, 20];
+const SCHOOL_STYLE_PILLS: Array<{ id: ExamPatternId; labelBn: string; labelEn: string }> = [
+  { id: 'school_classic', labelBn: 'স্কুল আদর্শ', labelEn: 'Classic' },
+  { id: 'school_board_objective', labelBn: 'বোর্ড/অবজেক্টিভ', labelEn: 'Objective' },
+  { id: 'school_short_creative', labelBn: 'সংক্ষিপ্ত/সৃজনশীল', labelEn: 'Creative' },
+];
+const SUBJECT_TYPE_LABELS: Record<SubjectType, { bn: string; en: string }> = {
+  bangla: { bn: 'বাংলা', en: 'Bangla' },
+  english: { bn: 'ইংরেজি', en: 'English' },
+  math: { bn: 'গণিত', en: 'Math' },
+  science_social: { bn: 'বিজ্ঞান/সমাজ/ধর্ম', en: 'Science/Social' },
+  kids: { bn: 'প্লে/নার্সারি/কেজি', en: 'Kids' },
+  arabic_madrasah: { bn: 'আরবি/মাদরাসা', en: 'Arabic/Madrasah' },
+  general: { bn: 'সাধারণ', en: 'General' },
+};
 const DRAWER_PAGE_SIZE = 25;
 const MAX_HISTORY_STEPS = 25;
 
@@ -158,7 +174,25 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
   onUpgradeClick,
 }) => {
   const isBn = lang === 'bn';
+  const isDark =
+    madrasah?.theme === 'dark' ||
+    (typeof document !== 'undefined' && document.documentElement.classList.contains('dark'));
   const locNum = useCallback((n: number | string) => (isBn ? toBnNum(n) : String(n)), [isBn]);
+
+  // Shared UI theme tokens (studio chrome only; printable #paperSheet stays pure white)
+  const uiSurface = isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-[#E5E7EB]';
+  const uiCard = isDark ? 'bg-slate-800/60 border-slate-700' : 'bg-gray-50/60 border-[#E5E7EB]';
+  const uiInput = isDark
+    ? 'bg-slate-800 border-slate-700 text-slate-100 placeholder-slate-400 focus:outline-none focus:border-teal-500'
+    : 'bg-white border-gray-300 text-gray-900 focus:outline-none focus:border-[#0F766E]';
+  const uiBtnSecondary = isDark
+    ? 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
+    : 'bg-white border-gray-300 text-gray-800 hover:bg-gray-50';
+  const uiLabel = isDark ? 'text-slate-300' : 'text-gray-600';
+  const uiHeading = isDark ? 'text-slate-100' : 'text-[#111827]';
+  const uiMuted = isDark ? 'text-slate-400' : 'text-[#4B5563]';
+  const uiDivider = isDark ? 'border-slate-800' : 'border-gray-200';
+  const uiItemDivider = isDark ? 'divide-slate-800' : 'divide-gray-100';
 
   // Pro / Subscription gating (preserved intact)
   const isSuperAdmin = role === 'super_admin';
@@ -1999,31 +2033,36 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
     }
   };
 
+  const detectedSubjectType = useMemo(
+    () => (currentBook ? detectSubjectType(currentBook, paperConfig.subject_name) : null),
+    [currentBook, paperConfig.subject_name]
+  );
+
   const renderBookAndPatternPanel = () => (
     <div className="p-4 space-y-4">
       {/* Mobile Friendly Heading */}
-      <div className="md:hidden pb-2 border-b border-gray-100">
-        <h2 className="text-sm font-bold text-[#111827]">
+      <div className={`md:hidden pb-2 border-b ${isDark ? 'border-slate-800' : 'border-gray-100'}`}>
+        <h2 className={`text-sm font-bold ${uiHeading}`}>
           {isBn ? 'কোন ক্লাস ও বইয়ের প্রশ্ন বানাবেন?' : 'Which class & book paper do you need?'}
         </h2>
-        <p className="text-[11px] text-[#4B5563] mt-0.5">
+        <p className={`text-[11px] mt-0.5 ${uiMuted}`}>
           {isBn ? 'নিচের ৩টি সহজ ধাপ অনুসরণ করুন।' : 'Follow the 3 simple steps below.'}
         </p>
       </div>
 
       {/* STEP 1 — BOARD & CLASS */}
-      <section className="rounded-xl border border-[#E5E7EB] bg-gray-50/60 p-3 space-y-2.5">
+      <section className={`rounded-xl border p-3 space-y-2.5 ${uiCard}`}>
         <div className="flex items-center gap-2">
           <span className="w-5 h-5 rounded-full bg-[#0F766E] text-white text-[11px] font-bold flex items-center justify-center shrink-0">
             {isBn ? '১' : '1'}
           </span>
-          <h3 className="text-xs font-bold text-[#111827]">
+          <h3 className={`text-xs font-bold ${uiHeading}`}>
             {isBn ? 'ধাপ ১ — বোর্ড ও শ্রেণি' : 'Step 1 — Board & Class'}
           </h3>
         </div>
 
         <div>
-          <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+          <label className={`block text-[11px] font-semibold mb-1 ${uiLabel}`}>
             {isBn ? 'বোর্ড নির্বাচন' : 'Board'}
           </label>
           <select
@@ -2033,7 +2072,7 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
               setSelectedClass('all');
               setBookSearchQuery('');
             }}
-            className="w-full h-9 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+            className={`w-full h-9 px-2.5 text-xs border rounded-md ${uiInput}`}
           >
             {boardOptions.map((b) => (
               <option key={b.id} value={b.id}>
@@ -2044,7 +2083,7 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
         </div>
 
         <div>
-          <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+          <label className={`block text-[11px] font-semibold mb-1 ${uiLabel}`}>
             {isBn ? 'শ্রেণি নির্বাচন' : 'Class'}
           </label>
           <select
@@ -2053,7 +2092,7 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
               setSelectedClass(e.target.value);
               setBookSearchQuery('');
             }}
-            className="w-full h-9 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+            className={`w-full h-9 px-2.5 text-xs border rounded-md ${uiInput}`}
           >
             <option value="all">{isBn ? 'সকল শ্রেণি' : 'All Classes'}</option>
             {classOptions.map((c) => (
@@ -2066,31 +2105,38 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
       </section>
 
       {/* STEP 2 — BOOK & CHAPTERS */}
-      <section className="rounded-xl border border-[#E5E7EB] bg-gray-50/60 p-3 space-y-2.5">
+      <section className={`rounded-xl border p-3 space-y-2.5 ${uiCard}`}>
         <div className="flex items-center gap-2">
           <span className="w-5 h-5 rounded-full bg-[#0F766E] text-white text-[11px] font-bold flex items-center justify-center shrink-0">
             {isBn ? '২' : '2'}
           </span>
-          <h3 className="text-xs font-bold text-[#111827]">
+          <h3 className={`text-xs font-bold ${uiHeading}`}>
             {isBn ? 'ধাপ ২ — বই ও অধ্যায়' : 'Step 2 — Book & Chapters'}
           </h3>
         </div>
 
         {/* Instant Book Search */}
         <div className="relative">
-          <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />
+          <Search
+            size={13}
+            className={`absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none ${
+              isDark ? 'text-slate-400' : 'text-gray-400'
+            }`}
+          />
           <input
             type="text"
             value={bookSearchQuery}
             onChange={(e) => setBookSearchQuery(e.target.value)}
             placeholder={isBn ? 'বই বা বিষয়ের নাম লিখুন...' : 'Search book or subject...'}
-            className="w-full h-9 pl-8 pr-7 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+            className={`w-full h-9 pl-8 pr-7 text-xs border rounded-md ${uiInput}`}
           />
           {bookSearchQuery && (
             <button
               type="button"
               onClick={() => setBookSearchQuery('')}
-              className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-700"
+              className={`absolute right-2 top-1/2 -translate-y-1/2 ${
+                isDark ? 'text-slate-400 hover:text-slate-200' : 'text-gray-400 hover:text-gray-700'
+              }`}
               aria-label="Clear search"
             >
               <X size={13} />
@@ -2101,10 +2147,10 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
         {/* Book Selector (empty books excluded) */}
         <div>
           <div className="flex items-center justify-between mb-1">
-            <label className="text-[11px] font-semibold text-gray-600">
+            <label className={`text-[11px] font-semibold ${uiLabel}`}>
               {isBn ? 'বই / বিষয়' : 'Book / Subject'}
             </label>
-            <span className="text-[10px] text-gray-500 tabular-nums">
+            <span className={`text-[10px] tabular-nums ${isDark ? 'text-slate-400' : 'text-gray-500'}`}>
               {isBn ? `${toBnNum(filteredBooks.length)}টি বই` : `${filteredBooks.length} books`}
             </span>
           </div>
@@ -2114,7 +2160,7 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
               if (e.target.value) setSelectedBookId(e.target.value);
             }}
             disabled={isLoadingBooks || filteredBooks.length === 0}
-            className="w-full h-9 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E] disabled:opacity-60"
+            className={`w-full h-9 px-2.5 text-xs border rounded-md disabled:opacity-60 ${uiInput}`}
           >
             {filteredBooks.length === 0 ? (
               <option value="">
@@ -2142,9 +2188,9 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
           <button
             type="button"
             onClick={() => setIsChapterPickerOpen((v) => !v)}
-            className="w-full px-2.5 py-2 text-xs bg-white border border-gray-300 rounded-md flex items-center justify-between gap-2 text-left hover:bg-gray-50 transition-colors"
+            className={`w-full px-2.5 py-2 text-xs border rounded-md flex items-center justify-between gap-2 text-left transition-colors ${uiBtnSecondary}`}
           >
-            <span className="truncate font-medium text-gray-800">
+            <span className="truncate font-medium">
               {selectedChapterIds.length === 0
                 ? isBn
                   ? 'সকল অধ্যায় নির্বাচিত (পরিবর্তন করুন)'
@@ -2154,9 +2200,9 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
                 : `${selectedChapterIds.length} chapters selected (Change)`}
             </span>
             {isChapterPickerOpen ? (
-              <ChevronUp size={14} className="text-gray-500 shrink-0" />
+              <ChevronUp size={14} className={`shrink-0 ${isDark ? 'text-slate-400' : 'text-gray-500'}`} />
             ) : (
-              <ChevronDown size={14} className="text-gray-500 shrink-0" />
+              <ChevronDown size={14} className={`shrink-0 ${isDark ? 'text-slate-400' : 'text-gray-500'}`} />
             )}
           </button>
 
@@ -2168,7 +2214,11 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
                   onClick={() => setSelectedChapterIds([])}
                   className={`px-2 py-0.5 text-[11px] font-medium rounded border transition-colors ${
                     selectedChapterIds.length === 0
-                      ? 'bg-[#111827] text-white border-[#111827]'
+                      ? isDark
+                        ? 'bg-teal-600 text-white border-teal-600'
+                        : 'bg-[#111827] text-white border-[#111827]'
+                      : isDark
+                      ? 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
                       : 'bg-white text-gray-600 border-gray-300 hover:bg-gray-50'
                   }`}
                 >
@@ -2178,7 +2228,9 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
                   <button
                     type="button"
                     onClick={() => setShowEmptyChapters((v) => !v)}
-                    className="text-[10px] font-medium text-[#0F766E] hover:underline"
+                    className={`text-[10px] font-medium hover:underline ${
+                      isDark ? 'text-teal-400' : 'text-[#0F766E]'
+                    }`}
                   >
                     {showEmptyChapters
                       ? isBn
@@ -2191,13 +2243,19 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
                 )}
               </div>
 
-              <div className="max-h-[160px] overflow-y-auto border border-gray-200 rounded-md divide-y divide-gray-100 bg-white">
+              <div
+                className={`max-h-[160px] overflow-y-auto border rounded-md divide-y ${
+                  isDark
+                    ? 'border-slate-700 divide-slate-800 bg-slate-900'
+                    : 'border-gray-200 divide-gray-100 bg-white'
+                }`}
+              >
                 {isLoadingBookContent ? (
-                  <div className="p-2.5 text-xs text-gray-400">
+                  <div className={`p-2.5 text-xs ${isDark ? 'text-slate-400' : 'text-gray-400'}`}>
                     {isBn ? 'লোড হচ্ছে...' : 'Loading...'}
                   </div>
                 ) : visibleChapters.length === 0 ? (
-                  <div className="p-2.5 text-xs text-gray-400">
+                  <div className={`p-2.5 text-xs ${isDark ? 'text-slate-400' : 'text-gray-400'}`}>
                     {isBn ? 'প্রশ্নসহ কোনো অধ্যায় পাওয়া যায়নি' : 'No chapters with questions'}
                   </div>
                 ) : (
@@ -2210,7 +2268,11 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
                         key={ch.id}
                         className={`flex items-start gap-2 px-2.5 py-1.5 text-xs ${
                           isEmpty
-                            ? 'text-gray-400 cursor-not-allowed bg-gray-50/50'
+                            ? isDark
+                              ? 'text-slate-500 cursor-not-allowed bg-slate-800/40'
+                              : 'text-gray-400 cursor-not-allowed bg-gray-50/50'
+                            : isDark
+                            ? 'text-slate-200 hover:bg-slate-800 cursor-pointer'
                             : 'text-gray-800 hover:bg-gray-50 cursor-pointer'
                         }`}
                       >
@@ -2234,7 +2296,13 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
                         {bookQuestions.length > 0 && (
                           <span
                             className={`text-[10px] shrink-0 tabular-nums ${
-                              isEmpty ? 'text-gray-400' : 'text-gray-500'
+                              isEmpty
+                                ? isDark
+                                  ? 'text-slate-500'
+                                  : 'text-gray-400'
+                                : isDark
+                                ? 'text-slate-400'
+                                : 'text-gray-500'
                             }`}
                           >
                             ({locNum(qCount)})
@@ -2251,18 +2319,18 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
       </section>
 
       {/* STEP 3 — MARKS, PATTERN & GENERATE */}
-      <section className="rounded-xl border border-[#E5E7EB] bg-gray-50/60 p-3 space-y-2.5">
+      <section className={`rounded-xl border p-3 space-y-2.5 ${uiCard}`}>
         <div className="flex items-center gap-2">
           <span className="w-5 h-5 rounded-full bg-[#0F766E] text-white text-[11px] font-bold flex items-center justify-center shrink-0">
             {isBn ? '৩' : '3'}
           </span>
-          <h3 className="text-xs font-bold text-[#111827]">
+          <h3 className={`text-xs font-bold ${uiHeading}`}>
             {isBn ? 'ধাপ ৩ — পূর্ণমান ও প্যাটার্ন' : 'Step 3 — Marks & Pattern'}
           </h3>
         </div>
 
         <div>
-          <label className="block text-[11px] font-semibold text-gray-600 mb-1.5">
+          <label className={`block text-[11px] font-semibold mb-1.5 ${uiLabel}`}>
             {isBn ? 'পরীক্ষার পূর্ণমান' : 'Total Marks'}
           </label>
           <div className="grid grid-cols-4 gap-1.5">
@@ -2276,6 +2344,8 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
                   className={`h-8 text-xs font-semibold rounded-md border transition-colors tabular-nums ${
                     active
                       ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                      : isDark
+                      ? 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700'
                       : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
                   }`}
                 >
@@ -2286,14 +2356,51 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
           </div>
         </div>
 
+        {/* Quick 1-Click Bangladeshi School Style Switcher */}
         <div>
-          <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+          <div className="flex items-center justify-between gap-2 mb-1.5">
+            <label className={`text-[11px] font-semibold ${uiLabel}`}>
+              {isBn ? 'স্কুল স্টাইল' : 'School Style'}
+            </label>
+            {detectedSubjectType && (
+              <span className={`text-[10px] font-medium ${isDark ? 'text-teal-400' : 'text-[#0F766E]'}`}>
+                {isBn
+                  ? `ধরন: ${SUBJECT_TYPE_LABELS[detectedSubjectType].bn}`
+                  : `Type: ${SUBJECT_TYPE_LABELS[detectedSubjectType].en}`}
+              </span>
+            )}
+          </div>
+          <div className="grid grid-cols-3 gap-1">
+            {SCHOOL_STYLE_PILLS.map((pill) => {
+              const active = selectedPattern === pill.id;
+              return (
+                <button
+                  key={pill.id}
+                  type="button"
+                  onClick={() => setSelectedPattern(pill.id)}
+                  className={`min-h-[32px] px-1.5 py-1 text-[10.5px] font-semibold leading-tight rounded-md border transition-colors ${
+                    active
+                      ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                      : isDark
+                      ? 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700'
+                      : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
+                  }`}
+                >
+                  {isBn ? pill.labelBn : pill.labelEn}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div>
+          <label className={`block text-[11px] font-semibold mb-1 ${uiLabel}`}>
             {isBn ? 'প্রশ্নপত্রের প্যাটার্ন' : 'Exam Pattern'}
           </label>
           <select
             value={selectedPattern}
             onChange={(e) => setSelectedPattern(e.target.value as ExamPatternId)}
-            className="w-full h-9 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+            className={`w-full h-9 px-2.5 text-xs border rounded-md ${uiInput}`}
           >
             {EXAM_PATTERNS.map((p) => (
               <option key={p.id} value={p.id}>
@@ -2323,7 +2430,11 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
           type="button"
           onClick={handleManualPickFromBank}
           disabled={isLoadingBooks || isLoadingBookContent || bookQuestions.length === 0}
-          className="w-full h-9 px-3 text-xs font-semibold text-[#0F766E] bg-white hover:bg-teal-50 border border-[#0F766E]/40 rounded-lg flex items-center justify-center gap-2 active:scale-[0.98] transition-all disabled:opacity-50"
+          className={`w-full h-9 px-3 text-xs font-semibold border rounded-lg flex items-center justify-center gap-2 active:scale-[0.98] transition-all disabled:opacity-50 ${
+            isDark
+              ? 'text-teal-300 bg-slate-800 hover:bg-slate-700 border-teal-600/50'
+              : 'text-[#0F766E] bg-white hover:bg-teal-50 border-[#0F766E]/40'
+          }`}
         >
           <ListFilter size={14} />
           <span>{isBn ? 'নিজে প্রশ্ন বাছাই করুন' : 'Pick Questions Manually'}</span>
@@ -2331,8 +2442,8 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
       </section>
 
       {/* Compact Summary Strip (Clean unboxed metadata) */}
-      <div className="pt-2 border-t border-gray-200 space-y-2.5">
-        <div className="text-xs text-gray-600 flex items-center justify-between tabular-nums">
+      <div className={`pt-2 border-t space-y-2.5 ${uiDivider}`}>
+        <div className={`text-xs flex items-center justify-between tabular-nums ${uiLabel}`}>
           <span>
             {isBn
               ? `মোট বিভাগ: ${toBnNum(sections.length)} · প্রশ্ন: ${toBnNum(totalQuestionsCount)} · পূর্ণমান: ${toBnNum(totalPaperMarks)}`
@@ -2343,9 +2454,9 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
         <button
           type="button"
           onClick={() => setShowSavedModal(true)}
-          className="w-full h-9 px-3 text-xs font-medium text-gray-800 bg-white hover:bg-gray-50 border border-gray-300 rounded-md flex items-center justify-center gap-2 transition-colors"
+          className={`w-full h-9 px-3 text-xs font-medium border rounded-md flex items-center justify-center gap-2 transition-colors ${uiBtnSecondary}`}
         >
-          <FolderOpen size={14} className="text-gray-500" />
+          <FolderOpen size={14} className={isDark ? 'text-slate-400' : 'text-gray-500'} />
           <span>
             {isBn
               ? `সংরক্ষিত প্রশ্নপত্র (${toBnNum(savedPapers.length)})`
@@ -2363,13 +2474,13 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
     return (
       <div className="p-4 space-y-3.5">
         {/* Mobile Quick Actions (Undo / Redo / New Set / Answer Key / Save / Word) */}
-        <div className="md:hidden pb-3 border-b border-gray-200 space-y-2">
+        <div className={`md:hidden pb-3 border-b space-y-2 ${uiDivider}`}>
           <div className="grid grid-cols-3 gap-1.5">
             <button
               type="button"
               onClick={handleUndo}
               disabled={historyPast.length === 0}
-              className="h-9 px-2 text-xs font-medium bg-white border border-gray-300 rounded-md flex items-center justify-center gap-1 text-gray-800 disabled:opacity-40"
+              className={`h-9 px-2 text-xs font-medium border rounded-md flex items-center justify-center gap-1 disabled:opacity-40 ${uiBtnSecondary}`}
             >
               <Undo2 size={14} />
               <span>Undo</span>
@@ -2378,7 +2489,7 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
               type="button"
               onClick={handleRedo}
               disabled={historyFuture.length === 0}
-              className="h-9 px-2 text-xs font-medium bg-white border border-gray-300 rounded-md flex items-center justify-center gap-1 text-gray-800 disabled:opacity-40"
+              className={`h-9 px-2 text-xs font-medium border rounded-md flex items-center justify-center gap-1 disabled:opacity-40 ${uiBtnSecondary}`}
             >
               <Redo2 size={14} />
               <span>Redo</span>
@@ -2389,7 +2500,7 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
                 setShuffleSeed((s) => s + 1);
                 showToast(isBn ? 'নতুন সেট তৈরি হয়েছে' : 'New set generated');
               }}
-              className="h-9 px-2 text-xs font-medium bg-white border border-gray-300 rounded-md flex items-center justify-center gap-1 text-gray-800"
+              className={`h-9 px-2 text-xs font-medium border rounded-md flex items-center justify-center gap-1 ${uiBtnSecondary}`}
             >
               <RefreshCw size={13} />
               <span>{isBn ? 'নতুন সেট' : 'New Set'}</span>
@@ -2401,8 +2512,10 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
               onClick={() => setShowAnswerKey((v) => !v)}
               className={`h-9 px-2 text-xs font-medium border rounded-md flex items-center justify-center gap-1 ${
                 showAnswerKey
-                  ? 'bg-[#111827] text-white border-[#111827]'
-                  : 'bg-white text-gray-800 border-gray-300'
+                  ? isDark
+                    ? 'bg-teal-600 text-white border-teal-600'
+                    : 'bg-[#111827] text-white border-[#111827]'
+                  : uiBtnSecondary
               }`}
             >
               {showAnswerKey ? <EyeOff size={13} /> : <Eye size={13} />}
@@ -2412,7 +2525,7 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
               type="button"
               onClick={handleSavePaper}
               disabled={isSaving}
-              className="h-9 px-2 text-xs font-medium bg-white border border-gray-300 rounded-md flex items-center justify-center gap-1 text-gray-800"
+              className={`h-9 px-2 text-xs font-medium border rounded-md flex items-center justify-center gap-1 ${uiBtnSecondary}`}
             >
               <Save size={13} />
               <span>{isBn ? 'সেভ' : 'Save'}</span>
@@ -2420,7 +2533,7 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
             <button
               type="button"
               onClick={handleExportWord}
-              className="h-9 px-2 text-xs font-medium bg-white border border-gray-300 rounded-md flex items-center justify-center gap-1 text-gray-800"
+              className={`h-9 px-2 text-xs font-medium border rounded-md flex items-center justify-center gap-1 ${uiBtnSecondary}`}
             >
               <FileDown size={13} />
               <span>Word</span>
@@ -2431,40 +2544,40 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
         {/* 6 Essential Fields */}
         {/* 1. Institution Name */}
         <div>
-          <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+          <label className={`block text-[11px] font-semibold mb-1 ${uiLabel}`}>
             {isBn ? 'প্রতিষ্ঠানের নাম' : 'Institution Name'}
           </label>
           <input
             type="text"
             value={paperConfig.madrasah_name}
             onChange={(e) => setPaperConfig((p) => ({ ...p, madrasah_name: e.target.value }))}
-            className="w-full h-9 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+            className={`w-full h-9 px-2.5 text-xs border rounded-md ${uiInput}`}
           />
         </div>
 
         {/* 2. Address */}
         <div>
-          <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+          <label className={`block text-[11px] font-semibold mb-1 ${uiLabel}`}>
             {isBn ? 'ঠিকানা' : 'Address'}
           </label>
           <input
             type="text"
             value={paperConfig.madrasah_address}
             onChange={(e) => setPaperConfig((p) => ({ ...p, madrasah_address: e.target.value }))}
-            className="w-full h-9 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+            className={`w-full h-9 px-2.5 text-xs border rounded-md ${uiInput}`}
           />
         </div>
 
         {/* 3. Exam Title */}
         <div>
-          <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+          <label className={`block text-[11px] font-semibold mb-1 ${uiLabel}`}>
             {isBn ? 'পরীক্ষার নাম' : 'Exam Title'}
           </label>
           <input
             type="text"
             value={paperConfig.exam_title}
             onChange={(e) => setPaperConfig((p) => ({ ...p, exam_title: e.target.value }))}
-            className="w-full h-9 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+            className={`w-full h-9 px-2.5 text-xs border rounded-md ${uiInput}`}
           />
         </div>
 
@@ -2472,30 +2585,30 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
         <div className="space-y-2">
           <div className="grid grid-cols-2 gap-2">
             <div>
-              <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+              <label className={`block text-[11px] font-semibold mb-1 ${uiLabel}`}>
                 {isBn ? 'শ্রেণি' : 'Class'}
               </label>
               <input
                 type="text"
                 value={paperConfig.class_name}
                 onChange={(e) => setPaperConfig((p) => ({ ...p, class_name: e.target.value }))}
-                className="w-full h-9 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+                className={`w-full h-9 px-2.5 text-xs border rounded-md ${uiInput}`}
               />
             </div>
             <div>
-              <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+              <label className={`block text-[11px] font-semibold mb-1 ${uiLabel}`}>
                 {isBn ? 'বিষয়ের নাম' : 'Subject Name'}
               </label>
               <input
                 type="text"
                 value={paperConfig.subject_name}
                 onChange={(e) => setPaperConfig((p) => ({ ...p, subject_name: e.target.value }))}
-                className="w-full h-9 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+                className={`w-full h-9 px-2.5 text-xs border rounded-md ${uiInput}`}
               />
             </div>
           </div>
           <div>
-            <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+            <label className={`block text-[11px] font-semibold mb-1 ${uiLabel}`}>
               {isBn ? 'বিষয় কোড (ঐচ্ছিক)' : 'Subject Code (optional)'}
             </label>
             <input
@@ -2503,7 +2616,7 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
               value={paperConfig.subject_code}
               onChange={(e) => setPaperConfig((p) => ({ ...p, subject_code: e.target.value }))}
               placeholder="১০১"
-              className="w-full h-8 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+              className={`w-full h-8 px-2.5 text-xs border rounded-md ${uiInput}`}
             />
           </div>
         </div>
@@ -2511,18 +2624,18 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
         {/* 5. Time & Date */}
         <div className="grid grid-cols-2 gap-2">
           <div>
-            <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+            <label className={`block text-[11px] font-semibold mb-1 ${uiLabel}`}>
               {isBn ? 'সময়' : 'Duration'}
             </label>
             <input
               type="text"
               value={paperConfig.time_duration}
               onChange={(e) => setPaperConfig((p) => ({ ...p, time_duration: e.target.value }))}
-              className="w-full h-9 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+              className={`w-full h-9 px-2.5 text-xs border rounded-md ${uiInput}`}
             />
           </div>
           <div>
-            <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+            <label className={`block text-[11px] font-semibold mb-1 ${uiLabel}`}>
               {isBn ? 'তারিখ (ঐচ্ছিক)' : 'Exam Date'}
             </label>
             <input
@@ -2530,14 +2643,14 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
               value={paperConfig.exam_date || ''}
               onChange={(e) => setPaperConfig((p) => ({ ...p, exam_date: e.target.value }))}
               placeholder={`১৫/০৫/${toBnNum(phYear)}`}
-              className="w-full h-9 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+              className={`w-full h-9 px-2.5 text-xs border rounded-md ${uiInput}`}
             />
           </div>
         </div>
 
         {/* 6. Student Name / Roll Box Toggle */}
-        <label className="flex items-center justify-between px-3 py-2.5 bg-gray-50 border border-gray-200 rounded-lg cursor-pointer">
-          <span className="text-xs font-medium text-gray-800">
+        <label className={`flex items-center justify-between px-3 py-2.5 border rounded-lg cursor-pointer ${uiCard}`}>
+          <span className={`text-xs font-medium ${isDark ? 'text-slate-200' : 'text-gray-800'}`}>
             {isBn ? 'শিক্ষার্থীর নাম / রোল / শাখা বক্স' : 'Student Name / Roll Box'}
           </span>
           <input
@@ -2551,41 +2664,47 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
         </label>
 
         {/* Collapsible Advanced Design & Font Settings Accordion (Default Collapsed) */}
-        <div className="border border-[#E5E7EB] rounded-lg overflow-hidden">
+        <div className={`border rounded-lg overflow-hidden ${isDark ? 'border-slate-700' : 'border-[#E5E7EB]'}`}>
           <button
             type="button"
             onClick={() => setShowAdvancedSettings((v) => !v)}
-            className="w-full px-3 py-2.5 bg-gray-50 hover:bg-gray-100 flex items-center justify-between gap-2 text-left transition-colors"
+            className={`w-full px-3 py-2.5 flex items-center justify-between gap-2 text-left transition-colors ${
+              isDark ? 'bg-slate-800 hover:bg-slate-700/80' : 'bg-gray-50 hover:bg-gray-100'
+            }`}
           >
-            <span className="text-xs font-bold text-[#111827] flex items-center gap-1.5">
-              <SlidersHorizontal size={13} className="text-[#0F766E]" />
+            <span className={`text-xs font-bold flex items-center gap-1.5 ${uiHeading}`}>
+              <SlidersHorizontal size={13} className={isDark ? 'text-teal-400' : 'text-[#0F766E]'} />
               <span>{isBn ? 'অ্যাডভান্সড ডিজাইন ও ফন্ট সেটিংস' : 'Advanced Design & Font Settings'}</span>
             </span>
             {showAdvancedSettings ? (
-              <ChevronUp size={15} className="text-gray-500 shrink-0" />
+              <ChevronUp size={15} className={`shrink-0 ${isDark ? 'text-slate-400' : 'text-gray-500'}`} />
             ) : (
-              <ChevronDown size={15} className="text-gray-500 shrink-0" />
+              <ChevronDown size={15} className={`shrink-0 ${isDark ? 'text-slate-400' : 'text-gray-500'}`} />
             )}
           </button>
 
           {showAdvancedSettings && (
-            <div className="p-3 space-y-3 bg-white border-t border-[#E5E7EB]">
+            <div
+              className={`p-3 space-y-3 border-t ${
+                isDark ? 'bg-slate-900 border-slate-700' : 'bg-white border-[#E5E7EB]'
+              }`}
+            >
               {/* Notice Line */}
               <div>
-                <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+                <label className={`block text-[11px] font-semibold mb-1 ${uiLabel}`}>
                   {isBn ? 'বিশেষ দ্রষ্টব্য / নির্দেশনা' : 'Notice Line'}
                 </label>
                 <input
                   type="text"
                   value={paperConfig.notice_text || ''}
                   onChange={(e) => setPaperConfig((p) => ({ ...p, notice_text: e.target.value }))}
-                  className="w-full h-8 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+                  className={`w-full h-8 px-2.5 text-xs border rounded-md ${uiInput}`}
                 />
               </div>
 
               {/* Bismillah */}
               <div>
-                <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+                <label className={`block text-[11px] font-semibold mb-1 ${uiLabel}`}>
                   {isBn ? 'বিসমিল্লাহ' : 'Bismillah'}
                 </label>
                 <div className="grid grid-cols-3 gap-1">
@@ -2602,7 +2721,11 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
                       onClick={() => setPaperConfig((p) => ({ ...p, bismillah_type: opt.id }))}
                       className={`h-8 text-xs font-medium rounded border transition-colors ${
                         paperConfig.bismillah_type === opt.id
-                          ? 'bg-[#111827] text-white border-[#111827]'
+                          ? isDark
+                            ? 'bg-teal-600 text-white border-teal-600'
+                            : 'bg-[#111827] text-white border-[#111827]'
+                          : isDark
+                          ? 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700'
                           : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
                       }`}
                     >
@@ -2614,13 +2737,13 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
 
               {/* Bangla Press Font */}
               <div>
-                <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+                <label className={`block text-[11px] font-semibold mb-1 ${uiLabel}`}>
                   {isBn ? 'বাংলা প্রেস ফন্ট' : 'Bangla Press Font'}
                 </label>
                 <select
                   value={paperConfig.bangla_font || 'Kalpurush'}
                   onChange={(e) => setPaperConfig((p) => ({ ...p, bangla_font: e.target.value }))}
-                  className="w-full h-8 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+                  className={`w-full h-8 px-2.5 text-xs border rounded-md ${uiInput}`}
                 >
                   {BANGLA_PRESS_FONTS.map((f) => (
                     <option key={f.id} value={f.id}>
@@ -2632,13 +2755,13 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
 
               {/* Arabic Font */}
               <div>
-                <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+                <label className={`block text-[11px] font-semibold mb-1 ${uiLabel}`}>
                   {isBn ? 'আরবি ফন্ট' : 'Arabic Font'}
                 </label>
                 <select
                   value={paperConfig.arabic_font || 'Amiri'}
                   onChange={(e) => setPaperConfig((p) => ({ ...p, arabic_font: e.target.value }))}
-                  className="w-full h-8 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+                  className={`w-full h-8 px-2.5 text-xs border rounded-md ${uiInput}`}
                 >
                   {ARABIC_FONTS.map((f) => (
                     <option key={f.id} value={f.id}>
@@ -2650,7 +2773,7 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
 
               {/* Paper Size */}
               <div>
-                <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+                <label className={`block text-[11px] font-semibold mb-1 ${uiLabel}`}>
                   {isBn ? 'কাগজের মাপ' : 'Paper Size'}
                 </label>
                 <div className="grid grid-cols-2 gap-1.5">
@@ -2661,7 +2784,11 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
                       onClick={() => setPaperConfig((p) => ({ ...p, paper_size: sz }))}
                       className={`h-8 text-xs font-medium rounded border transition-colors ${
                         (paperConfig.paper_size || 'A4') === sz
-                          ? 'bg-[#111827] text-white border-[#111827]'
+                          ? isDark
+                            ? 'bg-teal-600 text-white border-teal-600'
+                            : 'bg-[#111827] text-white border-[#111827]'
+                          : isDark
+                          ? 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700'
                           : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
                       }`}
                     >
@@ -2674,7 +2801,7 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
               {/* Sliders */}
               <div className="space-y-2 pt-1">
                 <div>
-                  <div className="flex justify-between text-[11px] text-gray-600 mb-0.5 tabular-nums">
+                  <div className={`flex justify-between text-[11px] mb-0.5 tabular-nums ${uiLabel}`}>
                     <span>{isBn ? 'ফন্ট সাইজ' : 'Font Size'}</span>
                     <span>{locNum(paperConfig.font_size)}px</span>
                   </div>
@@ -2692,7 +2819,7 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
                 </div>
 
                 <div>
-                  <div className="flex justify-between text-[11px] text-gray-600 mb-0.5 tabular-nums">
+                  <div className={`flex justify-between text-[11px] mb-0.5 tabular-nums ${uiLabel}`}>
                     <span>{isBn ? 'লাইন স্পেস' : 'Line Height'}</span>
                     <span>{paperConfig.line_height.toFixed(1)}</span>
                   </div>
@@ -2710,7 +2837,7 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
                 </div>
 
                 <div>
-                  <div className="flex justify-between text-[11px] text-gray-600 mb-0.5 tabular-nums">
+                  <div className={`flex justify-between text-[11px] mb-0.5 tabular-nums ${uiLabel}`}>
                     <span>{isBn ? 'প্রশ্নের দূরত্ব' : 'Question Gap'}</span>
                     <span>{locNum(paperConfig.question_gap)}px</span>
                   </div>
@@ -2738,7 +2865,11 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
   // MAIN RENDER
   // ------------------------------------------------------------------
   return (
-    <div className="h-[100dvh] w-full flex flex-col overflow-hidden bg-[#F3F4F6] text-[#111827] select-none md:select-auto">
+    <div
+      className={`h-[100dvh] w-full flex flex-col overflow-hidden select-none md:select-auto ${
+        isDark ? 'bg-slate-950 text-slate-100' : 'bg-[#F3F4F6] text-[#111827]'
+      }`}
+    >
       {/* Dynamic @page size rule */}
       <style>{`
         @media print {
@@ -2750,24 +2881,30 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
       `}</style>
 
       {/* DESKTOP TOP BAR (52px, minimal editorial workspace) */}
-      <header className="no-print hidden md:flex items-center justify-between gap-3 h-[52px] px-4 bg-white border-b border-[#E5E7EB] shrink-0 z-30">
+      <header
+        className={`no-print hidden md:flex items-center justify-between gap-3 h-[52px] px-4 border-b shrink-0 z-30 ${uiSurface}`}
+      >
         {/* Left: Back + Title */}
         <div className="flex items-center gap-2.5 min-w-0 shrink-0">
           <button
             type="button"
             onClick={onBack}
-            className="h-8 w-8 rounded-md border border-[#E5E7EB] bg-white hover:bg-gray-50 flex items-center justify-center text-[#111827] transition-colors shrink-0"
+            className={`h-8 w-8 rounded-md border flex items-center justify-center transition-colors shrink-0 ${uiBtnSecondary}`}
             title={isBn ? 'ফিরে যান' : 'Back'}
           >
             <ArrowLeft size={16} />
           </button>
-          <span className="text-sm font-semibold text-[#111827] whitespace-nowrap">
+          <span className={`text-sm font-semibold whitespace-nowrap ${uiHeading}`}>
             {isBn ? 'প্রশ্নপত্র স্টুডিও' : 'Question Studio'}
           </span>
         </div>
 
         {/* Center: 3-Design Instant Segmented Control */}
-        <div className="flex items-center gap-1 p-1 bg-[#F3F4F6] rounded-lg border border-[#E5E7EB] shrink-0">
+        <div
+          className={`flex items-center gap-1 p-1 rounded-lg border shrink-0 ${
+            isDark ? 'bg-slate-800 border-slate-700' : 'bg-[#F3F4F6] border-[#E5E7EB]'
+          }`}
+        >
           {LAYOUT_DESIGNS.map((d) => {
             const isActive = activeDesign === d.id;
             return (
@@ -2778,7 +2915,11 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
                 title={d.descBn}
                 className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                   isActive
-                    ? 'bg-[#111827] text-white shadow-xs'
+                    ? isDark
+                      ? 'bg-teal-600 text-white shadow-xs'
+                      : 'bg-[#111827] text-white shadow-xs'
+                    : isDark
+                    ? 'text-slate-300 hover:text-white'
                     : 'text-[#4B5563] hover:text-[#111827]'
                 }`}
               >
@@ -2794,7 +2935,7 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
             type="button"
             onClick={handleUndo}
             disabled={historyPast.length === 0}
-            className="h-8 w-8 rounded-md border border-[#E5E7EB] bg-white hover:bg-gray-50 flex items-center justify-center text-[#4B5563] disabled:opacity-35 transition-colors"
+            className={`h-8 w-8 rounded-md border flex items-center justify-center disabled:opacity-35 transition-colors ${uiBtnSecondary}`}
             title="Undo (Ctrl+Z)"
           >
             <Undo2 size={14} />
@@ -2803,7 +2944,7 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
             type="button"
             onClick={handleRedo}
             disabled={historyFuture.length === 0}
-            className="h-8 w-8 rounded-md border border-[#E5E7EB] bg-white hover:bg-gray-50 flex items-center justify-center text-[#4B5563] disabled:opacity-35 transition-colors"
+            className={`h-8 w-8 rounded-md border flex items-center justify-center disabled:opacity-35 transition-colors ${uiBtnSecondary}`}
             title="Redo (Ctrl+Y)"
           >
             <Redo2 size={14} />
@@ -2813,9 +2954,9 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
             type="button"
             onClick={() => {
               setShuffleSeed((s) => s + 1);
-              showToast(isBn ? 'একই প্যাটার্নে নতুন সেট তৈরি হয়েছে' : 'New question set generated');
+              showToast(isBn ? 'একই প্যাটার্নে নতুন প্রশ্ন সেট তৈরি হয়েছে' : 'New question set generated');
             }}
-            className="h-8 px-2.5 rounded-md border border-[#E5E7EB] bg-white hover:bg-gray-50 text-xs font-medium text-[#111827] flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+            className={`h-8 px-2.5 rounded-md border text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${uiBtnSecondary}`}
             title={isBn ? 'একই প্যাটার্নে নতুন প্রশ্ন সেট তৈরি করুন' : 'Generate new set'}
           >
             <RefreshCw size={13} />
@@ -2827,8 +2968,10 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
             onClick={() => setShowAnswerKey((v) => !v)}
             className={`h-8 px-2.5 rounded-md border text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
               showAnswerKey
-                ? 'bg-[#111827] text-white border-[#111827]'
-                : 'bg-white text-[#111827] border-[#E5E7EB] hover:bg-gray-50'
+                ? isDark
+                  ? 'bg-teal-600 text-white border-teal-600'
+                  : 'bg-[#111827] text-white border-[#111827]'
+                : uiBtnSecondary
             }`}
             title={isBn ? 'উত্তরপত্র দেখুন / লুকান' : 'Toggle Answer Key'}
           >
@@ -2840,7 +2983,7 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
             type="button"
             onClick={handleSavePaper}
             disabled={isSaving}
-            className="h-8 px-2.5 rounded-md border border-[#E5E7EB] bg-white hover:bg-gray-50 text-xs font-medium text-[#111827] flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+            className={`h-8 px-2.5 rounded-md border text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${uiBtnSecondary}`}
           >
             {isSaving ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />}
             <span>{isBn ? 'সেভ' : 'Save'}</span>
@@ -2849,7 +2992,7 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
           <button
             type="button"
             onClick={handleExportWord}
-            className="h-8 px-2.5 rounded-md border border-[#E5E7EB] bg-white hover:bg-gray-50 text-xs font-medium text-[#111827] flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+            className={`h-8 px-2.5 rounded-md border text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${uiBtnSecondary}`}
           >
             <FileDown size={13} />
             <span>Word</span>
@@ -2867,21 +3010,25 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
       </header>
 
       {/* MOBILE TOP BAR (h-12) */}
-      <header className="no-print flex md:hidden items-center justify-between gap-2 h-12 px-3 bg-white border-b border-[#E5E7EB] shrink-0 z-30">
+      <header
+        className={`no-print flex md:hidden items-center justify-between gap-2 h-12 px-3 border-b shrink-0 z-30 ${uiSurface}`}
+      >
         <div className="flex items-center gap-2 min-w-0 flex-1">
           <button
             type="button"
             onClick={onBack}
-            className="w-9 h-9 rounded-md flex items-center justify-center text-[#111827] hover:bg-gray-100 shrink-0"
+            className={`w-9 h-9 rounded-md flex items-center justify-center shrink-0 ${
+              isDark ? 'text-slate-100 hover:bg-slate-800' : 'text-[#111827] hover:bg-gray-100'
+            }`}
             aria-label="Back"
           >
             <ArrowLeft size={18} />
           </button>
           <div className="min-w-0 flex-1">
-            <div className="text-xs font-semibold text-[#111827] truncate">
+            <div className={`text-xs font-semibold truncate ${uiHeading}`}>
               {paperConfig.subject_name || (isBn ? 'প্রশ্নপত্র স্টুডিও' : 'Question Studio')}
             </div>
-            <div className="text-[10px] text-[#4B5563] truncate">
+            <div className={`text-[10px] truncate ${uiMuted}`}>
               {paperConfig.class_name} · {locNum(totalPaperMarks)} {isBn ? 'নম্বর' : 'Marks'}
             </div>
           </div>
@@ -2898,7 +3045,7 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
 
       {/* MOBILE 3-DESIGN STRIP (Directly below Mobile Top Bar when on Paper tab) */}
       {mobileTab === 'paper' && (
-        <div className="no-print flex md:hidden items-center justify-between gap-1.5 px-2.5 py-1.5 bg-white border-b border-[#E5E7EB] shrink-0">
+        <div className={`no-print flex md:hidden items-center justify-between gap-1.5 px-2.5 py-1.5 border-b shrink-0 ${uiSurface}`}>
           <div className="flex items-center gap-1 flex-1 min-w-0">
             {LAYOUT_DESIGNS.map((d) => {
               const isActive = activeDesign === d.id;
@@ -2909,7 +3056,11 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
                   onClick={() => handleSwitchDesign(d.id)}
                   className={`flex-1 py-1.5 px-1.5 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap truncate ${
                     isActive
-                      ? 'bg-[#111827] text-white'
+                      ? isDark
+                        ? 'bg-teal-600 text-white'
+                        : 'bg-[#111827] text-white'
+                      : isDark
+                      ? 'bg-slate-800 text-slate-300'
                       : 'bg-[#F3F4F6] text-[#4B5563]'
                   }`}
                 >
@@ -2921,7 +3072,7 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
           <button
             type="button"
             onClick={() => setMobileZoomFit((v) => !v)}
-            className="px-2 py-1.5 text-[10px] font-medium rounded-md border border-gray-300 bg-white text-gray-700 whitespace-nowrap shrink-0"
+            className={`px-2 py-1.5 text-[10px] font-medium rounded-md border whitespace-nowrap shrink-0 ${uiBtnSecondary}`}
           >
             {mobileZoomFit ? '১০০%' : 'ফিট'}
           </button>
@@ -2931,14 +3082,18 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
       {/* WORKSPACE BODY */}
       <div className="flex-1 min-h-0 flex overflow-hidden relative">
         {/* DESKTOP LEFT PANEL (310px, 2 clean tabs) */}
-        <aside className="no-print hidden lg:flex flex-col w-[310px] bg-white border-r border-[#E5E7EB] shrink-0 h-full overflow-hidden">
-          <div className="grid grid-cols-2 border-b border-[#E5E7EB] shrink-0">
+        <aside className={`no-print hidden lg:flex flex-col w-[310px] border-r shrink-0 h-full overflow-hidden ${uiSurface}`}>
+          <div className={`grid grid-cols-2 border-b shrink-0 ${isDark ? 'border-slate-800' : 'border-[#E5E7EB]'}`}>
             <button
               type="button"
               onClick={() => setLeftTab('book')}
               className={`h-10 text-xs font-semibold flex items-center justify-center gap-1.5 border-b-2 transition-colors ${
                 leftTab === 'book'
-                  ? 'border-[#0F766E] text-[#0F766E]'
+                  ? isDark
+                    ? 'border-teal-400 text-teal-400'
+                    : 'border-[#0F766E] text-[#0F766E]'
+                  : isDark
+                  ? 'border-transparent text-slate-400 hover:text-slate-100'
                   : 'border-transparent text-[#4B5563] hover:text-[#111827]'
               }`}
             >
@@ -2950,7 +3105,11 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
               onClick={() => setLeftTab('settings')}
               className={`h-10 text-xs font-semibold flex items-center justify-center gap-1.5 border-b-2 transition-colors ${
                 leftTab === 'settings'
-                  ? 'border-[#0F766E] text-[#0F766E]'
+                  ? isDark
+                    ? 'border-teal-400 text-teal-400'
+                    : 'border-[#0F766E] text-[#0F766E]'
+                  : isDark
+                  ? 'border-transparent text-slate-400 hover:text-slate-100'
                   : 'border-transparent text-[#4B5563] hover:text-[#111827]'
               }`}
             >
@@ -2967,13 +3126,13 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
         <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
           {/* Mobile Non-Paper Panes */}
           {isMobile && mobileTab === 'book' && (
-            <div className="no-print flex-1 min-h-0 overflow-y-auto bg-white pb-6">
+            <div className={`no-print flex-1 min-h-0 overflow-y-auto pb-6 ${isDark ? 'bg-slate-900' : 'bg-white'}`}>
               {renderBookAndPatternPanel()}
             </div>
           )}
 
           {isMobile && mobileTab === 'settings' && (
-            <div className="no-print flex-1 min-h-0 overflow-y-auto bg-white pb-6">
+            <div className={`no-print flex-1 min-h-0 overflow-y-auto pb-6 ${isDark ? 'bg-slate-900' : 'bg-white'}`}>
               {renderSettingsPanel()}
             </div>
           )}
@@ -2982,12 +3141,18 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
           <div
             className={`${
               isMobile && mobileTab !== 'paper' ? 'hidden print:block' : 'flex-1'
-            } min-h-0 overflow-auto bg-[#F3F4F6] print:bg-white p-2.5 sm:p-5 md:p-6 print:p-0`}
+            } min-h-0 overflow-auto ${
+              isDark ? 'bg-slate-950' : 'bg-[#F3F4F6]'
+            } print:bg-white p-2.5 sm:p-5 md:p-6 print:p-0`}
           >
             {/* First-visit dismissible hint banner */}
             {showFirstVisitHint && (
               <div
-                className="no-print max-w-[794px] mx-auto mb-3 px-3 py-2 bg-teal-50 border border-teal-200 rounded-lg flex items-center justify-between gap-2 text-xs text-teal-900"
+                className={`no-print max-w-[794px] mx-auto mb-3 px-3 py-2 border rounded-lg flex items-center justify-between gap-2 text-xs ${
+                  isDark
+                    ? 'bg-teal-950/60 border-teal-800/70 text-teal-200'
+                    : 'bg-teal-50 border-teal-200 text-teal-900'
+                }`}
                 style={{ fontFamily: "'Hind Siliguri', sans-serif" }}
               >
                 <span className="leading-snug">
@@ -3005,7 +3170,9 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
                       // ignore storage errors
                     }
                   }}
-                  className="p-1 text-teal-700 hover:bg-teal-100 rounded shrink-0"
+                  className={`p-1 rounded shrink-0 ${
+                    isDark ? 'text-teal-300 hover:bg-teal-900/60' : 'text-teal-700 hover:bg-teal-100'
+                  }`}
                   aria-label="Dismiss hint"
                 >
                   <X size={14} />
@@ -3014,14 +3181,14 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
             )}
 
             {/* Tablet Quick Controls (md only where lg sidebar is hidden) */}
-            <div className="no-print hidden md:flex lg:hidden items-center gap-2 mb-4 max-w-[794px] mx-auto bg-white p-2.5 rounded-lg border border-[#E5E7EB]">
+            <div className={`no-print hidden md:flex lg:hidden items-center gap-2 mb-4 max-w-[794px] mx-auto p-2.5 rounded-lg border ${uiSurface}`}>
               <select
                 value={selectedBoardId}
                 onChange={(e) => {
                   setSelectedBoardId(e.target.value);
                   setSelectedClass('all');
                 }}
-                className="h-8 px-2 text-xs border border-gray-300 rounded bg-white text-gray-900 flex-1 min-w-0"
+                className={`h-8 px-2 text-xs border rounded flex-1 min-w-0 ${uiInput}`}
               >
                 {boardOptions.map((b) => (
                   <option key={b.id} value={b.id}>
@@ -3032,7 +3199,7 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
               <select
                 value={selectedBookId}
                 onChange={(e) => setSelectedBookId(e.target.value)}
-                className="h-8 px-2 text-xs border border-gray-300 rounded bg-white text-gray-900 flex-1 min-w-0"
+                className={`h-8 px-2 text-xs border rounded flex-1 min-w-0 ${uiInput}`}
               >
                 {filteredBooks.map((b) => (
                   <option key={b.id} value={b.id}>
@@ -3049,7 +3216,7 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
                     className={`h-8 px-2 text-xs font-medium rounded border ${
                       selectedMarks === m
                         ? 'bg-[#0F766E] text-white border-[#0F766E]'
-                        : 'bg-white text-gray-700 border-gray-300'
+                        : uiBtnSecondary
                     }`}
                   >
                     {locNum(m)}
@@ -3072,7 +3239,11 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
             >
               <div
                 id="paperSheet"
-                className="qb-print-sheet bg-white text-black shadow-sm border border-[#E5E7EB] print:shadow-none print:border-none relative"
+                className={`qb-print-sheet qb-paper-sheet bg-white text-black relative print:shadow-none print:border-none print:ring-0 ${
+                  isDark
+                    ? 'ring-1 ring-slate-700 shadow-2xl shadow-black/60'
+                    : 'shadow-sm border border-[#E5E7EB]'
+                }`}
                 style={{
                   width: `${paperBasePx}px`,
                   minHeight: paperConfig.paper_size === 'Legal' ? '1344px' : '1123px',
@@ -3124,42 +3295,54 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
                   </button>
 
                   {showAddSectionMenu && (
-                    <div className="absolute bottom-11 left-1/2 -translate-x-1/2 w-72 bg-white border border-gray-200 rounded-lg shadow-lg z-40 py-1.5 text-left">
-                      <div className="px-3 py-1 text-[11px] font-semibold text-gray-500 border-b border-gray-100 flex items-center justify-between">
+                    <div
+                      className={`absolute bottom-11 left-1/2 -translate-x-1/2 w-72 border rounded-lg shadow-lg z-40 py-1.5 text-left ${
+                        isDark ? 'bg-slate-900 border-slate-700' : 'bg-white border-gray-200'
+                      }`}
+                    >
+                      <div
+                        className={`px-3 py-1 text-[11px] font-semibold border-b flex items-center justify-between ${
+                          isDark ? 'text-slate-300 border-slate-800' : 'text-gray-500 border-gray-100'
+                        }`}
+                      >
                         <span>{isBn ? 'বইয়ের অবশিষ্ট বিভাগসমূহ' : 'Available Book Categories'}</span>
                         <button
                           type="button"
                           onClick={() => setShowAddSectionMenu(false)}
-                          className="text-gray-400 hover:text-gray-700"
+                          className={isDark ? 'text-slate-400 hover:text-slate-200' : 'text-gray-400 hover:text-gray-700'}
                         >
                           <X size={13} />
                         </button>
                       </div>
-                      <div className="max-h-48 overflow-y-auto divide-y divide-gray-50">
+                      <div className={`max-h-48 overflow-y-auto divide-y ${uiItemDivider}`}>
                         {remainingCategoriesToAdd.map((g) => (
                           <button
                             key={g.key}
                             type="button"
                             onClick={() => handleAddSectionFromGroup(g.key)}
-                            className="w-full px-3 py-2 text-xs text-gray-800 hover:bg-gray-50 flex items-center justify-between gap-2 text-left"
+                            className={`w-full px-3 py-2 text-xs flex items-center justify-between gap-2 text-left ${
+                              isDark ? 'text-slate-200 hover:bg-slate-800' : 'text-gray-800 hover:bg-gray-50'
+                            }`}
                           >
                             <span className="truncate">{g.displayTitle}</span>
-                            <span className="text-[11px] text-gray-500 shrink-0 tabular-nums">
+                            <span className={`text-[11px] shrink-0 tabular-nums ${isDark ? 'text-slate-400' : 'text-gray-500'}`}>
                               {locNum(g.questions.length)}
                             </span>
                           </button>
                         ))}
                         {remainingCategoriesToAdd.length === 0 && (
-                          <div className="px-3 py-2 text-xs text-gray-400">
+                          <div className={`px-3 py-2 text-xs ${isDark ? 'text-slate-400' : 'text-gray-400'}`}>
                             {isBn ? 'সব বিভাগ ইতিমধ্যে যুক্ত আছে' : 'All categories already added'}
                           </div>
                         )}
                       </div>
-                      <div className="border-t border-gray-100 pt-1 px-1.5">
+                      <div className={`border-t pt-1 px-1.5 ${isDark ? 'border-slate-800' : 'border-gray-100'}`}>
                         <button
                           type="button"
                           onClick={() => handleAddSectionFromGroup('custom')}
-                          className="w-full px-2.5 py-1.5 text-xs font-medium text-[#0F766E] hover:bg-teal-50 rounded flex items-center gap-1.5"
+                          className={`w-full px-2.5 py-1.5 text-xs font-medium rounded flex items-center gap-1.5 ${
+                            isDark ? 'text-teal-400 hover:bg-slate-800' : 'text-[#0F766E] hover:bg-teal-50'
+                          }`}
                         >
                           <Plus size={13} />
                           <span>{isBn ? 'কাস্টম বিভাগ তৈরি করুন' : 'Create Custom Section'}</span>
@@ -3175,12 +3358,20 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
       </div>
 
       {/* MOBILE STICKY BOTTOM NAVIGATION BAR (3 Clean Tabs: বই বাছুন | প্রশ্নপত্র | সেটিংস) */}
-      <nav className="no-print sticky bottom-0 grid md:hidden grid-cols-3 h-[60px] pb-[env(safe-area-inset-bottom,0px)] bg-white border-t border-[#E5E7EB] shadow-[0_-2px_10px_rgba(0,0,0,0.04)] shrink-0 z-30">
+      <nav
+        className={`no-print sticky bottom-0 grid md:hidden grid-cols-3 h-[60px] pb-[env(safe-area-inset-bottom,0px)] border-t shadow-[0_-2px_10px_rgba(0,0,0,0.04)] shrink-0 z-30 ${uiSurface}`}
+      >
         <button
           type="button"
           onClick={() => setMobileTab('book')}
           className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors active:scale-95 ${
-            mobileTab === 'book' ? 'text-[#0F766E] bg-teal-50/50 border-t-2 border-[#0F766E]' : 'text-[#4B5563] border-t-2 border-transparent'
+            mobileTab === 'book'
+              ? isDark
+                ? 'text-teal-400 bg-teal-950/40 border-t-2 border-teal-400'
+                : 'text-[#0F766E] bg-teal-50/50 border-t-2 border-[#0F766E]'
+              : isDark
+              ? 'text-slate-400 border-t-2 border-transparent'
+              : 'text-[#4B5563] border-t-2 border-transparent'
           }`}
         >
           <BookOpen size={18} />
@@ -3190,7 +3381,13 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
           type="button"
           onClick={() => setMobileTab('paper')}
           className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors active:scale-95 ${
-            mobileTab === 'paper' ? 'text-[#0F766E] bg-teal-50/50 border-t-2 border-[#0F766E]' : 'text-[#4B5563] border-t-2 border-transparent'
+            mobileTab === 'paper'
+              ? isDark
+                ? 'text-teal-400 bg-teal-950/40 border-t-2 border-teal-400'
+                : 'text-[#0F766E] bg-teal-50/50 border-t-2 border-[#0F766E]'
+              : isDark
+              ? 'text-slate-400 border-t-2 border-transparent'
+              : 'text-[#4B5563] border-t-2 border-transparent'
           }`}
         >
           <FileText size={18} />
@@ -3200,7 +3397,13 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
           type="button"
           onClick={() => setMobileTab('settings')}
           className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors active:scale-95 ${
-            mobileTab === 'settings' ? 'text-[#0F766E] bg-teal-50/50 border-t-2 border-[#0F766E]' : 'text-[#4B5563] border-t-2 border-transparent'
+            mobileTab === 'settings'
+              ? isDark
+                ? 'text-teal-400 bg-teal-950/40 border-t-2 border-teal-400'
+                : 'text-[#0F766E] bg-teal-50/50 border-t-2 border-[#0F766E]'
+              : isDark
+              ? 'text-slate-400 border-t-2 border-transparent'
+              : 'text-[#4B5563] border-t-2 border-transparent'
           }`}
         >
           <SlidersHorizontal size={18} />
@@ -3211,17 +3414,17 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
       {/* QUESTION BANK EXCHANGE / ADD DRAWER (Paginated at 25 items!) */}
       {pickerDrawer.open && (
         <div
-          className="no-print fixed inset-0 z-[220] bg-black/35 flex justify-end items-end md:items-stretch"
+          className="no-print fixed inset-0 z-[220] bg-black/50 flex justify-end items-end md:items-stretch"
           onClick={() => setPickerDrawer((p) => ({ ...p, open: false }))}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full md:w-[440px] h-[82dvh] md:h-full bg-white rounded-t-2xl md:rounded-none shadow-2xl border-l border-[#E5E7EB] flex flex-col overflow-hidden"
+            className={`w-full md:w-[440px] h-[82dvh] md:h-full rounded-t-2xl md:rounded-none shadow-2xl border-l flex flex-col overflow-hidden ${uiSurface}`}
           >
             {/* Drawer Header */}
-            <div className="px-4 py-3 border-b border-[#E5E7EB] flex items-center justify-between gap-2 shrink-0">
+            <div className={`px-4 py-3 border-b flex items-center justify-between gap-2 shrink-0 ${isDark ? 'border-slate-800' : 'border-[#E5E7EB]'}`}>
               <div className="min-w-0">
-                <h3 className="text-sm font-semibold text-[#111827] truncate">
+                <h3 className={`text-sm font-semibold truncate ${uiHeading}`}>
                   {pickerDrawer.mode === 'replace'
                     ? isBn
                       ? 'প্রশ্নব্যাংক থেকে প্রশ্ন বদলান'
@@ -3230,7 +3433,7 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
                     ? 'প্রশ্নব্যাংক থেকে প্রশ্ন যোগ করুন'
                     : 'Add Questions from Bank'}
                 </h3>
-                <p className="text-[11px] text-[#4B5563] truncate">
+                <p className={`text-[11px] truncate ${uiMuted}`}>
                   {pickerShowAllCategories
                     ? isBn
                       ? `সব ধরন (${locNum(pickerFilteredQuestions.length)}টি প্রশ্ন)`
@@ -3241,16 +3444,22 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
               <button
                 type="button"
                 onClick={() => setPickerDrawer((p) => ({ ...p, open: false }))}
-                className="w-8 h-8 rounded-md hover:bg-gray-100 flex items-center justify-center text-gray-600 shrink-0"
+                className={`w-8 h-8 rounded-md flex items-center justify-center shrink-0 ${
+                  isDark ? 'hover:bg-slate-800 text-slate-300' : 'hover:bg-gray-100 text-gray-600'
+                }`}
               >
                 <X size={16} />
               </button>
             </div>
 
             {/* Search & Category Scope Toggle */}
-            <div className="px-4 py-2.5 border-b border-[#E5E7EB] space-y-2 bg-gray-50 shrink-0">
+            <div
+              className={`px-4 py-2.5 border-b space-y-2 shrink-0 ${
+                isDark ? 'bg-slate-800/50 border-slate-800' : 'bg-gray-50 border-[#E5E7EB]'
+              }`}
+            >
               <div className="relative">
-                <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400" />
+                <Search size={14} className={`absolute left-2.5 top-1/2 -translate-y-1/2 ${isDark ? 'text-slate-400' : 'text-gray-400'}`} />
                 <input
                   type="text"
                   value={pickerSearch}
@@ -3259,11 +3468,11 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
                     setPickerLimit(DRAWER_PAGE_SIZE);
                   }}
                   placeholder={isBn ? 'প্রশ্ন খুঁজুন...' : 'Search questions...'}
-                  className="w-full h-8 pl-8 pr-3 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+                  className={`w-full h-8 pl-8 pr-3 text-xs border rounded-md ${uiInput}`}
                 />
               </div>
               <div className="flex items-center justify-between gap-2">
-                <label className="flex items-center gap-1.5 text-xs text-gray-700 cursor-pointer">
+                <label className={`flex items-center gap-1.5 text-xs cursor-pointer ${isDark ? 'text-slate-300' : 'text-gray-700'}`}>
                   <input
                     type="checkbox"
                     checked={pickerShowAllCategories}
@@ -3290,9 +3499,9 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
             </div>
 
             {/* Paginated Question List (max pickerLimit rows) */}
-            <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-gray-100">
+            <div className={`flex-1 min-h-0 overflow-y-auto divide-y ${uiItemDivider}`}>
               {pickerFilteredQuestions.length === 0 ? (
-                <div className="p-8 text-center text-xs text-gray-500">
+                <div className={`p-8 text-center text-xs ${isDark ? 'text-slate-400' : 'text-gray-500'}`}>
                   {isBn ? 'কোনো প্রশ্ন পাওয়া যায়নি।' : 'No matching questions found.'}
                 </div>
               ) : (
@@ -3303,9 +3512,9 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
                     return (
                       <div
                         key={q.id}
-                        className={`p-3 flex items-start gap-2.5 hover:bg-gray-50 transition-colors ${
-                          isUsed ? 'opacity-65' : ''
-                        }`}
+                        className={`p-3 flex items-start gap-2.5 transition-colors ${
+                          isDark ? 'hover:bg-slate-800/70' : 'hover:bg-gray-50'
+                        } ${isUsed ? 'opacity-65' : ''}`}
                       >
                         {pickerDrawer.mode === 'add' && (
                           <input
@@ -3326,11 +3535,11 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
                           onClick={() => handlePickerSelectSingle(q)}
                           className="flex-1 min-w-0 cursor-pointer"
                         >
-                          <div className="text-xs text-[#111827] leading-relaxed break-words">
+                          <div className={`text-xs leading-relaxed break-words ${uiHeading}`}>
                             {q.question_text}
                           </div>
                           {q.options && q.options.length > 0 && (
-                            <div className="mt-1 text-[11px] text-gray-600 flex flex-wrap gap-x-3">
+                            <div className={`mt-1 text-[11px] flex flex-wrap gap-x-3 ${uiLabel}`}>
                               {q.options.map((o, oi) => (
                                 <span key={oi}>
                                   ({toBnNum(oi + 1)}) {o}
@@ -3338,12 +3547,12 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
                               ))}
                             </div>
                           )}
-                          <div className="mt-1 text-[11px] text-gray-400 flex items-center gap-2">
+                          <div className={`mt-1 text-[11px] flex items-center gap-2 ${isDark ? 'text-slate-400' : 'text-gray-400'}`}>
                             <span className="truncate">{q.category_type}</span>
                             {isUsed && (
                               <>
                                 <span>·</span>
-                                <span className="text-[#0F766E] font-medium">
+                                <span className={`font-medium ${isDark ? 'text-teal-400' : 'text-[#0F766E]'}`}>
                                   {isBn ? 'প্রশ্নপত্রে আছে' : 'On paper'}
                                 </span>
                               </>
@@ -3353,7 +3562,11 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
                         <button
                           type="button"
                           onClick={() => handlePickerSelectSingle(q)}
-                          className="px-2.5 py-1 text-[11px] font-medium rounded border border-gray-300 bg-white hover:border-[#0F766E] hover:text-[#0F766E] shrink-0 whitespace-nowrap"
+                          className={`px-2.5 py-1 text-[11px] font-medium rounded border shrink-0 whitespace-nowrap ${
+                            isDark
+                              ? 'border-slate-600 bg-slate-800 text-slate-200 hover:border-teal-400 hover:text-teal-300'
+                              : 'border-gray-300 bg-white text-gray-800 hover:border-[#0F766E] hover:text-[#0F766E]'
+                          }`}
                         >
                           {pickerDrawer.mode === 'replace'
                             ? isBn
@@ -3372,7 +3585,11 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
                       <button
                         type="button"
                         onClick={() => setPickerLimit((l) => l + DRAWER_PAGE_SIZE)}
-                        className="px-4 py-1.5 text-xs font-medium text-[#0F766E] bg-teal-50 hover:bg-teal-100 rounded-md"
+                        className={`px-4 py-1.5 text-xs font-medium rounded-md ${
+                          isDark
+                            ? 'text-teal-300 bg-teal-950/60 hover:bg-teal-900/60'
+                            : 'text-[#0F766E] bg-teal-50 hover:bg-teal-100'
+                        }`}
                       >
                         {isBn
                           ? `আরও দেখুন (বাকি ${toBnNum(pickerFilteredQuestions.length - pickerLimit)}টি)`
@@ -3390,28 +3607,30 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
       {/* SAVED PAPERS MODAL */}
       {showSavedModal && (
         <div
-          className="no-print fixed inset-0 z-[230] bg-black/40 flex items-center justify-center p-4"
+          className="no-print fixed inset-0 z-[230] bg-black/50 flex items-center justify-center p-4"
           onClick={() => setShowSavedModal(false)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg bg-white rounded-xl shadow-xl border border-[#E5E7EB] overflow-hidden flex flex-col max-h-[80dvh]"
+            className={`w-full max-w-lg rounded-xl shadow-xl border overflow-hidden flex flex-col max-h-[80dvh] ${uiSurface}`}
           >
-            <div className="px-4 py-3 border-b border-[#E5E7EB] flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-[#111827]">
+            <div className={`px-4 py-3 border-b flex items-center justify-between ${isDark ? 'border-slate-800' : 'border-[#E5E7EB]'}`}>
+              <h3 className={`text-sm font-semibold ${uiHeading}`}>
                 {isBn ? 'সংরক্ষিত প্রশ্নপত্রসমূহ' : 'Saved Exam Papers'}
               </h3>
               <button
                 type="button"
                 onClick={() => setShowSavedModal(false)}
-                className="w-8 h-8 rounded-md hover:bg-gray-100 flex items-center justify-center text-gray-500"
+                className={`w-8 h-8 rounded-md flex items-center justify-center ${
+                  isDark ? 'hover:bg-slate-800 text-slate-400' : 'hover:bg-gray-100 text-gray-500'
+                }`}
               >
                 <X size={16} />
               </button>
             </div>
-            <div className="flex-1 overflow-y-auto divide-y divide-gray-100">
+            <div className={`flex-1 overflow-y-auto divide-y ${uiItemDivider}`}>
               {savedPapers.length === 0 ? (
-                <div className="p-8 text-center text-xs text-gray-500">
+                <div className={`p-8 text-center text-xs ${isDark ? 'text-slate-400' : 'text-gray-500'}`}>
                   {isBn
                     ? 'এখনো কোনো প্রশ্নপত্র সংরক্ষণ করা হয়নি।'
                     : 'No saved papers yet.'}
@@ -3420,16 +3639,18 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
                 savedPapers.map((p) => (
                   <div
                     key={p.id}
-                    className="px-4 py-3 flex items-center justify-between gap-3 hover:bg-gray-50"
+                    className={`px-4 py-3 flex items-center justify-between gap-3 ${
+                      isDark ? 'hover:bg-slate-800/70' : 'hover:bg-gray-50'
+                    }`}
                   >
                     <div
                       onClick={() => handleLoadSavedPaper(p)}
                       className="min-w-0 flex-1 cursor-pointer"
                     >
-                      <div className="text-xs font-semibold text-[#111827] truncate">
+                      <div className={`text-xs font-semibold truncate ${uiHeading}`}>
                         {p.title || p.subject_name}
                       </div>
-                      <div className="text-[11px] text-gray-500 mt-0.5">
+                      <div className={`text-[11px] mt-0.5 ${isDark ? 'text-slate-400' : 'text-gray-500'}`}>
                         {p.class_name} · {locNum(p.total_marks)} {isBn ? 'নম্বর' : 'Marks'} ·{' '}
                         {p.time_duration}
                       </div>
@@ -3438,14 +3659,20 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
                       <button
                         type="button"
                         onClick={() => handleLoadSavedPaper(p)}
-                        className="px-2.5 py-1 text-xs font-medium text-[#0F766E] border border-teal-200 bg-teal-50/70 hover:bg-teal-50 rounded"
+                        className={`px-2.5 py-1 text-xs font-medium border rounded ${
+                          isDark
+                            ? 'text-teal-300 border-teal-700 bg-teal-950/60 hover:bg-teal-900/60'
+                            : 'text-[#0F766E] border-teal-200 bg-teal-50/70 hover:bg-teal-50'
+                        }`}
                       >
                         {isBn ? 'খুলুন' : 'Open'}
                       </button>
                       <button
                         type="button"
                         onClick={() => handleDeleteSavedPaper(p.id)}
-                        className="p-1.5 text-red-600 hover:bg-red-50 rounded"
+                        className={`p-1.5 text-red-500 rounded ${
+                          isDark ? 'hover:bg-red-950/60' : 'hover:bg-red-50'
+                        }`}
                         title={isBn ? 'মুছুন' : 'Delete'}
                       >
                         <Trash2 size={14} />
@@ -3462,21 +3689,25 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
       {/* PRO UPGRADE MODAL (Preserved intact) */}
       {showProModal && (
         <div
-          className="no-print fixed inset-0 z-[250] bg-black/45 flex items-center justify-center p-4"
+          className="no-print fixed inset-0 z-[250] bg-black/55 flex items-center justify-center p-4"
           onClick={() => setShowProModal(false)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm bg-white rounded-xl p-6 shadow-2xl border border-[#E5E7EB] text-center space-y-4"
+            className={`w-full max-w-sm rounded-xl p-6 shadow-2xl border text-center space-y-4 ${uiSurface}`}
           >
-            <div className="w-11 h-11 rounded-full bg-amber-50 text-amber-600 mx-auto flex items-center justify-center">
+            <div
+              className={`w-11 h-11 rounded-full mx-auto flex items-center justify-center ${
+                isDark ? 'bg-amber-950/70 text-amber-400' : 'bg-amber-50 text-amber-600'
+              }`}
+            >
               <Crown size={22} />
             </div>
             <div className="space-y-1">
-              <h3 className="text-base font-semibold text-[#111827]">
+              <h3 className={`text-base font-semibold ${uiHeading}`}>
                 {isBn ? 'প্রো সাবস্ক্রিপশন প্রয়োজন' : 'Pro Subscription Required'}
               </h3>
-              <p className="text-xs text-[#4B5563] leading-relaxed">
+              <p className={`text-xs leading-relaxed ${uiMuted}`}>
                 {isBn
                   ? `${proModalReason || 'এই সুবিধাটি'} ব্যবহার করতে আপনার প্রতিষ্ঠানের সাবস্ক্রিপশন সক্রিয় করুন।`
                   : 'Please activate your institution subscription to print, export, or save question papers.'}
@@ -3486,7 +3717,7 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
               <button
                 type="button"
                 onClick={() => setShowProModal(false)}
-                className="flex-1 h-9 text-xs font-medium border border-gray-300 rounded-md text-gray-700 hover:bg-gray-50"
+                className={`flex-1 h-9 text-xs font-medium border rounded-md ${uiBtnSecondary}`}
               >
                 {isBn ? 'পরে দেখব' : 'Later'}
               </button>
@@ -3507,7 +3738,11 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
 
       {/* SUBTLE TOAST NOTIFICATION */}
       {toastMsg && (
-        <div className="no-print fixed bottom-16 md:bottom-5 left-1/2 -translate-x-1/2 z-[240] bg-[#111827] text-white px-3.5 py-2 rounded-lg shadow-lg text-xs font-medium flex items-center gap-2 whitespace-nowrap">
+        <div
+          className={`no-print fixed bottom-16 md:bottom-5 left-1/2 -translate-x-1/2 z-[240] px-3.5 py-2 rounded-lg shadow-lg text-xs font-medium flex items-center gap-2 whitespace-nowrap ${
+            isDark ? 'bg-slate-800 text-slate-100 border border-slate-700' : 'bg-[#111827] text-white'
+          }`}
+        >
           <Check size={14} className="text-emerald-400 shrink-0" />
           <span>{toastMsg}</span>
         </div>
