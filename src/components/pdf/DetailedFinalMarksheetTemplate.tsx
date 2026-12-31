@@ -370,6 +370,10 @@ export const DetailedFinalMarksheetTemplate: React.FC<DetailedFinalMarksheetProp
   const resolvedFatherName =
     (extraFields.father_name || (student as any)?.father_name || "").trim() || "-";
   const resolvedMotherName = (student?.mother_name || "").trim() || "-";
+  const resolvedSection =
+    ((student as any)?.section || '').trim() ||
+    (extraFields?.department || '').trim() ||
+    ((student as any)?.department || '').trim();
 
   const sessionYear = React.useMemo(() => {
     let yr =
@@ -691,7 +695,7 @@ export const DetailedFinalMarksheetTemplate: React.FC<DetailedFinalMarksheetProp
                 <span className="w-[74px] text-slate-600 font-bold text-[10.5px] shrink-0 whitespace-nowrap">{t.class}</span>
                 <span className="text-slate-400 font-bold mx-1">:</span>
                 <span className="flex-1 font-bold text-slate-900 whitespace-normal break-words leading-tight min-w-0">
-                  {student?.classes?.class_name || student?.class_name || "-"}
+                  {`${student?.classes?.class_name || student?.class_name || "-"}${resolvedSection ? ` (${resolvedSection})` : ""}`}
                 </span>
               </div>
               <div className="flex items-center">

@@ -98,6 +98,12 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
   const [examToDelete, setExamToDelete] = useState<string | null>(null);
   const [subjectToDelete, setSubjectToDelete] = useState<string | null>(null);
   const [selectedResultTemplate, setSelectedResultTemplate] = useState<'classic' | 'premium'>('classic');
+  const [resultSheetSection, setResultSheetSection] = useState('');
+  const [resultSheetGroup, setResultSheetGroup] = useState('');
+  const resultSheetSectionRef = useRef('');
+  const resultSheetGroupRef = useRef('');
+  resultSheetSectionRef.current = resultSheetSection;
+  resultSheetGroupRef.current = resultSheetGroup;
   const [marksheetLayoutMode, setMarksheetLayoutMode] = useState<'a4_one' | 'a4_two'>('a4_one');
   const [showDownloadLangModal, setShowDownloadLangModal] = useState(false);
   const [downloadAction, setDownloadAction] = useState<((lang: 'en' | 'bn', templateId?: 'classic' | 'premium', layoutMode?: 'a4_two' | 'a4_one') => Promise<void>) | null>(null);
@@ -2704,7 +2710,9 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
         ...selectedExam,
         class_id: targetClassId,
         result_engine: resolvedPdfEngine.effectiveEngine,
-        is_befaq: resolvedPdfEngine.isBefaq
+        is_befaq: resolvedPdfEngine.isBefaq,
+        section: resultSheetSectionRef.current.trim() || undefined,
+        group: resultSheetGroupRef.current.trim() || undefined,
       };
 
       await generateClassResultPDF(
@@ -5703,6 +5711,61 @@ const previewLogoSize = isClassMode ? 'w-[68px] h-[68px]' : 'w-[88px] h-[88px]';
                                       </div>
                                   </button>
                               </div>
+                              {selectedResultTemplate === 'premium' && (() => {
+                                  const availableSections = Array.from(
+                                      new Set(
+                                          students
+                                              .map((st: any) => String(st?.section || '').trim())
+                                              .filter(Boolean)
+                                      )
+                                  );
+                                  return (
+                                      <div className="pt-2 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                          <div className="space-y-1">
+                                              <label className="text-[10px] font-bold text-slate-600 dark:text-slate-300 block px-0.5">
+                                                  {lang === 'bn' ? 'শাখা (ঐচ্ছিক)' : 'Section (Optional)'}
+                                              </label>
+                                              <input
+                                                  type="text"
+                                                  value={resultSheetSection}
+                                                  onChange={(e) => setResultSheetSection(e.target.value)}
+                                                  placeholder={lang === 'bn' ? 'যেমন: ক, বালিকা (ফাঁকা রাখলে অটো)' : 'e.g. A, Girls (auto if blank)'}
+                                                  className="w-full h-9 px-2.5 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                                              />
+                                              {availableSections.length > 0 && (
+                                                  <div className="flex flex-wrap gap-1 pt-0.5">
+                                                      {availableSections.map((sec) => (
+                                                          <button
+                                                              key={sec}
+                                                              type="button"
+                                                              onClick={() => setResultSheetSection(sec)}
+                                                              className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border transition-colors ${
+                                                                  resultSheetSection.trim() === sec
+                                                                      ? 'bg-blue-600 text-white border-blue-600'
+                                                                      : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-blue-50 dark:hover:bg-blue-900/30'
+                                                              }`}
+                                                          >
+                                                              {sec}
+                                                          </button>
+                                                      ))}
+                                                  </div>
+                                              )}
+                                          </div>
+                                          <div className="space-y-1">
+                                              <label className="text-[10px] font-bold text-slate-600 dark:text-slate-300 block px-0.5">
+                                                  {lang === 'bn' ? 'বিভাগ (ঐচ্ছিক)' : 'Group (Optional)'}
+                                              </label>
+                                              <input
+                                                  type="text"
+                                                  value={resultSheetGroup}
+                                                  onChange={(e) => setResultSheetGroup(e.target.value)}
+                                                  placeholder={lang === 'bn' ? 'যেমন: নূরানী, হিফজ, বিজ্ঞান' : 'e.g. Science, Noorani'}
+                                                  className="w-full h-9 px-2.5 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                                              />
+                                          </div>
+                                      </div>
+                                  );
+                              })()}
                           </div>
                       )}
 

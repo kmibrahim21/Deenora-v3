@@ -52,6 +52,10 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
   const extraFields = extractStudentExtraFields(student);
   const resolvedFatherName = (extraFields.father_name || (student as any)?.father_name || "").trim() || "-";
   const resolvedMotherName = (student?.mother_name || "").trim() || "-";
+  const resolvedSection =
+    ((student as any)?.section || '').trim() ||
+    (extraFields?.department || '').trim() ||
+    ((student as any)?.department || '').trim();
 
   const toBnNum = (n: number | string) => isBangla ? String(n).replace(/\d/g, d => '০১২৩৪৫৬৭৮৯'[Number(d)]) : String(n);
 
@@ -440,6 +444,13 @@ export const ResultSheetTemplate: React.FC<ResultSheetProps> = ({
                 <span className="text-slate-400 font-bold mx-1">:</span>
                 <span className="flex-1 font-black text-slate-900 text-[14px]">{toBnNum(student.registration_number || '-')}</span>
               </div>
+              {resolvedSection && (
+                <div className="flex items-start">
+                  <span className="w-[66px] whitespace-nowrap text-slate-600 font-bold uppercase text-[11px] shrink-0 leading-tight">{t.section}</span>
+                  <span className="text-slate-400 font-bold mx-1">:</span>
+                  <span className="flex-1 font-black text-slate-900 text-[13.5px] whitespace-normal break-words leading-snug min-w-0">{resolvedSection}</span>
+                </div>
+              )}
             </div>
           </div>
 

@@ -87,7 +87,7 @@ export const PremiumResultSheetTemplate: React.FC<PremiumResultSheetProps> = ({
     academicYear: isBangla ? 'শিক্ষাবর্ষ' : 'Academic Year',
     annualExam: isBangla ? 'বার্ষিক পরীক্ষা' : 'Annual Examination',
     class: isBangla ? 'শ্রেণি' : 'Class',
-    section: isBangla ? ' শাখা' : 'Section',
+    section: isBangla ? 'শাখা' : 'Section',
     group: isBangla ? 'বিভাগ' : 'Group',
     exam: isBangla ? 'পরীক্ষা' : 'Exam',
     subjects: isBangla ? 'বিষয়সমূহ' : 'Subjects',
@@ -577,20 +577,47 @@ export const PremiumResultSheetTemplate: React.FC<PremiumResultSheetProps> = ({
                   numStudentsOnPage > 22 ? 'p-2 mb-2 text-[10.5px]' : 'p-2.5 mb-3 text-[12px]'
                 } flex justify-between items-center shadow-sm`}>
                   {/* Left Column */}
-                  <div className="space-y-0.5 w-1/3">
-                    <div className="flex items-center gap-1">
-                      <span className="font-extrabold text-[#1E3A8A] w-12">{t.class}</span>
-                      <span className="font-bold text-slate-800">: {exam?.classes?.class_name || exam?.class_name || 'All'}</span>
-                    </div>
-                    <div className="flex items-center gap-1">
-                      <span className="font-extrabold text-[#1E3A8A] w-12">{t.section}</span>
-                      <span className="font-bold text-slate-800">: {exam?.section || 'A'}</span>
-                    </div>
-                    <div className="flex items-center gap-1">
-                      <span className="font-extrabold text-[#1E3A8A] w-12">{t.group}</span>
-                      <span className="font-bold text-slate-800">: {exam?.group || 'General'}</span>
-                    </div>
-                  </div>
+                  {(() => {
+                    const explicitSection = String(exam?.section || '').trim();
+                    const detectedSections = explicitSection
+                      ? []
+                      : Array.from(
+                          new Set(
+                            students
+                              .map((s) => String((s as any)?.section || '').trim())
+                              .filter(Boolean)
+                          )
+                        );
+                    const resolvedSection =
+                      explicitSection ||
+                      (detectedSections.length === 1
+                        ? detectedSections[0]
+                        : detectedSections.length >= 2 && detectedSections.length <= 3
+                        ? detectedSections.join(', ')
+                        : '');
+                    const resolvedGroup = String(exam?.group || '').trim();
+
+                    return (
+                      <div className="space-y-0.5 w-1/3 flex flex-col justify-center">
+                        <div className="flex items-center gap-1">
+                          <span className="font-extrabold text-[#1E3A8A] w-12 shrink-0">{t.class}</span>
+                          <span className="font-bold text-slate-800">: {exam?.classes?.class_name || exam?.class_name || 'All'}</span>
+                        </div>
+                        {resolvedSection && (
+                          <div className="flex items-center gap-1">
+                            <span className="font-extrabold text-[#1E3A8A] w-12 shrink-0">{t.section}</span>
+                            <span className="font-bold text-slate-800">: {resolvedSection}</span>
+                          </div>
+                        )}
+                        {resolvedGroup && (
+                          <div className="flex items-center gap-1">
+                            <span className="font-extrabold text-[#1E3A8A] w-12 shrink-0">{t.group}</span>
+                            <span className="font-bold text-slate-800">: {resolvedGroup}</span>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {/* Center Column */}
                   <div className="space-y-0.5 w-2/5 border-x border-slate-200 px-2">

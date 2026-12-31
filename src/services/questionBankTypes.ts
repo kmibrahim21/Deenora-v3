@@ -78,7 +78,14 @@ export interface PaperConfig {
   question_gap: number; // 2 to 18
   border_style: 'none' | 'single' | 'double';
   style_preset: 'noorani' | 'befaq' | 'worksheet' | 'compact' | 'custom';
-  layout_design?: 'standard' | 'two_col_press' | 'madrasah_border';
+  layout_design?:
+    | 'standard'
+    | 'box_header'
+    | 'color_banner'
+    | 'two_col_press'
+    | 'model_test'
+    | 'madrasah_border'
+    | 'minimal_clear';
   pattern_id?: string;
   exam_date?: string;
   notice_text?: string;
@@ -86,6 +93,10 @@ export interface PaperConfig {
   arabic_font?: string;
   english_font?: string;
   paper_size?: 'A4' | 'Legal';
+  accent_color?: string;
+  show_logo?: boolean;
+  question_set?: 'ক' | 'খ' | 'গ' | 'ঘ' | 'none';
+  print_bw_mode?: boolean;
 }
 
 export interface QBSavedPaper {

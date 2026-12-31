@@ -205,6 +205,7 @@ const PublicMarksheetModal = forwardRef<PublicMarksheetHandle, PublicMarksheetMo
         photo_url: isSafeImageSrc(result.photo_url) ? result.photo_url : null,
         classes: { class_name: result.class_name || '' },
         class_name: result.class_name || '',
+        section: (result as any).section || result.department || '',
         attendance: result.attendance || 'N/A',
         merit_position: result.merit_position ?? '-',
         gpa: isDivisionSystem ? `${result.percentage}%` : result.gpa,

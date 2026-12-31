@@ -13,6 +13,7 @@ import {
   FolderOpen,
   ListFilter,
   Loader2,
+  Palette,
   Pencil,
   Plus,
   Printer,
@@ -149,7 +150,46 @@ function getDefaultPaperConfig(madrasah: Institution | null): PaperConfig {
     arabic_font: 'Amiri',
     english_font: 'Times New Roman',
     paper_size: 'A4',
+    accent_color: '#0F766E',
+    show_logo: Boolean(madrasah?.logo_url),
+    question_set: 'none',
+    print_bw_mode: false,
   };
+}
+
+const ACCENT_COLOR_PRESETS: Array<{ id: string; labelBn: string; labelEn: string }> = [
+  { id: '#111827', labelBn: 'কালো', labelEn: 'Charcoal' },
+  { id: '#0F766E', labelBn: 'টিল', labelEn: 'Teal' },
+  { id: '#1D4ED8', labelBn: 'নীল', labelEn: 'Blue' },
+  { id: '#4338CA', labelBn: 'ইন্ডিগো', labelEn: 'Indigo' },
+  { id: '#047857', labelBn: 'সবুজ', labelEn: 'Emerald' },
+  { id: '#991B1B', labelBn: 'মেরুন', labelEn: 'Crimson' },
+  { id: '#7C3AED', labelBn: 'বেগুনি', labelEn: 'Violet' },
+];
+
+type QuestionSetId = 'none' | 'ক' | 'খ' | 'গ' | 'ঘ';
+
+const QUESTION_SET_OPTIONS: Array<{ id: QuestionSetId; labelBn: string; labelEn: string }> = [
+  { id: 'none', labelBn: 'নেই', labelEn: 'None' },
+  { id: 'ক', labelBn: 'ক', labelEn: 'A' },
+  { id: 'খ', labelBn: 'খ', labelEn: 'B' },
+  { id: 'গ', labelBn: 'গ', labelEn: 'C' },
+  { id: 'ঘ', labelBn: 'ঘ', labelEn: 'D' },
+];
+
+function seededHash(input: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i += 1) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function splitSectionNumberPrefix(title: string): { prefix: string; rest: string } {
+  const m = String(title || '').match(/^([০-৯0-9ক-হA-Za-z]+[.)।:])\s+(.*)$/);
+  if (m) return { prefix: m[1], rest: m[2] };
+  return { prefix: '', rest: String(title || '') };
 }
 
 function formatMcqIndex(idx: number, isEnglish: boolean, isRtl: boolean): string {
@@ -295,6 +335,7 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
 
   const [showAddSectionMenu, setShowAddSectionMenu] = useState(false);
   const [showSavedModal, setShowSavedModal] = useState(false);
+  const [showDesignModal, setShowDesignModal] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   // Refs for race-condition safety & stable layout_design access
@@ -589,6 +630,10 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
       bangla_font: prev.bangla_font || 'Kalpurush',
       arabic_font: prev.arabic_font || 'Amiri',
       paper_size: prev.paper_size || 'A4',
+      accent_color: prev.accent_color || '#0F766E',
+      show_logo: prev.show_logo ?? Boolean(madrasah?.logo_url),
+      question_set: prev.question_set || 'none',
+      print_bw_mode: Boolean(prev.print_bw_mode),
     }));
     setHistoryPast([]);
     setHistoryFuture([]);
@@ -1156,6 +1201,10 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
       ...saved.paper_config,
       layout_design: saved.paper_config?.layout_design || 'standard',
       bangla_font: saved.paper_config?.bangla_font || 'Kalpurush',
+      accent_color: saved.paper_config?.accent_color || '#0F766E',
+      show_logo: saved.paper_config?.show_logo ?? Boolean(madrasah?.logo_url),
+      question_set: saved.paper_config?.question_set || 'none',
+      print_bw_mode: Boolean(saved.paper_config?.print_bw_mode),
     });
     setSections(saved.sections_data || []);
     setShowSavedModal(false);
@@ -1169,13 +1218,79 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
     showToast(isBn ? 'সংরক্ষিত প্রশ্নপত্র মুছে ফেলা হয়েছে' : 'Deleted saved paper');
   };
 
+  // Layout Design, Color, Logo & Lossless Deterministic 4-Set Shuffler
+  const activeDesign: LayoutDesignId = paperConfig.layout_design || 'standard';
+  const activeDesignMeta = useMemo(
+    () => LAYOUT_DESIGNS.find((d) => d.id === activeDesign) || LAYOUT_DESIGNS[0],
+    [activeDesign]
+  );
+  const activeSet: QuestionSetId = paperConfig.question_set || 'none';
+  const isSetShuffled = activeSet !== 'none';
+  const isBwMode = Boolean(paperConfig.print_bw_mode);
+  const effectiveAccent = isBwMode ? '#000000' : paperConfig.accent_color || '#0F766E';
+  const showLogoOnPaper = Boolean(paperConfig.show_logo && madrasah?.logo_url);
+
+  const displayedSections = useMemo(() => {
+    if (activeSet === 'none') return sections;
+    return sections.map((sec) => {
+      if (sec.questions.length <= 1) return sec;
+      const ordered = [...sec.questions].sort((a, b) => {
+        const ha = seededHash(`${activeSet}:${sec.id}:${a.id}`);
+        const hb = seededHash(`${activeSet}:${sec.id}:${b.id}`);
+        return ha - hb;
+      });
+      return { ...sec, questions: ordered };
+    });
+  }, [sections, activeSet]);
+
+  const handleSwitchDesign = (design: LayoutDesignId) => {
+    setPaperConfig((prev) => ({
+      ...prev,
+      layout_design: design,
+      bismillah_type:
+        design === 'madrasah_border' && prev.bismillah_type === 'none'
+          ? 'arabic'
+          : prev.bismillah_type,
+    }));
+  };
+
+  const handleSelectQuestionSet = useCallback(
+    (nextSet: QuestionSetId) => {
+      setPaperConfig((prev) => ({ ...prev, question_set: nextSet }));
+      showToast(
+        nextSet === 'none'
+          ? isBn
+            ? 'মূল প্রশ্নের ক্রম ফেরত আনা হয়েছে'
+            : 'Restored original order'
+          : isBn
+          ? `সেট: ${nextSet} — প্রশ্নের ক্রম সাজানো হয়েছে`
+          : `Set ${nextSet} ordering applied`
+      );
+    },
+    [isBn, showToast]
+  );
+
+  const handleCycleQuestionSet = useCallback(() => {
+    const order: QuestionSetId[] = ['none', 'ক', 'খ', 'গ', 'ঘ'];
+    const curIdx = order.indexOf(activeSet);
+    const nextSet = order[(curIdx + 1) % order.length];
+    handleSelectQuestionSet(nextSet);
+  }, [activeSet, handleSelectQuestionSet]);
+
   const handleExportWord = useCallback(() => {
     if (!guardProAction('MS Word (.doc) ফাইল ডাউনলোড')) return;
     const bnFont = paperConfig.bangla_font || 'Kalpurush';
     const arFont = paperConfig.arabic_font || 'Amiri';
     const design = paperConfig.layout_design || 'standard';
+    const accent = paperConfig.print_bw_mode ? '#000000' : paperConfig.accent_color || '#0F766E';
+    const useColorBanner = design === 'color_banner' && !paperConfig.print_bw_mode;
+    const hasLogo = Boolean(paperConfig.show_logo && madrasah?.logo_url);
+    const setLabel =
+      paperConfig.question_set && paperConfig.question_set !== 'none'
+        ? `সেট: ${paperConfig.question_set}`
+        : '';
 
-    const sectionsHtml = sections
+    const sectionsHtml = displayedSections
       .map((sec) => {
         const isRtl = sec.direction === 'rtl';
         const qsHtml = sec.questions
@@ -1218,11 +1333,18 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
           })
           .join('');
 
+        const secTitlePrefixStyle =
+          design === 'minimal_clear' && !paperConfig.print_bw_mode ? `color:${accent};` : '';
+        const { prefix, rest } = splitSectionNumberPrefix(sec.title);
+        const titleHtml = prefix
+          ? `<span style="${secTitlePrefixStyle}">${escapeHtml(prefix)}</span> ${escapeHtml(rest)}`
+          : escapeHtml(sec.title);
+
         return `<div style="margin-bottom:12px;">
-          ${sec.part_label ? `<div style="text-align:center;font-weight:bold;margin:8px 0 4px;border-bottom:1px solid #000;">${escapeHtml(sec.part_label)}</div>` : ''}
-          <table style="width:100%;border-collapse:collapse;margin-bottom:4px;">
+          ${sec.part_label ? `<div style="text-align:center;font-weight:bold;margin:8px 0 4px;border-bottom:1px solid ${design === 'standard' || design === 'madrasah_border' ? '#000' : accent};color:${design === 'standard' || design === 'madrasah_border' ? '#000' : accent};">${escapeHtml(sec.part_label)}</div>` : ''}
+          <table style="width:100%;border-collapse:collapse;margin-bottom:4px;${design === 'minimal_clear' ? `border-left:3px solid ${accent};` : ''}">
             <tr>
-              <td style="font-weight:bold;${isRtl ? 'text-align:right;' : 'text-align:left;'}">${escapeHtml(sec.title)}${sec.instruction_note ? ` <span style="font-weight:normal;font-style:italic;">(${escapeHtml(sec.instruction_note)})</span>` : ''}</td>
+              <td style="font-weight:bold;${design === 'minimal_clear' ? 'padding-left:6px;' : ''}${isRtl ? 'text-align:right;' : 'text-align:left;'}">${titleHtml}${sec.instruction_note ? ` <span style="font-weight:normal;font-style:italic;">(${escapeHtml(sec.instruction_note)})</span>` : ''}</td>
               <td style="font-weight:bold;text-align:right;white-space:nowrap;width:90px;">${escapeHtml(sec.marks_formula)}</td>
             </tr>
           </table>
@@ -1238,26 +1360,113 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
         ? `<div style="text-align:center;font-size:13px;margin-bottom:4px;">বিসমিল্লাহির রাহমানির রাহীম</div>`
         : '';
 
+    const logoImgHtml = hasLogo
+      ? `<img src="${escapeHtml(madrasah?.logo_url || '')}" width="48" height="48" style="width:48px;height:48px;object-fit:contain;${useColorBanner ? 'background:#fff;border-radius:6px;padding:3px;' : ''}" alt="" />`
+      : '';
+
     const frameStart =
       design === 'madrasah_border'
         ? `<div style="border:2px solid #000;padding:3px;"><div style="border:1px solid #000;padding:12px 15px;">`
         : `<div>`;
     const frameEnd = design === 'madrasah_border' ? `</div></div>` : `</div>`;
 
+    let headerHtml = '';
+    if (design === 'color_banner') {
+      headerHtml = `
+        <table style="width:100%;border-collapse:collapse;margin-bottom:6px;${useColorBanner ? `background:${accent};color:#ffffff;` : 'background:#ffffff;color:#000000;border:2px solid #000;'}">
+          <tr>
+            ${hasLogo ? `<td style="width:62px;padding:10px 0 10px 12px;vertical-align:middle;">${logoImgHtml}</td>` : ''}
+            <td style="padding:10px 14px;text-align:center;vertical-align:middle;">
+              ${bismillahHtml}
+              <div style="font-size:20px;font-weight:bold;">${escapeHtml(paperConfig.madrasah_name)}</div>
+              ${paperConfig.madrasah_address ? `<div style="font-size:12px;">${escapeHtml(paperConfig.madrasah_address)}</div>` : ''}
+              <div style="font-size:14px;font-weight:bold;margin-top:3px;">${escapeHtml(paperConfig.exam_title)}</div>
+            </td>
+            ${hasLogo ? `<td style="width:62px;"></td>` : ''}
+          </tr>
+        </table>
+        <table style="width:100%;border-collapse:collapse;border-bottom:2px solid ${accent};margin-bottom:10px;font-size:13px;">
+          <tr>
+            <td style="padding:4px 0;"><strong>শ্রেণি:</strong> ${escapeHtml(paperConfig.class_name)} &nbsp; <strong>বিষয়:</strong> ${escapeHtml(paperConfig.subject_name)}${paperConfig.subject_code ? ` (${escapeHtml(paperConfig.subject_code)})` : ''}</td>
+            <td style="padding:4px 0;text-align:right;">${setLabel ? `<strong>${escapeHtml(setLabel)}</strong> &nbsp; ` : ''}<strong>সময়:</strong> ${escapeHtml(paperConfig.time_duration)} &nbsp; <strong>পূর্ণমান:</strong> ${toBnNum(totalPaperMarks)}</td>
+          </tr>
+        </table>`;
+    } else if (design === 'box_header' || design === 'model_test') {
+      headerHtml = `
+        <div style="border:1.5px solid ${accent};padding:8px 12px;margin-bottom:10px;">
+          <table style="width:100%;border-collapse:collapse;">
+            <tr>
+              ${hasLogo ? `<td style="width:58px;vertical-align:middle;">${logoImgHtml}</td>` : ''}
+              <td style="text-align:center;vertical-align:middle;">
+                ${bismillahHtml}
+                <div style="font-size:20px;font-weight:bold;color:${accent};">${escapeHtml(paperConfig.madrasah_name)}</div>
+                ${paperConfig.madrasah_address ? `<div style="font-size:12px;">${escapeHtml(paperConfig.madrasah_address)}</div>` : ''}
+                <div style="font-size:14px;font-weight:bold;margin-top:2px;">${escapeHtml(paperConfig.exam_title)}</div>
+              </td>
+              <td style="width:82px;text-align:right;vertical-align:middle;">
+                ${setLabel ? `<span style="display:inline-block;padding:3px 8px;font-size:12px;font-weight:bold;background:${accent};color:#ffffff;">${escapeHtml(setLabel)}</span>` : ''}
+              </td>
+            </tr>
+          </table>
+          <table style="width:100%;border-collapse:collapse;margin-top:6px;background:${paperConfig.print_bw_mode ? '#f3f4f6' : '#f1f5f9'};font-size:12.5px;border-top:1px solid ${accent};">
+            <tr>
+              <td style="padding:4px 8px;"><strong>সময়:</strong> ${escapeHtml(paperConfig.time_duration)}</td>
+              <td style="padding:4px 8px;text-align:center;"><strong>${escapeHtml(paperConfig.class_name)} • ${escapeHtml(paperConfig.subject_name)}</strong>${setLabel ? ` (${escapeHtml(setLabel)})` : ''}</td>
+              <td style="padding:4px 8px;text-align:right;"><strong>পূর্ণমান:</strong> ${toBnNum(totalPaperMarks)}</td>
+            </tr>
+          </table>
+        </div>
+        ${
+          design === 'model_test'
+            ? `<div style="border:1px solid ${accent};padding:5px 10px;margin-bottom:10px;font-size:12.5px;">নাম: ............................................ &nbsp;&nbsp; রোল: ............... &nbsp;&nbsp; তারিখ: ...............</div>`
+            : ''
+        }`;
+    } else if (design === 'minimal_clear') {
+      headerHtml = `
+        <div style="border-top:3px solid ${accent};padding-top:8px;margin-bottom:10px;">
+          <table style="width:100%;border-collapse:collapse;border-bottom:1px solid #cbd5e1;padding-bottom:6px;">
+            <tr>
+              ${hasLogo ? `<td style="width:58px;vertical-align:middle;">${logoImgHtml}</td>` : ''}
+              <td style="vertical-align:middle;border-left:4px solid ${accent};padding-left:10px;">
+                ${bismillahHtml}
+                <div style="font-size:20px;font-weight:bold;color:#000;">${escapeHtml(paperConfig.madrasah_name)}</div>
+                ${paperConfig.madrasah_address ? `<div style="font-size:12px;color:#334155;">${escapeHtml(paperConfig.madrasah_address)}</div>` : ''}
+              </td>
+              <td style="text-align:right;vertical-align:middle;font-size:12.5px;">
+                <div style="font-weight:bold;color:${accent};">${escapeHtml(paperConfig.exam_title)}</div>
+                <div>${setLabel ? `<strong>${escapeHtml(setLabel)}</strong> • ` : ''}সময়: ${escapeHtml(paperConfig.time_duration)} • পূর্ণমান: ${toBnNum(totalPaperMarks)}</div>
+                <div>${escapeHtml(paperConfig.class_name)} | ${escapeHtml(paperConfig.subject_name)}</div>
+              </td>
+            </tr>
+          </table>
+        </div>`;
+    } else {
+      headerHtml = `
+        <table style="width:100%;border-collapse:collapse;margin-bottom:4px;">
+          <tr>
+            ${hasLogo ? `<td style="width:58px;vertical-align:middle;">${logoImgHtml}</td>` : ''}
+            <td style="text-align:center;vertical-align:middle;">
+              ${bismillahHtml}
+              <div style="font-size:20px;font-weight:bold;">${escapeHtml(paperConfig.madrasah_name)}</div>
+              ${paperConfig.madrasah_address ? `<div style="font-size:12px;">${escapeHtml(paperConfig.madrasah_address)}</div>` : ''}
+              <div style="font-size:15px;font-weight:bold;margin:4px 0 6px;">${escapeHtml(paperConfig.exam_title)}</div>
+            </td>
+            ${paperConfig.subject_code && design === 'two_col_press' ? `<td style="width:76px;text-align:right;vertical-align:middle;"><div style="border:1.5px solid #000;padding:3px 6px;font-size:11px;text-align:center;"><div>কোড</div><strong>${escapeHtml(paperConfig.subject_code)}</strong></div></td>` : hasLogo ? `<td style="width:58px;"></td>` : ''}
+          </tr>
+        </table>
+        <table style="width:100%;border-collapse:collapse;border-bottom:1.5px solid #000;margin-bottom:10px;font-size:13px;">
+          <tr>
+            <td style="padding-bottom:4px;"><strong>শ্রেণি:</strong> ${escapeHtml(paperConfig.class_name)} &nbsp; <strong>বিষয়:</strong> ${escapeHtml(paperConfig.subject_name)}${paperConfig.subject_code ? ` (${escapeHtml(paperConfig.subject_code)})` : ''}${setLabel ? ` &nbsp; <strong>[${escapeHtml(setLabel)}]</strong>` : ''}</td>
+            <td style="padding-bottom:4px;text-align:right;"><strong>সময়:</strong> ${escapeHtml(paperConfig.time_duration)} &nbsp; <strong>পূর্ণমান:</strong> ${toBnNum(totalPaperMarks)}</td>
+          </tr>
+        </table>`;
+    }
+
     const htmlDoc = `<!DOCTYPE html><html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" lang="bn"><head><meta charset="utf-8"><title>${escapeHtml(paperConfig.subject_name)}</title><style>
       @page { size: ${paperConfig.paper_size === 'Legal' ? '8.5in 14in' : 'A4'}; margin: 12mm; }
       body { font-family: '${bnFont}', 'Kalpurush', 'Nikosh', serif; font-size: ${paperConfig.font_size}px; line-height: ${paperConfig.line_height}; color: #000; }
     </style></head><body>${frameStart}
-      ${bismillahHtml}
-      <div style="text-align:center;font-size:20px;font-weight:bold;">${escapeHtml(paperConfig.madrasah_name)}</div>
-      ${paperConfig.madrasah_address ? `<div style="text-align:center;font-size:12px;">${escapeHtml(paperConfig.madrasah_address)}</div>` : ''}
-      <div style="text-align:center;font-size:15px;font-weight:bold;margin:4px 0 8px;">${escapeHtml(paperConfig.exam_title)}</div>
-      <table style="width:100%;border-collapse:collapse;border-bottom:1.5px solid #000;margin-bottom:10px;font-size:13px;">
-        <tr>
-          <td style="padding-bottom:4px;"><strong>শ্রেণি:</strong> ${escapeHtml(paperConfig.class_name)} &nbsp; <strong>বিষয়:</strong> ${escapeHtml(paperConfig.subject_name)}${paperConfig.subject_code ? ` (${escapeHtml(paperConfig.subject_code)})` : ''}</td>
-          <td style="padding-bottom:4px;text-align:right;"><strong>সময়:</strong> ${escapeHtml(paperConfig.time_duration)} &nbsp; <strong>পূর্ণমান:</strong> ${toBnNum(totalPaperMarks)}</td>
-        </tr>
-      </table>
+      ${headerHtml}
       ${sectionsHtml}
     ${frameEnd}</body></html>`;
 
@@ -1265,26 +1474,13 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `${(paperConfig.subject_name || 'exam-paper').replace(/[^\w\u0980-\u09FF-]+/g, '_')}.doc`;
+    link.download = `${(paperConfig.subject_name || 'exam-paper').replace(/[^\w\u0980-\u09FF-]+/g, '_')}${paperConfig.question_set && paperConfig.question_set !== 'none' ? `_set_${paperConfig.question_set}` : ''}.doc`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
     showToast(isBn ? 'Word (.doc) ডাউনলোড শুরু হয়েছে' : 'Word file downloaded');
-  }, [guardProAction, paperConfig, sections, totalPaperMarks, showAnswerKey, showToast, isBn]);
-
-  // Layout Design Switcher (NEVER erases or rebuilds questions!)
-  const activeDesign: LayoutDesignId = paperConfig.layout_design || 'standard';
-  const handleSwitchDesign = (design: LayoutDesignId) => {
-    setPaperConfig((prev) => ({
-      ...prev,
-      layout_design: design,
-      bismillah_type:
-        design === 'madrasah_border' && prev.bismillah_type === 'none'
-          ? 'arabic'
-          : prev.bismillah_type,
-    }));
-  };
+  }, [guardProAction, paperConfig, madrasah?.logo_url, displayedSections, totalPaperMarks, showAnswerKey, showToast, isBn]);
 
   // Paper Font Stack
   const paperFontFamily = useMemo(() => {
@@ -1322,10 +1518,15 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
           lineHeight: paperConfig.line_height || 1.5,
         }}
       >
-        {sections.map((sec, sIdx) => {
+        {displayedSections.map((sec, sIdx) => {
           const isRtl = sec.direction === 'rtl';
           const isEditingThisSec = editingSectionId === sec.id && editingSectionDraft;
           const isWordMeaningGrid = sec.layout === '2_col' && !isTwoColPress;
+          const useThemedAccent =
+            !isBwMode &&
+            activeDesign !== 'standard' &&
+            activeDesign !== 'madrasah_border';
+          const { prefix: secPrefix, rest: secRest } = splitSectionNumberPrefix(sec.title);
 
           return (
             <div
@@ -1338,7 +1539,13 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
             >
               {/* Optional Board Part Banner (ক-বিভাগ / খ-বিভাগ) */}
               {sec.part_label && (
-                <div className="qb-part-banner text-center font-bold my-2 pb-0.5 border-b border-black text-black">
+                <div
+                  className="qb-part-banner text-center font-bold my-2 pb-0.5 border-b"
+                  style={{
+                    borderColor: useThemedAccent ? effectiveAccent : '#000000',
+                    color: useThemedAccent ? effectiveAccent : '#000000',
+                  }}
+                >
                   {sec.part_label}
                 </div>
               )}
@@ -1413,13 +1620,34 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
                   </div>
                 </div>
               ) : (
-                <div className="flex items-baseline justify-between gap-2 mb-1.5 relative group/sechead">
+                <div
+                  className="flex items-baseline justify-between gap-2 mb-1.5 relative group/sechead"
+                  style={
+                    activeDesign === 'minimal_clear'
+                      ? {
+                          borderLeft: `3px solid ${effectiveAccent}`,
+                          paddingLeft: isRtl ? undefined : '8px',
+                          borderRight: isRtl ? `3px solid ${effectiveAccent}` : undefined,
+                          paddingRight: isRtl ? '8px' : undefined,
+                        }
+                      : undefined
+                  }
+                >
                   <div
                     onClick={() => startEditSection(sec)}
                     title={isBn ? 'শিরোনাম এডিট করতে ক্লিক করুন' : 'Click to edit section'}
                     className="font-bold text-black cursor-pointer hover:underline decoration-gray-400 underline-offset-2"
                   >
-                    <span>{sec.title}</span>
+                    {secPrefix ? (
+                      <>
+                        <span style={useThemedAccent ? { color: effectiveAccent } : undefined}>
+                          {secPrefix}
+                        </span>{' '}
+                        <span>{secRest}</span>
+                      </>
+                    ) : (
+                      <span>{sec.title}</span>
+                    )}
                     {sec.instruction_note && (
                       <span className="font-normal italic text-black/90 mx-1.5">
                         ({sec.instruction_note})
@@ -1429,6 +1657,11 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
                   <div
                     onClick={() => startEditSection(sec)}
                     className="font-bold text-black shrink-0 whitespace-nowrap tabular-nums cursor-pointer"
+                    style={
+                      activeDesign === 'minimal_clear' && useThemedAccent
+                        ? { color: effectiveAccent }
+                        : undefined
+                    }
                   >
                     {sec.marks_formula}
                   </div>
@@ -1730,18 +1963,34 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
                             <button
                               type="button"
                               onClick={() => handleMoveQuestion(sec.id, qIdx, -1)}
-                              disabled={qIdx === 0}
+                              disabled={qIdx === 0 || isSetShuffled}
                               className="p-0.5 hover:bg-gray-100 rounded disabled:opacity-30"
-                              title={isBn ? 'উপরে' : 'Up'}
+                              title={
+                                isSetShuffled
+                                  ? isBn
+                                    ? 'ক্রম বদলাতে সেট: নেই নির্বাচন করুন'
+                                    : 'Set order to None to reorder manually'
+                                  : isBn
+                                  ? 'উপরে'
+                                  : 'Up'
+                              }
                             >
                               <ChevronUp size={12} />
                             </button>
                             <button
                               type="button"
                               onClick={() => handleMoveQuestion(sec.id, qIdx, 1)}
-                              disabled={qIdx === sec.questions.length - 1}
+                              disabled={qIdx === sec.questions.length - 1 || isSetShuffled}
                               className="p-0.5 hover:bg-gray-100 rounded disabled:opacity-30"
-                              title={isBn ? 'নিচে' : 'Down'}
+                              title={
+                                isSetShuffled
+                                  ? isBn
+                                    ? 'ক্রম বদলাতে সেট: নেই নির্বাচন করুন'
+                                    : 'Set order to None to reorder manually'
+                                  : isBn
+                                  ? 'নিচে'
+                                  : 'Down'
+                              }
                             >
                               <ChevronDown size={12} />
                             </button>
@@ -1835,56 +2084,89 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
   };
 
   // ------------------------------------------------------------------
-  // RENDER THE 3 AUTHENTIC BANGLADESHI PRINTABLE DESIGNS
+  // RENDER THE 7 AUTHENTIC BANGLADESHI PRINTABLE TEMPLATES
   // ------------------------------------------------------------------
   const renderPaperSheetContent = () => {
-    const bismillahBlock =
+    const bismillahBlock = (lightText = false) =>
       paperConfig.bismillah_type === 'arabic' ? (
         <div
-          className="text-center text-black mb-1"
-          style={{ fontFamily: arabicFontFamily, fontSize: activeDesign === 'madrasah_border' ? '18px' : '16px' }}
+          className={`text-center mb-1 ${lightText ? 'text-white/95' : 'text-black'}`}
+          style={{
+            fontFamily: arabicFontFamily,
+            fontSize: activeDesign === 'madrasah_border' ? '18px' : '16px',
+          }}
         >
           بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ
         </div>
       ) : paperConfig.bismillah_type === 'bangla' ? (
-        <div className="text-center text-black text-[13px] mb-1">
+        <div className={`text-center text-[13px] mb-1 ${lightText ? 'text-white/95' : 'text-black'}`}>
           বিসমিল্লাহির রাহমানির রাহীম
         </div>
       ) : null;
 
+    const logoBlock = (onBanner = false) =>
+      showLogoOnPaper ? (
+        <div
+          className={`shrink-0 flex items-center justify-center ${
+            onBanner ? 'bg-white rounded-md p-1 shadow-xs' : ''
+          }`}
+        >
+          <img
+            src={madrasah?.logo_url || ''}
+            alt=""
+            crossOrigin="anonymous"
+            className="w-12 h-12 object-contain"
+          />
+        </div>
+      ) : null;
+
+    const setBadgeText = isSetShuffled ? `সেট: ${activeSet}` : '';
+
     const studentInfoStrip = paperConfig.show_student_info_box ? (
-      <div className="border border-black px-3 py-1.5 mb-3 text-[13px] text-black flex flex-wrap items-center justify-between gap-2">
+      <div
+        className="border px-3 py-1.5 mb-3 text-[13px] text-black flex flex-wrap items-center justify-between gap-2"
+        style={{
+          borderColor:
+            isBwMode || activeDesign === 'standard' || activeDesign === 'madrasah_border'
+              ? '#000000'
+              : effectiveAccent,
+        }}
+      >
         <span>নাম: ..................................................</span>
         <span>রোল: ...............</span>
         <span>শাখা: ...............</span>
       </div>
     ) : null;
 
-    // DESIGN 3: MADRASAH BORDER (Traditional Black-and-White Double-Line Frame)
+    // TEMPLATE 6: MADRASAH BORDER (Traditional Black-and-White Double-Line Frame)
     if (activeDesign === 'madrasah_border') {
       return (
         <div className="qb-madrasah-outer">
           <div className="qb-madrasah-inner">
-            <div className="text-center mb-2">
-              {paperConfig.bismillah_type !== 'none' ? (
-                bismillahBlock
-              ) : (
-                <div
-                  className="text-center text-black mb-1"
-                  style={{ fontFamily: arabicFontFamily, fontSize: '18px' }}
-                >
-                  بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ
+            <div className="flex items-center justify-between gap-3 mb-2">
+              {showLogoOnPaper ? logoBlock(false) : <div className="w-0 shrink-0" />}
+              <div className="flex-1 text-center min-w-0">
+                {paperConfig.bismillah_type !== 'none' ? (
+                  bismillahBlock(false)
+                ) : (
+                  <div
+                    className="text-center text-black mb-1"
+                    style={{ fontFamily: arabicFontFamily, fontSize: '18px' }}
+                  >
+                    بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ
+                  </div>
+                )}
+                <h1 className="text-[20px] font-bold text-black leading-tight">
+                  {paperConfig.madrasah_name}
+                </h1>
+                {paperConfig.madrasah_address && (
+                  <div className="text-[12px] text-black mt-0.5">{paperConfig.madrasah_address}</div>
+                )}
+                <div className="inline-block border-b-2 border-black px-4 pb-0.5 mt-1.5 text-[15px] font-bold text-black">
+                  {paperConfig.exam_title}
                 </div>
-              )}
-              <h1 className="text-[20px] font-bold text-black leading-tight">
-                {paperConfig.madrasah_name}
-              </h1>
-              {paperConfig.madrasah_address && (
-                <div className="text-[12px] text-black mt-0.5">{paperConfig.madrasah_address}</div>
-              )}
-              <div className="inline-block border-b-2 border-black px-4 pb-0.5 mt-1.5 text-[15px] font-bold text-black">
-                {paperConfig.exam_title}
               </div>
+              {showLogoOnPaper && <div className="w-12 shrink-0" />}
             </div>
 
             {/* Bordered 4-cell Madrasah Metadata Row */}
@@ -1903,6 +2185,7 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
                   <td className="border border-black px-2 py-1 whitespace-nowrap">
                     <span className="font-bold">সময়: </span>
                     {paperConfig.time_duration}
+                    {setBadgeText ? ` • ${setBadgeText}` : ''}
                   </td>
                   <td className="border border-black px-2 py-1 whitespace-nowrap tabular-nums">
                     <span className="font-bold">পূর্ণমান: </span>
@@ -1929,20 +2212,49 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
       );
     }
 
-    // DESIGN 2: TWO-COLUMN PRESS (Board / High School / Paper-Saver)
+    // TEMPLATE 4: TWO-COLUMN PRESS (Bangladeshi Board Style with Subject Code Box)
     if (activeDesign === 'two_col_press') {
       return (
         <div>
-          <div className="text-center mb-2">
-            {bismillahBlock}
-            <h1 className="text-[19px] font-bold text-black leading-tight">
-              {paperConfig.madrasah_name}
-            </h1>
-            {paperConfig.madrasah_address && (
-              <div className="text-[11.5px] text-black">{paperConfig.madrasah_address}</div>
-            )}
-            <div className="text-[14px] font-bold text-black mt-0.5">
-              {paperConfig.exam_title}
+          <div className="flex items-start justify-between gap-3 mb-2">
+            <div className="w-16 shrink-0 flex items-center justify-start">
+              {logoBlock(false)}
+            </div>
+            <div className="flex-1 text-center min-w-0">
+              {bismillahBlock(false)}
+              <h1 className="text-[19px] font-bold text-black leading-tight">
+                {paperConfig.madrasah_name}
+              </h1>
+              {paperConfig.madrasah_address && (
+                <div className="text-[11.5px] text-black">{paperConfig.madrasah_address}</div>
+              )}
+              <div className="text-[14px] font-bold text-black mt-0.5">
+                {paperConfig.exam_title}
+              </div>
+            </div>
+            <div className="w-16 shrink-0 flex flex-col items-end gap-1">
+              {paperConfig.subject_code ? (
+                <div
+                  className="border-[1.5px] px-2 py-0.5 text-center leading-tight"
+                  style={{ borderColor: isBwMode ? '#000000' : effectiveAccent }}
+                >
+                  <div className="text-[9px] font-medium text-black">বিষয় কোড</div>
+                  <div className="text-[13px] font-bold tabular-nums text-black">
+                    {paperConfig.subject_code}
+                  </div>
+                </div>
+              ) : null}
+              {setBadgeText && (
+                <div
+                  className="border px-1.5 py-0.5 text-[10.5px] font-bold whitespace-nowrap"
+                  style={{
+                    borderColor: isBwMode ? '#000000' : effectiveAccent,
+                    color: isBwMode ? '#000000' : effectiveAccent,
+                  }}
+                >
+                  {setBadgeText}
+                </div>
+              )}
             </div>
           </div>
 
@@ -1954,7 +2266,6 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
             <div>
               <span className="font-bold">বিষয়: </span>
               {paperConfig.subject_name}
-              {paperConfig.subject_code ? ` (কোড: ${paperConfig.subject_code})` : ''}
             </div>
             <div className="whitespace-nowrap tabular-nums">
               <span className="font-bold">সময়: </span>
@@ -1963,7 +2274,10 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
             </div>
           </div>
 
-          <div className="border-t border-b border-black py-1 text-center text-[12px] text-black mb-3">
+          <div
+            className="border-t border-b py-1 text-center text-[12px] text-black mb-3"
+            style={{ borderColor: isBwMode ? '#000000' : effectiveAccent }}
+          >
             {paperConfig.notice_text || '[দ্রষ্টব্য: ডানপাশের সংখ্যা প্রশ্নের পূর্ণমান জ্ঞাপক।]'}
           </div>
 
@@ -1973,18 +2287,352 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
       );
     }
 
-    // DESIGN 1: STANDARD (সাধারণ — Default Plain 1-Column Bangladeshi School/Primary Paper)
+    // TEMPLATE 3: COLOR BANNER (Bold Colored Header Banner + White Text + Logo)
+    if (activeDesign === 'color_banner') {
+      const solidBanner = !isBwMode;
+      return (
+        <div>
+          <div
+            className="rounded-md px-4 py-3 mb-2.5 flex items-center justify-between gap-3"
+            style={
+              solidBanner
+                ? { backgroundColor: effectiveAccent, color: '#FFFFFF' }
+                : { backgroundColor: '#FFFFFF', color: '#000000', border: '2px solid #000000' }
+            }
+          >
+            {showLogoOnPaper ? logoBlock(solidBanner) : <div className="w-0 shrink-0" />}
+            <div className="flex-1 text-center min-w-0">
+              {bismillahBlock(solidBanner)}
+              <h1
+                className={`text-[21px] font-bold leading-tight ${
+                  solidBanner ? 'text-white' : 'text-black'
+                }`}
+              >
+                {paperConfig.madrasah_name}
+              </h1>
+              {paperConfig.madrasah_address && (
+                <div
+                  className={`text-[12px] mt-0.5 ${
+                    solidBanner ? 'text-white/90' : 'text-black'
+                  }`}
+                >
+                  {paperConfig.madrasah_address}
+                </div>
+              )}
+              <div
+                className={`inline-block mt-1.5 px-3 py-0.5 rounded-full text-[13px] font-bold ${
+                  solidBanner
+                    ? 'bg-white/20 text-white'
+                    : 'border border-black text-black'
+                }`}
+              >
+                {paperConfig.exam_title}
+              </div>
+            </div>
+            {showLogoOnPaper && <div className="w-12 shrink-0" />}
+          </div>
+
+          {/* Crisp Metadata Bar Below Banner */}
+          <div
+            className="flex flex-wrap items-center justify-between gap-2 text-[13px] text-black pb-1.5 mb-3 border-b-2"
+            style={{ borderColor: effectiveAccent }}
+          >
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+              <span>
+                <span className="font-bold">শ্রেণি: </span>
+                {paperConfig.class_name}
+              </span>
+              <span>
+                <span className="font-bold">বিষয়: </span>
+                {paperConfig.subject_name}
+                {paperConfig.subject_code ? ` (${paperConfig.subject_code})` : ''}
+              </span>
+              {paperConfig.exam_date && (
+                <span>
+                  <span className="font-bold">তারিখ: </span>
+                  {paperConfig.exam_date}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2 shrink-0 tabular-nums">
+              {setBadgeText && (
+                <span
+                  className="px-2 py-0.5 text-[11.5px] font-bold rounded"
+                  style={
+                    solidBanner
+                      ? { backgroundColor: effectiveAccent, color: '#FFFFFF' }
+                      : { border: '1px solid #000000', color: '#000000' }
+                  }
+                >
+                  {setBadgeText}
+                </span>
+              )}
+              <span>
+                <span className="font-bold">সময়: </span>
+                {paperConfig.time_duration}
+              </span>
+              <span>
+                <span className="font-bold">পূর্ণমান: </span>
+                {toBnNum(totalPaperMarks)}
+              </span>
+            </div>
+          </div>
+
+          {studentInfoStrip}
+          {renderSectionsList(false)}
+        </div>
+      );
+    }
+
+    // TEMPLATE 2: BOX HEADER (Clean Bordered Header Box + Shaded 3-Column Strip)
+    if (activeDesign === 'box_header') {
+      return (
+        <div>
+          <div
+            className="rounded-md border-[1.5px] overflow-hidden mb-3"
+            style={{ borderColor: effectiveAccent }}
+          >
+            <div className="px-4 py-2.5 flex items-center justify-between gap-3">
+              <div className="w-14 shrink-0 flex items-center justify-start">
+                {logoBlock(false)}
+              </div>
+              <div className="flex-1 text-center min-w-0">
+                {bismillahBlock(false)}
+                <h1
+                  className="text-[20px] font-bold leading-tight"
+                  style={{ color: isBwMode ? '#000000' : effectiveAccent }}
+                >
+                  {paperConfig.madrasah_name}
+                </h1>
+                {paperConfig.madrasah_address && (
+                  <div className="text-[11.5px] text-black mt-0.5">
+                    {paperConfig.madrasah_address}
+                  </div>
+                )}
+                <div className="text-[14px] font-bold text-black mt-0.5">
+                  {paperConfig.exam_title}
+                </div>
+                <div className="text-[12.5px] text-black mt-0.5">
+                  <span className="font-bold">শ্রেণি: </span>
+                  {paperConfig.class_name} • <span className="font-bold">বিষয়: </span>
+                  {paperConfig.subject_name}
+                  {paperConfig.subject_code ? ` (${paperConfig.subject_code})` : ''}
+                </div>
+              </div>
+              <div className="w-14 shrink-0 text-right text-[11px] text-black">
+                {paperConfig.exam_date && (
+                  <div className="leading-tight">{paperConfig.exam_date}</div>
+                )}
+              </div>
+            </div>
+
+            {/* Shaded 3-Column Metadata Strip: সময় | সেট | পূর্ণমান */}
+            <div
+              className="grid grid-cols-3 border-t text-[12.5px] text-black font-semibold tabular-nums"
+              style={{
+                borderColor: effectiveAccent,
+                backgroundColor: isBwMode ? '#F3F4F6' : `${effectiveAccent}14`,
+              }}
+            >
+              <div className="px-3 py-1.5 text-left">
+                সময়: {paperConfig.time_duration}
+              </div>
+              <div
+                className="px-3 py-1.5 text-center border-x"
+                style={{ borderColor: isBwMode ? '#9CA3AF' : `${effectiveAccent}40` }}
+              >
+                {setBadgeText || 'সেট: সাধারণ'}
+              </div>
+              <div className="px-3 py-1.5 text-right">
+                পূর্ণমান: {toBnNum(totalPaperMarks)}
+              </div>
+            </div>
+          </div>
+
+          {studentInfoStrip}
+          {renderSectionsList(false)}
+        </div>
+      );
+    }
+
+    // TEMPLATE 5: MODEL TEST (Modern Boxed Header + Prominent Set Pill + Name/Roll/Date Strip)
+    if (activeDesign === 'model_test') {
+      return (
+        <div>
+          <div
+            className="rounded-lg border-2 p-3 mb-2"
+            style={{ borderColor: effectiveAccent }}
+          >
+            <div className="flex items-center justify-between gap-3">
+              {showLogoOnPaper ? logoBlock(false) : null}
+              <div className="flex-1 min-w-0">
+                {paperConfig.bismillah_type !== 'none' && (
+                  <div className="text-[12px] text-black mb-0.5">
+                    {paperConfig.bismillah_type === 'arabic'
+                      ? 'بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ'
+                      : 'বিসমিল্লাহির রাহমানির রাহীম'}
+                  </div>
+                )}
+                <h1
+                  className="text-[19px] font-bold leading-tight"
+                  style={{ color: isBwMode ? '#000000' : effectiveAccent }}
+                >
+                  {paperConfig.madrasah_name}
+                </h1>
+                <div className="text-[12.5px] font-semibold text-black mt-0.5">
+                  {paperConfig.exam_title} — {paperConfig.class_name} ({paperConfig.subject_name}
+                  {paperConfig.subject_code ? `, কোড: ${paperConfig.subject_code}` : ''})
+                </div>
+              </div>
+              <div className="shrink-0 flex flex-col items-end gap-1">
+                <div
+                  className="px-3 py-1 rounded-full text-[12px] font-bold whitespace-nowrap"
+                  style={
+                    isBwMode
+                      ? { border: '1.5px solid #000000', color: '#000000' }
+                      : { backgroundColor: effectiveAccent, color: '#FFFFFF' }
+                  }
+                >
+                  {setBadgeText || 'মডেল টেস্ট'}
+                </div>
+                <div className="text-[11.5px] font-semibold text-black tabular-nums whitespace-nowrap">
+                  সময়: {paperConfig.time_duration} | পূর্ণমান: {toBnNum(totalPaperMarks)}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Built-in Student Name / Roll / Date Strip */}
+          <div
+            className="rounded border px-3 py-1.5 mb-3 text-[12.5px] text-black flex flex-wrap items-center justify-between gap-2"
+            style={{
+              borderColor: isBwMode ? '#000000' : `${effectiveAccent}66`,
+              backgroundColor: isBwMode ? '#FFFFFF' : `${effectiveAccent}0A`,
+            }}
+          >
+            <span>
+              <span className="font-bold">নাম: </span>..............................................
+            </span>
+            <span>
+              <span className="font-bold">রোল: </span>...............
+            </span>
+            <span>
+              <span className="font-bold">তারিখ: </span>
+              {paperConfig.exam_date || '...............'}
+            </span>
+          </div>
+
+          {renderSectionsList(false)}
+        </div>
+      );
+    }
+
+    // TEMPLATE 7: MINIMAL CLEAR (Clean Top/Left Accent Line + Airy Modern Hierarchy)
+    if (activeDesign === 'minimal_clear') {
+      return (
+        <div>
+          <div
+            className="pt-2.5 pb-3 mb-3.5 border-t-[3px] border-b border-b-gray-300"
+            style={{ borderTopColor: effectiveAccent }}
+          >
+            <div className="flex items-start justify-between gap-4">
+              <div className="flex items-start gap-3 min-w-0 flex-1">
+                {logoBlock(false)}
+                <div
+                  className="pl-3 border-l-[3px] min-w-0"
+                  style={{ borderLeftColor: effectiveAccent }}
+                >
+                  {paperConfig.bismillah_type !== 'none' && (
+                    <div
+                      className="text-[13px] text-black mb-0.5"
+                      style={
+                        paperConfig.bismillah_type === 'arabic'
+                          ? { fontFamily: arabicFontFamily }
+                          : undefined
+                      }
+                    >
+                      {paperConfig.bismillah_type === 'arabic'
+                        ? 'بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ'
+                        : 'বিসমিল্লাহির রাহমানির রাহীম'}
+                    </div>
+                  )}
+                  <h1 className="text-[20px] font-bold text-black leading-tight">
+                    {paperConfig.madrasah_name}
+                  </h1>
+                  {paperConfig.madrasah_address && (
+                    <div className="text-[11.5px] text-gray-700 mt-0.5">
+                      {paperConfig.madrasah_address}
+                    </div>
+                  )}
+                  <div
+                    className="text-[13.5px] font-bold mt-1"
+                    style={{ color: isBwMode ? '#000000' : effectiveAccent }}
+                  >
+                    {paperConfig.exam_title}
+                  </div>
+                </div>
+              </div>
+              <div className="text-right text-[12.5px] text-black shrink-0 space-y-0.5 tabular-nums">
+                <div>
+                  <span className="font-bold" style={{ color: isBwMode ? '#000' : effectiveAccent }}>
+                    শ্রেণি:{' '}
+                  </span>
+                  {paperConfig.class_name}
+                </div>
+                <div>
+                  <span className="font-bold" style={{ color: isBwMode ? '#000' : effectiveAccent }}>
+                    বিষয়:{' '}
+                  </span>
+                  {paperConfig.subject_name}
+                  {paperConfig.subject_code ? ` (${paperConfig.subject_code})` : ''}
+                </div>
+                <div>
+                  <span className="font-bold" style={{ color: isBwMode ? '#000' : effectiveAccent }}>
+                    সময়:{' '}
+                  </span>
+                  {paperConfig.time_duration} •{' '}
+                  <span className="font-bold" style={{ color: isBwMode ? '#000' : effectiveAccent }}>
+                    পূর্ণমান:{' '}
+                  </span>
+                  {toBnNum(totalPaperMarks)}
+                </div>
+                {setBadgeText && (
+                  <div
+                    className="inline-block mt-0.5 px-2 py-0.5 text-[11px] font-bold border rounded"
+                    style={{
+                      borderColor: effectiveAccent,
+                      color: isBwMode ? '#000000' : effectiveAccent,
+                    }}
+                  >
+                    {setBadgeText}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {studentInfoStrip}
+          {renderSectionsList(false)}
+        </div>
+      );
+    }
+
+    // TEMPLATE 1: STANDARD (সাদা-কালো ক্লাসিক — Default Pure B&W 1-Column School Paper)
     return (
       <div>
-        <div className="text-center mb-2.5">
-          {bismillahBlock}
-          <h1 className="text-[21px] font-bold text-black leading-tight">
-            {paperConfig.madrasah_name}
-          </h1>
-          {paperConfig.madrasah_address && (
-            <div className="text-[12px] text-black mt-0.5">{paperConfig.madrasah_address}</div>
-          )}
-          <div className="text-[15px] font-bold text-black mt-1">{paperConfig.exam_title}</div>
+        <div className="flex items-center justify-between gap-3 mb-2.5">
+          {showLogoOnPaper ? logoBlock(false) : <div className="w-0 shrink-0" />}
+          <div className="flex-1 text-center min-w-0">
+            {bismillahBlock(false)}
+            <h1 className="text-[21px] font-bold text-black leading-tight">
+              {paperConfig.madrasah_name}
+            </h1>
+            {paperConfig.madrasah_address && (
+              <div className="text-[12px] text-black mt-0.5">{paperConfig.madrasah_address}</div>
+            )}
+            <div className="text-[15px] font-bold text-black mt-1">{paperConfig.exam_title}</div>
+          </div>
+          {showLogoOnPaper && <div className="w-12 shrink-0" />}
         </div>
 
         <div className="flex items-end justify-between gap-4 text-[13.5px] text-black pb-1.5 mb-3 border-b-[1.5px] border-black">
@@ -1998,6 +2646,7 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
               <span className="font-bold">বিষয়: </span>
               {paperConfig.subject_name}
               {paperConfig.subject_code ? ` (${paperConfig.subject_code})` : ''}
+              {setBadgeText ? `   |   ${setBadgeText}` : ''}
             </div>
           </div>
           <div className="text-right space-y-0.5 shrink-0 tabular-nums">
@@ -2541,6 +3190,35 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
           </div>
         </div>
 
+        {/* Quick Access to 7-Template Visual Design Picker */}
+        <button
+          type="button"
+          onClick={() => setShowDesignModal(true)}
+          className={`w-full px-3 py-2.5 border rounded-lg flex items-center justify-between gap-2 text-left transition-colors ${
+            isDark
+              ? 'bg-slate-800 hover:bg-slate-700 border-slate-700'
+              : 'bg-teal-50/60 hover:bg-teal-50 border-teal-200'
+          }`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span
+              className="w-5 h-5 rounded-full border border-white/60 shadow-xs shrink-0"
+              style={{ backgroundColor: effectiveAccent }}
+            />
+            <div className="min-w-0">
+              <div className={`text-xs font-bold truncate ${uiHeading}`}>
+                {isBn ? 'ডিজাইন ও টেমপ্লেট' : 'Design & Templates'}
+              </div>
+              <div className={`text-[10.5px] truncate ${uiMuted}`}>
+                {isBn ? activeDesignMeta.labelBn : activeDesignMeta.labelEn}
+                {isSetShuffled ? ` · সেট: ${activeSet}` : ''}
+                {isBwMode ? (isBn ? ' · সাদা-কালো' : ' · B&W') : ''}
+              </div>
+            </div>
+          </div>
+          <Palette size={15} className={`shrink-0 ${isDark ? 'text-teal-400' : 'text-[#0F766E]'}`} />
+        </button>
+
         {/* 6 Essential Fields */}
         {/* 1. Institution Name */}
         <div>
@@ -2870,12 +3548,25 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
         isDark ? 'bg-slate-950 text-slate-100' : 'bg-[#F3F4F6] text-[#111827]'
       }`}
     >
-      {/* Dynamic @page size rule */}
+      {/* Dynamic @page size & exact color print rules */}
       <style>{`
         @media print {
           @page {
             size: ${paperConfig.paper_size === 'Legal' ? 'legal portrait' : 'A4 portrait'};
             margin: 10mm;
+          }
+          .qb-print-sheet,
+          .qb-print-sheet * {
+            -webkit-print-color-adjust: exact !important;
+            print-color-adjust: exact !important;
+          }
+          ${
+            isBwMode
+              ? `.qb-paper-sheet * {
+                  color: #000000 !important;
+                  border-color: #000000 !important;
+                }`
+              : ''
           }
         }
       `}</style>
@@ -2899,35 +3590,31 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
           </span>
         </div>
 
-        {/* Center: 3-Design Instant Segmented Control */}
-        <div
-          className={`flex items-center gap-1 p-1 rounded-lg border shrink-0 ${
-            isDark ? 'bg-slate-800 border-slate-700' : 'bg-[#F3F4F6] border-[#E5E7EB]'
+        {/* Center: Visual Template Picker Trigger */}
+        <button
+          type="button"
+          onClick={() => setShowDesignModal(true)}
+          className={`h-8 px-3 rounded-lg border text-xs font-semibold flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors ${
+            isDark
+              ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-100'
+              : 'bg-[#F3F4F6] hover:bg-[#E5E7EB] border-[#E5E7EB] text-[#111827]'
           }`}
+          title={isBn ? '৭টি ভিজ্যুয়াল টেমপ্লেট, রঙ ও সেট নির্বাচন করুন' : 'Open design & template picker'}
         >
-          {LAYOUT_DESIGNS.map((d) => {
-            const isActive = activeDesign === d.id;
-            return (
-              <button
-                key={d.id}
-                type="button"
-                onClick={() => handleSwitchDesign(d.id)}
-                title={d.descBn}
-                className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                  isActive
-                    ? isDark
-                      ? 'bg-teal-600 text-white shadow-xs'
-                      : 'bg-[#111827] text-white shadow-xs'
-                    : isDark
-                    ? 'text-slate-300 hover:text-white'
-                    : 'text-[#4B5563] hover:text-[#111827]'
-                }`}
-              >
-                {isBn ? d.labelBn : d.labelEn}
-              </button>
-            );
-          })}
-        </div>
+          <span
+            className="w-3 h-3 rounded-full shrink-0 border border-black/15"
+            style={{ backgroundColor: effectiveAccent }}
+          />
+          <Palette size={13} className={isDark ? 'text-teal-400' : 'text-[#0F766E]'} />
+          <span>{isBn ? 'ডিজাইন ও টেমপ্লেট' : 'Design & Templates'}</span>
+          <span
+            className={`text-[10.5px] font-medium px-1.5 py-0.5 rounded ${
+              isDark ? 'bg-slate-700 text-slate-300' : 'bg-white text-gray-600 border border-gray-200'
+            }`}
+          >
+            {isBn ? activeDesignMeta.labelBn : activeDesignMeta.labelEn}
+          </span>
+        </button>
 
         {/* Right: Undo/Redo, New Set, Answer Key, Save, Word, Primary Print/PDF */}
         <div className="flex items-center gap-1.5 shrink-0">
@@ -3043,36 +3730,43 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
         </button>
       </header>
 
-      {/* MOBILE 3-DESIGN STRIP (Directly below Mobile Top Bar when on Paper tab) */}
+      {/* MOBILE DESIGN & SET STRIP (Directly below Mobile Top Bar when on Paper tab) */}
       {mobileTab === 'paper' && (
         <div className={`no-print flex md:hidden items-center justify-between gap-1.5 px-2.5 py-1.5 border-b shrink-0 ${uiSurface}`}>
-          <div className="flex items-center gap-1 flex-1 min-w-0">
-            {LAYOUT_DESIGNS.map((d) => {
-              const isActive = activeDesign === d.id;
-              return (
-                <button
-                  key={d.id}
-                  type="button"
-                  onClick={() => handleSwitchDesign(d.id)}
-                  className={`flex-1 py-1.5 px-1.5 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap truncate ${
-                    isActive
-                      ? isDark
-                        ? 'bg-teal-600 text-white'
-                        : 'bg-[#111827] text-white'
-                      : isDark
-                      ? 'bg-slate-800 text-slate-300'
-                      : 'bg-[#F3F4F6] text-[#4B5563]'
-                  }`}
-                >
-                  {isBn ? d.labelBn : d.labelEn}
-                </button>
-              );
-            })}
-          </div>
+          <button
+            type="button"
+            onClick={() => setShowDesignModal(true)}
+            className={`flex-1 min-w-0 h-8 px-2.5 text-[11px] font-semibold rounded-md border flex items-center gap-1.5 truncate ${uiBtnSecondary}`}
+          >
+            <span
+              className="w-2.5 h-2.5 rounded-full shrink-0"
+              style={{ backgroundColor: effectiveAccent }}
+            />
+            <span className="truncate">
+              {isBn ? `ডিজাইন: ${activeDesignMeta.labelBn}` : `Design: ${activeDesignMeta.labelEn}`}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={handleCycleQuestionSet}
+            className={`h-8 px-2.5 text-[11px] font-semibold rounded-md border whitespace-nowrap shrink-0 ${
+              isSetShuffled
+                ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                : uiBtnSecondary
+            }`}
+          >
+            {isSetShuffled
+              ? isBn
+                ? `সেট: ${activeSet}`
+                : `Set: ${activeSet}`
+              : isBn
+              ? 'সেট: নেই'
+              : 'Set: —'}
+          </button>
           <button
             type="button"
             onClick={() => setMobileZoomFit((v) => !v)}
-            className={`px-2 py-1.5 text-[10px] font-medium rounded-md border whitespace-nowrap shrink-0 ${uiBtnSecondary}`}
+            className={`h-8 px-2 text-[10px] font-medium rounded-md border whitespace-nowrap shrink-0 ${uiBtnSecondary}`}
           >
             {mobileZoomFit ? '১০০%' : 'ফিট'}
           </button>
@@ -3222,6 +3916,73 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
                     {locNum(m)}
                   </button>
                 ))}
+              </div>
+            </div>
+
+            {/* Clean Paper Action Bar (Directly Above Printable A4 Sheet) */}
+            <div
+              className={`no-print max-w-[794px] mx-auto mb-3 p-2 rounded-xl border flex flex-wrap items-center justify-between gap-2 ${uiSurface}`}
+              style={{ fontFamily: "'Hind Siliguri', sans-serif" }}
+            >
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setShowDesignModal(true)}
+                  className={`h-8 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors ${uiBtnSecondary}`}
+                >
+                  <span
+                    className="w-2.5 h-2.5 rounded-full shrink-0 border border-black/15"
+                    style={{ backgroundColor: effectiveAccent }}
+                  />
+                  <Palette size={13} className={isDark ? 'text-teal-400' : 'text-[#0F766E]'} />
+                  <span>{isBn ? 'ডিজাইন' : 'Design'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCycleQuestionSet}
+                  title={isBn ? 'ক্লিক করে সেট পরিবর্তন করুন (নেই → ক → খ → গ → ঘ)' : 'Cycle question set'}
+                  className={`h-8 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1 whitespace-nowrap transition-colors ${
+                    isSetShuffled
+                      ? 'bg-[#0F766E]/10 border-[#0F766E] text-[#0F766E] dark:bg-teal-950/70 dark:border-teal-500 dark:text-teal-300'
+                      : uiBtnSecondary
+                  }`}
+                >
+                  <span>
+                    {isSetShuffled
+                      ? isBn
+                        ? `সেট: ${activeSet}`
+                        : `Set: ${activeSet}`
+                      : isBn
+                      ? 'সেট: নেই'
+                      : 'Set: —'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleManualPickFromBank}
+                  className={`h-8 px-2.5 rounded-lg border text-xs font-medium flex items-center gap-1 whitespace-nowrap transition-colors ${uiBtnSecondary}`}
+                >
+                  <Plus size={13} />
+                  <span>{isBn ? 'প্রশ্ন যোগ/বদলান' : 'Add / Swap Q'}</span>
+                </button>
+              </div>
+              <div className="flex items-center gap-1.5 ml-auto">
+                <button
+                  type="button"
+                  onClick={handleExportWord}
+                  className={`h-8 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors ${uiBtnSecondary}`}
+                >
+                  <FileDown size={13} />
+                  <span>DOCX (Word)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handlePrintPaper}
+                  className="h-8 px-3 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                >
+                  <Printer size={13} />
+                  <span>{isBn ? 'PDF / প্রিন্ট' : 'PDF / Print'}</span>
+                </button>
               </div>
             </div>
 
@@ -3730,6 +4491,467 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
                 className="flex-1 h-9 text-xs font-semibold bg-[#0F766E] text-white rounded-md hover:bg-[#115E59]"
               >
                 {isBn ? 'আপগ্রেড করুন' : 'Upgrade'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* VISUAL TEMPLATE PICKER MODAL (7 CSS/SVG Paper Preview Cards + Color/Logo/Set Controls) */}
+      {showDesignModal && (
+        <div
+          className="no-print fixed inset-0 z-[220] bg-black/50 backdrop-blur-[1px] flex items-center justify-center p-3 sm:p-4"
+          onClick={() => setShowDesignModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-3xl max-h-[90vh] rounded-xl shadow-2xl border flex flex-col overflow-hidden ${uiSurface}`}
+            style={{ fontFamily: "'Hind Siliguri', sans-serif" }}
+          >
+            {/* Modal Header */}
+            <div className={`px-4 py-3 border-b flex items-center justify-between gap-2 shrink-0 ${uiDivider}`}>
+              <div className="flex items-center gap-2 min-w-0">
+                <Palette size={17} className={isDark ? 'text-teal-400' : 'text-[#0F766E]'} />
+                <div className="min-w-0">
+                  <h3 className={`text-sm font-bold truncate ${uiHeading}`}>
+                    {isBn ? 'ডিজাইন ও টেমপ্লেট' : 'Design & Templates'}
+                  </h3>
+                  <p className={`text-[11px] truncate ${uiMuted}`}>
+                    {isBn
+                      ? 'টেমপ্লেট, রঙ, লোগো ও প্রশ্নের সেট পরিবর্তন করুন — প্রশ্ন অক্ষত থাকবে'
+                      : 'Switch templates, accent color, logo, and set without losing edits'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowDesignModal(false)}
+                className={`p-1.5 rounded-md transition-colors shrink-0 ${
+                  isDark ? 'text-slate-400 hover:bg-slate-800 hover:text-white' : 'text-gray-500 hover:bg-gray-100'
+                }`}
+                aria-label="Close"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {/* Modal Body */}
+            <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-5">
+              {/* 3-Column Grid of 7 Pure CSS/SVG Paper Preview Cards */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                {LAYOUT_DESIGNS.map((tpl) => {
+                  const isSelected = activeDesign === tpl.id;
+                  const previewAccent = isBwMode ? '#111827' : paperConfig.accent_color || '#0F766E';
+                  const solidBanner = tpl.id === 'color_banner' && !isBwMode;
+
+                  return (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      onClick={() => handleSwitchDesign(tpl.id)}
+                      className={`group relative rounded-xl p-2 border text-left transition-all flex flex-col gap-2 ${
+                        isSelected
+                          ? isDark
+                            ? 'ring-2 ring-teal-500 border-teal-500 bg-teal-950/30'
+                            : 'ring-2 ring-[#0F766E] border-[#0F766E] bg-teal-50/40'
+                          : isDark
+                          ? 'border-slate-700 bg-slate-800/70 hover:border-slate-500'
+                          : 'border-gray-200 bg-gray-50/70 hover:border-gray-400'
+                      }`}
+                    >
+                      {isSelected && (
+                        <span className="absolute top-1.5 right-1.5 z-10 w-5 h-5 rounded-full bg-[#0F766E] text-white flex items-center justify-center shadow-sm">
+                          <Check size={12} strokeWidth={3} />
+                        </span>
+                      )}
+
+                      {/* Miniature Pure CSS Paper Sheet */}
+                      <div className="w-full h-[108px] bg-white rounded border border-gray-200 p-2 overflow-hidden flex flex-col shadow-xs">
+                        {tpl.id === 'standard' && (
+                          <>
+                            <div className="flex flex-col items-center gap-1 pb-1.5 border-b-[1.5px] border-black">
+                              <div className="h-1.5 w-16 bg-black rounded-full" />
+                              <div className="h-1 w-10 bg-gray-400 rounded-full" />
+                              <div className="h-1 w-12 bg-gray-700 rounded-full" />
+                            </div>
+                            <div className="flex justify-between mt-1.5 mb-1.5">
+                              <div className="h-1 w-9 bg-gray-500 rounded-full" />
+                              <div className="h-1 w-7 bg-gray-500 rounded-full" />
+                            </div>
+                            <div className="space-y-1.5 flex-1">
+                              <div className="h-1 w-full bg-gray-300 rounded-full" />
+                              <div className="h-1 w-5/6 bg-gray-300 rounded-full" />
+                              <div className="h-1 w-11/12 bg-gray-200 rounded-full" />
+                              <div className="h-1 w-4/5 bg-gray-300 rounded-full" />
+                            </div>
+                          </>
+                        )}
+
+                        {tpl.id === 'box_header' && (
+                          <>
+                            <div
+                              className="rounded border overflow-hidden mb-1.5"
+                              style={{ borderColor: previewAccent }}
+                            >
+                              <div className="p-1.5 flex items-center gap-1.5">
+                                <div className="w-4 h-4 rounded-full bg-gray-200 shrink-0" />
+                                <div className="flex-1 flex flex-col items-center gap-1">
+                                  <div
+                                    className="h-1.5 w-14 rounded-full"
+                                    style={{ backgroundColor: previewAccent }}
+                                  />
+                                  <div className="h-1 w-10 bg-gray-400 rounded-full" />
+                                </div>
+                              </div>
+                              <div
+                                className="grid grid-cols-3 border-t h-2.5"
+                                style={{
+                                  borderColor: previewAccent,
+                                  backgroundColor: isBwMode ? '#e5e7eb' : `${previewAccent}22`,
+                                }}
+                              >
+                                <div className="border-r" style={{ borderColor: `${previewAccent}44` }} />
+                                <div className="border-r" style={{ borderColor: `${previewAccent}44` }} />
+                                <div />
+                              </div>
+                            </div>
+                            <div className="space-y-1.5 flex-1">
+                              <div className="h-1 w-full bg-gray-300 rounded-full" />
+                              <div className="h-1 w-11/12 bg-gray-200 rounded-full" />
+                              <div className="h-1 w-4/5 bg-gray-300 rounded-full" />
+                            </div>
+                          </>
+                        )}
+
+                        {tpl.id === 'color_banner' && (
+                          <>
+                            <div
+                              className="rounded px-1.5 py-2 flex items-center gap-1.5 mb-1.5"
+                              style={
+                                solidBanner
+                                  ? { backgroundColor: previewAccent }
+                                  : { backgroundColor: '#ffffff', border: '1.5px solid #000000' }
+                              }
+                            >
+                              <div
+                                className="w-4 h-4 rounded shrink-0"
+                                style={{ backgroundColor: solidBanner ? '#ffffff' : '#e5e7eb' }}
+                              />
+                              <div className="flex-1 flex flex-col items-center gap-1">
+                                <div
+                                  className="h-1.5 w-14 rounded-full"
+                                  style={{ backgroundColor: solidBanner ? '#ffffff' : '#111827' }}
+                                />
+                                <div
+                                  className="h-1 w-9 rounded-full"
+                                  style={{
+                                    backgroundColor: solidBanner ? 'rgba(255,255,255,0.7)' : '#6b7280',
+                                  }}
+                                />
+                              </div>
+                            </div>
+                            <div
+                              className="h-1 w-full mb-1.5"
+                              style={{ backgroundColor: previewAccent, opacity: 0.6 }}
+                            />
+                            <div className="space-y-1.5 flex-1">
+                              <div className="h-1 w-full bg-gray-300 rounded-full" />
+                              <div className="h-1 w-5/6 bg-gray-300 rounded-full" />
+                              <div className="h-1 w-11/12 bg-gray-200 rounded-full" />
+                            </div>
+                          </>
+                        )}
+
+                        {tpl.id === 'two_col_press' && (
+                          <>
+                            <div className="flex items-start justify-between gap-1 pb-1 border-b border-black mb-1.5">
+                              <div className="w-3 h-3 rounded-full bg-gray-200 shrink-0" />
+                              <div className="flex-1 flex flex-col items-center gap-0.5">
+                                <div className="h-1.5 w-14 bg-black rounded-full" />
+                                <div className="h-1 w-9 bg-gray-400 rounded-full" />
+                              </div>
+                              <div
+                                className="w-5 h-3.5 border shrink-0"
+                                style={{ borderColor: previewAccent }}
+                              />
+                            </div>
+                            <div className="grid grid-cols-2 gap-1.5 flex-1">
+                              <div className="space-y-1.5 pr-1 border-r border-black">
+                                <div className="h-1 w-full bg-gray-300 rounded-full" />
+                                <div className="h-1 w-4/5 bg-gray-300 rounded-full" />
+                                <div className="h-1 w-full bg-gray-200 rounded-full" />
+                                <div className="h-1 w-3/4 bg-gray-300 rounded-full" />
+                              </div>
+                              <div className="space-y-1.5">
+                                <div className="h-1 w-full bg-gray-300 rounded-full" />
+                                <div className="h-1 w-5/6 bg-gray-200 rounded-full" />
+                                <div className="h-1 w-full bg-gray-300 rounded-full" />
+                                <div className="h-1 w-2/3 bg-gray-300 rounded-full" />
+                              </div>
+                            </div>
+                          </>
+                        )}
+
+                        {tpl.id === 'model_test' && (
+                          <>
+                            <div
+                              className="rounded border-[1.5px] p-1.5 flex items-center justify-between gap-1 mb-1"
+                              style={{ borderColor: previewAccent }}
+                            >
+                              <div className="space-y-1 flex-1">
+                                <div
+                                  className="h-1.5 w-14 rounded-full"
+                                  style={{ backgroundColor: previewAccent }}
+                                />
+                                <div className="h-1 w-10 bg-gray-400 rounded-full" />
+                              </div>
+                              <div
+                                className="px-1.5 py-0.5 rounded-full text-[7px] font-bold"
+                                style={
+                                  isBwMode
+                                    ? { border: '1px solid #000', color: '#000' }
+                                    : { backgroundColor: previewAccent, color: '#fff' }
+                                }
+                              >
+                                সেট ক
+                              </div>
+                            </div>
+                            <div
+                              className="h-3 rounded border mb-1.5 flex items-center px-1 gap-1"
+                              style={{
+                                borderColor: isBwMode ? '#000' : `${previewAccent}55`,
+                                backgroundColor: isBwMode ? '#fff' : `${previewAccent}0f`,
+                              }}
+                            >
+                              <div className="h-0.5 flex-1 bg-gray-400" />
+                              <div className="h-0.5 w-4 bg-gray-400" />
+                            </div>
+                            <div className="space-y-1.5 flex-1">
+                              <div className="h-1 w-full bg-gray-300 rounded-full" />
+                              <div className="h-1 w-5/6 bg-gray-300 rounded-full" />
+                            </div>
+                          </>
+                        )}
+
+                        {tpl.id === 'madrasah_border' && (
+                          <div className="border-[1.5px] border-black p-[2px] flex-1 flex flex-col">
+                            <div className="border border-black p-1.5 flex-1 flex flex-col">
+                              <div className="flex flex-col items-center gap-0.5 mb-1">
+                                <div className="h-1 w-8 bg-gray-600 rounded-full" />
+                                <div className="h-1.5 w-14 bg-black rounded-full" />
+                              </div>
+                              <div className="grid grid-cols-4 border border-black h-2.5 mb-1.5">
+                                <div className="border-r border-black" />
+                                <div className="border-r border-black" />
+                                <div className="border-r border-black" />
+                                <div />
+                              </div>
+                              <div className="space-y-1.5 flex-1">
+                                <div className="h-1 w-full bg-gray-300 rounded-full" />
+                                <div className="h-1 w-5/6 bg-gray-300 rounded-full" />
+                                <div className="h-1 w-4/5 bg-gray-200 rounded-full" />
+                              </div>
+                            </div>
+                          </div>
+                        )}
+
+                        {tpl.id === 'minimal_clear' && (
+                          <>
+                            <div
+                              className="border-t-[2.5px] pt-1.5 pb-1.5 border-b border-gray-200 flex items-center justify-between gap-2 mb-2"
+                              style={{ borderTopColor: previewAccent }}
+                            >
+                              <div
+                                className="pl-1.5 border-l-2 space-y-1"
+                                style={{ borderLeftColor: previewAccent }}
+                              >
+                                <div className="h-1.5 w-14 bg-black rounded-full" />
+                                <div className="h-1 w-9 bg-gray-400 rounded-full" />
+                              </div>
+                              <div className="space-y-1 flex flex-col items-end">
+                                <div
+                                  className="h-1 w-8 rounded-full"
+                                  style={{ backgroundColor: previewAccent }}
+                                />
+                                <div className="h-1 w-6 bg-gray-300 rounded-full" />
+                              </div>
+                            </div>
+                            <div className="space-y-1.5 flex-1">
+                              <div className="flex items-center gap-1">
+                                <div
+                                  className="h-1.5 w-1.5 rounded-full"
+                                  style={{ backgroundColor: previewAccent }}
+                                />
+                                <div className="h-1 w-full bg-gray-300 rounded-full" />
+                              </div>
+                              <div className="h-1 w-5/6 bg-gray-200 rounded-full ml-2.5" />
+                              <div className="flex items-center gap-1">
+                                <div
+                                  className="h-1.5 w-1.5 rounded-full"
+                                  style={{ backgroundColor: previewAccent }}
+                                />
+                                <div className="h-1 w-11/12 bg-gray-300 rounded-full" />
+                              </div>
+                            </div>
+                          </>
+                        )}
+                      </div>
+
+                      {/* Card Title */}
+                      <div className="px-0.5">
+                        <div className={`text-xs font-bold leading-snug ${uiHeading}`}>
+                          {isBn ? tpl.labelBn : tpl.labelEn}
+                        </div>
+                        <div className={`text-[10px] leading-snug line-clamp-2 ${uiMuted}`}>
+                          {tpl.descBn}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Customization Controls Directly Below Template Cards */}
+              <div className={`pt-4 border-t space-y-4 ${uiDivider}`}>
+                {/* 1. Accent Color Swatches + 1-Click B&W Mode Toggle */}
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+                  <div>
+                    <div className={`text-xs font-bold ${uiHeading}`}>
+                      {isBn ? 'রঙ (হেডার, বর্ডার ও নম্বরের জন্য)' : 'Accent Color (Headers, Borders & Numbers)'}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 mt-2">
+                      {ACCENT_COLOR_PRESETS.map((swatch) => {
+                        const activeSwatch =
+                          !isBwMode && (paperConfig.accent_color || '#0F766E') === swatch.id;
+                        return (
+                          <button
+                            key={swatch.id}
+                            type="button"
+                            onClick={() =>
+                              setPaperConfig((p) => ({
+                                ...p,
+                                accent_color: swatch.id,
+                                print_bw_mode: false,
+                              }))
+                            }
+                            title={isBn ? swatch.labelBn : swatch.labelEn}
+                            aria-label={isBn ? swatch.labelBn : swatch.labelEn}
+                            className={`w-7 h-7 rounded-full flex items-center justify-center transition-transform hover:scale-105 ${
+                              activeSwatch
+                                ? 'ring-2 ring-offset-2 ring-[#0F766E] scale-105'
+                                : 'ring-1 ring-black/15'
+                            }`}
+                            style={{ backgroundColor: swatch.id }}
+                          >
+                            {activeSwatch && <Check size={13} className="text-white" strokeWidth={3} />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPaperConfig((p) => ({ ...p, print_bw_mode: !p.print_bw_mode }))
+                    }
+                    className={`h-9 px-3.5 rounded-lg border text-xs font-semibold flex items-center gap-2 whitespace-nowrap self-start sm:self-end transition-colors ${
+                      isBwMode
+                        ? isDark
+                          ? 'bg-slate-100 text-slate-900 border-slate-100'
+                          : 'bg-[#111827] text-white border-[#111827]'
+                        : uiBtnSecondary
+                    }`}
+                  >
+                    <span
+                      className={`w-3.5 h-3.5 rounded-full border ${
+                        isBwMode ? 'bg-black border-white' : 'bg-white border-black'
+                      }`}
+                    />
+                    <span>{isBn ? 'সাদা-কালো মোড' : 'B&W Print Mode'}</span>
+                  </button>
+                </div>
+
+                {/* 2. Institution Logo Toggle & 3. Question Set Selector */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {/* Show Logo Toggle */}
+                  <div className={`px-3.5 py-2.5 rounded-xl border flex items-center justify-between gap-3 ${uiCard}`}>
+                    <div className="min-w-0">
+                      <div className={`text-xs font-bold ${uiHeading}`}>
+                        {isBn ? 'প্রতিষ্ঠানের লোগো দেখান' : 'Show Institution Logo'}
+                      </div>
+                      <div className={`text-[10.5px] truncate ${uiMuted}`}>
+                        {madrasah?.logo_url
+                          ? isBn
+                            ? 'হেডারের পাশে প্রতিষ্ঠানের লোগো যুক্ত হবে'
+                            : 'Displays your logo in the header'
+                          : isBn
+                          ? 'সেটিংস থেকে লোগো আপলোড করুন'
+                          : 'Upload a logo in Settings first'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={Boolean(paperConfig.show_logo)}
+                      onClick={() =>
+                        setPaperConfig((p) => ({ ...p, show_logo: !p.show_logo }))
+                      }
+                      className={`w-10 h-5.5 rounded-full p-0.5 transition-colors shrink-0 ${
+                        paperConfig.show_logo ? 'bg-[#0F766E]' : isDark ? 'bg-slate-600' : 'bg-gray-300'
+                      }`}
+                    >
+                      <span
+                        className={`block w-4.5 h-4.5 rounded-full bg-white shadow transition-transform ${
+                          paperConfig.show_logo ? 'translate-x-4.5' : 'translate-x-0'
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  {/* 4-Set Question Shuffler Pills */}
+                  <div className={`px-3.5 py-2.5 rounded-xl border space-y-1.5 ${uiCard}`}>
+                    <div className={`text-xs font-bold ${uiHeading}`}>
+                      {isBn ? 'প্রশ্নের সেট (অটো শাফল)' : 'Question Set (Auto Shuffle)'}
+                    </div>
+                    <div className="grid grid-cols-5 gap-1">
+                      {QUESTION_SET_OPTIONS.map((opt) => {
+                        const isSetActive = activeSet === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => handleSelectQuestionSet(opt.id)}
+                            className={`h-7 rounded-md text-xs font-semibold border transition-colors ${
+                              isSetActive
+                                ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                                : isDark
+                                ? 'bg-slate-900 border-slate-600 text-slate-200 hover:bg-slate-700'
+                                : 'bg-white border-gray-300 text-gray-700 hover:bg-gray-50'
+                            }`}
+                          >
+                            {isBn ? opt.labelBn : opt.labelEn}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Modal Footer */}
+            <div className={`px-4 py-3 border-t flex items-center justify-between gap-2 shrink-0 ${uiDivider}`}>
+              <div className={`text-[11px] truncate ${uiMuted}`}>
+                {isBn
+                  ? `নির্বাচিত: ${activeDesignMeta.labelBn}${isSetShuffled ? ` • সেট: ${activeSet}` : ''}${isBwMode ? ' • সাদা-কালো' : ''}`
+                  : `Selected: ${activeDesignMeta.labelEn}${isSetShuffled ? ` • Set: ${activeSet}` : ''}${isBwMode ? ' • B&W' : ''}`}
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowDesignModal(false)}
+                className="h-9 px-5 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold shrink-0"
+              >
+                {isBn ? 'সম্পন্ন' : 'Done'}
               </button>
             </div>
           </div>

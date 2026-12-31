@@ -12,7 +12,14 @@ import {
   toBnNum,
 } from './questionBankService';
 
-export type LayoutDesignId = 'standard' | 'two_col_press' | 'madrasah_border';
+export type LayoutDesignId =
+  | 'standard'
+  | 'box_header'
+  | 'color_banner'
+  | 'two_col_press'
+  | 'model_test'
+  | 'madrasah_border'
+  | 'minimal_clear';
 
 export type SubjectType =
   | 'bangla'
@@ -52,21 +59,45 @@ export interface ExamPatternOption {
 export const LAYOUT_DESIGNS: LayoutDesignOption[] = [
   {
     id: 'standard',
-    labelBn: 'সাধারণ',
-    labelEn: 'Standard',
-    descBn: 'প্রচলিত ১-কলাম স্কুল ও প্রাথমিক ফরম্যাট',
+    labelBn: 'সাদা-কালো ক্লাসিক',
+    labelEn: 'Classic B&W',
+    descBn: 'প্রচলিত ১-কলাম স্কুল ফরম্যাট, সম্পূর্ণ সাদা-কালো',
+  },
+  {
+    id: 'box_header',
+    labelBn: 'বক্স হেডার',
+    labelEn: 'Box Header',
+    descBn: 'লোগোসহ বক্স শিরোনাম ও সময়-সেট-পূর্ণমান স্ট্রিপ',
+  },
+  {
+    id: 'color_banner',
+    labelBn: 'রঙিন ব্যানার',
+    labelEn: 'Color Banner',
+    descBn: 'আকর্ষণীয় রঙিন টপ ব্যানার, সাদা লেখা ও লোগো',
   },
   {
     id: 'two_col_press',
-    labelBn: '২-কলাম প্রেস',
-    labelEn: '2-Col Press',
-    descBn: 'বোর্ড ও হাইস্কুল ২-কলাম ছাপাখানা ফরম্যাট',
+    labelBn: 'বোর্ড স্টাইল (২-কলাম)',
+    labelEn: 'Board 2-Col',
+    descBn: 'বোর্ড ও হাইস্কুল ২-কলাম ছাপাখানা ফরম্যাট ও কোড বক্স',
+  },
+  {
+    id: 'model_test',
+    labelBn: 'মডেল টেস্ট',
+    labelEn: 'Model Test',
+    descBn: 'সেট ব্যাজসহ আধুনিক বক্স হেডার ও শিক্ষার্থীর নাম/রোল স্ট্রিপ',
   },
   {
     id: 'madrasah_border',
     labelBn: 'মাদরাসা বর্ডার',
     labelEn: 'Madrasah Border',
-    descBn: 'নূরানী, কওমি ও আলিয়া দ্বৈত বর্ডার ফরম্যাট',
+    descBn: 'নূরানী, কওমি ও আলিয়া দ্বৈত বর্ডার ও বিসমিল্লাহ ফরম্যাট',
+  },
+  {
+    id: 'minimal_clear',
+    labelBn: 'ক্লিয়ার / আধুনিক',
+    labelEn: 'Minimal Modern',
+    descBn: 'পরিচ্ছন্ন আধুনিক লাইন অ্যাকসেন্ট ও প্রশস্ত স্পেসিং',
   },
 ];
 

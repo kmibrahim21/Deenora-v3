@@ -77,6 +77,12 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
   const [downloadAction, setDownloadAction] = useState<((lang: 'en' | 'bn', templateId?: 'classic' | 'premium', layoutMode?: 'a4_two' | 'a4_one') => Promise<void> | void) | null>(null);
   const [downloadActionType, setDownloadActionType] = useState<'marksheet' | 'result-sheet' | 'single-marksheet' | 'admit-card' | null>(null);
   const [selectedResultTemplate, setSelectedResultTemplate] = useState<'classic' | 'premium'>('premium');
+  const [resultSheetSection, setResultSheetSection] = useState('');
+  const [resultSheetGroup, setResultSheetGroup] = useState('');
+  const resultSheetSectionRef = useRef('');
+  const resultSheetGroupRef = useRef('');
+  resultSheetSectionRef.current = resultSheetSection;
+  resultSheetGroupRef.current = resultSheetGroup;
   const [marksheetLayoutMode, setMarksheetLayoutMode] = useState<'a4_one' | 'a4_two'>('a4_one');
   const [selectedStudentForMarksheet, setSelectedStudentForMarksheet] = useState<any>(null);
   const [showSuccessModal, setShowSuccessModal] = useState(false);
@@ -1868,6 +1874,7 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
         const cleanPct = roundedPct % 1 === 0 ? String(Math.round(roundedPct)) : roundedPct.toFixed(1);
         return {
           ...std,
+          section: String((std as any)?.section || '').trim(),
           _total: std.hasAnyMark ? std.totalObtained : '',
           _avg: std.hasAnyMark ? cleanPct : '',
           _gpa: std.hasAnyMark ? `${cleanPct}%` : '',
@@ -1902,7 +1909,8 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
           percentage: std.hasAnyMark ? (((Math.round(std.percentage * 10) / 10) % 1 === 0) ? String(Math.round(std.percentage)) : (Math.round(std.percentage * 10) / 10).toFixed(1)) : '',
           gpa: std.hasAnyMark ? `${((Math.round(std.percentage * 10) / 10) % 1 === 0) ? String(Math.round(std.percentage)) : (Math.round(std.percentage * 10) / 10).toFixed(1)}%` : '',
           rank: std.rank || '-',
-          attendance: stdAtt
+          attendance: stdAtt,
+          section: String((std as any)?.section || '').trim(),
         };
       });
 
@@ -1911,7 +1919,15 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
 
       if (templateId === 'premium') {
         await generateClassResultPDF(
-          { ...examToUse, classes: { class_name: className }, is_befaq: true, result_engine: 'befaq', _usePrecomputedRankings: true },
+          {
+            ...examToUse,
+            classes: { class_name: className },
+            is_befaq: true,
+            result_engine: 'befaq',
+            _usePrecomputedRankings: true,
+            section: resultSheetSectionRef.current.trim() || undefined,
+            group: resultSheetGroupRef.current.trim() || undefined,
+          },
           activeSubjects,
           premiumRankedStds,
           enrichedMarksData,
@@ -4676,6 +4692,61 @@ const BefaqResultEngine: React.FC<BefaqResultEngineProps> = ({
                                       </div>
                                   </button>
                               </div>
+                              {selectedResultTemplate === 'premium' && (() => {
+                                  const availableSections = Array.from(
+                                      new Set(
+                                          students
+                                              .map((st: any) => String(st?.section || '').trim())
+                                              .filter(Boolean)
+                                      )
+                                  );
+                                  return (
+                                      <div className="pt-2 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                          <div className="space-y-1">
+                                              <label className="text-[10px] font-bold text-slate-600 dark:text-slate-300 block px-0.5">
+                                                  {lang === 'bn' ? 'শাখা (ঐচ্ছিক)' : 'Section (Optional)'}
+                                              </label>
+                                              <input
+                                                  type="text"
+                                                  value={resultSheetSection}
+                                                  onChange={(e) => setResultSheetSection(e.target.value)}
+                                                  placeholder={lang === 'bn' ? 'যেমন: ক, বালিকা (ফাঁকা রাখলে অটো)' : 'e.g. A, Girls (auto if blank)'}
+                                                  className="w-full h-9 px-2.5 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+                                              />
+                                              {availableSections.length > 0 && (
+                                                  <div className="flex flex-wrap gap-1 pt-0.5">
+                                                      {availableSections.map((sec) => (
+                                                          <button
+                                                              key={sec}
+                                                              type="button"
+                                                              onClick={() => setResultSheetSection(sec)}
+                                                              className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border transition-colors ${
+                                                                  resultSheetSection.trim() === sec
+                                                                      ? 'bg-emerald-600 text-white border-emerald-600'
+                                                                      : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-emerald-50 dark:hover:bg-emerald-900/30'
+                                                              }`}
+                                                          >
+                                                              {sec}
+                                                          </button>
+                                                      ))}
+                                                  </div>
+                                              )}
+                                          </div>
+                                          <div className="space-y-1">
+                                              <label className="text-[10px] font-bold text-slate-600 dark:text-slate-300 block px-0.5">
+                                                  {lang === 'bn' ? 'বিভাগ (ঐচ্ছিক)' : 'Group (Optional)'}
+                                              </label>
+                                              <input
+                                                  type="text"
+                                                  value={resultSheetGroup}
+                                                  onChange={(e) => setResultSheetGroup(e.target.value)}
+                                                  placeholder={lang === 'bn' ? 'যেমন: নূরানী, হিফজ, বিজ্ঞান' : 'e.g. Science, Noorani'}
+                                                  className="w-full h-9 px-2.5 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+                                              />
+                                          </div>
+                                      </div>
+                                  );
+                              })()}
                           </div>
                       )}
 
