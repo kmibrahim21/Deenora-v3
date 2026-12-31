@@ -591,17 +591,20 @@ export const IdCardDesignModal: React.FC<IdCardDesignModalProps> = ({
                   </label>
                 </div>
                 {settings.showQrCode && (
-                  <div className="pt-2 border-t border-slate-200 dark:border-slate-700 flex items-center justify-between">
-                    <span className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                  <div className="pt-2 border-t border-slate-200 dark:border-slate-700 flex items-center justify-between gap-3">
+                    <span className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
                       {isBn ? 'QR কোড সাইজ:' : 'QR Code Size:'}
+                      <span className="px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-slate-700 text-[11px] font-black text-[#1E3A8A] dark:text-blue-300">
+                        {settings.qrSize}px
+                      </span>
                     </span>
                     <input
                       type="range"
-                      min="45"
-                      max="90"
+                      min="60"
+                      max="135"
                       step="5"
                       value={settings.qrSize}
-                      onChange={(e) => handleChange('qrSize', parseInt(e.target.value))}
+                      onChange={(e) => handleChange('qrSize', parseInt(e.target.value, 10))}
                       className="w-36 h-2 bg-slate-200 dark:bg-slate-700 rounded-lg appearance-none cursor-pointer accent-[#1E3A8A]"
                     />
                   </div>

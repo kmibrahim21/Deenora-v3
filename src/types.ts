@@ -477,6 +477,7 @@ export interface Student {
   course_fee_total?: number | null;
   course_fee_paid?: number | null;
   next_due_date?: string | null;
+  qr_secret?: string | null;
 }
 
 export interface Sponsor {

@@ -18,6 +18,8 @@ import {
   UserCheck,
   Clock,
   UserX,
+  ShieldCheck,
+  ShieldAlert,
 } from 'lucide-react';
 import { supabase, smsApi } from 'supabase';
 import { Institution, Class, Language } from 'types';
@@ -37,7 +39,14 @@ interface QrStudentRecord {
   guardian_phone?: string | null;
   guardian_phone_2?: string | null;
   photo_url?: string | null;
+  qr_secret?: string | null;
 }
+
+type QrResolveResult =
+  | { status: 'valid'; student: QrStudentRecord }
+  | { status: 'revoked_or_forged'; student?: QrStudentRecord }
+  | { status: 'unsigned_rejected'; student?: QrStudentRecord }
+  | { status: 'not_found' };
 
 interface ExistingAttendanceLite {
   id: string;
@@ -87,6 +96,7 @@ const AUTO_FLUSH_INTERVAL_MS = 2500;
 const AUTO_FLUSH_BATCH_SIZE = 5;
 const SCAN_INTERVAL_MS = 180;
 const LATE_CUTOFF_STORAGE_PREFIX = 'deenora_qr_late_cutoff_';
+const STRICT_MODE_STORAGE_PREFIX = 'deenora_qr_strict_mode_';
 const ALL_CLASSES_VALUE = '__all__';
 const MARKED_STATUSES = new Set(['present', 'late', 'absent', 'leave']);
 
@@ -288,12 +298,23 @@ export const QrAttendanceScannerModal: React.FC<QrAttendanceScannerModalProps> =
   }, [sessions, activeSession]);
 
   const lateCutoffStorageKey = madrasah?.id ? `${LATE_CUTOFF_STORAGE_PREFIX}${madrasah.id}` : '';
+  const strictModeStorageKey = madrasah?.id ? `${STRICT_MODE_STORAGE_PREFIX}${madrasah.id}` : '';
 
   const [currentSession, setCurrentSession] = useState<string>(resolveInitialSession);
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [autoSmsEnabled, setAutoSmsEnabled] = useState<boolean>(isInstitutionAutoSmsEnabled);
   const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
   const [scanMode, setScanMode] = useState<'present' | 'late'>('present');
+  const [strictMode, setStrictMode] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || !madrasah?.id) return true;
+    try {
+      const saved = window.localStorage.getItem(`${STRICT_MODE_STORAGE_PREFIX}${madrasah.id}`);
+      if (saved === 'false') return false;
+      return true;
+    } catch {
+      return true;
+    }
+  });
   const [lateCutoffTime, setLateCutoffTime] = useState<string>(() => {
     if (typeof window === 'undefined' || !madrasah?.id) return '';
     try {
@@ -367,6 +388,7 @@ export const QrAttendanceScannerModal: React.FC<QrAttendanceScannerModalProps> =
   const soundEnabledRef = useRef<boolean>(soundEnabled);
   const autoSmsEnabledRef = useRef<boolean>(autoSmsEnabled);
   const scanModeRef = useRef<'present' | 'late'>(scanMode);
+  const strictModeRef = useRef<boolean>(strictMode);
   const lateCutoffTimeRef = useRef<string>(lateCutoffTime);
   const showAbsentSheetRef = useRef<boolean>(showAbsentSheet);
 
@@ -387,12 +409,44 @@ export const QrAttendanceScannerModal: React.FC<QrAttendanceScannerModalProps> =
   }, [scanMode]);
 
   useEffect(() => {
+    strictModeRef.current = strictMode;
+  }, [strictMode]);
+
+  useEffect(() => {
     lateCutoffTimeRef.current = lateCutoffTime;
   }, [lateCutoffTime]);
 
   useEffect(() => {
     showAbsentSheetRef.current = showAbsentSheet;
   }, [showAbsentSheet]);
+
+  // Load persisted strict mode whenever institution changes (defaults to true)
+  useEffect(() => {
+    if (!strictModeStorageKey || typeof window === 'undefined') {
+      setStrictMode(true);
+      return;
+    }
+    try {
+      const saved = window.localStorage.getItem(strictModeStorageKey);
+      setStrictMode(saved !== 'false');
+    } catch {
+      setStrictMode(true);
+    }
+  }, [strictModeStorageKey]);
+
+  const toggleStrictMode = useCallback(() => {
+    setStrictMode((prev) => {
+      const next = !prev;
+      if (strictModeStorageKey && typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem(strictModeStorageKey, String(next));
+        } catch {
+          // ignore storage errors
+        }
+      }
+      return next;
+    });
+  }, [strictModeStorageKey]);
 
   // Load persisted late cutoff time whenever institution changes
   useEffect(() => {
@@ -854,19 +908,41 @@ export const QrAttendanceScannerModal: React.FC<QrAttendanceScannerModalProps> =
     isBn,
   ]);
 
-  // Backward-compatible QR payload parser (O(1) / in-memory lookup)
-  const resolveStudentFromQr = useCallback((rawPayload: string): QrStudentRecord | null => {
+  // Anti-forgery signed QR payload parser with optional Legacy fallback (O(1) / in-memory lookup)
+  const resolveStudentFromQr = useCallback((rawPayload: string): QrResolveResult => {
     const cleaned = String(rawPayload || '').trim();
-    if (!cleaned) return null;
+    if (!cleaned) return { status: 'not_found' };
 
-    // Priority 1: DNRA_ID:<uuid> or ID:<uuid>
     const idMatch = cleaned.match(/(?:^|[\r\n])\s*(?:DNRA_ID|ID)\s*:\s*([^\r\n]+)/i);
+    const sigMatch = cleaned.match(/(?:^|[\r\n])\s*DNRA_SIG\s*:\s*([^\r\n]+)/i);
+
+    // If DNRA_SIG is present on the QR, ALWAYS verify strictly (even in Legacy Mode!)
+    if (sigMatch && sigMatch[1]) {
+      const parsedSig = sigMatch[1].trim().toLowerCase();
+      const candidateId = idMatch?.[1] ? idMatch[1].trim().toLowerCase() : '';
+      const student = candidateId ? studentByIdMapRef.current.get(candidateId) : undefined;
+      if (!student) {
+        return { status: 'revoked_or_forged' };
+      }
+      const expectedSig = String(student.qr_secret || '').trim().toLowerCase();
+      if (expectedSig && parsedSig === expectedSig) {
+        return { status: 'valid', student };
+      }
+      return { status: 'revoked_or_forged', student };
+    }
+
+    // No DNRA_SIG on the QR: block all unsigned QRs when Strict Mode is ON (default)
+    if (strictModeRef.current) {
+      return { status: 'unsigned_rejected' };
+    }
+
+    // Legacy Mode fallback (unsigned cards printed prior to signed QR rollout)
     if (idMatch && idMatch[1]) {
       const candidateId = idMatch[1].trim().toLowerCase();
       const byId = studentByIdMapRef.current.get(candidateId);
-      if (byId) return byId;
+      if (byId) return { status: 'valid', student: byId };
       const byReg = studentByRegNoMapRef.current.get(candidateId);
-      if (byReg) return byReg;
+      if (byReg) return { status: 'valid', student: byReg };
     }
 
     // Priority 2: Legacy printed Deenora ID cards: "Student: <name> (<regOrRoll>)"
@@ -877,13 +953,13 @@ export const QrAttendanceScannerModal: React.FC<QrAttendanceScannerModalProps> =
 
       if (parsedIdentifier) {
         const byReg = studentByRegNoMapRef.current.get(parsedIdentifier.toLowerCase());
-        if (byReg) return byReg;
+        if (byReg) return { status: 'valid', student: byReg };
       }
 
       if (parsedName) {
         const sameNameCandidates = studentsByNameMapRef.current.get(parsedName) || [];
         if (sameNameCandidates.length === 1) {
-          return sameNameCandidates[0];
+          return { status: 'valid', student: sameNameCandidates[0] };
         }
         if (sameNameCandidates.length > 1 && parsedIdentifier) {
           const targetRoll = normalizeRoll(parsedIdentifier);
@@ -893,7 +969,7 @@ export const QrAttendanceScannerModal: React.FC<QrAttendanceScannerModalProps> =
                 s.registration_number.trim().toLowerCase() === parsedIdentifier.toLowerCase()) ||
               (targetRoll && normalizeRoll(s.roll) === targetRoll)
           );
-          if (matchedByRoll) return matchedByRoll;
+          if (matchedByRoll) return { status: 'valid', student: matchedByRoll };
         }
       }
     }
@@ -901,12 +977,12 @@ export const QrAttendanceScannerModal: React.FC<QrAttendanceScannerModalProps> =
     // Priority 3: Raw QR text is directly a student ID or registration number
     const lowerRaw = cleaned.toLowerCase();
     const directId = studentByIdMapRef.current.get(lowerRaw);
-    if (directId) return directId;
+    if (directId) return { status: 'valid', student: directId };
 
     const directReg = studentByRegNoMapRef.current.get(lowerRaw);
-    if (directReg) return directReg;
+    if (directReg) return { status: 'valid', student: directReg };
 
-    return null;
+    return { status: 'not_found' };
   }, []);
 
   const showVisualFeedback = useCallback(
@@ -955,8 +1031,30 @@ export const QrAttendanceScannerModal: React.FC<QrAttendanceScannerModalProps> =
       }
       cooldownMapRef.current.set(payload, now);
 
-      const student = resolveStudentFromQr(payload);
-      if (!student) {
+      const resolveResult = resolveStudentFromQr(payload);
+      if (resolveResult.status === 'revoked_or_forged') {
+        playTone('error');
+        showVisualFeedback(
+          'error',
+          isBn
+            ? 'অবৈধ বা বাতিলকৃত QR কোড! (নকল অথবা রিসেট করা কার্ড)'
+            : 'Invalid or revoked QR code!',
+          isBn ? 'শিক্ষার্থীর নতুন আইডি কার্ড প্রিন্ট করুন' : 'Please print a new verified ID card'
+        );
+        return;
+      }
+      if (resolveResult.status === 'unsigned_rejected') {
+        playTone('error');
+        showVisualFeedback(
+          'error',
+          isBn
+            ? "অবৈধ / নকল QR! শুধু Deenora ভেরিফায়েড কার্ড দিন (পুরনো কার্ডের জন্য 'পুরনো কার্ড' চালু করুন)"
+            : 'Unverified QR! Only Deenora verified cards accepted.',
+          isBn ? "নতুন কার্ড ব্যবহার করুন অথবা 'নিরাপদ QR' বন্ধ করুন" : 'Use a verified card or enable Legacy QR'
+        );
+        return;
+      }
+      if (resolveResult.status !== 'valid') {
         playTone('error');
         showVisualFeedback(
           'error',
@@ -965,6 +1063,7 @@ export const QrAttendanceScannerModal: React.FC<QrAttendanceScannerModalProps> =
         );
         return;
       }
+      const student = resolveResult.student;
 
       const clsName = classNameMap.get(student.class_id) || '';
       const detailSub = clsName
@@ -1075,12 +1174,13 @@ export const QrAttendanceScannerModal: React.FC<QrAttendanceScannerModalProps> =
         const validatedYearId =
           resolvedYearId && UUID_REGEX.test(resolvedYearId) ? resolvedYearId : null;
 
-        const buildStudentsQuery = (includeIsActive: boolean) => {
+        const buildStudentsQuery = (includeIsActive: boolean, includeQrSecret: boolean) => {
+          const cols = includeQrSecret
+            ? 'id, student_name, name_en, roll, registration_number, class_id, guardian_phone, guardian_phone_2, photo_url, qr_secret'
+            : 'id, student_name, name_en, roll, registration_number, class_id, guardian_phone, guardian_phone_2, photo_url';
           let q = supabase
             .from('students')
-            .select(
-              'id, student_name, name_en, roll, registration_number, class_id, guardian_phone, guardian_phone_2, photo_url'
-            )
+            .select(cols)
             .eq('institution_id', madrasah.id);
 
           if (validatedYearId) {
@@ -1095,14 +1195,30 @@ export const QrAttendanceScannerModal: React.FC<QrAttendanceScannerModalProps> =
           return q;
         };
 
-        let studentsRes = await fetchAllPaginated<QrStudentRecord>(() => buildStudentsQuery(true));
+        let includeQrSecretCol = true;
+        let includeIsActiveCol = true;
+        let studentsRes = await fetchAllPaginated<QrStudentRecord>(() =>
+          buildStudentsQuery(includeIsActiveCol, includeQrSecretCol)
+        );
+        if (
+          studentsRes.error &&
+          /qr_secret/i.test(String(studentsRes.error.message || ''))
+        ) {
+          includeQrSecretCol = false;
+          studentsRes = await fetchAllPaginated<QrStudentRecord>(() =>
+            buildStudentsQuery(includeIsActiveCol, includeQrSecretCol)
+          );
+        }
         if (
           studentsRes.error &&
           (studentsRes.error.code === 'PGRST204' ||
             String(studentsRes.error.message || '').includes('is_active'))
         ) {
           (window as any)._hasIsActive = false;
-          studentsRes = await fetchAllPaginated<QrStudentRecord>(() => buildStudentsQuery(false));
+          includeIsActiveCol = false;
+          studentsRes = await fetchAllPaginated<QrStudentRecord>(() =>
+            buildStudentsQuery(includeIsActiveCol, includeQrSecretCol)
+          );
         }
         if (studentsRes.error) throw studentsRes.error;
 
@@ -1761,44 +1877,77 @@ export const QrAttendanceScannerModal: React.FC<QrAttendanceScannerModalProps> =
             </span>
           )}
 
-          {/* Auto-SMS Status & Toggle */}
-          <button
-            type="button"
-            disabled={!isInstitutionAutoSmsEnabled}
-            onClick={() => isInstitutionAutoSmsEnabled && setAutoSmsEnabled((v) => !v)}
-            className={`px-2.5 py-1 rounded-lg text-[10.5px] font-black font-noto inline-flex items-center gap-1.5 border transition-all ${
-              !isInstitutionAutoSmsEnabled
-                ? isDark
-                  ? 'bg-slate-800/60 border-slate-700 text-slate-500 cursor-not-allowed'
-                  : 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
-                : autoSmsEnabled
-                ? isDark
-                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
-                  : 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                : isDark
-                ? 'bg-slate-800 border-slate-700 text-slate-400'
-                : 'bg-white border-slate-200 text-slate-500'
-            }`}
-            title={
-              isInstitutionAutoSmsEnabled
-                ? isBn
-                  ? 'নতুন স্ক্যানের পর অটো উপস্থিতি SMS চালু/বন্ধ করুন'
-                  : 'Toggle Auto Attendance SMS for newly scanned students'
-                : isBn
-                ? 'প্রতিষ্ঠানের অটো হাজিরা SMS ফিচার বন্ধ আছে'
-                : 'Institution Auto Attendance SMS is disabled'
-            }
-          >
-            <MessageSquare size={12} />
-            <span>
-              {isBn ? 'অটো SMS:' : 'Auto SMS:'}{' '}
-              {!isInstitutionAutoSmsEnabled
-                ? 'OFF'
-                : autoSmsEnabled
-                ? 'ON'
-                : 'PAUSED'}
-            </span>
-          </button>
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {/* Strict / Verified QR Anti-Forgery Toggle */}
+            <button
+              type="button"
+              onClick={toggleStrictMode}
+              className={`px-2.5 py-1 rounded-lg text-[10.5px] font-black font-noto inline-flex items-center gap-1 border transition-all cursor-pointer ${
+                strictMode
+                  ? isDark
+                    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                    : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                  : isDark
+                  ? 'bg-amber-500/20 border-amber-500/40 text-amber-300'
+                  : 'bg-amber-50 border-amber-300 text-amber-800'
+              }`}
+              title={
+                strictMode
+                  ? isBn
+                    ? 'শুধু স্বাক্ষরিত ভেরিফায়েড কার্ড গ্রহণ করা হবে'
+                    : 'Only signed verified Deenora cards accepted'
+                  : isBn
+                  ? 'পুরনো আনসাইনড কার্ডও স্ক্যান করা যাবে (রিসেট/ভুল সিগনেচার তবুও বাতিল হবে)'
+                  : 'Legacy unsigned cards allowed (revoked/invalid signatures remain blocked)'
+              }
+            >
+              {strictMode ? <ShieldCheck size={12} /> : <ShieldAlert size={12} />}
+              <span>
+                {strictMode
+                  ? isBn ? 'নিরাপদ QR' : 'Verified QR'
+                  : isBn ? 'পুরনো কার্ড চালু' : 'Legacy QR On'}
+              </span>
+            </button>
+
+            {/* Auto-SMS Status & Toggle */}
+            <button
+              type="button"
+              disabled={!isInstitutionAutoSmsEnabled}
+              onClick={() => isInstitutionAutoSmsEnabled && setAutoSmsEnabled((v) => !v)}
+              className={`px-2.5 py-1 rounded-lg text-[10.5px] font-black font-noto inline-flex items-center gap-1.5 border transition-all ${
+                !isInstitutionAutoSmsEnabled
+                  ? isDark
+                    ? 'bg-slate-800/60 border-slate-700 text-slate-500 cursor-not-allowed'
+                    : 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
+                  : autoSmsEnabled
+                  ? isDark
+                    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                    : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                  : isDark
+                  ? 'bg-slate-800 border-slate-700 text-slate-400'
+                  : 'bg-white border-slate-200 text-slate-500'
+              }`}
+              title={
+                isInstitutionAutoSmsEnabled
+                  ? isBn
+                    ? 'নতুন স্ক্যানের পর অটো উপস্থিতি SMS চালু/বন্ধ করুন'
+                    : 'Toggle Auto Attendance SMS for newly scanned students'
+                  : isBn
+                  ? 'প্রতিষ্ঠানের অটো হাজিরা SMS ফিচার বন্ধ আছে'
+                  : 'Institution Auto Attendance SMS is disabled'
+              }
+            >
+              <MessageSquare size={12} />
+              <span>
+                {isBn ? 'অটো SMS:' : 'Auto SMS:'}{' '}
+                {!isInstitutionAutoSmsEnabled
+                  ? 'OFF'
+                  : autoSmsEnabled
+                  ? 'ON'
+                  : 'PAUSED'}
+              </span>
+            </button>
+          </div>
         </div>
 
         {/* Present / Late Mode + Optional Late Cutoff Time Strip */}
@@ -2049,10 +2198,10 @@ export const QrAttendanceScannerModal: React.FC<QrAttendanceScannerModalProps> =
                     <img
                       src={feedback.student.photo_url}
                       alt={feedback.student.student_name}
-                      className="w-12 h-12 rounded-xl object-cover border border-white/25 shrink-0 bg-slate-800"
+                      className="w-14 h-14 sm:w-16 sm:h-16 rounded-xl object-cover border-2 border-white/30 shrink-0 bg-slate-800 shadow-md"
                     />
                   ) : (
-                    <div className="w-12 h-12 rounded-xl bg-white/15 border border-white/20 flex items-center justify-center text-lg font-black shrink-0">
+                    <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-xl bg-white/15 border-2 border-white/25 flex items-center justify-center text-xl font-black shrink-0">
                       {feedback.student.student_name.charAt(0).toUpperCase()}
                     </div>
                   )

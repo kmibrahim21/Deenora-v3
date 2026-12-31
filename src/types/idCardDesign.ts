@@ -92,7 +92,7 @@ export const DEFAULT_ID_CARD_DESIGN: IdCardDesignSettings = {
   showJoinDate: true,
   
   showQrCode: true,
-  qrSize: 65,
+  qrSize: 105,
   showPrincipalSign: true,
   signatureHeight: 22,
   principalTitle: '',

@@ -114,7 +114,7 @@ const StudentIdCardGenerator: React.FC<StudentIdCardGeneratorProps> = ({
     if (!cardRef.current || !backCardRef.current) return null;
     try {
       const options = {
-        pixelRatio: 1.5,
+        pixelRatio: 2.5,
         backgroundColor: '#ffffff',
         cacheBust: false,
         imagePlaceholder: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 24 24" fill="none" stroke="%23cbd5e1" stroke-width="1.5"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>',
@@ -140,7 +140,7 @@ const StudentIdCardGenerator: React.FC<StudentIdCardGeneratorProps> = ({
       if (targetSide === 'front' || targetSide === 'both') {
         try {
           frontDataUrl = await Promise.race([
-            toJpeg(cardRef.current, options),
+            toJpeg(cardRef.current, { ...options, quality: 0.95 }),
             new Promise<string>((_, reject) => setTimeout(() => reject(new Error('Timeout')), 7000))
           ]);
         } catch (fErr) {
@@ -154,13 +154,13 @@ const StudentIdCardGenerator: React.FC<StudentIdCardGeneratorProps> = ({
       if (targetSide === 'back' || targetSide === 'both') {
         try {
           backDataUrl = await Promise.race([
-            toJpeg(backCardRef.current, options),
+            toPng(backCardRef.current, options),
             new Promise<string>((_, reject) => setTimeout(() => reject(new Error('Timeout')), 7000))
           ]);
         } catch (bErr) {
-          console.warn('[StudentIdCard] Back card image render warning, retrying with PNG:', bErr);
+          console.warn('[StudentIdCard] Back card PNG render warning, retrying with JPEG:', bErr);
           try {
-            backDataUrl = await toPng(backCardRef.current, options);
+            backDataUrl = await toJpeg(backCardRef.current, { ...options, quality: 0.95 });
           } catch {}
         }
       }
@@ -335,10 +335,12 @@ const StudentIdCardGenerator: React.FC<StudentIdCardGeneratorProps> = ({
           const yMargin = 30;
 
           if (cardData.front) {
-            pdf.addImage(cardData.front, "JPEG", xMargin, yMargin, cardWidth, cardHeight, undefined, "FAST");
+            const frontFormat = cardData.front.startsWith('data:image/png') ? 'PNG' : 'JPEG';
+            pdf.addImage(cardData.front, frontFormat, xMargin, yMargin, cardWidth, cardHeight, undefined, "FAST");
           }
           if (cardData.back) {
-            pdf.addImage(cardData.back, "JPEG", xMargin + cardWidth + gapX, yMargin, cardWidth, cardHeight, undefined, "FAST");
+            const backFormat = cardData.back.startsWith('data:image/png') ? 'PNG' : 'JPEG';
+            pdf.addImage(cardData.back, backFormat, xMargin + cardWidth + gapX, yMargin, cardWidth, cardHeight, undefined, "FAST");
           }
           await saveJsPdf(pdf, filename);
         }
@@ -396,7 +398,8 @@ const StudentIdCardGenerator: React.FC<StudentIdCardGeneratorProps> = ({
         if (cardData) {
           const imageToDraw = activeSide === 'front' ? cardData.front : cardData.back;
           if (imageToDraw) {
-            pdf.addImage(imageToDraw, "JPEG", x, y, cardWidth, cardHeight, undefined, "FAST");
+            const imgFormat = imageToDraw.startsWith('data:image/png') ? 'PNG' : 'JPEG';
+            pdf.addImage(imageToDraw, imgFormat, x, y, cardWidth, cardHeight, undefined, "FAST");
           }
         }
 
@@ -1261,13 +1264,13 @@ const StudentIdCardGenerator: React.FC<StudentIdCardGeneratorProps> = ({
             {renderBackFooterDecoration()}
 
             {/* Back Header Content */}
-            <div className="w-full pt-3 pb-0.5 px-3 text-center z-10 relative">
+            <div className="w-full pt-2 pb-0.5 px-3 text-center z-10 relative">
                <div className="flex items-center justify-center px-1">
                   <h3 
-                    className="font-bold font-solaiman w-full leading-snug py-0.5" 
+                    className="font-bold font-solaiman w-full leading-tight py-0.5" 
                     style={{ 
                       color: themeColor,
-                      fontSize: `${Math.max(11, (designSettings.instNameSize || 16) - 1)}px`
+                      fontSize: `${Math.max(10.5, (designSettings.instNameSize || 16) - 3)}px`
                     }}
                   >
                     {madrasah?.name || instName}
@@ -1278,7 +1281,7 @@ const StudentIdCardGenerator: React.FC<StudentIdCardGeneratorProps> = ({
 
             <div className="px-3.5 py-0.5 flex-1 flex flex-col z-10 relative">
               {/* Rules Section */}
-              <div className="mb-0.5">
+              <div className="mb-1">
                 <div
                   className="inline-block px-2.5 py-0.5 rounded-sm text-white text-[9px] font-bold font-solaiman mb-0.5 shadow-sm leading-snug"
                   style={{ backgroundColor: themeColor }}
@@ -1296,11 +1299,18 @@ const StudentIdCardGenerator: React.FC<StudentIdCardGeneratorProps> = ({
 
               {/* QR Code Segment */}
               {designSettings.showQrCode !== false && (
-                <div className="my-1 flex flex-col items-center w-full">
-                  <div className="p-1.5 bg-white rounded-xl shadow-[0_2px_8px_rgba(0,0,0,0.08)] border border-slate-100 inline-block mb-1">
+                <div className="flex-1 flex flex-col items-center justify-center my-1 w-full">
+                  <div className="p-2 bg-white rounded-xl border border-slate-200/80 shadow-sm inline-block mb-1">
                     <QRCode
-                      value={madrasah ? `Name: ${madrasah.name}\nAddress: ${madrasah.address || ''}\nMobile: ${madrasah.phone || ''}\nStudent: ${currentRenderStudent.student_name} (${currentRenderStudent.registration_number || currentRenderStudent.roll || ''})\nDNRA_ID:${currentRenderStudent.id}` : `DNRA_ID:${currentRenderStudent.id}`}
-                      size={designSettings.qrSize || 60}
+                      value={
+                        currentRenderStudent.qr_secret
+                          ? `DNRA_ID:${currentRenderStudent.id}\nDNRA_SIG:${currentRenderStudent.qr_secret}`
+                          : `DNRA_ID:${currentRenderStudent.id}`
+                      }
+                      size={designSettings.qrSize || 105}
+                      level="M"
+                      bgColor="#FFFFFF"
+                      fgColor="#000000"
                     />
                   </div>
                   <p className="text-[8px] font-bold tracking-widest text-slate-500 font-solaiman">
@@ -1312,7 +1322,7 @@ const StudentIdCardGenerator: React.FC<StudentIdCardGeneratorProps> = ({
               )}
 
               {/* Emergency Contact */}
-              <div className="mt-1.5 mb-2 w-full bg-slate-50 border border-slate-100/80 rounded-lg p-2 shadow-sm">
+              <div className="mt-auto mb-1.5 w-full bg-slate-50 border border-slate-100/80 rounded-lg p-1.5 shadow-sm">
                 <div
                   className="inline-block px-2 py-0.5 rounded text-white text-[8px] font-bold font-solaiman mb-1 leading-snug"
                   style={{ backgroundColor: themeColor }}

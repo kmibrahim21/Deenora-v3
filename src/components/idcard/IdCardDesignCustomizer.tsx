@@ -530,18 +530,39 @@ export const IdCardDesignCustomizer: React.FC<IdCardDesignCustomizerProps> = ({
         {subTab === 'backside' && (
           <div className="space-y-4 animate-in fade-in duration-200">
             {/* QR Code */}
-            <div className={`p-4 rounded-2xl border flex items-center justify-between ${isDark ? 'bg-slate-800/50 border-slate-700' : 'bg-slate-50 border-slate-200'}`}>
-              <div>
-                <h4 className="text-xs font-black">{isBn ? 'কিউআর কোড (QR Code)' : 'QR Code'}</h4>
-                <p className="text-[10px] text-slate-400">{isBn ? 'কার্ডের পিছনে ভেরিফিকেশন কিউআর কোড' : 'Verification QR code on back'}</p>
+            <div className={`p-4 rounded-2xl border space-y-3 ${isDark ? 'bg-slate-800/50 border-slate-700' : 'bg-slate-50 border-slate-200'}`}>
+              <div className="flex items-center justify-between">
+                <div>
+                  <h4 className="text-xs font-black">{isBn ? 'কিউআর কোড (QR Code)' : 'QR Code'}</h4>
+                  <p className="text-[10px] text-slate-400">{isBn ? 'কার্ডের পিছনে ভেরিফিকেশন কিউআর কোড' : 'Verification QR code on back'}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleChange('showQrCode', settings.showQrCode === false)}
+                  className={`w-11 h-6 rounded-full transition-colors relative cursor-pointer ${settings.showQrCode !== false ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-700'}`}
+                >
+                  <div className={`w-4 h-4 rounded-full bg-white transition-transform absolute top-1 ${settings.showQrCode !== false ? 'left-6' : 'left-1'}`} />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => handleChange('showQrCode', !settings.showQrCode)}
-                className={`w-11 h-6 rounded-full transition-colors relative cursor-pointer ${settings.showQrCode !== false ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-700'}`}
-              >
-                <div className={`w-4 h-4 rounded-full bg-white transition-transform absolute top-1 ${settings.showQrCode !== false ? 'left-6' : 'left-1'}`} />
-              </button>
+              {settings.showQrCode !== false && (
+                <div className={`pt-3 border-t flex items-center justify-between gap-3 ${isDark ? 'border-slate-700' : 'border-slate-200'}`}>
+                  <span className={`text-[11px] font-bold flex items-center gap-1.5 ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>
+                    {isBn ? 'QR কোড সাইজ:' : 'QR Code Size:'}
+                    <span className={`px-1.5 py-0.5 rounded text-[10.5px] font-black ${isDark ? 'bg-slate-700 text-blue-300' : 'bg-slate-200/80 text-[#1E3A8A]'}`}>
+                      {settings.qrSize || 105}px
+                    </span>
+                  </span>
+                  <input
+                    type="range"
+                    min="60"
+                    max="135"
+                    step="5"
+                    value={settings.qrSize || 105}
+                    onChange={(e) => handleChange('qrSize', parseInt(e.target.value, 10))}
+                    className={`w-36 h-2 rounded-lg appearance-none cursor-pointer accent-blue-600 ${isDark ? 'bg-slate-700' : 'bg-slate-200'}`}
+                  />
+                </div>
+              )}
             </div>
 
             {/* Principal Signature */}

@@ -1,6 +1,6 @@
 
 import React, { useState, useEffect, useRef } from 'react';
-import { ArrowLeft, Edit3, User as UserIcon, Smartphone, PhoneCall, UserCheck, MessageCircle, BookOpen, Phone, Trash2, AlertTriangle, Loader2, X, Zap, Calendar, Banknote, FileText, Check, Save, Camera, MapPin, School, ShieldCheck, Mic, TrendingUp, ChevronDown, ChevronUp, Image as ImageIcon } from 'lucide-react';
+import { ArrowLeft, Edit3, User as UserIcon, Smartphone, PhoneCall, UserCheck, MessageCircle, BookOpen, Phone, Trash2, AlertTriangle, Loader2, X, Zap, Calendar, Banknote, FileText, Check, Save, Camera, MapPin, School, ShieldCheck, ShieldAlert, RefreshCw, Mic, TrendingUp, ChevronDown, ChevronUp, Image as ImageIcon } from 'lucide-react';
 import { Student, Language, Institution } from 'types';
 import { supabase } from 'supabase';
 import { SupabaseWrapper } from 'services/supabaseWrapper';
@@ -100,6 +100,8 @@ const StudentDetails: React.FC<StudentDetailsProps> = ({ student, madrasah, onEd
   const effectiveInstitutionId = institutionId || madrasah?.id;
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [showQrResetConfirm, setShowQrResetConfirm] = useState(false);
+  const [isResettingQr, setIsResettingQr] = useState(false);
   const [isEditingNotes, setIsEditingNotes] = useState(false);
   const [editedNotes, setEditedNotes] = useState(getDisplayNotes(student.notes) || '');
 
@@ -746,6 +748,57 @@ const StudentDetails: React.FC<StudentDetailsProps> = ({ student, madrasah, onEd
     }
   };
 
+  const handleResetQrSecret = async () => {
+    if (!student?.id || !effectiveInstitutionId || isResettingQr) return;
+    setIsResettingQr(true);
+    try {
+      const bytes = new Uint8Array(8);
+      window.crypto.getRandomValues(bytes);
+      const newSecret = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+
+      const { error } = await supabase
+        .from('students')
+        .update({ qr_secret: newSecret })
+        .eq('id', student.id)
+        .eq('institution_id', effectiveInstitutionId);
+
+      if (error) throw error;
+
+      student.qr_secret = newSecret;
+      onStudentUpdate?.({ ...student, qr_secret: newSecret });
+
+      // Refresh cached student lists so ID Card Generator immediately gets the new secret
+      try {
+        await requestManager.invalidatePattern(`students:${effectiveInstitutionId}`);
+      } catch {
+        // ignore cache error
+      }
+      if (triggerRefresh) triggerRefresh();
+
+      setShowQrResetConfirm(false);
+      setPhotoAlert({
+        show: true,
+        type: 'success',
+        message:
+          lang === 'bn'
+            ? 'QR কোড সফলভাবে রিসেট হয়েছে। অনুগ্রহ করে নতুন আইডি কার্ড প্রিন্ট করুন।'
+            : 'QR code reset successfully. Please print a new ID card.',
+      });
+    } catch (err: any) {
+      console.error('QR secret reset failed:', err);
+      setPhotoAlert({
+        show: true,
+        type: 'error',
+        message:
+          lang === 'bn'
+            ? 'QR কোড রিসেট করতে সমস্যা হয়েছে। আবার চেষ্টা করুন।'
+            : 'Failed to reset QR code. Please try again.',
+      });
+    } finally {
+      setIsResettingQr(false);
+    }
+  };
+
   return (
     <div className="animate-in slide-in-from-right-4 duration-700 pb-20 space-y-4">
       {/* Enhanced Header */}
@@ -805,6 +858,19 @@ const StudentDetails: React.FC<StudentDetailsProps> = ({ student, madrasah, onEd
                 ) : (
                   <X size={16} />
                 )}
+              </button>
+              <button
+                onClick={() => setShowQrResetConfirm(true)}
+                disabled={isResettingQr}
+                className="h-9 px-2.5 bg-amber-500/20 backdrop-blur-2xl rounded-[1rem] flex items-center justify-center gap-1 text-amber-100 active:scale-90 transition-all border border-amber-400/40 shadow-lg hover:bg-amber-500/30 text-[10px] font-black font-noto whitespace-nowrap"
+                title={lang === 'bn' ? 'QR কোড রিসেট' : 'Reset QR'}
+              >
+                {isResettingQr ? (
+                  <Loader2 size={14} className="animate-spin" />
+                ) : (
+                  <RefreshCw size={14} />
+                )}
+                <span className="hidden sm:inline">{lang === 'bn' ? 'QR কোড রিসেট' : 'Reset QR'}</span>
               </button>
               <button 
                 onClick={() => setShowDeleteConfirm(true)} 
@@ -1477,6 +1543,45 @@ const StudentDetails: React.FC<StudentDetailsProps> = ({ student, madrasah, onEd
                   {t('cancel_btn', lang)}
                 </button>
              </div>
+          </div>
+        </div>
+      )}
+
+      {showQrResetConfirm && (
+        <div className="modal-overlay bg-[#080A12]/60 backdrop-blur-3xl animate-in fade-in duration-300 fixed inset-0 z-[1000] flex items-center justify-center p-4">
+          <div className={`w-full max-w-xs rounded-[2.5rem] p-7 shadow-2xl border text-center space-y-5 animate-in zoom-in-95 duration-300 ${isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-amber-100'}`}>
+            <div className="relative">
+              <div className={`relative w-16 h-16 rounded-full flex items-center justify-center mx-auto shadow-inner border mb-2 ${isDark ? 'bg-amber-900/25 text-amber-400 border-amber-800/50' : 'bg-amber-50 text-amber-600 border-amber-200'}`}>
+                <ShieldAlert size={32} />
+              </div>
+            </div>
+            <div>
+              <h3 className={`text-lg font-black font-noto tracking-tight ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>
+                {lang === 'bn' ? 'QR কোড রিসেট করবেন?' : 'Reset QR Code?'}
+              </h3>
+              <p className="text-[12.5px] font-bold text-slate-400 mt-2 font-noto px-1 leading-relaxed">
+                {lang === 'bn'
+                  ? 'এই শিক্ষার্থীর QR কোড রিসেট করলে পুরনো আইডি কার্ড বা কপি করা QR আর হাজিরায় কাজ করবে না। নতুন আইডি কার্ড প্রিন্ট করতে হবে। নিশ্চিত?'
+                  : 'Resetting this student QR code will permanently revoke old or copied ID cards. You will need to print a new ID card. Continue?'}
+              </p>
+            </div>
+            <div className="flex flex-col gap-2.5 pt-1">
+              <button
+                onClick={handleResetQrSecret}
+                disabled={isResettingQr}
+                className="w-full py-3.5 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white font-black font-noto rounded-full shadow-lg active:scale-95 transition-all flex items-center justify-center text-sm gap-2 disabled:opacity-60"
+              >
+                {isResettingQr ? <Loader2 className="animate-spin" size={18} /> : <RefreshCw size={18} />}
+                <span>{lang === 'bn' ? 'হ্যাঁ, রিসেট করুন' : 'Yes, Reset QR'}</span>
+              </button>
+              <button
+                onClick={() => setShowQrResetConfirm(false)}
+                disabled={isResettingQr}
+                className={`w-full py-3 font-black font-noto rounded-full active:scale-95 transition-all text-xs uppercase tracking-widest border ${isDark ? 'bg-slate-800 text-slate-400 border-slate-700' : 'bg-slate-50 text-slate-500 border-slate-200'}`}
+              >
+                {t('cancel_btn', lang)}
+              </button>
+            </div>
           </div>
         </div>
       )}
