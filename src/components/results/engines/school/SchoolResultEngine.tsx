@@ -2026,12 +2026,15 @@ const SchoolResultEngine: React.FC<SchoolResultEngineProps> = ({
     
     setIsDownloading(true);
     try {
-        // Fetch students for the exam class
-        const { data: stds } = await requestManager.cachedFetch('students', (q: any) => {
-          let query = q.select('*, classes(class_name)').eq('class_id', examForAdmitCard.class_id).order('roll', { ascending: true });
-          if ((window as any)._hasIsActive !== false) query = query.eq('is_active', true);
-          return query;
-        }, `students:${examForAdmitCard.class_id}:with-classes`);
+        // Fetch fresh students directly so recently updated sections appear immediately
+        let query = supabase
+          .from('students')
+          .select('*, classes(class_name)')
+          .eq('institution_id', madrasah.id)
+          .eq('class_id', examForAdmitCard.class_id)
+          .order('roll', { ascending: true });
+        if ((window as any)._hasIsActive !== false) query = query.eq('is_active', true);
+        const { data: stds } = await query;
         
         if (!stds || stds.length === 0) {
             alert('No students found for this class');

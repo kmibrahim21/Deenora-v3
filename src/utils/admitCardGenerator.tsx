@@ -89,6 +89,10 @@ const AdmitCardTemplate: React.FC<AdmitCardProps> = ({ exam, student, madrasah, 
   const extraFields = extractStudentExtraFields(student);
   const resolvedFatherName = (extraFields.father_name || (student as any).father_name || '').trim() || '-';
   const resolvedMotherName = (student.mother_name || '').trim() || '-';
+  const resolvedSection =
+    ((student as any).section || '').trim() ||
+    (extraFields.department || '').trim() ||
+    ((student as any).department || '').trim();
 
   if (templateId === 'admission') {
     const headerStyles = getNameStyles(madrasah.name);
@@ -100,7 +104,7 @@ const AdmitCardTemplate: React.FC<AdmitCardProps> = ({ exam, student, madrasah, 
       mother: resolvedMotherName,
       dob: student.date_of_birth || '-',
       class: student.classes?.class_name || '-',
-      group: student.department || (isBangla ? 'সাধারণ' : 'General'),
+      group: resolvedSection || (isBangla ? 'সাধারণ' : 'General'),
       shift: (student as any).shift || (isBangla ? 'দিবা' : 'Day'),
       examDate: exam.exam_date || '-',
       examTime: exam.start_time || (isBangla ? '১০:০০ টা' : '10:00 AM'),
@@ -414,7 +418,7 @@ const AdmitCardTemplate: React.FC<AdmitCardProps> = ({ exam, student, madrasah, 
                   <tbody>
                     <tr>
                       <td className="py-1 font-bold w-[35%] align-top">{isBangla ? 'শ্রেণি' : 'Class'}</td>
-                      <td className="py-1 font-semibold">:<span className="ml-3">{student.classes?.class_name || '-'}</span></td>
+                      <td className="py-1 font-semibold">:<span className="ml-3">{student.classes?.class_name || '-'}{resolvedSection ? ` (${resolvedSection})` : ''}</span></td>
                     </tr>
                     <tr>
                       <td className="py-1 font-bold align-top">{isBangla ? 'রোল' : 'Roll'}</td>
@@ -516,7 +520,17 @@ const AdmitCardTemplate: React.FC<AdmitCardProps> = ({ exam, student, madrasah, 
           { label: isBangla ? 'নাম' : 'Name', value: student.student_name },
           { label: isBangla ? 'পিতা' : 'Father', value: resolvedFatherName },
           { label: isBangla ? 'মাতা' : 'Mother', value: resolvedMotherName },
-          { label: isBangla ? 'শ্রেণি' : 'Class', value: student.classes?.class_name || '-' },
+          {
+            label: isBangla ? 'শ্রেণি' : 'Class',
+            value: student.classes?.class_name || '-',
+            ...(resolvedSection
+              ? {
+                  half: true,
+                  label2: isBangla ? 'শাখা' : 'Section',
+                  value2: resolvedSection,
+                }
+              : {}),
+          },
           { 
             label: isBangla ? 'রোল' : 'Roll', 
             value: isBangla ? toBanglaNum(student.roll || '') || '-' : student.roll || '-', 
