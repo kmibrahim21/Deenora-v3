@@ -5,11 +5,14 @@ let lastVoiceRefundAudit = 0;
 const serverAdminCache = {
   globalStats: { data: null as any, timestamp: 0 },
   institutions: { data: null as any, timestamp: 0 },
+  inactiveInstitutions: { data: null as any, timestamp: 0 },
   invalidate() {
     this.globalStats.data = null;
     this.globalStats.timestamp = 0;
     this.institutions.data = null;
     this.institutions.timestamp = 0;
+    this.inactiveInstitutions.data = null;
+    this.inactiveInstitutions.timestamp = 0;
   }
 };
 const SERVER_CACHE_TTL = 120 * 1000; // 2 minutes TTL to prevent statement timeout & connection pool exhaustion
@@ -964,6 +967,94 @@ export default async function handler(req, res) {
       serverAdminCache.institutions.timestamp = now;
 
       return res.status(200).json({ institutions: flattened });
+    }
+
+    if (action === 'get_inactive_institutions') {
+      const now = Date.now();
+      const forceRefresh = Boolean(body?.force_refresh);
+      if (
+        !forceRefresh &&
+        serverAdminCache.inactiveInstitutions.data &&
+        now - serverAdminCache.inactiveInstitutions.timestamp < SERVER_CACHE_TTL
+      ) {
+        return res.status(200).json(serverAdminCache.inactiveInstitutions.data);
+      }
+
+      const { data, error } = await supabase.rpc('get_inactive_institutions_report');
+      if (error) {
+        console.error('get_inactive_institutions_report RPC error:', error);
+        return res.status(500).json({
+          success: false,
+          error: error.message || 'ইনঅ্যাক্টিভ প্রতিষ্ঠানের রিপোর্ট লোড করতে ব্যর্থ হয়েছে।'
+        });
+      }
+
+      const rows = (Array.isArray(data) ? data : []).map((row: any) => {
+        const isActive = row.is_active === true;
+        const lastActivityAt = row.last_activity_at || null;
+        const lastActivityType = row.last_activity_type || (lastActivityAt ? 'unknown' : 'never');
+        const neverUsed =
+          row.never_used === true ||
+          lastActivityType === 'never' ||
+          !lastActivityAt;
+
+        let inactiveDays = Number(row.inactive_days);
+        if (!Number.isFinite(inactiveDays) || inactiveDays < 0) {
+          const refDateStr = lastActivityAt || row.created_at;
+          if (refDateStr) {
+            const diffMs = now - new Date(refDateStr).getTime();
+            inactiveDays = Math.max(0, Math.floor(diffMs / (1000 * 60 * 60 * 24)));
+          } else {
+            inactiveDays = 0;
+          }
+        } else {
+          inactiveDays = Math.floor(inactiveDays);
+        }
+
+        let createdDaysAgo = Number(row.created_days_ago);
+        if (!Number.isFinite(createdDaysAgo) || createdDaysAgo < 0) {
+          if (row.created_at) {
+            const diffMs = now - new Date(row.created_at).getTime();
+            createdDaysAgo = Math.max(0, Math.floor(diffMs / (1000 * 60 * 60 * 24)));
+          } else {
+            createdDaysAgo = inactiveDays;
+          }
+        } else {
+          createdDaysAgo = Math.floor(createdDaysAgo);
+        }
+
+        return {
+          ...row,
+          is_active: isActive,
+          last_activity_at: lastActivityAt,
+          last_activity_type: neverUsed ? 'never' : lastActivityType,
+          inactive_days: inactiveDays,
+          created_days_ago: createdDaysAgo,
+          never_used: neverUsed,
+        };
+      });
+
+      const activeRows = rows.filter((r: any) => r.is_active === true);
+      const summary = {
+        active_total: activeRows.length,
+        inactive_7d: activeRows.filter((r: any) => r.inactive_days >= 7).length,
+        inactive_15d: activeRows.filter((r: any) => r.inactive_days >= 15).length,
+        inactive_30d: activeRows.filter((r: any) => r.inactive_days >= 30).length,
+        inactive_60d: activeRows.filter((r: any) => r.inactive_days >= 60).length,
+        inactive_90d: activeRows.filter((r: any) => r.inactive_days >= 90).length,
+        never_used_count: activeRows.filter((r: any) => r.never_used === true).length,
+      };
+
+      const payload = {
+        success: true,
+        summary,
+        institutions: rows,
+      };
+
+      serverAdminCache.inactiveInstitutions.data = payload;
+      serverAdminCache.inactiveInstitutions.timestamp = now;
+
+      return res.status(200).json(payload);
     }
 
     if (action === 'get_institution_details') {

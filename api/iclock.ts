@@ -957,10 +957,41 @@ interface NewlyAttendedNotificationItem {
   className?: string | null;
   guardianPhone?: string | null;
   guardianPhone2?: string | null;
-  status: 'present' | 'late';
+  status: 'present' | 'late' | 'checkout';
   time: string;
   date: string;
   existingRecordId?: string;
+}
+
+function toMinutesHHmm(t?: string | null): number | null {
+  if (!t) return null;
+  const match = String(t).trim().match(/^(\d{1,2}):(\d{2})/);
+  if (!match) return null;
+  const h = parseInt(match[1], 10);
+  const m = parseInt(match[2], 10);
+  if (Number.isNaN(h) || Number.isNaN(m) || h < 0 || h > 23 || m < 0 || m > 59) return null;
+  return h * 60 + m;
+}
+
+function qualifiesForCheckout(params: {
+  settings: any;
+  existingStatus?: string | null;
+  arrivalTime?: string | null;
+  departureTime?: string | null;
+  punchTime?: string | null;
+}): boolean {
+  const { settings, existingStatus, arrivalTime, departureTime, punchTime } = params;
+  if (settings?.checkout_enabled !== true) return false;
+  if (existingStatus !== 'present' && existingStatus !== 'late') return false;
+  if (departureTime && String(departureTime).trim() !== '') return false;
+  const arrMins = toMinutesHHmm(arrivalTime);
+  const punchMins = toMinutesHHmm(punchTime);
+  if (arrMins === null || punchMins === null) return false;
+  const minGap = Math.max(5, Number(settings?.checkout_min_gap_minutes ?? 60));
+  if (punchMins - arrMins < minGap) return false;
+  const afterMins = toMinutesHHmm(settings?.checkout_after_time);
+  if (afterMins !== null && punchMins < afterMins) return false;
+  return true;
 }
 
 async function dispatchBiometricAttendanceNotifications(params: {
@@ -981,27 +1012,37 @@ async function dispatchBiometricAttendanceNotifications(params: {
       .eq('institution_id', institutionId)
       .maybeSingle();
 
-    if (notifSettings && notifSettings.attendance_notify_enabled === false) {
-      return;
-    }
-
-    const notifTitle = notifSettings?.present_title || 'উপস্থিতি নোটিফিকেশন';
-    const template =
+    const arrivalTitle = notifSettings?.present_title || 'উপস্থিতি নোটিফিকেশন';
+    const arrivalTemplate =
       notifSettings?.present_body_template ||
       'আস-সালামু আলাইকুম, {student_name} আজ {date} তারিখে যথাসময়ে ক্লাসে উপস্থিত হয়েছে।';
 
-    const nowIso = new Date().toISOString();
-    const preparedNotifs = items.map((item) => {
-      let msg = String(template)
-        .replace(/{student_name}/gi, item.studentName || 'শিক্ষার্থী')
-        .replace(/{roll}/gi, item.roll !== null && item.roll !== undefined && String(item.roll).trim() !== '' ? String(item.roll).trim() : '')
-        .replace(/{class_name}/gi, item.className || '')
-        .replace(/{class}/gi, item.className || '')
-        .replace(/{date}/gi, item.date || '')
-        .replace(/{institution_name}/gi, institutionName || 'প্রতিষ্ঠান');
+    const checkoutItemsAllowed = instConfig?.attendance_settings?.checkout_enabled === true;
+    const filteredItems = items.filter((item) => {
+      if (item.status === 'checkout') return checkoutItemsAllowed;
+      return !(notifSettings && notifSettings.attendance_notify_enabled === false);
+    });
+    if (filteredItems.length === 0) return;
 
-      if (item.time) {
-        msg += ` (প্রবেশ: ${item.time})`;
+    const nowIso = new Date().toISOString();
+    const preparedNotifs = filteredItems.map((item) => {
+      const isCheckout = item.status === 'checkout';
+      const title = isCheckout ? 'ছুটি / প্রস্থান (Check-Out)' : arrivalTitle;
+      let msg = '';
+      if (isCheckout) {
+        msg = `${item.studentName || 'শিক্ষার্থী'} আজ ${item.time || ''}-এ ${institutionName || 'প্রতিষ্ঠান'} থেকে ছুটি নিয়ে বের হয়েছে।`;
+      } else {
+        msg = String(arrivalTemplate)
+          .replace(/{student_name}/gi, item.studentName || 'শিক্ষার্থী')
+          .replace(/{roll}/gi, item.roll !== null && item.roll !== undefined && String(item.roll).trim() !== '' ? String(item.roll).trim() : '')
+          .replace(/{class_name}/gi, item.className || '')
+          .replace(/{class}/gi, item.className || '')
+          .replace(/{date}/gi, item.date || '')
+          .replace(/{institution_name}/gi, institutionName || 'প্রতিষ্ঠান');
+
+        if (item.time) {
+          msg += ` (প্রবেশ: ${item.time})`;
+        }
       }
 
       const phones = [item.guardianPhone, item.guardianPhone2]
@@ -1013,12 +1054,13 @@ async function dispatchBiometricAttendanceNotifications(params: {
           institution_id: institutionId,
           student_id: item.studentId,
           guardian_phone: phones[0] || null,
-          title: notifTitle,
+          title,
           message: msg,
           type: 'attendance' as const,
           is_read: false,
           created_at: nowIso,
         },
+        title,
         studentId: item.studentId,
         phones,
       };
@@ -1055,7 +1097,7 @@ async function dispatchBiometricAttendanceNotifications(params: {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             institution_id: institutionId,
-            title: notifTitle,
+            title: entry.title,
             body: entry.row.message,
             type: 'attendance',
             target: {
@@ -1098,7 +1140,7 @@ async function processPunch(institutionId: string, pin: string, timestampStr: st
     getInstitutionDirectory(institutionId),
     supabase
       .from('attendance')
-      .select('id, student_id, status, session, late_minutes, arrival_time, date')
+      .select('id, student_id, status, session, late_minutes, arrival_time, departure_time, date')
       .eq('institution_id', institutionId)
       .eq('date', date),
     supabase
@@ -1111,6 +1153,8 @@ async function processPunch(institutionId: string, pin: string, timestampStr: st
   const instConfig = (freshInstData?.config_json as any) || {};
   const institutionName = freshInstData?.name || 'প্রতিষ্ঠান';
   const settings = instConfig.attendance_settings || {};
+  const checkoutEnabled = settings.checkout_enabled === true;
+  const checkoutSmsEnabled = settings.checkout_sms_enabled === true;
   const shouldSendSms =
     instConfig.features?.student_attendance_sms === true ||
     instConfig.student_attendance_sms === true ||
@@ -1156,6 +1200,7 @@ async function processPunch(institutionId: string, pin: string, timestampStr: st
     const existingRec = (existingAttendanceList || []).find((a: any) => a.student_id === student.id);
     const punchTime = time || '08:30';
     let shouldNotifyThisPunch = false;
+    let notifyStatus: 'present' | 'late' | 'checkout' = punchStatus;
 
     if (!existingRec) {
       const { error: insertErr } = await supabase.from('attendance').insert([{
@@ -1174,6 +1219,25 @@ async function processPunch(institutionId: string, pin: string, timestampStr: st
         return false;
       }
       shouldNotifyThisPunch = true;
+      notifyStatus = punchStatus;
+    } else if (
+      qualifiesForCheckout({
+        settings,
+        existingStatus: existingRec.status,
+        arrivalTime: existingRec.arrival_time,
+        departureTime: existingRec.departure_time,
+        punchTime,
+      })
+    ) {
+      const { error: checkoutErr } = await supabase.from('attendance').update({
+        departure_time: punchTime,
+      }).eq('id', existingRec.id);
+      if (checkoutErr) {
+        console.error('[Biometric processPunch] Attendance checkout update error:', checkoutErr.message);
+        return false;
+      }
+      shouldNotifyThisPunch = true;
+      notifyStatus = 'checkout';
     } else if (
       (existingRec.status !== 'leave' && existingRec.status !== 'present' && existingRec.status !== 'late') ||
       (existingRec.status === 'late' && (
@@ -1197,6 +1261,7 @@ async function processPunch(institutionId: string, pin: string, timestampStr: st
         return false;
       }
       shouldNotifyThisPunch = wasPreviouslyNotPresentOrLate;
+      notifyStatus = punchStatus;
     }
 
     if (shouldNotifyThisPunch) {
@@ -1209,12 +1274,14 @@ async function processPunch(institutionId: string, pin: string, timestampStr: st
           className,
           guardianPhone: student.guardian_phone || student.guardian_phone_2 || null,
           guardianPhone2: student.guardian_phone_2 || null,
-          status: punchStatus,
+          status: notifyStatus,
           time: punchTime,
           date,
         };
         const tasks: Promise<any>[] = [];
-        if (shouldSendSms && item.guardianPhone) {
+        const allowSmsForThis =
+          notifyStatus === 'checkout' ? checkoutSmsEnabled : shouldSendSms;
+        if (allowSmsForThis && item.guardianPhone) {
           tasks.push(
             dispatchBiometricAttendanceSms({
               supabase,
@@ -1284,14 +1351,42 @@ async function processPunch(institutionId: string, pin: string, timestampStr: st
 
     const currentVal = existingTeacherAttConfig[date][teacher.id];
     const currentStatus = typeof currentVal === 'string' ? currentVal : currentVal?.status;
+    const currentArrival = typeof currentVal === 'object' && currentVal !== null ? currentVal.arrival_time : null;
+    const currentDeparture = typeof currentVal === 'object' && currentVal !== null ? currentVal.departure_time : null;
+    const punchTime = time || '08:30';
 
     if (
       !currentVal ||
       (currentStatus !== 'present' && currentStatus !== 'leave' && (currentStatus !== 'late' || punchStatus === 'present'))
     ) {
       existingTeacherAttConfig[date][teacher.id] = punchStatus === 'late'
-        ? { status: 'late', arrival_time: time || '08:30', late_minutes: lateMinutes }
+        ? { status: 'late', arrival_time: punchTime, late_minutes: lateMinutes }
+        : checkoutEnabled
+        ? { status: 'present', arrival_time: punchTime }
         : 'present';
+      await supabase.from('institutions').update({
+        config_json: {
+          ...instConfig,
+          teacher_attendance: existingTeacherAttConfig
+        }
+      }).eq('id', institutionId);
+    } else if (
+      qualifiesForCheckout({
+        settings,
+        existingStatus: currentStatus,
+        arrivalTime: currentArrival,
+        departureTime: currentDeparture,
+        punchTime,
+      })
+    ) {
+      const baseObj =
+        typeof currentVal === 'object' && currentVal !== null
+          ? { ...currentVal }
+          : { status: currentStatus, arrival_time: currentArrival };
+      existingTeacherAttConfig[date][teacher.id] = {
+        ...baseObj,
+        departure_time: punchTime,
+      };
       await supabase.from('institutions').update({
         config_json: {
           ...instConfig,
@@ -2280,12 +2375,19 @@ export default async function handler(req: any, res: any) {
         return res.status(200).send('OK');
       }
 
+      // Sort chronologically by date & time ASC so arrival always precedes departure
+      parsedPunches.sort((a, b) => {
+        const dCmp = a.date.localeCompare(b.date);
+        if (dCmp !== 0) return dCmp;
+        return a.time.localeCompare(b.time);
+      });
+
       // Fetch directory, existing attendance, and fresh institution config_json in parallel
       const [{ students, teachers, classes }, { data: existingAttendanceList }, { data: freshInstData }] = await Promise.all([
         getInstitutionDirectory(matchedInstitutionId),
         supabase
           .from('attendance')
-          .select('id, student_id, status, session, late_minutes, arrival_time, date')
+          .select('id, student_id, status, session, late_minutes, arrival_time, departure_time, date')
           .eq('institution_id', matchedInstitutionId)
           .in('date', Array.from(targetDates)),
         supabase
@@ -2306,7 +2408,7 @@ export default async function handler(req: any, res: any) {
         existingAttMap.set(`${att.student_id}_${att.date}`, att);
       });
 
-      // Teacher attendance in Deenora is stored in institutions.config_json.teacher_attendance[date][teacher_id] = status | { status, arrival_time, late_minutes }
+      // Teacher attendance in Deenora is stored in institutions.config_json.teacher_attendance[date][teacher_id] = status | { status, arrival_time, departure_time?, late_minutes? }
       const existingTeacherAttConfig: Record<string, Record<string, any>> = {
         ...((instConfig.teacher_attendance as any) || {})
       };
@@ -2314,16 +2416,20 @@ export default async function handler(req: any, res: any) {
 
       // Prepare batch operations
       const newStudentAttendanceBatch: any[] = [];
+      const pendingNewStudentMap = new Map<string, any>();
       const updateStudentAttendanceBatch: { id: string; updates: any }[] = [];
       const newlyAttendedItems: NewlyAttendedNotificationItem[] = [];
       const rawPunchDiagEntries: RawPunchDiagnostic[] = [];
 
       const processedKeys = new Set<string>();
+      const processedCheckoutKeys = new Set<string>();
       let processedCount = 0;
       let alreadyMarkedCount = 0;
       const unmatchedUserIds = new Set<string>();
 
       const settings = instConfig.attendance_settings || {};
+      const checkoutEnabled = settings.checkout_enabled === true;
+      const checkoutSmsEnabled = settings.checkout_sms_enabled === true;
       const shouldSendSms =
         instConfig.features?.student_attendance_sms === true ||
         instConfig.student_attendance_sms === true ||
@@ -2356,7 +2462,7 @@ export default async function handler(req: any, res: any) {
 
         if (student) {
           const punchKey = `student_${student.id}_${date}`;
-          if (processedKeys.has(punchKey)) continue;
+          if (!checkoutEnabled && processedKeys.has(punchKey)) continue;
           processedKeys.add(punchKey);
 
           const classSessions = student.class_id ? settings.class_sessions?.[student.class_id] : null;
@@ -2385,12 +2491,14 @@ export default async function handler(req: any, res: any) {
             }
           }
 
-          const existingRec = existingAttMap.get(`${student.id}_${date}`);
+          const mapKey = `${student.id}_${date}`;
+          const existingRec = existingAttMap.get(mapKey);
+          const pendingNewRec = pendingNewStudentMap.get(mapKey);
           const punchTime = time || '08:30';
           const resolvedClassName = student.class_id ? (classNameMap.get(String(student.class_id)) || '') : '';
 
-          if (!existingRec) {
-            newStudentAttendanceBatch.push({
+          if (!existingRec && !pendingNewRec) {
+            const newRow = {
               institution_id: matchedInstitutionId,
               student_id: student.id,
               class_id: student.class_id,
@@ -2400,7 +2508,9 @@ export default async function handler(req: any, res: any) {
               session: activeSessionId,
               arrival_time: punchTime,
               academic_year_id: academicYearId
-            });
+            };
+            newStudentAttendanceBatch.push(newRow);
+            pendingNewStudentMap.set(mapKey, newRow);
             processedCount++;
 
             newlyAttendedItems.push({
@@ -2414,6 +2524,67 @@ export default async function handler(req: any, res: any) {
               time: punchTime,
               date,
             });
+          } else if (pendingNewRec) {
+            if (
+              !processedCheckoutKeys.has(punchKey) &&
+              qualifiesForCheckout({
+                settings,
+                existingStatus: pendingNewRec.status,
+                arrivalTime: pendingNewRec.arrival_time,
+                departureTime: pendingNewRec.departure_time,
+                punchTime,
+              })
+            ) {
+              pendingNewRec.departure_time = punchTime;
+              processedCheckoutKeys.add(punchKey);
+              processedCount++;
+
+              newlyAttendedItems.push({
+                studentId: student.id,
+                studentName: student.student_name || 'শিক্ষার্থী',
+                roll: student.roll,
+                className: resolvedClassName,
+                guardianPhone: student.guardian_phone || student.guardian_phone_2 || null,
+                guardianPhone2: student.guardian_phone_2 || null,
+                status: 'checkout',
+                time: punchTime,
+                date,
+              });
+            } else {
+              alreadyMarkedCount++;
+            }
+          } else if (
+            !processedCheckoutKeys.has(punchKey) &&
+            qualifiesForCheckout({
+              settings,
+              existingStatus: existingRec.status,
+              arrivalTime: existingRec.arrival_time,
+              departureTime: existingRec.departure_time,
+              punchTime,
+            })
+          ) {
+            existingRec.departure_time = punchTime;
+            processedCheckoutKeys.add(punchKey);
+            updateStudentAttendanceBatch.push({
+              id: existingRec.id,
+              updates: {
+                departure_time: punchTime,
+              }
+            });
+            processedCount++;
+
+            newlyAttendedItems.push({
+              studentId: student.id,
+              studentName: student.student_name || 'শিক্ষার্থী',
+              roll: student.roll,
+              className: resolvedClassName,
+              guardianPhone: student.guardian_phone || student.guardian_phone_2 || null,
+              guardianPhone2: student.guardian_phone_2 || null,
+              status: 'checkout',
+              time: punchTime,
+              date,
+              existingRecordId: existingRec.id,
+            });
           } else if (
             (existingRec.status !== 'leave' && existingRec.status !== 'present' && existingRec.status !== 'late') ||
             (existingRec.status === 'late' && (
@@ -2426,12 +2597,16 @@ export default async function handler(req: any, res: any) {
               existingRec.status !== 'late' &&
               existingRec.status !== 'leave';
 
+            existingRec.status = punchStatus;
+            existingRec.late_minutes = punchStatus === 'late' ? lateMinutes : null;
+            existingRec.arrival_time = time || existingRec.arrival_time || '08:30';
+
             updateStudentAttendanceBatch.push({
               id: existingRec.id,
               updates: {
                 status: punchStatus,
                 late_minutes: punchStatus === 'late' ? lateMinutes : null,
-                arrival_time: time || existingRec.arrival_time || '08:30'
+                arrival_time: existingRec.arrival_time
               }
             });
             processedCount++;
@@ -2455,7 +2630,7 @@ export default async function handler(req: any, res: any) {
           }
         } else if (teacher) {
           const punchKey = `teacher_${teacher.id}_${date}`;
-          if (processedKeys.has(punchKey)) continue;
+          if (!checkoutEnabled && processedKeys.has(punchKey)) continue;
           processedKeys.add(punchKey);
 
           const teacherStartTimeStr = settings.teacher_start_time || settings.start_time || '08:00';
@@ -2482,14 +2657,40 @@ export default async function handler(req: any, res: any) {
           }
           const currentVal = existingTeacherAttConfig[date][teacher.id];
           const currentStatus = typeof currentVal === 'string' ? currentVal : currentVal?.status;
+          const currentArrival = typeof currentVal === 'object' && currentVal !== null ? currentVal.arrival_time : null;
+          const currentDeparture = typeof currentVal === 'object' && currentVal !== null ? currentVal.departure_time : null;
+          const punchTime = time || '08:30';
 
           if (
             !currentVal ||
             (currentStatus !== 'present' && currentStatus !== 'leave' && (currentStatus !== 'late' || punchStatus === 'present'))
           ) {
             existingTeacherAttConfig[date][teacher.id] = punchStatus === 'late'
-              ? { status: 'late', arrival_time: time || '08:30', late_minutes: lateMinutes }
+              ? { status: 'late', arrival_time: punchTime, late_minutes: lateMinutes }
+              : checkoutEnabled
+              ? { status: 'present', arrival_time: punchTime }
               : 'present';
+            teacherAttendanceModified = true;
+            processedCount++;
+          } else if (
+            !processedCheckoutKeys.has(punchKey) &&
+            qualifiesForCheckout({
+              settings,
+              existingStatus: currentStatus,
+              arrivalTime: currentArrival,
+              departureTime: currentDeparture,
+              punchTime,
+            })
+          ) {
+            const baseObj =
+              typeof currentVal === 'object' && currentVal !== null
+                ? { ...currentVal }
+                : { status: currentStatus, arrival_time: currentArrival };
+            existingTeacherAttConfig[date][teacher.id] = {
+              ...baseObj,
+              departure_time: punchTime,
+            };
+            processedCheckoutKeys.add(punchKey);
             teacherAttendanceModified = true;
             processedCount++;
           } else {
@@ -2571,28 +2772,29 @@ export default async function handler(req: any, res: any) {
       if (eligibleAttendedItems.length > 0) {
         try {
           const alertTasks: Promise<any>[] = [];
-          if (shouldSendSms) {
-            const smsItems = eligibleAttendedItems
-              .filter((item) => Boolean(item.guardianPhone))
-              .map((item) => ({
-                studentId: item.studentId,
-                studentName: item.studentName,
-                roll: item.roll,
-                className: item.className,
-                guardianPhone: item.guardianPhone,
-                status: item.status,
-                time: item.time,
-                date: item.date,
-              }));
-            if (smsItems.length > 0) {
-              alertTasks.push(
-                dispatchBiometricAttendanceSms({
-                  supabase,
-                  institutionId: matchedInstitutionId,
-                  items: smsItems,
-                })
-              );
-            }
+          const smsItems = eligibleAttendedItems
+            .filter((item) => {
+              if (!item.guardianPhone) return false;
+              return item.status === 'checkout' ? checkoutSmsEnabled : shouldSendSms;
+            })
+            .map((item) => ({
+              studentId: item.studentId,
+              studentName: item.studentName,
+              roll: item.roll,
+              className: item.className,
+              guardianPhone: item.guardianPhone,
+              status: item.status,
+              time: item.time,
+              date: item.date,
+            }));
+          if (smsItems.length > 0) {
+            alertTasks.push(
+              dispatchBiometricAttendanceSms({
+                supabase,
+                institutionId: matchedInstitutionId,
+                items: smsItems,
+              })
+            );
           }
           if (instConfig?.modules?.parent_portal !== false) {
             alertTasks.push(

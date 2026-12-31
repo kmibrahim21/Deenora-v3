@@ -8,7 +8,7 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { toPng, toJpeg } from 'html-to-image';
 // Fix: Import icons from lucide-react instead of ../supabase
-import { Loader2, Search, ChevronRight, User as UserIcon, ShieldCheck, Database, Globe, CheckCircle, XCircle, CreditCard, Save, X, Settings, Smartphone, MessageSquare, Key, Shield, ArrowLeft, ArrowRight, Copy, Check, Calendar, Users, Layers, MonitorSmartphone, Server, BarChart3, TrendingUp, RefreshCcw, Clock, Hash, History, Download, Zap, Activity, PieChart, Users2, CheckCircle2, AlertCircle, AlertTriangle, RefreshCw, Trash2, Edit2, Sliders, ToggleLeft, ToggleRight, GraduationCap, Banknote, PhoneCall, Mic, Plus, Play, Pause, Building2, Camera, MessageCircle, Send, BookOpen, Megaphone, Eye, EyeOff, GitFork, ExternalLink, Wifi, FileSpreadsheet, Wrench } from 'lucide-react';
+import { Loader2, Search, ChevronRight, User as UserIcon, ShieldCheck, Database, Globe, CheckCircle, XCircle, CreditCard, Save, X, Settings, Smartphone, MessageSquare, Key, Shield, ArrowLeft, ArrowRight, ArrowUpDown, Copy, Check, Calendar, Users, Layers, MonitorSmartphone, Server, BarChart3, TrendingUp, RefreshCcw, Clock, Hash, History, Download, Zap, Activity, PieChart, Users2, CheckCircle2, AlertCircle, AlertTriangle, RefreshCw, Trash2, Edit2, Sliders, ToggleLeft, ToggleRight, GraduationCap, Banknote, PhoneCall, Mic, Plus, Play, Pause, Building2, Camera, MessageCircle, Send, BookOpen, Megaphone, Eye, EyeOff, GitFork, ExternalLink, Wifi, FileSpreadsheet, Wrench } from 'lucide-react';
 import { supabase, smsApi, getAuthHeaders } from 'supabase';
 import { requestManager } from '../services/RequestManager';
 import { Institution, Language, Transaction, AdminSMSStock, SystemSettings, Profile } from 'types';
@@ -91,6 +91,8 @@ const adminPanelCache = {
   autoDeactivationMode: null as boolean | null,
   autoDeactivationModeAt: 0,
   detailedReport: {} as Record<string, any>,
+  inactiveReport: null as { summary: any; institutions: any[] } | null,
+  inactiveReportAt: 0,
   lastFetched: 0,
 };
 
@@ -119,7 +121,135 @@ const clearAdminPanelCache = () => {
   adminPanelCache.autoDeactivationMode = null;
   adminPanelCache.autoDeactivationModeAt = 0;
   adminPanelCache.detailedReport = {};
+  adminPanelCache.inactiveReport = null;
+  adminPanelCache.inactiveReportAt = 0;
   adminPanelCache.lastFetched = 0;
+};
+
+type InactiveRangeFilter = '7d' | '7_14d' | '15_29d' | '30d' | '60d' | '90d' | 'never';
+
+const toBnDigits = (val: string | number): string =>
+  String(val).replace(/\d/g, (d) => '০১২৩৪৫৬৭৮৯'[Number(d)]);
+
+const getInactiveActivityLabel = (activityType?: string | null): string => {
+  switch (String(activityType || '').trim()) {
+    case 'admin_login':
+      return 'অ্যাডমিন লগইন';
+    case 'user_login':
+      return 'লগইন';
+    case 'attendance':
+      return 'হাজিরা';
+    case 'fees':
+      return 'ফি আদায়';
+    case 'ledger':
+      return 'আয়-ব্যয় হিসাব';
+    case 'sms':
+      return 'এসএমএস';
+    case 'voice':
+      return 'ভয়েস কল';
+    case 'students':
+      return 'শিক্ষার্থী ভর্তি';
+    case 'exams':
+      return 'পরীক্ষা';
+    case 'teacher_login':
+      return 'শিক্ষক লগইন';
+    case 'never':
+      return 'কোনো কার্যক্রম নেই';
+    default:
+      return activityType ? String(activityType) : 'কোনো কার্যক্রম নেই';
+  }
+};
+
+const formatInactiveDate = (isoDate?: string | null): string => {
+  if (!isoDate) return '';
+  const d = new Date(isoDate);
+  if (Number.isNaN(d.getTime())) return '';
+  try {
+    return d.toLocaleDateString('bn-BD', {
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+    });
+  } catch {
+    return d.toLocaleDateString();
+  }
+};
+
+const formatInactiveDuration = (
+  daysRaw: number,
+  neverUsed: boolean,
+  createdDaysAgoRaw: number,
+  lang: Language
+): { label: string; sub?: string; severity: 'amber' | 'orange' | 'rose' | 'deep_red' } => {
+  const days = Math.max(0, Math.floor(Number(daysRaw) || 0));
+  const createdDaysAgo = Math.max(0, Math.floor(Number(createdDaysAgoRaw) || days));
+  const isBn = lang !== 'en';
+
+  if (neverUsed) {
+    return {
+      label: isBn ? 'কখনো ব্যবহার করেনি' : 'Never Used',
+      sub: isBn
+        ? `অ্যাকাউন্ট তৈরি: ${toBnDigits(createdDaysAgo)} দিন আগে`
+        : `Created ${createdDaysAgo}d ago`,
+      severity: 'deep_red',
+    };
+  }
+
+  let severity: 'amber' | 'orange' | 'rose' | 'deep_red' = 'amber';
+  if (days >= 90) severity = 'deep_red';
+  else if (days >= 60) severity = 'rose';
+  else if (days >= 15) severity = 'orange';
+
+  if (days < 30) {
+    return {
+      label: isBn ? `${toBnDigits(days)} দিন ধরে ইনঅ্যাক্টিভ` : `Inactive for ${days} days`,
+      severity,
+    };
+  }
+
+  if (days < 365) {
+    const months = Math.floor(days / 30);
+    const remDays = days % 30;
+    const label = isBn
+      ? remDays > 0
+        ? `${toBnDigits(months)} মাস ${toBnDigits(remDays)} দিন (${toBnDigits(days)} দিন)`
+        : `${toBnDigits(months)} মাস (${toBnDigits(days)} দিন)`
+      : remDays > 0
+      ? `${months}m ${remDays}d (${days}d)`
+      : `${months}m (${days}d)`;
+    return { label, severity };
+  }
+
+  const years = Math.floor(days / 365);
+  const remMonths = Math.floor((days % 365) / 30);
+  const label = isBn
+    ? remMonths > 0
+      ? `${toBnDigits(years)} বছর ${toBnDigits(remMonths)} মাস (${toBnDigits(days)} দিন)`
+      : `${toBnDigits(years)} বছর (${toBnDigits(days)} দিন)`
+    : remMonths > 0
+    ? `${years}y ${remMonths}m (${days}d)`
+    : `${years}y (${days}d)`;
+  return { label, severity };
+};
+
+const normalizeBdWhatsAppPhone = (rawPhone?: string | null): string => {
+  const digits = String(rawPhone || '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('880')) return digits;
+  if (digits.startsWith('0')) return `88${digits}`;
+  if (digits.startsWith('1') && digits.length === 10) return `880${digits}`;
+  return `88${digits}`;
+};
+
+const buildInactiveWhatsAppUrl = (
+  phone?: string | null,
+  instName?: string | null
+): string | null => {
+  const clean = normalizeBdWhatsAppPhone(phone);
+  if (!clean) return null;
+  const greetingName = instName ? `${instName}-এর` : 'আপনার প্রতিষ্ঠানের';
+  const msg = `আসসালামু আলাইকুম। Deenora (দ্বীনোরা) সফটওয়্যার ব্যবহারে ${greetingName} কোনো সমস্যা হচ্ছে কি না বা কোনো সহায়তার প্রয়োজন আছে কি না জানতে যোগাযোগ করলাম। প্রয়োজনে আমাদের সাথে যোগাযোগ করতে পারেন।`;
+  return `https://wa.me/${clean}?text=${encodeURIComponent(msg)}`;
 };
 
 const filterTransactionByTab = (tr: Transaction, tab: 'sms' | 'voice' | 'subscription') => {
@@ -687,6 +817,24 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
   const [qbBoardOptions, setQbBoardOptions] = useState<Array<{ id: string; name: string }>>(() =>
     getSupportedBoards('bn').filter((b) => b.id !== 'all')
   );
+
+  // Inactive Institutions & Churn Warning State
+  const [inactiveReport, setInactiveReport] = useState<{
+    loading: boolean;
+    summary: any;
+    institutions: any[];
+    error?: string;
+  }>({
+    loading: false,
+    summary: null,
+    institutions: [],
+    error: undefined,
+  });
+  const [showInactiveModal, setShowInactiveModal] = useState<boolean>(false);
+  const [inactiveRangeFilter, setInactiveRangeFilter] = useState<InactiveRangeFilter>('7d');
+  const [inactiveOnlyActiveAccounts, setInactiveOnlyActiveAccounts] = useState<boolean>(true);
+  const [inactiveSearch, setInactiveSearch] = useState<string>('');
+  const [inactiveSort, setInactiveSort] = useState<'desc' | 'asc'>('desc');
 
   useEffect(() => {
     let alive = true;
@@ -1611,11 +1759,85 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
     }
   };
 
+  const fetchInactiveInstitutions = useCallback(async (forceRefresh = false) => {
+    if (
+      !forceRefresh &&
+      adminPanelCache.inactiveReport &&
+      isAdminCacheFresh(adminPanelCache.inactiveReportAt)
+    ) {
+      setInactiveReport({
+        loading: false,
+        summary: adminPanelCache.inactiveReport.summary,
+        institutions: adminPanelCache.inactiveReport.institutions,
+        error: undefined,
+      });
+      return;
+    }
+
+    setInactiveReport((prev) => ({ ...prev, loading: true, error: undefined }));
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) {
+        setInactiveReport((prev) => ({
+          ...prev,
+          loading: false,
+          error: 'সেশন পাওয়া যায়নি। অনুগ্রহ করে আবার লগইন করুন।',
+        }));
+        return;
+      }
+
+      const res = await fetch('/api/admin', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({
+          action: 'get_inactive_institutions',
+          force_refresh: forceRefresh,
+        }),
+      });
+
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error || 'ইনঅ্যাক্টিভ প্রতিষ্ঠানের রিপোর্ট লোড করা যায়নি।');
+      }
+
+      const summary = json.summary || {
+        active_total: 0,
+        inactive_7d: 0,
+        inactive_15d: 0,
+        inactive_30d: 0,
+        inactive_60d: 0,
+        inactive_90d: 0,
+        never_used_count: 0,
+      };
+      const institutions = Array.isArray(json.institutions) ? json.institutions : [];
+
+      adminPanelCache.inactiveReport = { summary, institutions };
+      adminPanelCache.inactiveReportAt = Date.now();
+
+      setInactiveReport({
+        loading: false,
+        summary,
+        institutions,
+        error: undefined,
+      });
+    } catch (err: any) {
+      setInactiveReport((prev) => ({
+        ...prev,
+        loading: false,
+        error: err?.message || 'ইনঅ্যাক্টিভ প্রতিষ্ঠানের রিপোর্ট লোড করতে সমস্যা হয়েছে।',
+      }));
+    }
+  }, []);
+
   useEffect(() => {
     if (view === 'dashboard') {
       fetchDetailedReport();
+      fetchInactiveInstitutions(false);
     }
-  }, [detailedFilterMode, detailedMonth, detailedYear, detailedStartDate, detailedEndDate, view]);
+  }, [detailedFilterMode, detailedMonth, detailedYear, detailedStartDate, detailedEndDate, view, fetchInactiveInstitutions]);
 
   const handleDownloadDetailedPDF = async () => {
     let period = '';
@@ -2298,6 +2520,9 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
     setIsRefreshing(true);
     try {
       await initData(true, true); // silent refresh, bypass/clear cache
+      if (view === 'dashboard') {
+        await fetchInactiveInstitutions(true);
+      }
       if (view === 'approvals' && paymentTab === 'voice') {
         await Promise.all([
           fetchPendingVoiceTemplates(true),
@@ -2586,6 +2811,72 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
     if (!selectedUser) return [];
     return madrasahs.filter(m => (m.config_json as any)?.parent_institution_id === selectedUser.id);
   }, [madrasahs, selectedUser]);
+
+  // Derived Inactive Institutions Modal Lists & Live Counts
+  const inactiveBasePool = useMemo(() => {
+    const all = Array.isArray(inactiveReport.institutions) ? inactiveReport.institutions : [];
+    return inactiveOnlyActiveAccounts ? all.filter((r) => r.is_active === true) : all;
+  }, [inactiveReport.institutions, inactiveOnlyActiveAccounts]);
+
+  const inactiveFilterCounts = useMemo(() => {
+    return {
+      '7d': inactiveBasePool.filter((r) => Number(r.inactive_days) >= 7).length,
+      '7_14d': inactiveBasePool.filter((r) => Number(r.inactive_days) >= 7 && Number(r.inactive_days) < 15).length,
+      '15_29d': inactiveBasePool.filter((r) => Number(r.inactive_days) >= 15 && Number(r.inactive_days) < 30).length,
+      '30d': inactiveBasePool.filter((r) => Number(r.inactive_days) >= 30).length,
+      '60d': inactiveBasePool.filter((r) => Number(r.inactive_days) >= 60).length,
+      '90d': inactiveBasePool.filter((r) => Number(r.inactive_days) >= 90).length,
+      never: inactiveBasePool.filter((r) => r.never_used === true).length,
+    };
+  }, [inactiveBasePool]);
+
+  const filteredInactiveInstitutions = useMemo(() => {
+    let list = inactiveBasePool.filter((r) => {
+      const days = Number(r.inactive_days) || 0;
+      switch (inactiveRangeFilter) {
+        case '7d':
+          return days >= 7;
+        case '7_14d':
+          return days >= 7 && days < 15;
+        case '15_29d':
+          return days >= 15 && days < 30;
+        case '30d':
+          return days >= 30;
+        case '60d':
+          return days >= 60;
+        case '90d':
+          return days >= 90;
+        case 'never':
+          return r.never_used === true;
+        default:
+          return days >= 7;
+      }
+    });
+
+    const q = inactiveSearch.trim().toLowerCase();
+    if (q) {
+      list = list.filter(
+        (r) =>
+          String(r.name || '').toLowerCase().includes(q) ||
+          String(r.institute_code || '').toLowerCase().includes(q) ||
+          String(r.phone || '').toLowerCase().includes(q)
+      );
+    }
+
+    return [...list].sort((a, b) => {
+      const da = Number(a.inactive_days) || 0;
+      const db = Number(b.inactive_days) || 0;
+      return inactiveSort === 'desc' ? db - da : da - db;
+    });
+  }, [inactiveBasePool, inactiveRangeFilter, inactiveSearch, inactiveSort]);
+
+  const openInactiveAlertModal = useCallback((range: InactiveRangeFilter = '7d') => {
+    setInactiveRangeFilter(range);
+    setShowInactiveModal(true);
+    if (!adminPanelCache.inactiveReport || !isAdminCacheFresh(adminPanelCache.inactiveReportAt)) {
+      fetchInactiveInstitutions(false);
+    }
+  }, [fetchInactiveInstitutions]);
 
   const applyInstitutionToDetails = useCallback(
     (
@@ -3752,6 +4043,137 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
                   </div>
                 </div>
               </div>
+
+              {/* Inactive Institutions & Churn Warning Alert Card */}
+              {(isSuperAdmin || isManager) && (
+                <div
+                  onClick={() => openInactiveAlertModal('7d')}
+                  className={`${
+                    madrasah?.theme === 'dark'
+                      ? 'bg-slate-900 border-slate-800 hover:border-rose-800/70 shadow-none'
+                      : 'bg-white border-rose-100 hover:border-rose-300 shadow-premium hover:shadow-xl'
+                  } p-4 sm:p-6 md:p-7 rounded-2xl sm:rounded-3xl md:rounded-[2.5rem] border cursor-pointer transition-all group`}
+                >
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                    <div className="flex items-start sm:items-center gap-3.5 sm:gap-4 min-w-0">
+                      <div
+                        className={`w-12 h-12 sm:w-14 sm:h-14 shrink-0 rounded-2xl flex items-center justify-center ${
+                          madrasah?.theme === 'dark'
+                            ? 'bg-rose-950/60 text-rose-400 border border-rose-900/50'
+                            : 'bg-rose-50 text-rose-600 border border-rose-100'
+                        } group-hover:scale-105 transition-transform`}
+                      >
+                        <AlertTriangle size={24} />
+                      </div>
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className={`text-sm sm:text-base md:text-lg font-black font-noto ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>
+                            ইনঅ্যাক্টিভ প্রতিষ্ঠান অ্যালার্ট
+                          </h3>
+                          <span className={`text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full ${
+                            madrasah?.theme === 'dark'
+                              ? 'bg-rose-950/70 text-rose-300'
+                              : 'bg-rose-100 text-rose-700'
+                          }`}>
+                            Churn Warning
+                          </span>
+                          {inactiveReport.loading && (
+                            <RefreshCw size={13} className="animate-spin text-rose-500" />
+                          )}
+                        </div>
+                        <p className={`text-xs font-bold font-noto ${madrasah?.theme === 'dark' ? 'text-slate-400' : 'text-slate-500'}`}>
+                          {inactiveReport.error ? (
+                            <span className="text-rose-500">{inactiveReport.error}</span>
+                          ) : (
+                            <>
+                              মোট{' '}
+                              <span className="font-black text-rose-600 dark:text-rose-400">
+                                {toBnDigits(inactiveReport.summary?.inactive_7d || 0)}টি
+                              </span>{' '}
+                              অ্যাক্টিভ প্রতিষ্ঠান ৭ দিন বা তার বেশি সময় ধরে অ্যাপ ব্যবহার করেনি
+                              {typeof inactiveReport.summary?.active_total === 'number' &&
+                                inactiveReport.summary.active_total > 0 && (
+                                  <span className="opacity-80">
+                                    {' '}(সক্রিয় মোট {toBnDigits(inactiveReport.summary.active_total)}টি)
+                                  </span>
+                                )}
+                            </>
+                          )}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                      {[
+                        {
+                          id: '7d' as InactiveRangeFilter,
+                          label: '৭+ দিন',
+                          count: inactiveReport.summary?.inactive_7d || 0,
+                          cls:
+                            madrasah?.theme === 'dark'
+                              ? 'bg-amber-950/60 text-amber-300 border-amber-800/70 hover:bg-amber-900/60'
+                              : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100',
+                        },
+                        {
+                          id: '15_29d' as InactiveRangeFilter,
+                          label: '১৫+ দিন',
+                          count: inactiveReport.summary?.inactive_15d || 0,
+                          cls:
+                            madrasah?.theme === 'dark'
+                              ? 'bg-orange-950/60 text-orange-300 border-orange-800/70 hover:bg-orange-900/60'
+                              : 'bg-orange-50 text-orange-800 border-orange-200 hover:bg-orange-100',
+                        },
+                        {
+                          id: '30d' as InactiveRangeFilter,
+                          label: '১ মাস+',
+                          count: inactiveReport.summary?.inactive_30d || 0,
+                          cls:
+                            madrasah?.theme === 'dark'
+                              ? 'bg-rose-950/60 text-rose-300 border-rose-800/70 hover:bg-rose-900/60'
+                              : 'bg-rose-50 text-rose-800 border-rose-200 hover:bg-rose-100',
+                        },
+                        {
+                          id: '60d' as InactiveRangeFilter,
+                          label: '২ মাস+',
+                          count: inactiveReport.summary?.inactive_60d || 0,
+                          cls:
+                            madrasah?.theme === 'dark'
+                              ? 'bg-red-950/70 text-red-300 border-red-800/70 hover:bg-red-900/70'
+                              : 'bg-red-50 text-red-800 border-red-200 hover:bg-red-100',
+                        },
+                        {
+                          id: '90d' as InactiveRangeFilter,
+                          label: '৩ মাস+',
+                          count: inactiveReport.summary?.inactive_90d || 0,
+                          cls:
+                            madrasah?.theme === 'dark'
+                              ? 'bg-red-950 text-red-200 border-red-700 hover:bg-red-900'
+                              : 'bg-red-100 text-red-900 border-red-300 hover:bg-red-200',
+                        },
+                      ].map((pill) => (
+                        <button
+                          key={pill.id}
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openInactiveAlertModal(pill.id);
+                          }}
+                          className={`px-2.5 sm:px-3 py-1.5 rounded-xl border text-[11px] font-black font-noto flex items-center gap-1.5 transition-colors active:scale-95 ${pill.cls}`}
+                        >
+                          <span>{pill.label}</span>
+                          <span className="px-1.5 py-0.5 rounded-md bg-black/10 dark:bg-white/10 tabular-nums text-[10px]">
+                            {toBnDigits(pill.count)}
+                          </span>
+                        </button>
+                      ))}
+                      <div className="ml-auto sm:ml-1 flex items-center gap-1 text-rose-500 font-black text-xs font-noto">
+                        <span className="hidden sm:inline">তালিকা দেখুন</span>
+                        <ChevronRight size={16} className="transform group-hover:translate-x-1 transition-transform" />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {/* Detailed Filter Section */}
               {!isManager && (
@@ -7774,6 +8196,374 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
           document.body
         )}
       </AnimatePresence>
+
+      {/* Inactive Institutions & Churn Warning Modal */}
+      {showInactiveModal && createPortal(
+        <div
+          className="fixed inset-0 z-[1000] bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4"
+          onClick={() => setShowInactiveModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-5xl max-h-[92vh] rounded-2xl sm:rounded-3xl border shadow-2xl flex flex-col overflow-hidden ${
+              madrasah?.theme === 'dark'
+                ? 'bg-slate-900 border-slate-700 text-slate-100'
+                : 'bg-white border-slate-200 text-slate-900'
+            }`}
+          >
+            {/* Modal Header */}
+            <div className={`px-4 sm:px-6 py-3.5 sm:py-4 border-b flex items-center justify-between gap-3 shrink-0 ${
+              madrasah?.theme === 'dark' ? 'border-slate-800 bg-slate-900' : 'border-slate-100 bg-slate-50/70'
+            }`}>
+              <div className="flex items-center gap-3 min-w-0">
+                <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                  madrasah?.theme === 'dark' ? 'bg-rose-950/70 text-rose-400' : 'bg-rose-100 text-rose-600'
+                }`}>
+                  <AlertTriangle size={20} />
+                </div>
+                <div className="min-w-0">
+                  <h3 className={`text-base sm:text-lg font-black font-noto truncate ${
+                    madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'
+                  }`}>
+                    ইনঅ্যাক্টিভ প্রতিষ্ঠান তালিকা
+                  </h3>
+                  <p className={`text-[11px] font-bold font-noto ${
+                    madrasah?.theme === 'dark' ? 'text-slate-400' : 'text-slate-500'
+                  }`}>
+                    {inactiveOnlyActiveAccounts ? 'শুধু অ্যাক্টিভ প্রতিষ্ঠান' : 'সকল প্রতিষ্ঠান (অ্যাক্টিভ ও ডিঅ্যাক্টিভ)'} • মোট পাওয়া গেছে {toBnDigits(filteredInactiveInstitutions.length)}টি
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => fetchInactiveInstitutions(true)}
+                  disabled={inactiveReport.loading}
+                  className={`h-9 px-3 rounded-xl border text-xs font-black font-noto flex items-center gap-1.5 transition-colors disabled:opacity-60 ${
+                    madrasah?.theme === 'dark'
+                      ? 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
+                      : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <RefreshCw size={14} className={inactiveReport.loading ? 'animate-spin' : ''} />
+                  <span className="hidden sm:inline">রিফ্রেশ</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowInactiveModal(false)}
+                  className={`w-9 h-9 rounded-xl border flex items-center justify-center transition-colors ${
+                    madrasah?.theme === 'dark'
+                      ? 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
+                      : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+            </div>
+
+            {/* Filters Bar */}
+            <div className={`px-4 sm:px-6 py-3 border-b space-y-3 shrink-0 ${
+              madrasah?.theme === 'dark' ? 'border-slate-800 bg-slate-900/60' : 'border-slate-100 bg-white'
+            }`}>
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { id: '7d' as InactiveRangeFilter, label: 'সব (৭+ দিন)' },
+                  { id: '7_14d' as InactiveRangeFilter, label: '৭–১৪ দিন' },
+                  { id: '15_29d' as InactiveRangeFilter, label: '১৫–২৯ দিন' },
+                  { id: '30d' as InactiveRangeFilter, label: '১ মাস+ (৩০+ দিন)' },
+                  { id: '60d' as InactiveRangeFilter, label: '২ মাস+ (৬০+ দিন)' },
+                  { id: '90d' as InactiveRangeFilter, label: '৩ মাস+ (৯০+ দিন)' },
+                  { id: 'never' as InactiveRangeFilter, label: 'কখনো ব্যবহার করেনি' },
+                ].map((tab) => {
+                  const active = inactiveRangeFilter === tab.id;
+                  const count = inactiveFilterCounts[tab.id];
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setInactiveRangeFilter(tab.id)}
+                      className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] font-black font-noto border flex items-center gap-1.5 transition-colors ${
+                        active
+                          ? 'bg-rose-600 text-white border-rose-600 shadow-sm'
+                          : madrasah?.theme === 'dark'
+                          ? 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      <span>{tab.label}</span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded-md text-[10px] tabular-nums ${
+                          active
+                            ? 'bg-white/20 text-white'
+                            : madrasah?.theme === 'dark'
+                            ? 'bg-slate-900 text-slate-300'
+                            : 'bg-white text-slate-600 border border-slate-200'
+                        }`}
+                      >
+                        {toBnDigits(count)}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+                <div className="relative flex-1 min-w-0">
+                  <Search size={15} className={`absolute left-3 top-1/2 -translate-y-1/2 ${
+                    madrasah?.theme === 'dark' ? 'text-slate-400' : 'text-slate-400'
+                  }`} />
+                  <input
+                    type="text"
+                    value={inactiveSearch}
+                    onChange={(e) => setInactiveSearch(e.target.value)}
+                    placeholder="প্রতিষ্ঠানের নাম, কোড (DNRA...) বা ফোন নম্বর দিয়ে খুঁজুন..."
+                    className={`w-full h-10 pl-9 pr-3 rounded-xl border text-xs font-bold font-noto outline-none focus:border-rose-500 transition-colors ${
+                      madrasah?.theme === 'dark'
+                        ? 'bg-slate-800 border-slate-700 text-white placeholder:text-slate-400'
+                        : 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-400'
+                    }`}
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className={`h-10 px-3 rounded-xl border flex items-center gap-2 text-xs font-black font-noto cursor-pointer select-none ${
+                    madrasah?.theme === 'dark'
+                      ? 'bg-slate-800 border-slate-700 text-slate-200'
+                      : 'bg-slate-50 border-slate-200 text-slate-700'
+                  }`}>
+                    <input
+                      type="checkbox"
+                      checked={inactiveOnlyActiveAccounts}
+                      onChange={(e) => setInactiveOnlyActiveAccounts(e.target.checked)}
+                      className="w-4 h-4 rounded accent-rose-600"
+                    />
+                    <span>শুধু অ্যাক্টিভ প্রতিষ্ঠান</span>
+                  </label>
+
+                  <button
+                    type="button"
+                    onClick={() => setInactiveSort((s) => (s === 'desc' ? 'asc' : 'desc'))}
+                    className={`h-10 px-3 rounded-xl border text-xs font-black font-noto flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                      madrasah?.theme === 'dark'
+                        ? 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
+                        : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    <ArrowUpDown size={14} />
+                    <span>{inactiveSort === 'desc' ? 'সবচেয়ে বেশি দিন আগে' : 'কম দিন আগে'}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* List Body */}
+            <div className="flex-1 min-h-0 overflow-y-auto p-3 sm:p-5 space-y-2.5">
+              {inactiveReport.loading && inactiveReport.institutions.length === 0 ? (
+                <div className="py-16 flex flex-col items-center justify-center gap-3 text-slate-400">
+                  <Loader2 size={28} className="animate-spin text-rose-500" />
+                  <p className="text-xs font-bold font-noto">ইনঅ্যাক্টিভ প্রতিষ্ঠানের তালিকা লোড হচ্ছে...</p>
+                </div>
+              ) : inactiveReport.error && inactiveReport.institutions.length === 0 ? (
+                <div className="py-16 flex flex-col items-center justify-center gap-3 text-center px-4">
+                  <AlertCircle size={32} className="text-rose-500" />
+                  <p className="text-sm font-bold font-noto text-rose-500">{inactiveReport.error}</p>
+                  <button
+                    type="button"
+                    onClick={() => fetchInactiveInstitutions(true)}
+                    className="px-4 py-2 rounded-xl bg-rose-600 text-white text-xs font-black font-noto hover:bg-rose-700 transition-colors"
+                  >
+                    আবার চেষ্টা করুন
+                  </button>
+                </div>
+              ) : filteredInactiveInstitutions.length === 0 ? (
+                <div className="py-16 flex flex-col items-center justify-center gap-2 text-center px-4">
+                  <CheckCircle2 size={34} className="text-emerald-500" />
+                  <p className={`text-sm font-black font-noto ${madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-800'}`}>
+                    এই ফিল্টারে কোনো ইনঅ্যাক্টিভ প্রতিষ্ঠান পাওয়া যায়নি
+                  </p>
+                  <p className={`text-xs font-bold font-noto ${madrasah?.theme === 'dark' ? 'text-slate-400' : 'text-slate-500'}`}>
+                    অন্য রেঞ্জ নির্বাচন করুন অথবা সার্চ পরিবর্তন করে দেখুন।
+                  </p>
+                </div>
+              ) : (
+                filteredInactiveInstitutions.map((row) => {
+                  const duration = formatInactiveDuration(
+                    row.inactive_days,
+                    row.never_used === true,
+                    row.created_days_ago,
+                    lang
+                  );
+                  const severityBadgeCls =
+                    duration.severity === 'deep_red'
+                      ? madrasah?.theme === 'dark'
+                        ? 'bg-red-950 text-red-200 border-red-700'
+                        : 'bg-red-100 text-red-900 border-red-300'
+                      : duration.severity === 'rose'
+                      ? madrasah?.theme === 'dark'
+                        ? 'bg-rose-950/70 text-rose-300 border-rose-700/80'
+                        : 'bg-rose-100 text-rose-800 border-rose-300'
+                      : duration.severity === 'orange'
+                      ? madrasah?.theme === 'dark'
+                        ? 'bg-orange-950/70 text-orange-300 border-orange-700/80'
+                        : 'bg-orange-100 text-orange-800 border-orange-300'
+                      : madrasah?.theme === 'dark'
+                      ? 'bg-amber-950/70 text-amber-300 border-amber-700/80'
+                      : 'bg-amber-100 text-amber-800 border-amber-300';
+
+                  const waUrl = buildInactiveWhatsAppUrl(row.phone, row.name);
+                  const expiryDate = row.subscription_expires_at || row.expires_at || null;
+                  const lastActLabel = getInactiveActivityLabel(row.last_activity_type);
+                  const lastActDate = formatInactiveDate(row.last_activity_at);
+
+                  return (
+                    <div
+                      key={row.id}
+                      className={`p-3.5 sm:p-4 rounded-2xl border flex flex-col lg:flex-row lg:items-center justify-between gap-3 transition-colors ${
+                        madrasah?.theme === 'dark'
+                          ? 'bg-slate-800/60 border-slate-700/80 hover:border-slate-600'
+                          : 'bg-white border-slate-200 hover:border-slate-300 shadow-sm'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1 space-y-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h4 className={`text-sm sm:text-[15px] font-black font-noto break-words ${
+                            madrasah?.theme === 'dark' ? 'text-white' : 'text-slate-900'
+                          }`}>
+                            {row.name || 'Unnamed Institution'}
+                          </h4>
+                          {row.institute_code && (
+                            <span className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wide ${
+                              madrasah?.theme === 'dark'
+                                ? 'bg-slate-700 text-slate-200'
+                                : 'bg-slate-100 text-slate-700'
+                            }`}>
+                              {row.institute_code}
+                            </span>
+                          )}
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-black font-noto ${
+                            row.is_active
+                              ? madrasah?.theme === 'dark'
+                                ? 'bg-emerald-950/60 text-emerald-300 border border-emerald-800/60'
+                                : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              : madrasah?.theme === 'dark'
+                              ? 'bg-slate-700/80 text-slate-300 border border-slate-600'
+                              : 'bg-slate-100 text-slate-600 border border-slate-300'
+                          }`}>
+                            {row.is_active ? 'অ্যাক্টিভ' : 'ডিঅ্যাক্টিভ'}
+                          </span>
+                          {row.package_name && (
+                            <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold font-noto ${
+                              madrasah?.theme === 'dark'
+                                ? 'bg-blue-950/60 text-blue-300'
+                                : 'bg-blue-50 text-blue-700'
+                            }`}>
+                              {row.package_name}
+                            </span>
+                          )}
+                          {expiryDate && (
+                            <span className={`text-[10px] font-bold font-noto flex items-center gap-1 ${
+                              madrasah?.theme === 'dark' ? 'text-slate-400' : 'text-slate-500'
+                            }`}>
+                              <Calendar size={11} />
+                              <span>মেয়াদ: {formatInactiveDate(expiryDate)}</span>
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className={`px-2.5 py-1 rounded-lg border text-[11px] font-black font-noto inline-flex items-center gap-1.5 ${severityBadgeCls}`}>
+                            <Clock size={12} />
+                            <span>{duration.label}</span>
+                          </span>
+                          {duration.sub && (
+                            <span className={`text-[11px] font-bold font-noto ${
+                              madrasah?.theme === 'dark' ? 'text-slate-400' : 'text-slate-500'
+                            }`}>
+                              {duration.sub}
+                            </span>
+                          )}
+                          <span className={`text-[11px] font-bold font-noto ${
+                            madrasah?.theme === 'dark' ? 'text-slate-300' : 'text-slate-600'
+                          }`}>
+                            শেষ কাজ: <span className="font-black">{lastActLabel}</span>
+                            {lastActDate ? ` · ${lastActDate}` : ''}
+                          </span>
+                          {row.phone && (
+                            <span className={`text-[11px] font-bold tabular-nums ${
+                              madrasah?.theme === 'dark' ? 'text-slate-400' : 'text-slate-500'
+                            }`}>
+                              • {row.phone}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {row.phone && (
+                          <a
+                            href={`tel:${String(row.phone).replace(/[^\d+]/g, '')}`}
+                            className={`h-9 px-3 rounded-xl border text-xs font-black font-noto inline-flex items-center gap-1.5 transition-colors ${
+                              madrasah?.theme === 'dark'
+                                ? 'bg-blue-950/60 border-blue-800/70 text-blue-300 hover:bg-blue-900/60'
+                                : 'bg-blue-50 border-blue-200 text-blue-700 hover:bg-blue-100'
+                            }`}
+                          >
+                            <PhoneCall size={14} />
+                            <span>কল</span>
+                          </a>
+                        )}
+                        {waUrl && (
+                          <a
+                            href={waUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className={`h-9 px-3 rounded-xl border text-xs font-black font-noto inline-flex items-center gap-1.5 transition-colors ${
+                              madrasah?.theme === 'dark'
+                                ? 'bg-emerald-950/60 border-emerald-800/70 text-emerald-300 hover:bg-emerald-900/60'
+                                : 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100'
+                            }`}
+                          >
+                            <MessageCircle size={14} />
+                            <span>WhatsApp সাপোর্ট</span>
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const matched = madrasahs.find((m) => m.id === row.id);
+                            setShowInactiveModal(false);
+                            handleUserClick(
+                              matched ||
+                                ({
+                                  id: row.id,
+                                  name: row.name,
+                                  phone: row.phone,
+                                  email: row.email,
+                                  is_active: row.is_active,
+                                  config_json: { institute_code: row.institute_code },
+                                } as any)
+                            );
+                          }}
+                          className={`h-9 px-3 rounded-xl border text-xs font-black font-noto inline-flex items-center gap-1.5 transition-colors ${
+                            madrasah?.theme === 'dark'
+                              ? 'bg-slate-900 border-slate-600 text-slate-100 hover:bg-slate-700'
+                              : 'bg-slate-900 border-slate-900 text-white hover:bg-slate-800'
+                          }`}
+                        >
+                          <span>বিস্তারিত</span>
+                          <ChevronRight size={14} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
     </div>
   );
 };

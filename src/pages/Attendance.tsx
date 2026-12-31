@@ -65,6 +65,17 @@ const hydrateMissingAttendanceStudents = async (
   }
 };
 
+const formatPunchTimeLabel = (timeStr?: string | null): string => {
+  if (!timeStr) return '';
+  const match = String(timeStr).trim().match(/^(\d{1,2}):(\d{2})/);
+  if (!match) return String(timeStr);
+  let hours = parseInt(match[1], 10);
+  const mins = match[2];
+  const suffix = hours >= 12 ? 'PM' : 'AM';
+  hours = hours % 12 || 12;
+  return `${String(hours).padStart(2, '0')}:${mins} ${suffix}`;
+};
+
 interface AttendanceProps {
   lang: Language;
   madrasah: Institution | null;
@@ -646,6 +657,18 @@ const Attendance: React.FC<AttendanceProps> = ({
   const [lateGraceMinutes, setLateGraceMinutes] = useState<number>(
     Number((madrasah?.config_json as any)?.attendance_settings?.late_grace_minutes ?? 10)
   );
+  const [checkoutEnabled, setCheckoutEnabled] = useState<boolean>(
+    Boolean((madrasah?.config_json as any)?.attendance_settings?.checkout_enabled)
+  );
+  const [checkoutMinGapMinutes, setCheckoutMinGapMinutes] = useState<number>(
+    Math.max(5, Number((madrasah?.config_json as any)?.attendance_settings?.checkout_min_gap_minutes ?? 60))
+  );
+  const [checkoutAfterTime, setCheckoutAfterTime] = useState<string>(
+    String((madrasah?.config_json as any)?.attendance_settings?.checkout_after_time || '')
+  );
+  const [checkoutSmsEnabled, setCheckoutSmsEnabled] = useState<boolean>(
+    Boolean((madrasah?.config_json as any)?.attendance_settings?.checkout_sms_enabled)
+  );
   const [savingSettings, setSavingSettings] = useState(false);
   const [date, setDate] = useState(getTodayDateString());
   const [selectedSession, setSelectedSession] = useState<string>('all');
@@ -947,6 +970,12 @@ const Attendance: React.FC<AttendanceProps> = ({
         setFullDayTime(classTimes?.full_day_time || settings.full_day_time || '14:00');
         setLateGraceMinutes(Number(classTimes?.late_grace_minutes ?? settings.late_grace_minutes ?? 10));
       }
+      // Global Check-Out settings apply across the institution
+      const sAny = settings as any;
+      setCheckoutEnabled(Boolean(sAny.checkout_enabled));
+      setCheckoutMinGapMinutes(Math.max(5, Number(sAny.checkout_min_gap_minutes ?? 60)));
+      setCheckoutAfterTime(String(sAny.checkout_after_time || ''));
+      setCheckoutSmsEnabled(Boolean(sAny.checkout_sms_enabled));
     }
   }, [settingsClassId, madrasah?.config_json]);
 
@@ -1408,7 +1437,7 @@ const Attendance: React.FC<AttendanceProps> = ({
         while (hasMoreDaily) {
           let attQuery = supabase
             .from('attendance')
-            .select('student_id, status, arrival_time, class_id, session')
+            .select('student_id, status, arrival_time, departure_time, class_id, session')
             .eq('institution_id', madrasah?.id)
             .eq('date', reportDate)
             .order('id', { ascending: true })
@@ -1478,7 +1507,7 @@ const Attendance: React.FC<AttendanceProps> = ({
 
         // Identify which classes have actually recorded attendance / punches today
         const classesWithAttendance = new Set<string>();
-        const studentDailyAtt: Record<string, { statuses: string[]; max_arrival: string | null }> = {};
+        const studentDailyAtt: Record<string, { statuses: string[]; max_arrival: string | null; max_departure: string | null }> = {};
         const dailyStudentById = new Map<string, any>();
         classStudents.forEach((s: any) => {
           if (s?.id) dailyStudentById.set(s.id, s);
@@ -1499,11 +1528,14 @@ const Attendance: React.FC<AttendanceProps> = ({
           }
 
           if (!studentDailyAtt[r.student_id]) {
-            studentDailyAtt[r.student_id] = { statuses: [], max_arrival: null };
+            studentDailyAtt[r.student_id] = { statuses: [], max_arrival: null, max_departure: null };
           }
           studentDailyAtt[r.student_id].statuses.push(r.status);
           if (r.arrival_time && (!studentDailyAtt[r.student_id].max_arrival || r.arrival_time > studentDailyAtt[r.student_id].max_arrival)) {
             studentDailyAtt[r.student_id].max_arrival = r.arrival_time;
+          }
+          if (r.departure_time && (!studentDailyAtt[r.student_id].max_departure || r.departure_time > studentDailyAtt[r.student_id].max_departure)) {
+            studentDailyAtt[r.student_id].max_departure = r.departure_time;
           }
         });
 
@@ -1546,6 +1578,7 @@ const Attendance: React.FC<AttendanceProps> = ({
             guardian_phone: s.guardian_phone,
             final_status: finalStatus,
             arrival_time: att?.max_arrival || null,
+            departure_time: att?.max_departure || null,
             session: selectedSession === 'all' || selectedSession === 'daily' ? 'daily' : selectedSession,
             students: { student_name: s.student_name, roll: s.roll, guardian_phone: s.guardian_phone },
             classes: { class_name: cls?.class_name || allClassesMap[targetClassId] || '' }
@@ -2603,7 +2636,7 @@ const Attendance: React.FC<AttendanceProps> = ({
       const classSessions = { ...(currentSettings.class_sessions || {}) };
       const classTimes = { ...(currentSettings.class_times || {}) };
       
-      let updatedSettings = { ...currentSettings };
+      let updatedSettings: any = { ...currentSettings };
 
       if (settingsClassId === 'global') {
         updatedSettings.sessions = settingsSessions;
@@ -2625,6 +2658,11 @@ const Attendance: React.FC<AttendanceProps> = ({
         };
         updatedSettings.class_times = classTimes;
       }
+
+      updatedSettings.checkout_enabled = Boolean(checkoutEnabled);
+      updatedSettings.checkout_min_gap_minutes = Math.max(5, Number(checkoutMinGapMinutes) || 60);
+      updatedSettings.checkout_after_time = checkoutAfterTime || '';
+      updatedSettings.checkout_sms_enabled = Boolean(checkoutSmsEnabled);
 
       const updatedConfig = {
         ...madrasah.config_json,
@@ -3181,6 +3219,9 @@ const Attendance: React.FC<AttendanceProps> = ({
                      const isSubClassStudent = Boolean(selectedClass && selectedClass.id !== 'all' && s.class_id !== selectedClass.id && s.sub_class_id === selectedClass.id);
                      const isExtraBatchStudent = Boolean(isCoachingInstitution(madrasah) && selectedClass && selectedClass.id !== 'all' && s.class_id !== selectedClass.id && extraBatchStudentIds.has(s.id));
                      const mainClassName = allClassesMap[s.class_id] || classes.find(c => c.id === s.class_id)?.class_name || '';
+                     const existingRec = findMatchingAttendance(existingAttRecords, s.id, selectedSession, sessions);
+                     const shownArrivalTime = arrivalTime[s.id] || existingRec?.arrival_time || '';
+                     const shownDepartureTime = existingRec?.departure_time || '';
                      return (
                      <div key={s.id} className={`p-3.5 sm:p-4 rounded-[1.8rem] border shadow-bubble flex flex-wrap items-center justify-between gap-3 group transition-all ${isDark ? 'bg-slate-800/50 border-slate-700 hover:bg-slate-800' : 'bg-white border-slate-100 hover:border-blue-100'}`}>
                         <div className="flex items-center gap-3 min-w-[140px] sm:min-w-[200px] flex-1">
@@ -3214,6 +3255,24 @@ const Attendance: React.FC<AttendanceProps> = ({
                               <p className="text-[10px] font-bold text-slate-400 mt-0.5 truncate">
                                 {lang === 'bn' ? 'রেজিঃ' : 'Reg:'} {s.registration_number}
                               </p>
+                            )}
+                            {(shownArrivalTime || shownDepartureTime) && (
+                              <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                                {shownArrivalTime && (
+                                  <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-black font-noto whitespace-nowrap ${
+                                    isDark ? 'bg-emerald-900/40 text-emerald-300 border border-emerald-800/50' : 'bg-emerald-50 text-emerald-700 border border-emerald-200/70'
+                                  }`}>
+                                    {lang === 'bn' ? `প্রবেশ: ${formatPunchTimeLabel(shownArrivalTime)}` : `In: ${formatPunchTimeLabel(shownArrivalTime)}`}
+                                  </span>
+                                )}
+                                {shownDepartureTime && (
+                                  <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-black font-noto whitespace-nowrap ${
+                                    isDark ? 'bg-rose-900/40 text-rose-300 border border-rose-800/50' : 'bg-rose-50 text-rose-700 border border-rose-200/70'
+                                  }`}>
+                                    {lang === 'bn' ? `ছুটি: ${formatPunchTimeLabel(shownDepartureTime)}` : `Out: ${formatPunchTimeLabel(shownDepartureTime)}`}
+                                  </span>
+                                )}
+                              </div>
                             )}
                           </div>
                         </div>
@@ -3637,6 +3696,16 @@ const Attendance: React.FC<AttendanceProps> = ({
                                     {isHalfDay && (
                                       <span className="px-2 py-0.5 rounded-md text-[10px] font-black bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300">
                                         {lang === 'bn' ? 'হাফ ডে' : 'Half Day'}
+                                      </span>
+                                    )}
+                                    {student.arrival_time && (
+                                      <span className="px-2 py-0.5 rounded-md text-[10px] font-black bg-emerald-50 text-emerald-700 border border-emerald-200/70 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800/50 font-noto whitespace-nowrap">
+                                        {lang === 'bn' ? `প্রবেশ: ${formatPunchTimeLabel(student.arrival_time)}` : `In: ${formatPunchTimeLabel(student.arrival_time)}`}
+                                      </span>
+                                    )}
+                                    {student.departure_time && (
+                                      <span className="px-2 py-0.5 rounded-md text-[10px] font-black bg-rose-50 text-rose-700 border border-rose-200/70 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800/50 font-noto whitespace-nowrap">
+                                        {lang === 'bn' ? `ছুটি: ${formatPunchTimeLabel(student.departure_time)}` : `Out: ${formatPunchTimeLabel(student.departure_time)}`}
                                       </span>
                                     )}
                                   </div>
@@ -4256,6 +4325,81 @@ const Attendance: React.FC<AttendanceProps> = ({
                       ? `হাজিরা শুরুর সময়ের কত মিনিট পর পাঞ্চ করলে শিক্ষার্থী "লেট" হিসেবে গণ্য হবে। যেমন: শুরুর সময় ০৮:০০ এবং গ্রেস টাইম ${lateGraceMinutes} মিনিট হলে, ০৮:${String(lateGraceMinutes).padStart(2, '0')}-এর পর আসলে "উপস্থিত (লেট)" দেখাবে কিন্তু মোট উপস্থিতির তালিকায় গণনা করা হবে।`
                       : `e.g. If start time is 08:00 and grace is ${lateGraceMinutes} mins, punches after 08:${String(lateGraceMinutes).padStart(2, '0')} are marked as Late (counted Present).`}
                   </p>
+                </div>
+
+                {/* Optional Check-Out / Departure Punch Settings */}
+                <div className={`p-4 rounded-2xl border-2 space-y-3 ${isDark ? 'bg-rose-500/5 border-rose-500/20' : 'bg-rose-50/50 border-rose-200/80'}`}>
+                  <label className="flex items-center justify-between gap-3 cursor-pointer">
+                    <div className="min-w-0">
+                      <span className="block text-[11px] font-black text-rose-500 uppercase tracking-[0.15em] font-noto">
+                        {lang === 'bn' ? 'প্রস্থান / ছুটি পাঞ্চ সেটিংস (Check-Out)' : 'Check-Out / Departure Settings'}
+                      </span>
+                      <span className="block text-xs font-bold text-slate-500 dark:text-slate-400 font-noto mt-0.5">
+                        {lang === 'bn' ? 'প্রস্থান / ছুটি পাঞ্চ (Check-Out) চালু করুন' : 'Enable Check-Out / Departure punch'}
+                      </span>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={checkoutEnabled}
+                      onChange={(e) => setCheckoutEnabled(e.target.checked)}
+                      className="w-5 h-5 accent-rose-500 rounded shrink-0 cursor-pointer"
+                    />
+                  </label>
+
+                  {checkoutEnabled && (
+                    <div className="pt-2 border-t border-rose-200/60 dark:border-rose-500/20 space-y-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-black text-slate-500 dark:text-slate-300 font-noto">
+                            {lang === 'bn' ? 'ন্যূনতম বিরতি সময় (মিনিট)' : 'Minimum Gap (Minutes)'}
+                          </label>
+                          <input
+                            type="number"
+                            min="5"
+                            max="720"
+                            value={checkoutMinGapMinutes}
+                            onChange={(e) => setCheckoutMinGapMinutes(Math.max(5, parseInt(e.target.value, 10) || 60))}
+                            className={`w-full h-10 px-3 border-2 rounded-xl font-black outline-none transition-all text-sm ${
+                              isDark ? 'bg-slate-800 border-slate-700 text-white focus:border-rose-500/50' : 'bg-white border-slate-200 text-slate-900 focus:border-rose-500/50'
+                            }`}
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-black text-slate-500 dark:text-slate-300 font-noto">
+                            {lang === 'bn' ? 'ছুটির শুরুর সময় (ঐচ্ছিক)' : 'Check-Out After Time (Optional)'}
+                          </label>
+                          <input
+                            type="time"
+                            value={checkoutAfterTime}
+                            onChange={(e) => setCheckoutAfterTime(e.target.value)}
+                            className={`w-full h-10 px-3 border-2 rounded-xl font-black outline-none transition-all text-sm ${
+                              isDark ? 'bg-slate-800 border-slate-700 text-white focus:border-rose-500/50' : 'bg-white border-slate-200 text-slate-900 focus:border-rose-500/50'
+                            }`}
+                          />
+                        </div>
+                      </div>
+
+                      <label className={`flex items-center justify-between gap-3 p-2.5 rounded-xl border cursor-pointer ${
+                        isDark ? 'bg-slate-800/70 border-slate-700' : 'bg-white border-rose-100'
+                      }`}>
+                        <span className="text-xs font-bold text-slate-600 dark:text-slate-300 font-noto">
+                          {lang === 'bn' ? 'ছুটি হলে অভিভাবককে SMS পাঠান' : 'Send SMS to guardian on Check-Out'}
+                        </span>
+                        <input
+                          type="checkbox"
+                          checked={checkoutSmsEnabled}
+                          onChange={(e) => setCheckoutSmsEnabled(e.target.checked)}
+                          className="w-4 h-4 accent-rose-500 rounded shrink-0 cursor-pointer"
+                        />
+                      </label>
+
+                      <p className="text-[10px] text-slate-400 leading-relaxed font-noto">
+                        {lang === 'bn'
+                          ? 'প্যারেন্ট পোর্টাল চালু থাকলে ছুটির পাঞ্চে স্বয়ংক্রিয়ভাবে পুশ নোটিফিকেশন যাবে। SMS অপশন আলাদাভাবে চালু করা যাবে।'
+                          : 'Parent Portal push notification is sent automatically on Check-Out when enabled; SMS is controlled separately above.'}
+                      </p>
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex items-center justify-between px-1 mt-4">
@@ -4880,7 +5024,7 @@ const Attendance: React.FC<AttendanceProps> = ({
                                       <div className="flex flex-wrap gap-1.5">
                                         {nonAdmsResult.recent_punches_logged.slice(0, 5).map((log: any, idx: number) => (
                                           <span key={idx} className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200 text-[10px] font-mono">
-                                            {log.date} {log.arrival_time || ''} ({log.status === 'late' ? 'বিলম্ব' : 'উপস্থিত'})
+                                            {log.date} {log.arrival_time || ''}{log.departure_time ? ` → ছুটি: ${log.departure_time}` : ''} ({log.status === 'late' ? 'বিলম্ব' : 'উপস্থিত'})
                                           </span>
                                         ))}
                                       </div>

@@ -15,7 +15,7 @@ export interface BiometricSmsItem {
   roll?: string | number | null;
   className?: string | null;
   guardianPhone?: string | null;
-  status: 'present' | 'late';
+  status: 'present' | 'late' | 'checkout';
   time: string;
   date: string;
 }
@@ -77,7 +77,7 @@ export function calculateSmsParts(message: string): { parts: number; length: num
 }
 
 export function renderAttendanceSmsText(params: {
-  status: 'present' | 'late';
+  status: 'present' | 'late' | 'checkout';
   templates?: Record<string, any>;
   studentName?: string | null;
   roll?: string | number | null;
@@ -99,13 +99,23 @@ export function renderAttendanceSmsText(params: {
 
   const defaultPresent = '{institution_name}\n{student_name} (রোল:{roll}) আজ {time}-এ উপস্থিত।';
   const defaultLate = '{institution_name}\n{student_name} (রোল:{roll}) আজ {time}-এ দেরিতে উপস্থিত।';
+  const defaultCheckout = '{institution_name}\n{student_name} (রোল:{roll}) আজ {time}-এ ছুটি নিয়ে বের হয়েছে।';
 
   const configuredTemplate =
-    status === 'late'
+    status === 'checkout'
+      ? (templates?.attendance_checkout || '')
+      : status === 'late'
       ? (templates?.attendance_late || templates?.attendance_present || '')
       : (templates?.attendance_present || '');
 
-  const template = String(configuredTemplate || '').trim() || (status === 'late' ? defaultLate : defaultPresent);
+  const fallbackTemplate =
+    status === 'checkout'
+      ? defaultCheckout
+      : status === 'late'
+      ? defaultLate
+      : defaultPresent;
+
+  const template = String(configuredTemplate || '').trim() || fallbackTemplate;
 
   const safeRoll =
     roll !== null && roll !== undefined && String(roll).trim() !== '' ? String(roll).trim() : '-';

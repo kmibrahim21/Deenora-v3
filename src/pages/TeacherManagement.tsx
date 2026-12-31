@@ -792,28 +792,62 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
     return diff > grace ? diff : 0;
   };
 
+  const formatTeacherPunchTime = (timeStr?: string | null): string => {
+    if (!timeStr) return '';
+    const match = String(timeStr).trim().match(/^(\d{1,2}):(\d{2})/);
+    if (!match) return String(timeStr);
+    let hours = parseInt(match[1], 10);
+    const mins = match[2];
+    const suffix = hours >= 12 ? 'PM' : 'AM';
+    hours = hours % 12 || 12;
+    return `${String(hours).padStart(2, '0')}:${mins} ${suffix}`;
+  };
+
+  const formatTeacherDuration = (arrTime?: string | null, depTime?: string | null): string => {
+    if (!arrTime || !depTime) return '';
+    const a = String(arrTime).trim().match(/^(\d{1,2}):(\d{2})/);
+    const d = String(depTime).trim().match(/^(\d{1,2}):(\d{2})/);
+    if (!a || !d) return '';
+    const diffMins = (parseInt(d[1], 10) * 60 + parseInt(d[2], 10)) - (parseInt(a[1], 10) * 60 + parseInt(a[2], 10));
+    if (diffMins <= 0) return '';
+    const hrs = Math.floor(diffMins / 60);
+    const mins = diffMins % 60;
+    if (lang === 'bn') {
+      return hrs > 0 ? (mins > 0 ? `${hrs} ঘণ্টা ${mins} মি.` : `${hrs} ঘণ্টা`) : `${mins} মি.`;
+    }
+    return hrs > 0 ? (mins > 0 ? `${hrs}h ${mins}m` : `${hrs}h`) : `${mins}m`;
+  };
+
   const handleTeacherArrivalTimeChange = (teacherId: string, newArrTime: string) => {
     setTeacherArrivalTime((prev) => ({ ...prev, [teacherId]: newArrTime }));
     if (!newArrTime) return;
     const diff = computeLateDiff(newArrTime);
     if (diff > teacherLateGraceMinutes) {
-      setTeacherAttendance((prev) => ({
-        ...prev,
-        [teacherId]: {
-          status: 'late',
-          arrival_time: newArrTime,
-          late_minutes: diff,
-        },
-      }));
+      setTeacherAttendance((prev) => {
+        const existingDep = typeof prev[teacherId] === 'object' && prev[teacherId] !== null ? prev[teacherId].departure_time : undefined;
+        return {
+          ...prev,
+          [teacherId]: {
+            status: 'late',
+            arrival_time: newArrTime,
+            late_minutes: diff,
+            ...(existingDep ? { departure_time: existingDep } : {}),
+          },
+        };
+      });
     } else {
-      setTeacherAttendance((prev) => ({
-        ...prev,
-        [teacherId]: {
-          status: 'present',
-          arrival_time: newArrTime,
-          late_minutes: 0,
-        },
-      }));
+      setTeacherAttendance((prev) => {
+        const existingDep = typeof prev[teacherId] === 'object' && prev[teacherId] !== null ? prev[teacherId].departure_time : undefined;
+        return {
+          ...prev,
+          [teacherId]: {
+            status: 'present',
+            arrival_time: newArrTime,
+            late_minutes: 0,
+            ...(existingDep ? { departure_time: existingDep } : {}),
+          },
+        };
+      });
     }
   };
 
@@ -1047,6 +1081,7 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
 
       const status = typeof val === 'string' ? val : val.status;
       const arrTime = teacherArrivalTime[t.id] || (typeof val === 'object' && val !== null ? val.arrival_time : '');
+      const depTime = typeof val === 'object' && val !== null ? val.departure_time : '';
 
       if (arrTime && (status === 'late' || status === 'present')) {
         const diff = computeLateDiff(arrTime);
@@ -1055,12 +1090,14 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
             status: 'late',
             arrival_time: arrTime,
             late_minutes: diff,
+            ...(depTime ? { departure_time: depTime } : {}),
           };
         } else {
           finalAttendance[t.id] = {
             status: 'present',
             arrival_time: arrTime,
             late_minutes: 0,
+            ...(depTime ? { departure_time: depTime } : {}),
           };
         }
         recalculatedLocal[t.id] = finalAttendance[t.id];
@@ -1069,6 +1106,13 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
           status: 'late',
           arrival_time: arrTime || undefined,
           late_minutes: computeLateMins(arrTime),
+          ...(depTime ? { departure_time: depTime } : {}),
+        };
+      } else if (depTime && (status === 'present' || status === 'half_day')) {
+        finalAttendance[t.id] = {
+          status,
+          ...(arrTime ? { arrival_time: arrTime } : {}),
+          departure_time: depTime,
         };
       } else {
         finalAttendance[t.id] = status;
@@ -2112,6 +2156,8 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
                         const rawVal = teacherAttendance[teacher.id] || 'present';
                         const status = typeof rawVal === 'string' ? rawVal : rawVal.status;
                         const arrival_time = teacherArrivalTime[teacher.id] || (typeof rawVal === 'object' ? rawVal.arrival_time : '');
+                        const departure_time = typeof rawVal === 'object' && rawVal !== null ? rawVal.departure_time || '' : '';
+                        const dutyDuration = formatTeacherDuration(arrival_time, departure_time);
                         const dutyBadge = getTeacherDutyBadgeText(teacher);
 
                         const otherSessionStatuses =
@@ -2204,9 +2250,9 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
                                 </div>
                             </div>
 
-                            {(status === 'late' || (status === 'present' && arrival_time)) && (
+                            {(status === 'late' || ((status === 'present' || status === 'half_day') && (arrival_time || departure_time))) && (
                               <div className={`mt-2.5 pt-2.5 border-t flex flex-wrap items-center justify-between gap-2 ${isDark ? 'border-slate-700/70' : 'border-slate-100'}`}>
-                                <div className="flex items-center gap-2">
+                                <div className="flex flex-wrap items-center gap-2">
                                   <Clock size={13} className={status === 'late' ? 'text-amber-500' : 'text-emerald-500'} />
                                   <span className="text-[10px] font-bold text-slate-400 font-noto">
                                     {lang === 'bn' ? 'আগমনের সময়:' : 'Arrival:'}
@@ -2221,22 +2267,38 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
                                         : 'bg-slate-50 border-slate-200 text-[#1E3A8A] focus:border-blue-400'
                                     }`}
                                   />
+                                  {departure_time && (
+                                    <span className={`px-2 py-0.5 rounded-md text-[10px] font-black font-noto whitespace-nowrap ${
+                                      isDark ? 'bg-rose-500/15 text-rose-300 border border-rose-500/30' : 'bg-rose-50 text-rose-700 border border-rose-200/70'
+                                    }`}>
+                                      {lang === 'bn' ? `ছুটি: ${formatTeacherPunchTime(departure_time)}` : `Out: ${formatTeacherPunchTime(departure_time)}`}
+                                    </span>
+                                  )}
+                                  {dutyDuration && (
+                                    <span className={`px-2 py-0.5 rounded-md text-[10px] font-black font-noto whitespace-nowrap ${
+                                      isDark ? 'bg-indigo-500/15 text-indigo-300 border border-indigo-500/30' : 'bg-indigo-50 text-indigo-700 border border-indigo-200/70'
+                                    }`}>
+                                      {lang === 'bn' ? `মোট: ${dutyDuration}` : `Total: ${dutyDuration}`}
+                                    </span>
+                                  )}
                                 </div>
-                                <span
-                                  className={`text-[10px] font-black px-2 py-0.5 rounded-md font-noto ${
-                                    computeLateMins(arrival_time) > 0
-                                      ? (isDark ? 'bg-amber-500/15 text-amber-400' : 'bg-amber-50 text-amber-700')
-                                      : (isDark ? 'bg-emerald-500/15 text-emerald-400' : 'bg-emerald-50 text-emerald-700')
-                                  }`}
-                                >
-                                  {computeLateMins(arrival_time) > 0
-                                    ? (lang === 'bn'
-                                        ? `${computeLateMins(arrival_time)} মিনিট দেরি`
-                                        : `${computeLateMins(arrival_time)}m late`)
-                                    : (lang === 'bn'
-                                        ? `সময়মতো (গ্রেস ${teacherLateGraceMinutes} মি.)`
-                                        : `On time (${teacherLateGraceMinutes}m grace)`)}
-                                </span>
+                                {arrival_time && (
+                                  <span
+                                    className={`text-[10px] font-black px-2 py-0.5 rounded-md font-noto ${
+                                      computeLateMins(arrival_time) > 0
+                                        ? (isDark ? 'bg-amber-500/15 text-amber-400' : 'bg-amber-50 text-amber-700')
+                                        : (isDark ? 'bg-emerald-500/15 text-emerald-400' : 'bg-emerald-50 text-emerald-700')
+                                    }`}
+                                  >
+                                    {computeLateMins(arrival_time) > 0
+                                      ? (lang === 'bn'
+                                          ? `${computeLateMins(arrival_time)} মিনিট দেরি`
+                                          : `${computeLateMins(arrival_time)}m late`)
+                                      : (lang === 'bn'
+                                          ? `সময়মতো (গ্রেস ${teacherLateGraceMinutes} মি.)`
+                                          : `On time (${teacherLateGraceMinutes}m grace)`)}
+                                  </span>
+                                )}
                               </div>
                             )}
                           </div>
@@ -2391,6 +2453,10 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
                             })
                         : [];
                       const showSessionBreakdown = hasSessionData && totalExpectedSessions > 0;
+                      const dailyTeacherEntry = reportType === 'daily' ? reportData[reportDate]?.[teacher.id] : null;
+                      const dailyArrival = typeof dailyTeacherEntry === 'object' && dailyTeacherEntry !== null ? (dailyTeacherEntry as any).arrival_time || '' : '';
+                      const dailyDeparture = typeof dailyTeacherEntry === 'object' && dailyTeacherEntry !== null ? (dailyTeacherEntry as any).departure_time || '' : '';
+                      const dailyDuration = formatTeacherDuration(dailyArrival, dailyDeparture);
                       
                       return (
                         <div key={teacher.id} className={`p-3.5 sm:p-4 rounded-2xl border shadow-bubble flex flex-col gap-2.5 group transition-all ${isDark ? 'bg-slate-800/50 border-slate-700' : 'bg-white border-slate-100'}`}>
@@ -2428,6 +2494,34 @@ const TeacherManagement: React.FC<TeacherManagementProps> = ({
                               </div>
                             </div>
                           </div>
+
+                          {reportType === 'daily' && (dailyArrival || dailyDeparture) && (
+                            <div className={`pt-2 border-t flex flex-wrap items-center gap-1.5 text-[10px] font-black font-noto ${
+                              isDark ? 'border-slate-700/70' : 'border-slate-100'
+                            }`}>
+                              {dailyArrival && (
+                                <span className={`px-2 py-0.5 rounded-md whitespace-nowrap ${
+                                  isDark ? 'bg-emerald-900/40 text-emerald-300 border border-emerald-800/50' : 'bg-emerald-50 text-emerald-700 border border-emerald-200/70'
+                                }`}>
+                                  {lang === 'bn' ? `প্রবেশ: ${formatTeacherPunchTime(dailyArrival)}` : `In: ${formatTeacherPunchTime(dailyArrival)}`}
+                                </span>
+                              )}
+                              {dailyDeparture && (
+                                <span className={`px-2 py-0.5 rounded-md whitespace-nowrap ${
+                                  isDark ? 'bg-rose-900/40 text-rose-300 border border-rose-800/50' : 'bg-rose-50 text-rose-700 border border-rose-200/70'
+                                }`}>
+                                  {lang === 'bn' ? `ছুটি: ${formatTeacherPunchTime(dailyDeparture)}` : `Out: ${formatTeacherPunchTime(dailyDeparture)}`}
+                                </span>
+                              )}
+                              {dailyDuration && (
+                                <span className={`px-2 py-0.5 rounded-md whitespace-nowrap ${
+                                  isDark ? 'bg-indigo-900/40 text-indigo-300 border border-indigo-800/50' : 'bg-indigo-50 text-indigo-700 border border-indigo-200/70'
+                                }`}>
+                                  {lang === 'bn' ? `মোট: ${dailyDuration}` : `Total: ${dailyDuration}`}
+                                </span>
+                              )}
+                            </div>
+                          )}
 
                           {showSessionBreakdown && (
                             <div className={`pt-2 border-t flex flex-wrap items-center justify-between gap-2 text-[10px] font-bold font-noto ${
