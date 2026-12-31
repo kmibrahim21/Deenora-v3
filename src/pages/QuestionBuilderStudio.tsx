@@ -105,11 +105,13 @@ function getDefaultPaperConfig(madrasah: Institution | null): PaperConfig {
     madrasah?.institution_type === 'school' ||
     madrasah?.institution_type === 'kindergarten' ||
     madrasah?.institution_type === 'choching';
+  const now = new Date();
+  const examYear = now.getMonth() === 11 ? now.getFullYear() + 1 : now.getFullYear();
   return {
     bismillah_type: isSchool ? 'none' : 'arabic',
     madrasah_name: madrasah?.name || 'আদর্শ বিদ্যাপীঠ / মাদরাসা',
     madrasah_address: madrasah?.address || 'ঢাকা, বাংলাদেশ',
-    exam_title: '১ম সাময়িক পরীক্ষা – ২০২৬',
+    exam_title: `১ম সাময়িক পরীক্ষা – ${toBnNum(examYear)}`,
     class_name: 'প্রথম শ্রেণি',
     subject_name: 'বাংলা',
     subject_code: '',
@@ -178,11 +180,26 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
 
   // Navigation / Panel Tabs
   const [leftTab, setLeftTab] = useState<'book' | 'settings'>('book');
-  const [mobileTab, setMobileTab] = useState<'paper' | 'book' | 'settings'>('paper');
+  const [mobileTab, setMobileTab] = useState<'paper' | 'book' | 'settings'>(() =>
+    typeof window !== 'undefined' && window.innerWidth < 768 ? 'book' : 'paper'
+  );
   const [mobileZoomFit, setMobileZoomFit] = useState<boolean>(true);
   const [viewportWidth, setViewportWidth] = useState<number>(
     typeof window !== 'undefined' ? window.innerWidth : 1024
   );
+
+  // Collapsible UI & Discovery Helpers
+  const [bookSearchQuery, setBookSearchQuery] = useState<string>('');
+  const [isChapterPickerOpen, setIsChapterPickerOpen] = useState<boolean>(false);
+  const [showEmptyChapters, setShowEmptyChapters] = useState<boolean>(false);
+  const [showAdvancedSettings, setShowAdvancedSettings] = useState<boolean>(false);
+  const [showFirstVisitHint, setShowFirstVisitHint] = useState<boolean>(() => {
+    try {
+      return typeof window !== 'undefined' && localStorage.getItem('qb_studio_hint_dismissed') !== '1';
+    } catch {
+      return true;
+    }
+  });
 
   // Library Data
   const [books, setBooks] = useState<QBBook[]>([]);
@@ -357,24 +374,37 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
         setSavedPapers(saved);
 
         if (allBooks.length > 0) {
-          const isSchoolInst =
-            madrasah?.institution_type === 'school' ||
-            madrasah?.institution_type === 'kindergarten' ||
-            madrasah?.institution_type === 'choching';
-
+          const instType = (madrasah?.institution_type || '').toLowerCase();
           const populated = allBooks.filter((b) => (b.total_questions || 0) > 0);
           const pool = populated.length > 0 ? populated : allBooks;
 
-          let defaultBook = pool.find((b) => {
-            const bn = normalizeBoardId(b.board);
-            return isSchoolInst
-              ? bn === 'nctb' || bn === 'english_medium'
-              : bn === 'noorani_ctg' || bn === 'noorani_jatrabari' || bn === 'befaq' || bn === 'alia';
-          });
+          let preferredBoards: string[] = ['noorani_ctg', 'noorani_jatrabari', 'befaq', 'alia', 'nctb'];
+          if (instType.includes('qawmi') || instType.includes('kawmi')) {
+            preferredBoards = ['befaq', 'kawmi', 'hayatul_ulya'];
+          } else if (instType.includes('nurani') || instType.includes('noorani')) {
+            preferredBoards = ['noorani_ctg', 'noorani_jatrabari', 'jamjam', 'salsabil_jamjam'];
+          } else if (
+            instType.includes('school') ||
+            instType.includes('kindergarten') ||
+            instType.includes('choching') ||
+            instType.includes('coaching')
+          ) {
+            preferredBoards = ['nctb', 'english_medium'];
+          } else if (instType.includes('alia')) {
+            preferredBoards = ['alia'];
+          } else if (instType.includes('hifz') || instType.includes('hafizi')) {
+            preferredBoards = ['hafizi', 'befaq', 'noorani_ctg'];
+          }
+
+          let defaultBook: QBBook | undefined;
+          for (const targetBoard of preferredBoards) {
+            defaultBook = pool.find((b) => normalizeBoardId(b.board) === targetBoard);
+            if (defaultBook) break;
+          }
           if (!defaultBook) defaultBook = pool[0];
 
           const defaultBoard = normalizeBoardId(defaultBook.board);
-          setSelectedBoardId(defaultBoard || 'all');
+          setSelectedBoardId((prev) => (prev === 'all' ? defaultBoard || 'all' : prev));
           setSelectedClass('all');
           setSelectedBookId(defaultBook.id);
         }
@@ -397,26 +427,66 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
     [selectedBoardId, lang]
   );
 
-  const filteredBooks = useMemo(() => {
+  // Exclude empty placeholder books (0 questions) for board/class matching
+  const boardClassBooks = useMemo(() => {
     return books.filter(
-      (b) => doesBoardMatch(b.board, selectedBoardId) && doesClassMatch(b.class_name, selectedClass)
+      (b) =>
+        (b.total_questions || 0) > 0 &&
+        doesBoardMatch(b.board, selectedBoardId) &&
+        doesClassMatch(b.class_name, selectedClass)
     );
   }, [books, selectedBoardId, selectedClass]);
 
+  // Instant search across populated books (no extra DB queries while typing)
+  const filteredBooks = useMemo(() => {
+    const q = bookSearchQuery.trim().toLowerCase();
+    if (!q) return boardClassBooks;
+    return boardClassBooks.filter(
+      (b) =>
+        (b.title || '').toLowerCase().includes(q) ||
+        (b.class_name || '').toLowerCase().includes(q) ||
+        (b.subject_code || '').toLowerCase().includes(q) ||
+        (b.board || '').toLowerCase().includes(q)
+    );
+  }, [boardClassBooks, bookSearchQuery]);
+
   const currentBook = useMemo(
-    () => books.find((b) => b.id === selectedBookId) || filteredBooks[0] || null,
-    [books, filteredBooks, selectedBookId]
+    () => books.find((b) => b.id === selectedBookId) || boardClassBooks[0] || null,
+    [books, boardClassBooks, selectedBookId]
   );
 
-  // When Board or Class changes and current book is no longer in filteredBooks, auto-select first matching book
+  // Count questions per chapter for the loaded book
+  const chapterQuestionCountMap = useMemo(() => {
+    const map = new Map<string, number>();
+    bookQuestions.forEach((q) => {
+      if (q.chapter_id) {
+        map.set(q.chapter_id, (map.get(q.chapter_id) || 0) + 1);
+      }
+    });
+    return map;
+  }, [bookQuestions]);
+
+  const emptyChaptersCount = useMemo(() => {
+    if (isLoadingBookContent || bookQuestions.length === 0) return 0;
+    return chapters.filter((ch) => (chapterQuestionCountMap.get(ch.id) || 0) === 0).length;
+  }, [chapters, chapterQuestionCountMap, isLoadingBookContent, bookQuestions.length]);
+
+  const visibleChapters = useMemo(() => {
+    if (showEmptyChapters || isLoadingBookContent || bookQuestions.length === 0) {
+      return chapters;
+    }
+    return chapters.filter((ch) => (chapterQuestionCountMap.get(ch.id) || 0) > 0);
+  }, [chapters, chapterQuestionCountMap, showEmptyChapters, isLoadingBookContent, bookQuestions.length]);
+
+  // When Board or Class changes and current book is no longer in boardClassBooks, auto-select first matching populated book
   useEffect(() => {
-    if (isLoadingBooks || filteredBooks.length === 0) return;
-    const stillValid = filteredBooks.some((b) => b.id === selectedBookId);
+    if (isLoadingBooks || boardClassBooks.length === 0) return;
+    const stillValid = boardClassBooks.some((b) => b.id === selectedBookId);
     if (!stillValid) {
-      setSelectedBookId(filteredBooks[0].id);
+      setSelectedBookId(boardClassBooks[0].id);
       setSelectedChapterIds([]);
     }
-  }, [filteredBooks, selectedBookId, isLoadingBooks]);
+  }, [boardClassBooks, selectedBookId, isLoadingBooks]);
 
   // ------------------------------------------------------------------
   // 2. LOAD SINGLE BOOK CHAPTERS + QUESTIONS (Cached & Race-Safe)
@@ -1589,16 +1659,12 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
                             </div>
                           </div>
 
-                          {/* Subtle Floating Per-Question Control Bar (no-print, hover on desktop / tap on mobile) */}
+                          {/* Desktop Hover Floating Per-Question Control Bar (no-print) */}
                           <div
                             dir="ltr"
                             style={{ fontFamily: "'Hind Siliguri', sans-serif" }}
                             onClick={(e) => e.stopPropagation()}
-                            className={`no-print ${
-                              isTapped
-                                ? 'opacity-100 pointer-events-auto'
-                                : 'opacity-0 pointer-events-none group-hover/q:opacity-100 group-hover/q:pointer-events-auto'
-                            } transition-opacity absolute -top-7 right-0 z-20 flex items-center gap-0.5 bg-white border border-gray-200 shadow-sm rounded px-1 py-0.5 text-[11px] text-gray-700`}
+                            className="no-print hidden md:flex opacity-0 pointer-events-none group-hover/q:opacity-100 group-hover/q:pointer-events-auto transition-opacity absolute -top-7 right-0 z-20 items-center gap-0.5 bg-white border border-gray-200 shadow-sm rounded px-1 py-0.5 text-[11px] text-gray-700"
                           >
                             <button
                               type="button"
@@ -1654,6 +1720,49 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
                               <X size={12} />
                             </button>
                           </div>
+
+                          {/* Mobile Inline Touch-Friendly Action Strip (no-print, appears below tapped question) */}
+                          {isMobile && isTapped && (
+                            <div
+                              dir="ltr"
+                              style={{ fontFamily: "'Hind Siliguri', sans-serif" }}
+                              onClick={(e) => e.stopPropagation()}
+                              className="no-print md:hidden mt-2 mb-1 p-1.5 bg-teal-50/70 border border-teal-200 rounded-lg flex flex-wrap items-center gap-1.5 text-xs text-gray-800"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => handleInstantSwapQuestion(sec.id, q.id)}
+                                className="flex-1 min-w-[78px] min-h-[38px] px-2.5 py-1.5 bg-white border border-teal-200 text-[#0F766E] font-semibold rounded-md flex items-center justify-center gap-1.5 active:scale-95 transition-transform"
+                              >
+                                <RefreshCw size={14} />
+                                <span>{isBn ? 'বদলান' : 'Swap'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openPickerDrawer('replace', sec, q.id)}
+                                className="flex-1 min-w-[74px] min-h-[38px] px-2.5 py-1.5 bg-white border border-gray-300 font-medium rounded-md flex items-center justify-center gap-1.5 active:scale-95 transition-transform"
+                              >
+                                <ListFilter size={14} />
+                                <span>{isBn ? 'বাছাই' : 'Pick'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => startEditQuestion(sec.id, q)}
+                                className="flex-1 min-w-[74px] min-h-[38px] px-2.5 py-1.5 bg-white border border-gray-300 font-medium rounded-md flex items-center justify-center gap-1.5 active:scale-95 transition-transform"
+                              >
+                                <Pencil size={14} />
+                                <span>{isBn ? 'এডিট' : 'Edit'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteQuestion(sec.id, q.id)}
+                                className="flex-1 min-w-[74px] min-h-[38px] px-2.5 py-1.5 bg-white border border-red-200 text-red-600 font-medium rounded-md flex items-center justify-center gap-1.5 active:scale-95 transition-transform"
+                              >
+                                <Trash2 size={14} />
+                                <span>{isBn ? 'মুছুন' : 'Delete'}</span>
+                              </button>
+                            </div>
+                          )}
                         </>
                       )}
                     </div>
@@ -1876,169 +1985,350 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
   };
 
   // ------------------------------------------------------------------
-  // RENDER LEFT SIDEBAR CONTENT (Reused cleanly for Desktop & Mobile Tabs)
+  // RENDER LEFT SIDEBAR CONTENT (Guided 3-Step Setup + Decluttered Settings)
   // ------------------------------------------------------------------
+  const handleManualPickFromBank = () => {
+    if (sections.length > 0) {
+      openPickerDrawer('add', sections[0]);
+    } else {
+      showToast(
+        isBn
+          ? 'প্রথমে একটি বই নির্বাচন করুন বা প্রশ্নপত্র তৈরি করুন'
+          : 'Please select a book or generate a paper first'
+      );
+    }
+  };
+
   const renderBookAndPatternPanel = () => (
     <div className="p-4 space-y-4">
-      {/* Board Selector */}
-      <div>
-        <label className="block text-xs font-semibold text-gray-700 mb-1">
-          {isBn ? 'বোর্ড নির্বাচন' : 'Board'}
-        </label>
-        <select
-          value={selectedBoardId}
-          onChange={(e) => {
-            setSelectedBoardId(e.target.value);
-            setSelectedClass('all');
-          }}
-          className="w-full h-9 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
-        >
-          {boardOptions.map((b) => (
-            <option key={b.id} value={b.id}>
-              {b.name}
-            </option>
-          ))}
-        </select>
+      {/* Mobile Friendly Heading */}
+      <div className="md:hidden pb-2 border-b border-gray-100">
+        <h2 className="text-sm font-bold text-[#111827]">
+          {isBn ? 'কোন ক্লাস ও বইয়ের প্রশ্ন বানাবেন?' : 'Which class & book paper do you need?'}
+        </h2>
+        <p className="text-[11px] text-[#4B5563] mt-0.5">
+          {isBn ? 'নিচের ৩টি সহজ ধাপ অনুসরণ করুন।' : 'Follow the 3 simple steps below.'}
+        </p>
       </div>
 
-      {/* Class Selector */}
-      <div>
-        <label className="block text-xs font-semibold text-gray-700 mb-1">
-          {isBn ? 'শ্রেণি নির্বাচন' : 'Class'}
-        </label>
-        <select
-          value={selectedClass}
-          onChange={(e) => setSelectedClass(e.target.value)}
-          className="w-full h-9 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
-        >
-          <option value="all">{isBn ? 'সকল শ্রেণি' : 'All Classes'}</option>
-          {classOptions.map((c) => (
-            <option key={c} value={c}>
-              {c}
-            </option>
-          ))}
-        </select>
-      </div>
+      {/* STEP 1 — BOARD & CLASS */}
+      <section className="rounded-xl border border-[#E5E7EB] bg-gray-50/60 p-3 space-y-2.5">
+        <div className="flex items-center gap-2">
+          <span className="w-5 h-5 rounded-full bg-[#0F766E] text-white text-[11px] font-bold flex items-center justify-center shrink-0">
+            {isBn ? '১' : '1'}
+          </span>
+          <h3 className="text-xs font-bold text-[#111827]">
+            {isBn ? 'ধাপ ১ — বোর্ড ও শ্রেণি' : 'Step 1 — Board & Class'}
+          </h3>
+        </div>
 
-      {/* Book Selector */}
-      <div>
-        <label className="block text-xs font-semibold text-gray-700 mb-1">
-          {isBn ? 'বই / বিষয় নির্বাচন' : 'Book / Subject'}
-        </label>
-        <select
-          value={selectedBookId}
-          onChange={(e) => setSelectedBookId(e.target.value)}
-          disabled={isLoadingBooks || filteredBooks.length === 0}
-          className="w-full h-9 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E] disabled:opacity-60"
-        >
-          {filteredBooks.length === 0 ? (
-            <option value="">{isBn ? 'কোনো বই পাওয়া যায়নি' : 'No books found'}</option>
-          ) : (
-            filteredBooks.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.title} ({locNum(b.total_questions || 0)})
-              </option>
-            ))
-          )}
-        </select>
-      </div>
-
-      {/* Chapter Multi-Select Filter */}
-      <div>
-        <div className="flex items-center justify-between mb-1.5">
-          <label className="text-xs font-semibold text-gray-700">
-            {isBn ? 'অধ্যায় সিলেবাস' : 'Chapters'}
+        <div>
+          <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+            {isBn ? 'বোর্ড নির্বাচন' : 'Board'}
           </label>
+          <select
+            value={selectedBoardId}
+            onChange={(e) => {
+              setSelectedBoardId(e.target.value);
+              setSelectedClass('all');
+              setBookSearchQuery('');
+            }}
+            className="w-full h-9 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+          >
+            {boardOptions.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.name}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div>
+          <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+            {isBn ? 'শ্রেণি নির্বাচন' : 'Class'}
+          </label>
+          <select
+            value={selectedClass}
+            onChange={(e) => {
+              setSelectedClass(e.target.value);
+              setBookSearchQuery('');
+            }}
+            className="w-full h-9 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+          >
+            <option value="all">{isBn ? 'সকল শ্রেণি' : 'All Classes'}</option>
+            {classOptions.map((c) => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </select>
+        </div>
+      </section>
+
+      {/* STEP 2 — BOOK & CHAPTERS */}
+      <section className="rounded-xl border border-[#E5E7EB] bg-gray-50/60 p-3 space-y-2.5">
+        <div className="flex items-center gap-2">
+          <span className="w-5 h-5 rounded-full bg-[#0F766E] text-white text-[11px] font-bold flex items-center justify-center shrink-0">
+            {isBn ? '২' : '2'}
+          </span>
+          <h3 className="text-xs font-bold text-[#111827]">
+            {isBn ? 'ধাপ ২ — বই ও অধ্যায়' : 'Step 2 — Book & Chapters'}
+          </h3>
+        </div>
+
+        {/* Instant Book Search */}
+        <div className="relative">
+          <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />
+          <input
+            type="text"
+            value={bookSearchQuery}
+            onChange={(e) => setBookSearchQuery(e.target.value)}
+            placeholder={isBn ? 'বই বা বিষয়ের নাম লিখুন...' : 'Search book or subject...'}
+            className="w-full h-9 pl-8 pr-7 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+          />
+          {bookSearchQuery && (
+            <button
+              type="button"
+              onClick={() => setBookSearchQuery('')}
+              className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-700"
+              aria-label="Clear search"
+            >
+              <X size={13} />
+            </button>
+          )}
+        </div>
+
+        {/* Book Selector (empty books excluded) */}
+        <div>
+          <div className="flex items-center justify-between mb-1">
+            <label className="text-[11px] font-semibold text-gray-600">
+              {isBn ? 'বই / বিষয়' : 'Book / Subject'}
+            </label>
+            <span className="text-[10px] text-gray-500 tabular-nums">
+              {isBn ? `${toBnNum(filteredBooks.length)}টি বই` : `${filteredBooks.length} books`}
+            </span>
+          </div>
+          <select
+            value={filteredBooks.some((b) => b.id === selectedBookId) ? selectedBookId : ''}
+            onChange={(e) => {
+              if (e.target.value) setSelectedBookId(e.target.value);
+            }}
+            disabled={isLoadingBooks || filteredBooks.length === 0}
+            className="w-full h-9 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E] disabled:opacity-60"
+          >
+            {filteredBooks.length === 0 ? (
+              <option value="">
+                {isBn ? 'প্রশ্নসহ কোনো বই পাওয়া যায়নি' : 'No books with questions found'}
+              </option>
+            ) : (
+              <>
+                {!filteredBooks.some((b) => b.id === selectedBookId) && (
+                  <option value="">
+                    {isBn ? 'তালিকা থেকে বই নির্বাচন করুন' : 'Select a book from results'}
+                  </option>
+                )}
+                {filteredBooks.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.title} ({locNum(b.total_questions || 0)})
+                  </option>
+                ))}
+              </>
+            )}
+          </select>
+        </div>
+
+        {/* Collapsible Chapter Selector (Default Collapsed) */}
+        <div>
           <button
             type="button"
-            onClick={() => setSelectedChapterIds([])}
-            className={`px-2 py-0.5 text-[11px] font-medium rounded border transition-colors ${
-              selectedChapterIds.length === 0
-                ? 'bg-[#111827] text-white border-[#111827]'
-                : 'bg-white text-gray-600 border-gray-300 hover:bg-gray-50'
-            }`}
+            onClick={() => setIsChapterPickerOpen((v) => !v)}
+            className="w-full px-2.5 py-2 text-xs bg-white border border-gray-300 rounded-md flex items-center justify-between gap-2 text-left hover:bg-gray-50 transition-colors"
           >
-            {isBn ? 'সকল অধ্যায়' : 'All Chapters'}
+            <span className="truncate font-medium text-gray-800">
+              {selectedChapterIds.length === 0
+                ? isBn
+                  ? 'সকল অধ্যায় নির্বাচিত (পরিবর্তন করুন)'
+                  : 'All chapters selected (Change)'
+                : isBn
+                ? `${toBnNum(selectedChapterIds.length)}টি অধ্যায় নির্বাচিত (পরিবর্তন করুন)`
+                : `${selectedChapterIds.length} chapters selected (Change)`}
+            </span>
+            {isChapterPickerOpen ? (
+              <ChevronUp size={14} className="text-gray-500 shrink-0" />
+            ) : (
+              <ChevronDown size={14} className="text-gray-500 shrink-0" />
+            )}
           </button>
-        </div>
-        <div className="max-h-[150px] overflow-y-auto border border-gray-200 rounded-md divide-y divide-gray-100 bg-white">
-          {chapters.length === 0 ? (
-            <div className="p-2.5 text-xs text-gray-400">
-              {isLoadingBookContent ? (isBn ? 'লোড হচ্ছে...' : 'Loading...') : (isBn ? 'অধ্যায় পাওয়া যায়নি' : 'No chapters')}
-            </div>
-          ) : (
-            chapters.map((ch) => {
-              const checked = selectedChapterIds.includes(ch.id);
-              return (
-                <label
-                  key={ch.id}
-                  className="flex items-start gap-2 px-2.5 py-1.5 text-xs text-gray-800 hover:bg-gray-50 cursor-pointer"
+
+          {isChapterPickerOpen && (
+            <div className="mt-2 space-y-1.5">
+              <div className="flex items-center justify-between gap-1.5 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setSelectedChapterIds([])}
+                  className={`px-2 py-0.5 text-[11px] font-medium rounded border transition-colors ${
+                    selectedChapterIds.length === 0
+                      ? 'bg-[#111827] text-white border-[#111827]'
+                      : 'bg-white text-gray-600 border-gray-300 hover:bg-gray-50'
+                  }`}
                 >
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    onChange={() => {
-                      setSelectedChapterIds((prev) =>
-                        prev.includes(ch.id)
-                          ? prev.filter((id) => id !== ch.id)
-                          : [...prev, ch.id]
-                      );
-                    }}
-                    className="mt-0.5 accent-[#0F766E] rounded"
-                  />
-                  <span className="leading-snug">
-                    {locNum(ch.chapter_no)}। {ch.title}
-                  </span>
-                </label>
-              );
-            })
+                  {isBn ? 'সকল অধ্যায়' : 'All Chapters'}
+                </button>
+                {emptyChaptersCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowEmptyChapters((v) => !v)}
+                    className="text-[10px] font-medium text-[#0F766E] hover:underline"
+                  >
+                    {showEmptyChapters
+                      ? isBn
+                        ? 'খালি অধ্যায় লুকান'
+                        : 'Hide empty'
+                      : isBn
+                      ? `খালি অধ্যায় দেখান (${toBnNum(emptyChaptersCount)})`
+                      : `Show empty (${emptyChaptersCount})`}
+                  </button>
+                )}
+              </div>
+
+              <div className="max-h-[160px] overflow-y-auto border border-gray-200 rounded-md divide-y divide-gray-100 bg-white">
+                {isLoadingBookContent ? (
+                  <div className="p-2.5 text-xs text-gray-400">
+                    {isBn ? 'লোড হচ্ছে...' : 'Loading...'}
+                  </div>
+                ) : visibleChapters.length === 0 ? (
+                  <div className="p-2.5 text-xs text-gray-400">
+                    {isBn ? 'প্রশ্নসহ কোনো অধ্যায় পাওয়া যায়নি' : 'No chapters with questions'}
+                  </div>
+                ) : (
+                  visibleChapters.map((ch) => {
+                    const qCount = chapterQuestionCountMap.get(ch.id) || 0;
+                    const isEmpty = bookQuestions.length > 0 && qCount === 0;
+                    const checked = selectedChapterIds.includes(ch.id);
+                    return (
+                      <label
+                        key={ch.id}
+                        className={`flex items-start gap-2 px-2.5 py-1.5 text-xs ${
+                          isEmpty
+                            ? 'text-gray-400 cursor-not-allowed bg-gray-50/50'
+                            : 'text-gray-800 hover:bg-gray-50 cursor-pointer'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={isEmpty}
+                          onChange={() => {
+                            if (isEmpty) return;
+                            setSelectedChapterIds((prev) =>
+                              prev.includes(ch.id)
+                                ? prev.filter((id) => id !== ch.id)
+                                : [...prev, ch.id]
+                            );
+                          }}
+                          className="mt-0.5 accent-[#0F766E] rounded disabled:opacity-40"
+                        />
+                        <span className="leading-snug flex-1 min-w-0">
+                          {locNum(ch.chapter_no)}। {ch.title}
+                        </span>
+                        {bookQuestions.length > 0 && (
+                          <span
+                            className={`text-[10px] shrink-0 tabular-nums ${
+                              isEmpty ? 'text-gray-400' : 'text-gray-500'
+                            }`}
+                          >
+                            ({locNum(qCount)})
+                          </span>
+                        )}
+                      </label>
+                    );
+                  })
+                )}
+              </div>
+            </div>
           )}
         </div>
-      </div>
+      </section>
 
-      {/* Marks Quick Selector */}
-      <div>
-        <label className="block text-xs font-semibold text-gray-700 mb-1.5">
-          {isBn ? 'পরীক্ষার পূর্ণমান' : 'Total Marks'}
-        </label>
-        <div className="grid grid-cols-4 gap-1.5">
-          {MARKS_PRESETS.map((m) => {
-            const active = selectedMarks === m;
-            return (
-              <button
-                key={m}
-                type="button"
-                onClick={() => setSelectedMarks(m)}
-                className={`h-8 text-xs font-semibold rounded-md border transition-colors tabular-nums ${
-                  active
-                    ? 'bg-[#0F766E] text-white border-[#0F766E]'
-                    : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
-                }`}
-              >
-                {locNum(m)}
-              </button>
-            );
-          })}
+      {/* STEP 3 — MARKS, PATTERN & GENERATE */}
+      <section className="rounded-xl border border-[#E5E7EB] bg-gray-50/60 p-3 space-y-2.5">
+        <div className="flex items-center gap-2">
+          <span className="w-5 h-5 rounded-full bg-[#0F766E] text-white text-[11px] font-bold flex items-center justify-center shrink-0">
+            {isBn ? '৩' : '3'}
+          </span>
+          <h3 className="text-xs font-bold text-[#111827]">
+            {isBn ? 'ধাপ ৩ — পূর্ণমান ও প্যাটার্ন' : 'Step 3 — Marks & Pattern'}
+          </h3>
         </div>
-      </div>
 
-      {/* Pattern Dropdown */}
-      <div>
-        <label className="block text-xs font-semibold text-gray-700 mb-1">
-          {isBn ? 'প্রশ্নপত্রের প্যাটার্ন' : 'Exam Pattern'}
-        </label>
-        <select
-          value={selectedPattern}
-          onChange={(e) => setSelectedPattern(e.target.value as ExamPatternId)}
-          className="w-full h-9 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+        <div>
+          <label className="block text-[11px] font-semibold text-gray-600 mb-1.5">
+            {isBn ? 'পরীক্ষার পূর্ণমান' : 'Total Marks'}
+          </label>
+          <div className="grid grid-cols-4 gap-1.5">
+            {MARKS_PRESETS.map((m) => {
+              const active = selectedMarks === m;
+              return (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => setSelectedMarks(m)}
+                  className={`h-8 text-xs font-semibold rounded-md border transition-colors tabular-nums ${
+                    active
+                      ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                      : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
+                  }`}
+                >
+                  {locNum(m)}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div>
+          <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+            {isBn ? 'প্রশ্নপত্রের প্যাটার্ন' : 'Exam Pattern'}
+          </label>
+          <select
+            value={selectedPattern}
+            onChange={(e) => setSelectedPattern(e.target.value as ExamPatternId)}
+            className="w-full h-9 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+          >
+            {EXAM_PATTERNS.map((p) => (
+              <option key={p.id} value={p.id}>
+                {isBn ? p.labelBn : p.labelEn}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {/* Primary Action: Generate New Question Paper */}
+        <button
+          type="button"
+          onClick={() => {
+            setShuffleSeed((s) => s + 1);
+            if (isMobile) setMobileTab('paper');
+            showToast(isBn ? 'নতুন প্রশ্নপত্র তৈরি করা হয়েছে' : 'New question paper generated');
+          }}
+          disabled={isLoadingBooks || !currentBook}
+          className="w-full h-10 px-3 text-xs font-bold text-white bg-[#0F766E] hover:bg-[#115E59] rounded-lg flex items-center justify-center gap-2 shadow-sm active:scale-[0.98] transition-all disabled:opacity-50"
         >
-          {EXAM_PATTERNS.map((p) => (
-            <option key={p.id} value={p.id}>
-              {isBn ? p.labelBn : p.labelEn}
-            </option>
-          ))}
-        </select>
-      </div>
+          <RefreshCw size={14} />
+          <span>{isBn ? 'নতুন প্রশ্নপত্র তৈরি করুন' : 'Generate New Paper'}</span>
+        </button>
+
+        {/* Secondary Action: Pick Questions Manually */}
+        <button
+          type="button"
+          onClick={handleManualPickFromBank}
+          disabled={isLoadingBooks || isLoadingBookContent || bookQuestions.length === 0}
+          className="w-full h-9 px-3 text-xs font-semibold text-[#0F766E] bg-white hover:bg-teal-50 border border-[#0F766E]/40 rounded-lg flex items-center justify-center gap-2 active:scale-[0.98] transition-all disabled:opacity-50"
+        >
+          <ListFilter size={14} />
+          <span>{isBn ? 'নিজে প্রশ্ন বাছাই করুন' : 'Pick Questions Manually'}</span>
+        </button>
+      </section>
 
       {/* Compact Summary Strip (Clean unboxed metadata) */}
       <div className="pt-2 border-t border-gray-200 space-y-2.5">
@@ -2066,217 +2356,188 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
     </div>
   );
 
-  const renderSettingsPanel = () => (
-    <div className="p-4 space-y-3.5">
-      {/* Mobile Quick Actions (Undo / Redo / New Set / Answer Key / Save / Word) */}
-      <div className="md:hidden pb-3 border-b border-gray-200 space-y-2">
-        <div className="grid grid-cols-3 gap-1.5">
-          <button
-            type="button"
-            onClick={handleUndo}
-            disabled={historyPast.length === 0}
-            className="h-9 px-2 text-xs font-medium bg-white border border-gray-300 rounded-md flex items-center justify-center gap-1 text-gray-800 disabled:opacity-40"
-          >
-            <Undo2 size={14} />
-            <span>Undo</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleRedo}
-            disabled={historyFuture.length === 0}
-            className="h-9 px-2 text-xs font-medium bg-white border border-gray-300 rounded-md flex items-center justify-center gap-1 text-gray-800 disabled:opacity-40"
-          >
-            <Redo2 size={14} />
-            <span>Redo</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setShuffleSeed((s) => s + 1);
-              showToast(isBn ? 'নতুন সেট তৈরি হয়েছে' : 'New set generated');
-            }}
-            className="h-9 px-2 text-xs font-medium bg-white border border-gray-300 rounded-md flex items-center justify-center gap-1 text-gray-800"
-          >
-            <RefreshCw size={13} />
-            <span>{isBn ? 'নতুন সেট' : 'New Set'}</span>
-          </button>
-        </div>
-        <div className="grid grid-cols-3 gap-1.5">
-          <button
-            type="button"
-            onClick={() => setShowAnswerKey((v) => !v)}
-            className={`h-9 px-2 text-xs font-medium border rounded-md flex items-center justify-center gap-1 ${
-              showAnswerKey
-                ? 'bg-[#111827] text-white border-[#111827]'
-                : 'bg-white text-gray-800 border-gray-300'
-            }`}
-          >
-            {showAnswerKey ? <EyeOff size={13} /> : <Eye size={13} />}
-            <span>{isBn ? 'উত্তরপত্র' : 'Answers'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleSavePaper}
-            disabled={isSaving}
-            className="h-9 px-2 text-xs font-medium bg-white border border-gray-300 rounded-md flex items-center justify-center gap-1 text-gray-800"
-          >
-            <Save size={13} />
-            <span>{isBn ? 'সেভ' : 'Save'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleExportWord}
-            className="h-9 px-2 text-xs font-medium bg-white border border-gray-300 rounded-md flex items-center justify-center gap-1 text-gray-800"
-          >
-            <FileDown size={13} />
-            <span>Word</span>
-          </button>
-        </div>
-      </div>
+  const renderSettingsPanel = () => {
+    const now = new Date();
+    const phYear = now.getMonth() === 11 ? now.getFullYear() + 1 : now.getFullYear();
 
-      {/* Header Fields */}
-      <div>
-        <label className="block text-[11px] font-semibold text-gray-600 mb-1">
-          {isBn ? 'প্রতিষ্ঠানের নাম' : 'Institution Name'}
-        </label>
-        <input
-          type="text"
-          value={paperConfig.madrasah_name}
-          onChange={(e) => setPaperConfig((p) => ({ ...p, madrasah_name: e.target.value }))}
-          className="w-full h-8 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
-        />
-      </div>
-      <div>
-        <label className="block text-[11px] font-semibold text-gray-600 mb-1">
-          {isBn ? 'ঠিকানা' : 'Address'}
-        </label>
-        <input
-          type="text"
-          value={paperConfig.madrasah_address}
-          onChange={(e) => setPaperConfig((p) => ({ ...p, madrasah_address: e.target.value }))}
-          className="w-full h-8 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
-        />
-      </div>
-      <div>
-        <label className="block text-[11px] font-semibold text-gray-600 mb-1">
-          {isBn ? 'পরীক্ষার নাম' : 'Exam Title'}
-        </label>
-        <input
-          type="text"
-          value={paperConfig.exam_title}
-          onChange={(e) => setPaperConfig((p) => ({ ...p, exam_title: e.target.value }))}
-          className="w-full h-8 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
-        />
-      </div>
-
-      <div className="grid grid-cols-2 gap-2">
-        <div>
-          <label className="block text-[11px] font-semibold text-gray-600 mb-1">
-            {isBn ? 'শ্রেণি' : 'Class'}
-          </label>
-          <input
-            type="text"
-            value={paperConfig.class_name}
-            onChange={(e) => setPaperConfig((p) => ({ ...p, class_name: e.target.value }))}
-            className="w-full h-8 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
-          />
-        </div>
-        <div>
-          <label className="block text-[11px] font-semibold text-gray-600 mb-1">
-            {isBn ? 'বিষয় কোড' : 'Subject Code'}
-          </label>
-          <input
-            type="text"
-            value={paperConfig.subject_code}
-            onChange={(e) => setPaperConfig((p) => ({ ...p, subject_code: e.target.value }))}
-            placeholder="১০১"
-            className="w-full h-8 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
-          />
-        </div>
-      </div>
-
-      <div>
-        <label className="block text-[11px] font-semibold text-gray-600 mb-1">
-          {isBn ? 'বিষয়ের নাম' : 'Subject Name'}
-        </label>
-        <input
-          type="text"
-          value={paperConfig.subject_name}
-          onChange={(e) => setPaperConfig((p) => ({ ...p, subject_name: e.target.value }))}
-          className="w-full h-8 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
-        />
-      </div>
-
-      <div className="grid grid-cols-2 gap-2">
-        <div>
-          <label className="block text-[11px] font-semibold text-gray-600 mb-1">
-            {isBn ? 'সময়' : 'Duration'}
-          </label>
-          <input
-            type="text"
-            value={paperConfig.time_duration}
-            onChange={(e) => setPaperConfig((p) => ({ ...p, time_duration: e.target.value }))}
-            className="w-full h-8 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
-          />
-        </div>
-        <div>
-          <label className="block text-[11px] font-semibold text-gray-600 mb-1">
-            {isBn ? 'তারিখ (ঐচ্ছিক)' : 'Exam Date'}
-          </label>
-          <input
-            type="text"
-            value={paperConfig.exam_date || ''}
-            onChange={(e) => setPaperConfig((p) => ({ ...p, exam_date: e.target.value }))}
-            placeholder="১৫/০৫/২০২৬"
-            className="w-full h-8 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
-          />
-        </div>
-      </div>
-
-      <div>
-        <label className="block text-[11px] font-semibold text-gray-600 mb-1">
-          {isBn ? 'বিশেষ দ্রষ্টব্য / নির্দেশনা' : 'Notice Line'}
-        </label>
-        <input
-          type="text"
-          value={paperConfig.notice_text || ''}
-          onChange={(e) => setPaperConfig((p) => ({ ...p, notice_text: e.target.value }))}
-          className="w-full h-8 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
-        />
-      </div>
-
-      {/* Bismillah & Student Box */}
-      <div className="pt-2 border-t border-gray-200 space-y-2.5">
-        <div>
-          <label className="block text-[11px] font-semibold text-gray-600 mb-1">
-            {isBn ? 'বিসমিল্লাহ' : 'Bismillah'}
-          </label>
-          <div className="grid grid-cols-3 gap-1">
-            {(
-              [
-                { id: 'arabic', label: 'আরবি' },
-                { id: 'bangla', label: 'বাংলা' },
-                { id: 'none', label: 'নেই' },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setPaperConfig((p) => ({ ...p, bismillah_type: opt.id }))}
-                className={`h-8 text-xs font-medium rounded border transition-colors ${
-                  paperConfig.bismillah_type === opt.id
-                    ? 'bg-[#111827] text-white border-[#111827]'
-                    : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
+    return (
+      <div className="p-4 space-y-3.5">
+        {/* Mobile Quick Actions (Undo / Redo / New Set / Answer Key / Save / Word) */}
+        <div className="md:hidden pb-3 border-b border-gray-200 space-y-2">
+          <div className="grid grid-cols-3 gap-1.5">
+            <button
+              type="button"
+              onClick={handleUndo}
+              disabled={historyPast.length === 0}
+              className="h-9 px-2 text-xs font-medium bg-white border border-gray-300 rounded-md flex items-center justify-center gap-1 text-gray-800 disabled:opacity-40"
+            >
+              <Undo2 size={14} />
+              <span>Undo</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleRedo}
+              disabled={historyFuture.length === 0}
+              className="h-9 px-2 text-xs font-medium bg-white border border-gray-300 rounded-md flex items-center justify-center gap-1 text-gray-800 disabled:opacity-40"
+            >
+              <Redo2 size={14} />
+              <span>Redo</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShuffleSeed((s) => s + 1);
+                showToast(isBn ? 'নতুন সেট তৈরি হয়েছে' : 'New set generated');
+              }}
+              className="h-9 px-2 text-xs font-medium bg-white border border-gray-300 rounded-md flex items-center justify-center gap-1 text-gray-800"
+            >
+              <RefreshCw size={13} />
+              <span>{isBn ? 'নতুন সেট' : 'New Set'}</span>
+            </button>
+          </div>
+          <div className="grid grid-cols-3 gap-1.5">
+            <button
+              type="button"
+              onClick={() => setShowAnswerKey((v) => !v)}
+              className={`h-9 px-2 text-xs font-medium border rounded-md flex items-center justify-center gap-1 ${
+                showAnswerKey
+                  ? 'bg-[#111827] text-white border-[#111827]'
+                  : 'bg-white text-gray-800 border-gray-300'
+              }`}
+            >
+              {showAnswerKey ? <EyeOff size={13} /> : <Eye size={13} />}
+              <span>{isBn ? 'উত্তরপত্র' : 'Answers'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleSavePaper}
+              disabled={isSaving}
+              className="h-9 px-2 text-xs font-medium bg-white border border-gray-300 rounded-md flex items-center justify-center gap-1 text-gray-800"
+            >
+              <Save size={13} />
+              <span>{isBn ? 'সেভ' : 'Save'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleExportWord}
+              className="h-9 px-2 text-xs font-medium bg-white border border-gray-300 rounded-md flex items-center justify-center gap-1 text-gray-800"
+            >
+              <FileDown size={13} />
+              <span>Word</span>
+            </button>
           </div>
         </div>
 
-        <label className="flex items-center justify-between py-1 cursor-pointer">
-          <span className="text-xs font-medium text-gray-700">
+        {/* 6 Essential Fields */}
+        {/* 1. Institution Name */}
+        <div>
+          <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+            {isBn ? 'প্রতিষ্ঠানের নাম' : 'Institution Name'}
+          </label>
+          <input
+            type="text"
+            value={paperConfig.madrasah_name}
+            onChange={(e) => setPaperConfig((p) => ({ ...p, madrasah_name: e.target.value }))}
+            className="w-full h-9 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+          />
+        </div>
+
+        {/* 2. Address */}
+        <div>
+          <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+            {isBn ? 'ঠিকানা' : 'Address'}
+          </label>
+          <input
+            type="text"
+            value={paperConfig.madrasah_address}
+            onChange={(e) => setPaperConfig((p) => ({ ...p, madrasah_address: e.target.value }))}
+            className="w-full h-9 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+          />
+        </div>
+
+        {/* 3. Exam Title */}
+        <div>
+          <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+            {isBn ? 'পরীক্ষার নাম' : 'Exam Title'}
+          </label>
+          <input
+            type="text"
+            value={paperConfig.exam_title}
+            onChange={(e) => setPaperConfig((p) => ({ ...p, exam_title: e.target.value }))}
+            className="w-full h-9 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+          />
+        </div>
+
+        {/* 4. Class & Subject */}
+        <div className="space-y-2">
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+                {isBn ? 'শ্রেণি' : 'Class'}
+              </label>
+              <input
+                type="text"
+                value={paperConfig.class_name}
+                onChange={(e) => setPaperConfig((p) => ({ ...p, class_name: e.target.value }))}
+                className="w-full h-9 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+                {isBn ? 'বিষয়ের নাম' : 'Subject Name'}
+              </label>
+              <input
+                type="text"
+                value={paperConfig.subject_name}
+                onChange={(e) => setPaperConfig((p) => ({ ...p, subject_name: e.target.value }))}
+                className="w-full h-9 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+              {isBn ? 'বিষয় কোড (ঐচ্ছিক)' : 'Subject Code (optional)'}
+            </label>
+            <input
+              type="text"
+              value={paperConfig.subject_code}
+              onChange={(e) => setPaperConfig((p) => ({ ...p, subject_code: e.target.value }))}
+              placeholder="১০১"
+              className="w-full h-8 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+            />
+          </div>
+        </div>
+
+        {/* 5. Time & Date */}
+        <div className="grid grid-cols-2 gap-2">
+          <div>
+            <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+              {isBn ? 'সময়' : 'Duration'}
+            </label>
+            <input
+              type="text"
+              value={paperConfig.time_duration}
+              onChange={(e) => setPaperConfig((p) => ({ ...p, time_duration: e.target.value }))}
+              className="w-full h-9 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+              {isBn ? 'তারিখ (ঐচ্ছিক)' : 'Exam Date'}
+            </label>
+            <input
+              type="text"
+              value={paperConfig.exam_date || ''}
+              onChange={(e) => setPaperConfig((p) => ({ ...p, exam_date: e.target.value }))}
+              placeholder={`১৫/০৫/${toBnNum(phYear)}`}
+              className="w-full h-9 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+            />
+          </div>
+        </div>
+
+        {/* 6. Student Name / Roll Box Toggle */}
+        <label className="flex items-center justify-between px-3 py-2.5 bg-gray-50 border border-gray-200 rounded-lg cursor-pointer">
+          <span className="text-xs font-medium text-gray-800">
             {isBn ? 'শিক্ষার্থীর নাম / রোল / শাখা বক্স' : 'Student Name / Roll Box'}
           </span>
           <input
@@ -2288,125 +2549,190 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
             className="w-4 h-4 accent-[#0F766E] rounded"
           />
         </label>
-      </div>
 
-      {/* Typography & Paper Size */}
-      <div className="pt-2 border-t border-gray-200 space-y-2.5">
-        <div>
-          <label className="block text-[11px] font-semibold text-gray-600 mb-1">
-            {isBn ? 'বাংলা প্রেস ফন্ট' : 'Bangla Press Font'}
-          </label>
-          <select
-            value={paperConfig.bangla_font || 'Kalpurush'}
-            onChange={(e) => setPaperConfig((p) => ({ ...p, bangla_font: e.target.value }))}
-            className="w-full h-8 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+        {/* Collapsible Advanced Design & Font Settings Accordion (Default Collapsed) */}
+        <div className="border border-[#E5E7EB] rounded-lg overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setShowAdvancedSettings((v) => !v)}
+            className="w-full px-3 py-2.5 bg-gray-50 hover:bg-gray-100 flex items-center justify-between gap-2 text-left transition-colors"
           >
-            {BANGLA_PRESS_FONTS.map((f) => (
-              <option key={f.id} value={f.id}>
-                {isBn ? f.labelBn : f.labelEn}
-              </option>
-            ))}
-          </select>
-        </div>
+            <span className="text-xs font-bold text-[#111827] flex items-center gap-1.5">
+              <SlidersHorizontal size={13} className="text-[#0F766E]" />
+              <span>{isBn ? 'অ্যাডভান্সড ডিজাইন ও ফন্ট সেটিংস' : 'Advanced Design & Font Settings'}</span>
+            </span>
+            {showAdvancedSettings ? (
+              <ChevronUp size={15} className="text-gray-500 shrink-0" />
+            ) : (
+              <ChevronDown size={15} className="text-gray-500 shrink-0" />
+            )}
+          </button>
 
-        <div>
-          <label className="block text-[11px] font-semibold text-gray-600 mb-1">
-            {isBn ? 'আরবি ফন্ট' : 'Arabic Font'}
-          </label>
-          <select
-            value={paperConfig.arabic_font || 'Amiri'}
-            onChange={(e) => setPaperConfig((p) => ({ ...p, arabic_font: e.target.value }))}
-            className="w-full h-8 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
-          >
-            {ARABIC_FONTS.map((f) => (
-              <option key={f.id} value={f.id}>
-                {isBn ? f.labelBn : f.labelEn}
-              </option>
-            ))}
-          </select>
-        </div>
+          {showAdvancedSettings && (
+            <div className="p-3 space-y-3 bg-white border-t border-[#E5E7EB]">
+              {/* Notice Line */}
+              <div>
+                <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+                  {isBn ? 'বিশেষ দ্রষ্টব্য / নির্দেশনা' : 'Notice Line'}
+                </label>
+                <input
+                  type="text"
+                  value={paperConfig.notice_text || ''}
+                  onChange={(e) => setPaperConfig((p) => ({ ...p, notice_text: e.target.value }))}
+                  className="w-full h-8 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+                />
+              </div>
 
-        <div>
-          <label className="block text-[11px] font-semibold text-gray-600 mb-1">
-            {isBn ? 'কাগজের মাপ' : 'Paper Size'}
-          </label>
-          <div className="grid grid-cols-2 gap-1.5">
-            {(['A4', 'Legal'] as const).map((sz) => (
-              <button
-                key={sz}
-                type="button"
-                onClick={() => setPaperConfig((p) => ({ ...p, paper_size: sz }))}
-                className={`h-8 text-xs font-medium rounded border transition-colors ${
-                  (paperConfig.paper_size || 'A4') === sz
-                    ? 'bg-[#111827] text-white border-[#111827]'
-                    : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
-                }`}
-              >
-                {sz}
-              </button>
-            ))}
-          </div>
-        </div>
+              {/* Bismillah */}
+              <div>
+                <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+                  {isBn ? 'বিসমিল্লাহ' : 'Bismillah'}
+                </label>
+                <div className="grid grid-cols-3 gap-1">
+                  {(
+                    [
+                      { id: 'arabic', label: isBn ? 'আরবি' : 'Arabic' },
+                      { id: 'bangla', label: isBn ? 'বাংলা' : 'Bangla' },
+                      { id: 'none', label: isBn ? 'নেই' : 'None' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setPaperConfig((p) => ({ ...p, bismillah_type: opt.id }))}
+                      className={`h-8 text-xs font-medium rounded border transition-colors ${
+                        paperConfig.bismillah_type === opt.id
+                          ? 'bg-[#111827] text-white border-[#111827]'
+                          : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
 
-        {/* Sliders */}
-        <div className="space-y-2 pt-1">
-          <div>
-            <div className="flex justify-between text-[11px] text-gray-600 mb-0.5 tabular-nums">
-              <span>{isBn ? 'ফন্ট সাইজ' : 'Font Size'}</span>
-              <span>{locNum(paperConfig.font_size)}px</span>
+              {/* Bangla Press Font */}
+              <div>
+                <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+                  {isBn ? 'বাংলা প্রেস ফন্ট' : 'Bangla Press Font'}
+                </label>
+                <select
+                  value={paperConfig.bangla_font || 'Kalpurush'}
+                  onChange={(e) => setPaperConfig((p) => ({ ...p, bangla_font: e.target.value }))}
+                  className="w-full h-8 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+                >
+                  {BANGLA_PRESS_FONTS.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {isBn ? f.labelBn : f.labelEn}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Arabic Font */}
+              <div>
+                <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+                  {isBn ? 'আরবি ফন্ট' : 'Arabic Font'}
+                </label>
+                <select
+                  value={paperConfig.arabic_font || 'Amiri'}
+                  onChange={(e) => setPaperConfig((p) => ({ ...p, arabic_font: e.target.value }))}
+                  className="w-full h-8 px-2.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:border-[#0F766E]"
+                >
+                  {ARABIC_FONTS.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {isBn ? f.labelBn : f.labelEn}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Paper Size */}
+              <div>
+                <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+                  {isBn ? 'কাগজের মাপ' : 'Paper Size'}
+                </label>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(['A4', 'Legal'] as const).map((sz) => (
+                    <button
+                      key={sz}
+                      type="button"
+                      onClick={() => setPaperConfig((p) => ({ ...p, paper_size: sz }))}
+                      className={`h-8 text-xs font-medium rounded border transition-colors ${
+                        (paperConfig.paper_size || 'A4') === sz
+                          ? 'bg-[#111827] text-white border-[#111827]'
+                          : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
+                      }`}
+                    >
+                      {sz}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Sliders */}
+              <div className="space-y-2 pt-1">
+                <div>
+                  <div className="flex justify-between text-[11px] text-gray-600 mb-0.5 tabular-nums">
+                    <span>{isBn ? 'ফন্ট সাইজ' : 'Font Size'}</span>
+                    <span>{locNum(paperConfig.font_size)}px</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={11}
+                    max={18}
+                    step={1}
+                    value={paperConfig.font_size}
+                    onChange={(e) =>
+                      setPaperConfig((p) => ({ ...p, font_size: Number(e.target.value) }))
+                    }
+                    className="w-full accent-[#0F766E]"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex justify-between text-[11px] text-gray-600 mb-0.5 tabular-nums">
+                    <span>{isBn ? 'লাইন স্পেস' : 'Line Height'}</span>
+                    <span>{paperConfig.line_height.toFixed(1)}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={1.2}
+                    max={1.9}
+                    step={0.1}
+                    value={paperConfig.line_height}
+                    onChange={(e) =>
+                      setPaperConfig((p) => ({ ...p, line_height: Number(e.target.value) }))
+                    }
+                    className="w-full accent-[#0F766E]"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex justify-between text-[11px] text-gray-600 mb-0.5 tabular-nums">
+                    <span>{isBn ? 'প্রশ্নের দূরত্ব' : 'Question Gap'}</span>
+                    <span>{locNum(paperConfig.question_gap)}px</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={2}
+                    max={14}
+                    step={1}
+                    value={paperConfig.question_gap}
+                    onChange={(e) =>
+                      setPaperConfig((p) => ({ ...p, question_gap: Number(e.target.value) }))
+                    }
+                    className="w-full accent-[#0F766E]"
+                  />
+                </div>
+              </div>
             </div>
-            <input
-              type="range"
-              min={11}
-              max={18}
-              step={1}
-              value={paperConfig.font_size}
-              onChange={(e) =>
-                setPaperConfig((p) => ({ ...p, font_size: Number(e.target.value) }))
-              }
-              className="w-full accent-[#0F766E]"
-            />
-          </div>
-
-          <div>
-            <div className="flex justify-between text-[11px] text-gray-600 mb-0.5 tabular-nums">
-              <span>{isBn ? 'লাইন স্পেস' : 'Line Height'}</span>
-              <span>{paperConfig.line_height.toFixed(1)}</span>
-            </div>
-            <input
-              type="range"
-              min={1.2}
-              max={1.9}
-              step={0.1}
-              value={paperConfig.line_height}
-              onChange={(e) =>
-                setPaperConfig((p) => ({ ...p, line_height: Number(e.target.value) }))
-              }
-              className="w-full accent-[#0F766E]"
-            />
-          </div>
-
-          <div>
-            <div className="flex justify-between text-[11px] text-gray-600 mb-0.5 tabular-nums">
-              <span>{isBn ? 'প্রশ্নের দূরত্ব' : 'Question Gap'}</span>
-              <span>{locNum(paperConfig.question_gap)}px</span>
-            </div>
-            <input
-              type="range"
-              min={2}
-              max={14}
-              step={1}
-              value={paperConfig.question_gap}
-              onChange={(e) =>
-                setPaperConfig((p) => ({ ...p, question_gap: Number(e.target.value) }))
-              }
-              className="w-full accent-[#0F766E]"
-            />
-          </div>
+          )}
         </div>
       </div>
-    </div>
-  );
+    );
+  };
 
   // ------------------------------------------------------------------
   // MAIN RENDER
@@ -2658,6 +2984,35 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
               isMobile && mobileTab !== 'paper' ? 'hidden print:block' : 'flex-1'
             } min-h-0 overflow-auto bg-[#F3F4F6] print:bg-white p-2.5 sm:p-5 md:p-6 print:p-0`}
           >
+            {/* First-visit dismissible hint banner */}
+            {showFirstVisitHint && (
+              <div
+                className="no-print max-w-[794px] mx-auto mb-3 px-3 py-2 bg-teal-50 border border-teal-200 rounded-lg flex items-center justify-between gap-2 text-xs text-teal-900"
+                style={{ fontFamily: "'Hind Siliguri', sans-serif" }}
+              >
+                <span className="leading-snug">
+                  {isBn
+                    ? 'যেকোনো প্রশ্নে ক্লিক/হোভার করে ১ ক্লিকেই প্রশ্ন বদলাতে বা এডিট করতে পারবেন।'
+                    : 'Click or hover any question to swap or edit it in one click.'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowFirstVisitHint(false);
+                    try {
+                      localStorage.setItem('qb_studio_hint_dismissed', '1');
+                    } catch {
+                      // ignore storage errors
+                    }
+                  }}
+                  className="p-1 text-teal-700 hover:bg-teal-100 rounded shrink-0"
+                  aria-label="Dismiss hint"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            )}
+
             {/* Tablet Quick Controls (md only where lg sidebar is hidden) */}
             <div className="no-print hidden md:flex lg:hidden items-center gap-2 mb-4 max-w-[794px] mx-auto bg-white p-2.5 rounded-lg border border-[#E5E7EB]">
               <select
@@ -2819,13 +3174,23 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
         </div>
       </div>
 
-      {/* MOBILE BOTTOM NAVIGATION BAR (3 Clean Tabs) */}
-      <nav className="no-print grid md:hidden grid-cols-3 h-14 pb-[env(safe-area-inset-bottom,0px)] bg-white border-t border-[#E5E7EB] shrink-0 z-30">
+      {/* MOBILE STICKY BOTTOM NAVIGATION BAR (3 Clean Tabs: বই বাছুন | প্রশ্নপত্র | সেটিংস) */}
+      <nav className="no-print sticky bottom-0 grid md:hidden grid-cols-3 h-[60px] pb-[env(safe-area-inset-bottom,0px)] bg-white border-t border-[#E5E7EB] shadow-[0_-2px_10px_rgba(0,0,0,0.04)] shrink-0 z-30">
+        <button
+          type="button"
+          onClick={() => setMobileTab('book')}
+          className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors active:scale-95 ${
+            mobileTab === 'book' ? 'text-[#0F766E] bg-teal-50/50 border-t-2 border-[#0F766E]' : 'text-[#4B5563] border-t-2 border-transparent'
+          }`}
+        >
+          <BookOpen size={18} />
+          <span>{isBn ? 'বই বাছুন' : 'Books'}</span>
+        </button>
         <button
           type="button"
           onClick={() => setMobileTab('paper')}
-          className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
-            mobileTab === 'paper' ? 'text-[#0F766E]' : 'text-[#4B5563]'
+          className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors active:scale-95 ${
+            mobileTab === 'paper' ? 'text-[#0F766E] bg-teal-50/50 border-t-2 border-[#0F766E]' : 'text-[#4B5563] border-t-2 border-transparent'
           }`}
         >
           <FileText size={18} />
@@ -2833,23 +3198,13 @@ export const QuestionBuilderStudio: React.FC<QuestionBuilderStudioProps> = ({
         </button>
         <button
           type="button"
-          onClick={() => setMobileTab('book')}
-          className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
-            mobileTab === 'book' ? 'text-[#0F766E]' : 'text-[#4B5563]'
-          }`}
-        >
-          <BookOpen size={18} />
-          <span>{isBn ? 'বই ও প্যাটার্ন' : 'Book & Pattern'}</span>
-        </button>
-        <button
-          type="button"
           onClick={() => setMobileTab('settings')}
-          className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
-            mobileTab === 'settings' ? 'text-[#0F766E]' : 'text-[#4B5563]'
+          className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors active:scale-95 ${
+            mobileTab === 'settings' ? 'text-[#0F766E] bg-teal-50/50 border-t-2 border-[#0F766E]' : 'text-[#4B5563] border-t-2 border-transparent'
           }`}
         >
           <SlidersHorizontal size={18} />
-          <span>{isBn ? 'সেটিংস ও সেভ' : 'Settings'}</span>
+          <span>{isBn ? 'সেটিংস' : 'Settings'}</span>
         </button>
       </nav>
 
