@@ -362,12 +362,19 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
   const [currentInstitution, setCurrentInstitution] = useState<Institution | null>(() => initialCache?.institution || madrasah || null);
 
   const modules = useMemo(() => {
-    let config: any = currentInstitution?.config_json || madrasah?.config_json;
+    let config: any = currentInstitution?.config_json || student?.institutions?.config_json || madrasah?.config_json;
     if (typeof config === 'string') {
       try { config = JSON.parse(config); } catch (e) { config = {}; }
     }
     return (config?.modules || {}) as any;
-  }, [currentInstitution, madrasah]);
+  }, [currentInstitution, student?.institutions?.config_json, madrasah]);
+
+  const [failedPhotoUrl, setFailedPhotoUrl] = useState<string | null>(null);
+  const canShowStudentPhoto = Boolean(
+    modules?.student_photo === true &&
+    student?.photo_url &&
+    failedPhotoUrl !== student.photo_url
+  );
 
   // Live chat is enabled in parent portal
   const isLiveChatEnabled = true;
@@ -2430,8 +2437,13 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
                 <div className="flex items-center gap-3.5 sm:gap-4 min-w-0">
                   <div className="w-14 h-14 sm:w-16 sm:h-16 bg-gradient-to-br from-blue-50 to-indigo-100 rounded-2xl flex items-center justify-center ring-2 ring-blue-100 shadow-xs overflow-hidden shrink-0">
-                    {((madrasah?.config_json?.modules?.student_photo === true) && student?.photo_url) ? (
-                      <img src={student.photo_url} alt={student?.student_name || ''} className="w-full h-full object-cover" />
+                    {canShowStudentPhoto ? (
+                      <img
+                        src={student.photo_url}
+                        alt={student?.student_name || ''}
+                        className="w-full h-full object-cover"
+                        onError={() => setFailedPhotoUrl(student.photo_url)}
+                      />
                     ) : (
                       <span className="text-xl sm:text-2xl font-black text-blue-700 font-noto select-none">
                         {(student?.student_name || 'শ').trim().charAt(0)}
@@ -3688,8 +3700,13 @@ const ParentPortal: React.FC<ParentPortalProps> = ({ lang, studentId, madrasah }
                     {/* Avatar with smaller size */}
                     <div className="relative flex-shrink-0">
                       <div className="w-16 h-16 md:w-24 md:h-24 bg-white rounded-2xl p-1 shadow-md border border-slate-100">
-                        {((madrasah?.config_json?.modules?.student_photo === true) && student?.photo_url) ? (
-                           <img src={student.photo_url} alt="" className="w-full h-full object-cover rounded-xl" />
+                        {canShowStudentPhoto ? (
+                           <img
+                             src={student.photo_url}
+                             alt={student?.student_name || ''}
+                             className="w-full h-full object-cover rounded-xl"
+                             onError={() => setFailedPhotoUrl(student.photo_url)}
+                           />
                         ) : (
                            <div className="w-full h-full bg-slate-50 flex items-center justify-center rounded-xl">
                               <User size={32} className="text-slate-300" />
