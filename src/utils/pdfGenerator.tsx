@@ -2600,7 +2600,7 @@ export const generateCompositeProgressReportPDF = async (
     container.style.position = 'absolute';
     container.style.left = '-9999px';
     container.style.top = '0';
-    container.style.width = '1123px';
+    container.style.width = '1400px';
     document.body.appendChild(container);
     const root = createRoot(container);
 
@@ -2638,7 +2638,7 @@ export const generateCompositeProgressReportPDF = async (
         const safeName = (student?.student_name || 'Student').replace(/[^a-zA-Z0-9_\u0980-\u09FF-]/g, '_');
         const fileName = `ProgressReport_${safeName}.pdf`;
 
-        const imgData = await captureMarksheetPage(targetEl, 'png', 2.4);
+        const imgData = await captureMarksheetPage(targetEl, 'png', 2.0);
         onProgress?.(85);
 
         const doc = new jsPDF('l', 'mm', 'a4');
@@ -2686,7 +2686,7 @@ export const generateMassCompositeProgressReportPDF = async (
     container.style.position = 'absolute';
     container.style.left = '-9999px';
     container.style.top = '0';
-    container.style.width = '1123px';
+    container.style.width = '1400px';
     document.body.appendChild(container);
     const root = createRoot(container);
 
@@ -2731,7 +2731,7 @@ export const generateMassCompositeProgressReportPDF = async (
         const safeTitle = title.replace(/[^a-zA-Z0-9_\u0980-\u09FF-]/g, '_');
         const massFileName = `All_ProgressReports_${safeTitle}.pdf`;
         const preferFmt: 'png' | 'jpeg' = preparedStudentsList.length > 15 ? 'jpeg' : 'png';
-        const ratio = preparedStudentsList.length > 25 ? 1.7 : 2.1;
+        const ratio = preparedStudentsList.length > 25 ? 1.5 : 1.8;
 
         const doc = new jsPDF('l', 'mm', 'a4');
         const pageWidth = doc.internal.pageSize.getWidth();
