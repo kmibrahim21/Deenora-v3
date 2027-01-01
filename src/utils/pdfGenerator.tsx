@@ -6,6 +6,7 @@ import { createRoot } from 'react-dom/client';
 import { toJpeg, toPng } from 'html-to-image';
 import { ResultSheetTemplate } from '../components/pdf/ResultSheetTemplate';
 import { DetailedFinalMarksheetTemplate } from '../components/pdf/DetailedFinalMarksheetTemplate';
+import { CompositeProgressReportTemplate, CompositeNestedMeta } from '../components/pdf/CompositeProgressReportTemplate';
 import { PremiumResultSheetTemplate } from '../components/pdf/PremiumResultSheetTemplate';
 import { ClassResultTemplate } from '../components/pdf/ClassResultTemplate';
 import { ClassFeeReportTemplate } from '../components/pdf/ClassFeeReportTemplate';
@@ -2567,6 +2568,191 @@ export const generateFinalMassMarksheetsPDF = async (
         onProgress?.(100);
     } catch (err) {
         console.error("Error in generateFinalMassMarksheetsPDF:", err);
+        throw err;
+    } finally {
+        try { root.unmount(); } catch {}
+        if (document.body.contains(container)) {
+            document.body.removeChild(container);
+        }
+    }
+};
+
+// --- COMPOSITE PROGRESS REPORT (LANDSCAPE A4) — INDIVIDUAL ---
+export const generateCompositeProgressReportPDF = async (
+    student: any,
+    title: string,
+    subjects: string[],
+    madrasah: any,
+    lang: 'en' | 'bn' = 'en',
+    onProgress?: (progress: number) => void,
+    options?: FinalMarksheetOptions & {
+        nestedMeta?: CompositeNestedMeta | null;
+        attendanceDays?: { present?: number | string; total?: number | string } | null;
+    }
+) => {
+    onProgress?.(10);
+    const preparedMadrasah = await prepareMarksheetMadrasah(madrasah);
+    const includePhoto = preparedMadrasah?.config_json?.modules?.student_photo === true;
+    const preparedStudent = await prepareMarksheetStudent(student, includePhoto);
+    onProgress?.(25);
+
+    const container = document.createElement('div');
+    container.style.position = 'absolute';
+    container.style.left = '-9999px';
+    container.style.top = '0';
+    container.style.width = '1123px';
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    try {
+        const resolvedClassName =
+            options?.className ||
+            preparedStudent?.classes?.class_name ||
+            preparedStudent?.class_name ||
+            '';
+        const resolvedAcademicYear =
+            options?.academicYear ||
+            preparedStudent?.academic_year ||
+            '';
+
+        await new Promise<void>((resolve) => {
+            root.render(
+                <CompositeProgressReportTemplate
+                    student={preparedStudent}
+                    title={title}
+                    subjects={subjects}
+                    madrasah={preparedMadrasah}
+                    lang={lang}
+                    academicYear={resolvedAcademicYear}
+                    className={resolvedClassName}
+                    nestedMeta={options?.nestedMeta || preparedStudent?.nestedTermBreakdown || null}
+                    attendanceDays={options?.attendanceDays || preparedStudent?.attendanceDays || null}
+                />
+            );
+            setTimeout(resolve, 180);
+        });
+        await waitForElementReady(container, 450);
+        onProgress?.(55);
+
+        const targetEl = (container.querySelector('.pdf-page-container') || container.firstElementChild) as HTMLElement;
+        const safeName = (student?.student_name || 'Student').replace(/[^a-zA-Z0-9_\u0980-\u09FF-]/g, '_');
+        const fileName = `ProgressReport_${safeName}.pdf`;
+
+        const imgData = await captureMarksheetPage(targetEl, 'png', 2.4);
+        onProgress?.(85);
+
+        const doc = new jsPDF('l', 'mm', 'a4');
+        const pageWidth = doc.internal.pageSize.getWidth();
+        const pageHeight = doc.internal.pageSize.getHeight();
+        addCapturedImageToPdf(doc, imgData, 0, 0, pageWidth, pageHeight);
+
+        onProgress?.(98);
+        await saveJsPdf(doc, fileName);
+        onProgress?.(100);
+    } finally {
+        try { root.unmount(); } catch {}
+        if (document.body.contains(container)) {
+            document.body.removeChild(container);
+        }
+    }
+};
+
+// --- COMPOSITE PROGRESS REPORT (LANDSCAPE A4) — MASS / CLASS ---
+export const generateMassCompositeProgressReportPDF = async (
+    students: any[],
+    title: string,
+    subjects: string[],
+    madrasah: any,
+    lang: 'en' | 'bn' = 'en',
+    onProgress?: (progress: number) => void,
+    options?: FinalMarksheetOptions
+) => {
+    onProgress?.(5);
+    const preparedMadrasah = await prepareMarksheetMadrasah(madrasah);
+    const includePhoto = preparedMadrasah?.config_json?.modules?.student_photo === true;
+
+    const preparedStudentsList: any[] = [];
+    const BATCH_SIZE = 6;
+    for (let i = 0; i < students.length; i += BATCH_SIZE) {
+        const chunk = students.slice(i, i + BATCH_SIZE);
+        const resolvedChunk = await Promise.all(
+            chunk.map(async (student) => await prepareMarksheetStudent(student, includePhoto))
+        );
+        preparedStudentsList.push(...resolvedChunk);
+    }
+    onProgress?.(15);
+
+    const container = document.createElement('div');
+    container.style.position = 'absolute';
+    container.style.left = '-9999px';
+    container.style.top = '0';
+    container.style.width = '1123px';
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    try {
+        await new Promise<void>((resolve) => {
+            root.render(
+                <div id="composite-pdf-wrapper">
+                    {preparedStudentsList.map((student, idx) => {
+                        const resolvedClassName =
+                            options?.className ||
+                            student?.classes?.class_name ||
+                            student?.class_name ||
+                            '';
+                        const resolvedAcademicYear =
+                            options?.academicYear ||
+                            student?.academic_year ||
+                            '';
+                        return (
+                            <div key={idx} className="composite-page-slot">
+                                <CompositeProgressReportTemplate
+                                    student={student}
+                                    title={title}
+                                    subjects={subjects}
+                                    madrasah={preparedMadrasah}
+                                    lang={lang}
+                                    academicYear={resolvedAcademicYear}
+                                    className={resolvedClassName}
+                                    nestedMeta={student?.nestedTermBreakdown || null}
+                                    attendanceDays={student?.attendanceDays || null}
+                                />
+                            </div>
+                        );
+                    })}
+                </div>
+            );
+            setTimeout(resolve, 250);
+        });
+        await waitForElementReady(container, 500);
+        onProgress?.(25);
+
+        const wrapper = container.querySelector('#composite-pdf-wrapper');
+        const safeTitle = title.replace(/[^a-zA-Z0-9_\u0980-\u09FF-]/g, '_');
+        const massFileName = `All_ProgressReports_${safeTitle}.pdf`;
+        const preferFmt: 'png' | 'jpeg' = preparedStudentsList.length > 15 ? 'jpeg' : 'png';
+        const ratio = preparedStudentsList.length > 25 ? 1.7 : 2.1;
+
+        const doc = new jsPDF('l', 'mm', 'a4');
+        const pageWidth = doc.internal.pageSize.getWidth();
+        const pageHeight = doc.internal.pageSize.getHeight();
+
+        if (wrapper && wrapper.children.length > 0) {
+            const pages = Array.from(wrapper.children);
+            for (let i = 0; i < pages.length; i++) {
+                const pageElement = (pages[i].querySelector('.pdf-page-container') || pages[i]) as HTMLElement;
+                const imgData = await captureMarksheetPage(pageElement, preferFmt, ratio);
+                if (i > 0) doc.addPage('a4', 'l');
+                addCapturedImageToPdf(doc, imgData, 0, 0, pageWidth, pageHeight);
+                onProgress?.(25 + Math.floor(((i + 1) / pages.length) * 70));
+            }
+        }
+
+        onProgress?.(98);
+        await saveJsPdf(doc, massFileName);
+        onProgress?.(100);
+    } catch (err) {
+        console.error('Error in generateMassCompositeProgressReportPDF:', err);
         throw err;
     } finally {
         try { root.unmount(); } catch {}

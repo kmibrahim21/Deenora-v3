@@ -3,7 +3,19 @@ import { supabase } from 'supabase';
 import { Institution, Class, Exam, FinalResult, FinalResultExam, Language, UserRole, Student, Profile } from 'types';
 import { ArrowLeft, Plus, Save, Trash2, Download, Loader2, Calculator, Check, X, AlertCircle, SlidersHorizontal, Info, Eye, Sparkles } from 'lucide-react';
 import { t } from 'translations';
-import { generateFinalResultPDF, generateFinalIndividualResultPDF, generateFinalMassMarksheetsPDF } from '../../../../utils/pdfGenerator';
+import {
+  generateFinalResultPDF,
+  generateFinalIndividualResultPDF,
+  generateFinalMassMarksheetsPDF,
+  generateCompositeProgressReportPDF,
+  generateMassCompositeProgressReportPDF
+} from '../../../../utils/pdfGenerator';
+import type {
+  CompositeNestedMeta,
+  CompositeTermColumn,
+  CompositeTermData,
+  CompositeTermSubjectValue
+} from '../../../pdf/CompositeProgressReportTemplate';
 import { sortMadrasahClasses } from 'pages/Classes';
 import { FileText } from 'lucide-react';
 import { fetchAllPaginated } from '../../../../utils/paginatedQuery';
@@ -31,7 +43,14 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
   const [title, setTitle] = useState('');
   const [selectedClassId, setSelectedClassId] = useState('');
   const [availableExams, setAvailableExams] = useState<Exam[]>([]);
-  const [selectedExams, setSelectedExams] = useState<{examId: string, weight: number}[]>([]);
+  const [createSourceTab, setCreateSourceTab] = useState<'exams' | 'final_results'>('exams');
+  const [selectedExams, setSelectedExams] = useState<Array<{
+    examId: string;
+    weight: number;
+    sourceType?: 'exam' | 'final_result';
+    finalResultId?: string;
+    examName?: string;
+  }>>([]);
   const [isSaving, setIsSaving] = useState(false);
 
   // Result View State
@@ -83,7 +102,7 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
   const [showDownloadLangModal, setShowDownloadLangModal] = useState(false);
   const [downloadModalType, setDownloadModalType] = useState<'resultlist' | 'marksheet' | 'single_marksheet'>('resultlist');
   const [marksheetLayoutMode, setMarksheetLayoutMode] = useState<'a4_one' | 'a4_two'>('a4_one');
-  const [marksheetDetailMode, setMarksheetDetailMode] = useState<'detailed' | 'compact'>('detailed');
+  const [marksheetDetailMode, setMarksheetDetailMode] = useState<'detailed' | 'compact' | 'composite'>('detailed');
   const [pdfFormatSelection, setPdfFormatSelection] = useState<'compact' | 'breakdown'>('compact');
   const [selectedStudentForDownload, setSelectedStudentForDownload] = useState<any>(null);
   const [downloadAction, setDownloadAction] = useState<((lang: 'en' | 'bn') => Promise<void>) | null>(null);
@@ -195,37 +214,89 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
     if (data) setAvailableExams(data);
   };
 
-  const applyPreset = (pattern: '20_20_60' | '25_25_50' | '50_50' | 'equal') => {
+  const isNestedFinalResult = (res?: FinalResult | null): boolean =>
+    Boolean(res?.exams?.some((e) => e.sourceType === 'final_result' || Boolean(e.finalResultId)));
+
+  // Saved single-tier or nested Final Results available for the selected class (to combine into a Grand Final)
+  const availableChildFinalResults = React.useMemo(() => {
+    if (!selectedClassId) return [];
+    return visibleResults.filter((r) => r.class_id === selectedClassId);
+  }, [visibleResults, selectedClassId]);
+
+  const applyPreset = (pattern: 'ct10_mt20_term70' | '20_20_60' | '25_25_50' | '50_50' | 'equal') => {
     if (availableExams.length === 0) return;
-    if (pattern === '20_20_60') {
+    if (pattern === 'ct10_mt20_term70') {
+      const ctExam = availableExams.find((ex) => /\bct\b|class\s*test|শ্রেণি\s*অভীক্ষা/i.test(ex.exam_name || ''));
+      const mtExam = availableExams.find((ex) => ex.id !== ctExam?.id && /\bmt\b|mid\s*term|model\s*test|মডেল\s*টেস্ট/i.test(ex.exam_name || ''));
+      const termExam = availableExams.find((ex) => ex.id !== ctExam?.id && ex.id !== mtExam?.id && /term|annual|final|half|sem|বার্ষিক|সাময়িক|টার্ম/i.test(ex.exam_name || ''));
+      if (ctExam && mtExam && termExam) {
+        setSelectedExams([
+          { examId: ctExam.id, weight: 10, sourceType: 'exam', examName: ctExam.exam_name },
+          { examId: mtExam.id, weight: 20, sourceType: 'exam', examName: mtExam.exam_name },
+          { examId: termExam.id, weight: 70, sourceType: 'exam', examName: termExam.exam_name },
+        ]);
+      } else {
+        const weights = [10, 20, 70];
+        const selected = availableExams.slice(0, 3).map((ex, i) => ({
+          examId: ex.id,
+          weight: weights[i] ?? 33.33,
+          sourceType: 'exam' as const,
+          examName: ex.exam_name
+        }));
+        setSelectedExams(selected);
+      }
+    } else if (pattern === '20_20_60') {
       const weights = [20, 20, 60];
       const selected = availableExams.slice(0, 3).map((ex, i) => ({
         examId: ex.id,
-        weight: weights[i] || 33.33
+        weight: weights[i] || 33.33,
+        sourceType: 'exam' as const,
+        examName: ex.exam_name
       }));
       setSelectedExams(selected);
     } else if (pattern === '25_25_50') {
       const weights = [25, 25, 50];
       const selected = availableExams.slice(0, 3).map((ex, i) => ({
         examId: ex.id,
-        weight: weights[i] || 33.33
+        weight: weights[i] || 33.33,
+        sourceType: 'exam' as const,
+        examName: ex.exam_name
       }));
       setSelectedExams(selected);
     } else if (pattern === '50_50') {
       const weights = [50, 50];
       const selected = availableExams.slice(0, 2).map((ex, i) => ({
         examId: ex.id,
-        weight: weights[i] || 50
+        weight: weights[i] || 50,
+        sourceType: 'exam' as const,
+        examName: ex.exam_name
       }));
       setSelectedExams(selected);
     } else if (pattern === 'equal') {
       const equalWeight = Math.round((100 / availableExams.length) * 10) / 10;
       const selected = availableExams.map(ex => ({
         examId: ex.id,
-        weight: equalWeight
+        weight: equalWeight,
+        sourceType: 'exam' as const,
+        examName: ex.exam_name
       }));
       setSelectedExams(selected);
     }
+  };
+
+  const applyNestedTermPreset = (pattern: '25_25_50' | '50_50') => {
+    if (availableChildFinalResults.length === 0) return;
+    const weights = pattern === '25_25_50' ? [25, 25, 50] : [50, 50];
+    const picked = availableChildFinalResults.slice(0, weights.length);
+    setSelectedExams(
+      picked.map((fr, idx) => ({
+        examId: fr.id,
+        finalResultId: fr.id,
+        sourceType: 'final_result',
+        examName: fr.title,
+        weight: weights[idx] ?? 50
+      }))
+    );
   };
 
   const handleSave = async () => {
@@ -248,13 +319,29 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
       ...(activeYear?.id || (madrasah?.config_json as any)?.active_academic_year_id
         ? { academic_year_id: activeYear?.id || (madrasah?.config_json as any)?.active_academic_year_id }
         : {}),
-      exams: selectedExams.map(e => ({
-        id: crypto.randomUUID(),
-        final_result_id: '',
-        exam_id: e.examId,
-        weight: e.weight,
-        exam: availableExams.find(ex => ex.id === e.examId)
-      }))
+      exams: selectedExams.map(e => {
+        if (e.sourceType === 'final_result') {
+          const childRef = results.find(r => r.id === (e.finalResultId || e.examId));
+          const fid = e.finalResultId || e.examId;
+          return {
+            id: crypto.randomUUID(),
+            final_result_id: '',
+            exam_id: fid,
+            finalResultId: fid,
+            sourceType: 'final_result' as const,
+            examName: e.examName || childRef?.title || 'Term Final',
+            weight: e.weight
+          };
+        }
+        return {
+          id: crypto.randomUUID(),
+          final_result_id: '',
+          exam_id: e.examId,
+          sourceType: 'exam' as const,
+          weight: e.weight,
+          exam: availableExams.find(ex => ex.id === e.examId)
+        };
+      })
     } as FinalResult;
 
     const updated = [newResult, ...results];
@@ -286,6 +373,7 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
     setSelectedClassId('');
     setSelectedExams([]);
     setAvailableExams([]);
+    setCreateSourceTab('exams');
   };
 
   const handleDelete = async (id: string) => {
@@ -311,13 +399,619 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
     }
   };
 
-  const calculateResult = async (result: FinalResult) => {
-    setResultLoading(true);
+  // Helper: fetch exact present & total working days per student (used for Landscape Progress Report SBA 2.d)
+  const fetchAttendanceDaysMap = async (
+    studentIds: string[],
+    classId: string,
+    resultYearId: string | null
+  ): Promise<Record<string, { present: number; total: number }>> => {
+    const out: Record<string, { present: number; total: number }> = {};
+    if (!madrasah?.id || studentIds.length === 0) return out;
     try {
-      if (!madrasah) throw new Error('Institution not found');
+      const matchesActive = Boolean(resultYearId && activeYear?.id && String(resultYearId) === String(activeYear.id));
+      const startDate = matchesActive ? activeYear?.start_date : null;
+      const endDate = matchesActive ? activeYear?.end_date : null;
+      const chunks: string[][] = [];
+      for (let i = 0; i < studentIds.length; i += 100) {
+        chunks.push(studentIds.slice(i, i + 100));
+      }
+      for (const chunk of chunks) {
+        const { data } = await fetchAllPaginated(() => {
+          let q = supabase
+            .from('attendance')
+            .select('student_id, status, date')
+            .eq('institution_id', madrasah.id)
+            .in('student_id', chunk);
+          if (startDate && endDate) {
+            q = q.gte('date', startDate).lte('date', endDate);
+          } else if (resultYearId) {
+            q = q.eq('academic_year_id', resultYearId);
+          } else if (classId) {
+            q = q.eq('class_id', classId);
+          }
+          return q;
+        });
+        (data || []).forEach((row: any) => {
+          const sid = String(row?.student_id || '');
+          if (!sid) return;
+          if (!out[sid]) out[sid] = { present: 0, total: 0 };
+          out[sid].total += 1;
+          const st = String(row?.status || '').toLowerCase();
+          if (st === 'present' || st === 'late' || st === 'half_day') {
+            out[sid].present += st === 'half_day' ? 0.5 : 1;
+          }
+        });
+      }
+    } catch {
+      // Non-blocking: blank printable boxes remain available on the Progress Report card
+    }
+    return out;
+  };
 
-      // 1. Fetch Marks, Subjects, exam metadata (for academic_year_id), and institution config FIRST
-      const examDataPromises = result.exams!.map(async (examCfg) => {
+  // Helper: compute clean sub-column labels for a child term in a Grand Final Progress Report
+  const buildChildTermColumns = (
+    termTitle: string,
+    examMetaList: Array<{ examName: string; weight: number }>
+  ): Array<{
+    key: string;
+    label: string;
+    examName: string;
+    weight: number;
+    mode: 'raw' | 'scaled' | 'weighted_single';
+    isScaled?: boolean;
+  }> => {
+    const cols: Array<{
+      key: string;
+      label: string;
+      examName: string;
+      weight: number;
+      mode: 'raw' | 'scaled' | 'weighted_single';
+      isScaled?: boolean;
+    }> = [];
+
+    const fmtW = (w: number) => (Number.isInteger(w) ? String(w) : (Math.round(w * 10) / 10).toString());
+    const abbreviate = (name: string) => {
+      const clean = String(name || '').trim();
+      if (/class\s*test|\bct\b/i.test(clean)) return 'CT';
+      if (/model\s*test|\bmt\b|mid\s*term/i.test(clean)) return 'MT';
+      if (/1st\s*term|first\s*term/i.test(clean)) return 'Term';
+      if (/2nd\s*term|second\s*term/i.test(clean)) return 'Term';
+      if (/3rd\s*term|third\s*term/i.test(clean)) return 'Term';
+      if (/annual|final|year/i.test(clean)) return 'Term';
+      if (/half/i.test(clean)) return 'Term';
+      return clean.length > 8 ? clean.slice(0, 7) : clean;
+    };
+
+    examMetaList.forEach((ex, idx) => {
+      const shortName = abbreviate(ex.examName);
+      const isMainTermExam =
+        (ex.weight >= 40 && ex.weight < 100) ||
+        /term|annual|final|half|sem|বার্ষিক|সাময়িক|টার্ম/i.test(ex.examName || '');
+
+      if (isMainTermExam && ex.weight > 0 && ex.weight !== 100) {
+        cols.push({
+          key: `t_${termTitle}_${idx}_raw`,
+          label: shortName,
+          examName: ex.examName,
+          weight: ex.weight,
+          mode: 'raw',
+        });
+        cols.push({
+          key: `t_${termTitle}_${idx}_pct`,
+          label: `${shortName} (${fmtW(ex.weight)}%)`,
+          examName: ex.examName,
+          weight: ex.weight,
+          mode: 'scaled',
+          isScaled: true,
+        });
+      } else {
+        cols.push({
+          key: `t_${termTitle}_${idx}_w`,
+          label: ex.weight > 0 ? `${shortName} (${fmtW(ex.weight)})` : shortName,
+          examName: ex.examName,
+          weight: ex.weight,
+          mode: 'weighted_single',
+          isScaled: ex.weight > 0 && ex.weight < 100,
+        });
+      }
+    });
+
+    return cols;
+  };
+
+  // Pure recursive helper to compute a FinalResult dataset (supports both single-tier and nested Term-of-Terms)
+  const computeFinalResultDataset = async (
+    result: FinalResult,
+    currentConfig: any,
+    allResults: FinalResult[],
+    visitedIds: Set<string>
+  ): Promise<{ ranked: any[]; subjectList: string[] }> => {
+    if (!madrasah) throw new Error('Institution not found');
+    const normalizeSubjectKey = (name?: string | null) => String(name || '').trim().replace(/\s+/g, ' ').toLowerCase();
+    const cleanSubjectDisplay = (name?: string | null) => String(name || '').trim().replace(/\s+/g, ' ');
+    const roundOne = (n: number) => Math.round(n * 10) / 10;
+    const roundTwo = (n: number) => Math.round(n * 100) / 100;
+    const formatCleanMark = (n: number) => {
+      const r = roundOne(n);
+      return Number.isInteger(r) ? String(r) : r.toFixed(1);
+    };
+    const formatCleanTwo = (n: number) => {
+      const r = roundTwo(n);
+      return Number.isInteger(r) ? String(r) : r.toFixed(2).replace(/\.?0+$/, '');
+    };
+    const resolvedClassName = classes.find(c => c.id === result.class_id)?.class_name || '';
+
+    // Check for nested Term-of-Terms Final Result
+    const hasNestedSources = (result.exams || []).some(
+      (e) => e.sourceType === 'final_result' || Boolean(e.finalResultId)
+    );
+
+    if (hasNestedSources) {
+      if (visitedIds.has(result.id)) {
+        throw new Error(`Circular Final Result reference detected: ${result.title}`);
+      }
+      const nextVisited = new Set(visitedIds);
+      nextVisited.add(result.id);
+
+      const childEntries = (result.exams || []).filter(
+        (e) => e.sourceType === 'final_result' || Boolean(e.finalResultId)
+      );
+
+      // Compute every child Final Result recursively
+      const computedChildren: Array<{
+        cfg: FinalResultExam;
+        childResult: FinalResult;
+        weight: number;
+        ranked: any[];
+        subjectList: string[];
+        subExamMeta: Array<{ examName: string; weight: number }>;
+      }> = [];
+
+      for (const cfg of childEntries) {
+        const fid = cfg.finalResultId || cfg.exam_id;
+        const childRes = allResults.find((r) => r.id === fid);
+        if (!childRes) {
+          console.warn(`[FinalResults] Missing child Final Result ${fid} referenced by ${result.title}`);
+          continue;
+        }
+        const computed = await computeFinalResultDataset(childRes, currentConfig, allResults, nextVisited);
+        // Gather ordered constituent exams from child's computed termBreakdown (or child.exams metadata)
+        const subExamMeta: Array<{ examName: string; weight: number }> = [];
+        const seenNames = new Set<string>();
+        for (const std of computed.ranked) {
+          const tb = std?.termBreakdown;
+          if (!tb || typeof tb !== 'object') continue;
+          for (const arr of Object.values(tb) as any[]) {
+            if (!Array.isArray(arr)) continue;
+            arr.forEach((entry: any) => {
+              const nm = String(entry?.examName || '').trim();
+              const k = normalizeSubjectKey(nm);
+              if (nm && !seenNames.has(k)) {
+                seenNames.add(k);
+                subExamMeta.push({ examName: nm, weight: Number(entry?.weight) || 0 });
+              }
+            });
+          }
+          if (subExamMeta.length > 0) break;
+        }
+        if (subExamMeta.length === 0 && Array.isArray(childRes.exams)) {
+          childRes.exams.forEach((ce) => {
+            const nm = ce.examName || ce.exam?.exam_name || 'Exam';
+            const k = normalizeSubjectKey(nm);
+            if (!seenNames.has(k)) {
+              seenNames.add(k);
+              subExamMeta.push({ examName: nm, weight: Number(ce.weight) || 0 });
+            }
+          });
+        }
+        computedChildren.push({
+          cfg,
+          childResult: childRes,
+          weight: Number(cfg.weight) || 0,
+          ranked: computed.ranked,
+          subjectList: computed.subjectList,
+          subExamMeta,
+        });
+      }
+
+      if (computedChildren.length === 0) {
+        return { ranked: [], subjectList: [] };
+      }
+
+      // Union all subjects across child terms preserving order
+      const uniqueSubjects = new Map<string, string>();
+      computedChildren.forEach((ch) => {
+        ch.subjectList.forEach((sub) => {
+          const clean = cleanSubjectDisplay(sub);
+          const k = normalizeSubjectKey(clean);
+          if (k && !uniqueSubjects.has(k)) uniqueSubjects.set(k, clean);
+        });
+      });
+      const subjectList = Array.from(uniqueSubjects.values());
+
+      // Union all students across child terms (preserving latest info & roll sorting)
+      const studentMap = new Map<string, any>();
+      computedChildren.forEach((ch) => {
+        ch.ranked.forEach((st) => {
+          const sid = String(st.id || st.student_id || '');
+          if (!sid) return;
+          if (!studentMap.has(sid)) {
+            studentMap.set(sid, { ...st });
+          } else {
+            // Merge profile fields without overwriting valid roll/name
+            const existing = studentMap.get(sid);
+            studentMap.set(sid, {
+              ...existing,
+              roll: st.roll ?? existing.roll,
+              student_name: st.student_name || existing.student_name,
+              photo_url: st.photo_url || existing.photo_url,
+            });
+          }
+        });
+      });
+      const mergedStudents = Array.from(studentMap.values());
+      const mergedStudentIds = mergedStudents.map((s) => String(s.id)).filter(Boolean);
+      const resultYearId = (result as any).academic_year_id || activeYear?.id || currentConfig?.active_academic_year_id || null;
+
+      // Optional: fetch exact attendance days (present / total) for SBA 2.d
+      const attDaysMap = await fetchAttendanceDaysMap(mergedStudentIds, result.class_id, resultYearId);
+
+      // Build column definitions per child term once
+      const childColsList = computedChildren.map((ch) =>
+        buildChildTermColumns(ch.cfg.examName || ch.childResult.title, ch.subExamMeta)
+      );
+
+      // Formula label e.g. "1st Term 25% + 2nd Term 25% + Annual 50%"
+      const formulaLabel = computedChildren
+        .map((ch) => {
+          const label = (ch.cfg.examName || ch.childResult.title)
+            .replace(/\bFinal\b/gi, '')
+            .replace(/\bResult\b/gi, '')
+            .replace(/\s+/g, ' ')
+            .trim();
+          const wFmt = Number.isInteger(ch.weight) ? String(ch.weight) : ch.weight.toFixed(1).replace(/\.0$/, '');
+          return `${label || 'Term'} ${wFmt}%`;
+        })
+        .join(' + ');
+
+      const optTotalMode = currentConfig?.optional_subject_total_mode || 'include';
+
+      const processed = mergedStudents.map((student) => {
+        const sid = String(student.id);
+        const studentMarks: Record<string, string> = {};
+        const subjectDetails: Record<string, any> = {};
+        const termBreakdown: Record<string, any[]> = {};
+
+        let totalGrandSum = 0;
+        let overallMaxMarks = 0;
+        let hasFailedAny = false;
+        let pointsSum = 0;
+        let numMainSubjects = 0;
+
+        // Build nestedTermBreakdown structure for CompositeProgressReportTemplate
+        const nestedTermsData: CompositeTermData[] = computedChildren.map((ch, cIdx) => {
+          const childStd = ch.ranked.find((s) => String(s.id || s.student_id) === sid);
+          const colDefs = childColsList[cIdx];
+          const subjectValues: Record<string, CompositeTermSubjectValue> = {};
+          let termGrandTotal = 0;
+
+          subjectList.forEach((sub) => {
+            const subKey = normalizeSubjectKey(sub);
+            const childTbMap = childStd?.termBreakdown || {};
+            let childTbArr: any[] = [];
+            for (const [k, v] of Object.entries(childTbMap)) {
+              if (normalizeSubjectKey(k) === subKey && Array.isArray(v)) {
+                childTbArr = v;
+                break;
+              }
+            }
+
+            const byCol: Record<string, number | string> = {};
+            colDefs.forEach((cd) => {
+              const targetExamKey = normalizeSubjectKey(cd.examName);
+              const match = childTbArr.find((t: any) => normalizeSubjectKey(t?.examName) === targetExamKey);
+              if (!match) {
+                byCol[cd.key] = '-';
+              } else if (cd.mode === 'raw') {
+                byCol[cd.key] = roundTwo(parseFloat(String(match.rawMark ?? 0)) || 0);
+              } else {
+                byCol[cd.key] = roundTwo(parseFloat(String(match.weightedMark ?? 0)) || 0);
+              }
+            });
+
+            // Child term total for this subject
+            let childSubTotal = 0;
+            const childDetMap = childStd?.subjectDetails || {};
+            let matchedDet: any = null;
+            for (const [k, v] of Object.entries(childDetMap)) {
+              if (normalizeSubjectKey(k) === subKey) {
+                matchedDet = v;
+                break;
+              }
+            }
+            if (matchedDet?.marks_obtained !== undefined) {
+              childSubTotal = parseFloat(String(matchedDet.marks_obtained)) || 0;
+            } else if (childStd?.marks?.[sub] !== undefined) {
+              childSubTotal = parseFloat(String(childStd.marks[sub])) || 0;
+            }
+            childSubTotal = roundTwo(childSubTotal);
+            termGrandTotal += childSubTotal;
+            subjectValues[sub] = { byCol, total: childSubTotal };
+          });
+
+          const termColumns: CompositeTermColumn[] = colDefs.map((cd) => ({
+            key: cd.key,
+            label: cd.label,
+            weight: cd.weight,
+            isScaled: cd.isScaled,
+          }));
+
+          return {
+            id: ch.childResult.id,
+            title: ch.cfg.examName || ch.childResult.title,
+            weight: ch.weight,
+            columns: termColumns,
+            subjectValues,
+            grandTermTotal: roundTwo(termGrandTotal),
+          };
+        });
+
+        // Calculate Grand Final marks, GPA, Grade, Pass/Fail per subject
+        subjectList.forEach((sub) => {
+          const subKey = normalizeSubjectKey(sub);
+          let grandSubTotal = 0;
+          let subFullMarks = 0;
+          let subPassMarks = 0;
+          let isOptional = false;
+          const subTermBreakdown: any[] = [];
+
+          computedChildren.forEach((ch, cIdx) => {
+            const childStd = ch.ranked.find((s) => String(s.id || s.student_id) === sid);
+            const childDetMap = childStd?.subjectDetails || {};
+            let matchedDet: any = null;
+            for (const [k, v] of Object.entries(childDetMap)) {
+              if (normalizeSubjectKey(k) === subKey) {
+                matchedDet = v;
+                break;
+              }
+            }
+            const childTermTotal = nestedTermsData[cIdx]?.subjectValues?.[sub]?.total ?? 0;
+            const childFull = Number(matchedDet?.full_marks) > 0 ? Number(matchedDet.full_marks) : 100;
+            const childPass = Number(matchedDet?.pass_marks) > 0 ? Number(matchedDet.pass_marks) : resolvePassMark(undefined, childFull);
+            if (matchedDet?.is_optional) isOptional = true;
+
+            const weightFactor = ch.weight / 100;
+            const termContribution = childTermTotal * weightFactor;
+            grandSubTotal += termContribution;
+            subFullMarks += childFull * weightFactor;
+            subPassMarks += childPass * weightFactor;
+
+            subTermBreakdown.push({
+              examName: ch.cfg.examName || ch.childResult.title,
+              weight: ch.weight,
+              rawMark: roundTwo(childTermTotal),
+              fullMarks: roundOne(childFull),
+              weightedMark: formatCleanTwo(termContribution),
+            });
+          });
+
+          const roundedGrand = roundTwo(grandSubTotal);
+          const effectiveFull = subFullMarks > 0 ? subFullMarks : 100;
+          const effectivePass = subPassMarks > 0 ? subPassMarks : 33;
+          const pct = effectiveFull > 0 ? (roundedGrand / effectiveFull) * 100 : 0;
+          const failedSub = roundedGrand < effectivePass;
+          const isOptionalEffectively = isOptional && (resultSystem === 'grading_optional' || resultSystem === 'high_school');
+
+          if (!isOptionalEffectively && failedSub) {
+            hasFailedAny = true;
+          }
+
+          const gradeRes = getSubjectGradeAndPoint(pct, !failedSub);
+          const gp = parseFloat(gradeRes.gpa);
+
+          if (resultSystem === 'grading_optional' || resultSystem === 'high_school') {
+            if (isOptional) {
+              if (gp > 2) pointsSum += (gp - 2);
+            } else {
+              pointsSum += gp;
+              numMainSubjects++;
+            }
+          } else {
+            pointsSum += gp;
+            numMainSubjects++;
+          }
+
+          if (isOptionalEffectively) {
+            if (optTotalMode === 'bonus_above_40') {
+              totalGrandSum += getOptionalBonusMarks(roundedGrand, effectiveFull);
+            } else if (optTotalMode === 'include') {
+              totalGrandSum += roundedGrand;
+              overallMaxMarks += effectiveFull;
+            }
+          } else {
+            totalGrandSum += roundedGrand;
+            overallMaxMarks += effectiveFull;
+          }
+
+          studentMarks[sub] = formatCleanTwo(roundedGrand);
+          termBreakdown[sub] = subTermBreakdown;
+          subjectDetails[sub] = {
+            full_marks: roundOne(effectiveFull),
+            pass_marks: roundOne(effectivePass),
+            marks_obtained: formatCleanTwo(roundedGrand),
+            failed: failedSub,
+            grade: gradeRes.grade,
+            grade_point: gradeRes.gpa,
+            is_optional: isOptionalEffectively,
+          };
+        });
+
+        const finalPercentage = overallMaxMarks > 0 ? (totalGrandSum / overallMaxMarks) * 100 : 0;
+        let finalGpa = '0.00';
+        let finalGradeStr = 'F';
+
+        if ((resultSystem === 'grading' || resultSystem === 'grading_optional' || resultSystem === 'high_school') && numMainSubjects > 0) {
+          if (hasFailedAny) {
+            finalGpa = '0.00';
+            finalGradeStr = 'F';
+          } else {
+            let avgGp = pointsSum / numMainSubjects;
+            if (avgGp > 5.0) avgGp = 5.0;
+            finalGpa = avgGp.toFixed(2);
+            const gpaVal = parseFloat(finalGpa);
+            if (gpaVal >= 5.0) finalGradeStr = 'A+';
+            else if (gpaVal >= 4.0) finalGradeStr = 'A';
+            else if (gpaVal >= 3.5) finalGradeStr = 'A-';
+            else if (gpaVal >= 3.0) finalGradeStr = 'B';
+            else if (gpaVal >= 2.0) finalGradeStr = 'C';
+            else if (gpaVal >= 1.0) finalGradeStr = 'D';
+            else finalGradeStr = 'F';
+          }
+        } else if (hasFailedAny) {
+          finalGpa = '0.00';
+          finalGradeStr = 'F';
+        } else {
+          const { grade } = getGradeInfo(finalPercentage, false);
+          finalGpa = (finalPercentage / 20).toFixed(2);
+          finalGradeStr = grade;
+        }
+
+        // Attendance summary (days + average %)
+        const attDays = attDaysMap[sid] || null;
+        let attPct = 0;
+        let hasAtt = false;
+        if (attDays && attDays.total > 0) {
+          attPct = roundOne((attDays.present / attDays.total) * 100);
+          hasAtt = true;
+        } else {
+          let sumAtt = 0;
+          let cntAtt = 0;
+          computedChildren.forEach((ch) => {
+            const cStd = ch.ranked.find((s) => String(s.id || s.student_id) === sid);
+            if (cStd && cStd.attendance && cStd.attendance !== 'N/A') {
+              const n = parseFloat(String(cStd.attendance).replace(/[^0-9.]/g, ''));
+              if (Number.isFinite(n)) {
+                sumAtt += n;
+                cntAtt++;
+              }
+            }
+          });
+          if (cntAtt > 0) {
+            attPct = roundOne(sumAtt / cntAtt);
+            hasAtt = true;
+          }
+        }
+
+        const nestedMetaBase: CompositeNestedMeta = {
+          isNested: true,
+          terms: nestedTermsData,
+          formulaLabel,
+        };
+
+        return {
+          ...student,
+          classes: resolvedClassName ? { class_name: resolvedClassName } : (student as any).classes,
+          class_name: resolvedClassName || (student as any).class_name || '',
+          academic_year: activeYear?.year_name || (student as any).academic_year || '',
+          marks: studentMarks,
+          subjectDetails,
+          termBreakdown,
+          nestedTermBreakdown: nestedMetaBase,
+          attendanceDays: attDays
+            ? {
+                present: Number.isInteger(attDays.present) ? attDays.present : roundOne(attDays.present),
+                total: attDays.total,
+              }
+            : null,
+          total: formatCleanTwo(totalGrandSum),
+          total_full_marks: formatCleanMark(overallMaxMarks),
+          average: finalPercentage.toFixed(1),
+          gpa: finalGpa,
+          grade: finalGradeStr,
+          attendance: hasAtt ? `${Number.isInteger(attPct) ? attPct : attPct.toFixed(1)}%` : 'N/A',
+          attendanceNumeric: attPct,
+        };
+      });
+
+      // Compute class highest (max_no / class_highest) per subject across all students
+      const maxNoBySubject: Record<string, string> = {};
+      subjectList.forEach((sub) => {
+        let maxVal = -1;
+        processed.forEach((std) => {
+          const val = parseFloat(std.marks?.[sub]);
+          if (!Number.isNaN(val) && val > maxVal) maxVal = val;
+        });
+        if (maxVal >= 0) {
+          maxNoBySubject[sub] = formatCleanTwo(maxVal);
+        }
+      });
+
+      processed.forEach((std) => {
+        if (std.nestedTermBreakdown) {
+          std.nestedTermBreakdown.maxNoBySubject = maxNoBySubject;
+        }
+        subjectList.forEach((sub) => {
+          if (std.subjectDetails?.[sub]) {
+            std.subjectDetails[sub].max_no = maxNoBySubject[sub] ?? '-';
+            std.subjectDetails[sub].class_highest = maxNoBySubject[sub] ?? '-';
+          }
+        });
+      });
+
+      // Sort & dense rank (same merit ranking rules as single-tier)
+      const meritMode = (madrasah?.config_json as any)?.merit_ranking_mode || 'total_marks_first';
+      processed.sort((a, b) => {
+        const failedA = a.grade === 'F' || parseFloat(a.gpa) === 0;
+        const failedB = b.grade === 'F' || parseFloat(b.gpa) === 0;
+        if (!failedA && failedB) return -1;
+        if (failedA && !failedB) return 1;
+
+        if (meritMode === 'gpa_first') {
+          const gpaDiff = (parseFloat(b.gpa) || 0) - (parseFloat(a.gpa) || 0);
+          if (Math.abs(gpaDiff) > 0.001) return gpaDiff;
+          const totalDiff = parseFloat(b.total) - parseFloat(a.total);
+          if (Math.abs(totalDiff) > 0.001) return totalDiff;
+          const attDiff = (b.attendanceNumeric || 0) - (a.attendanceNumeric || 0);
+          if (Math.abs(attDiff) > 0.001) return attDiff;
+          return (parseInt(a.roll) || 0) - (parseInt(b.roll) || 0);
+        } else if (meritMode === 'total_marks_first') {
+          const totalDiff = parseFloat(b.total) - parseFloat(a.total);
+          if (Math.abs(totalDiff) > 0.001) return totalDiff;
+          const gpaDiff = (parseFloat(b.gpa) || 0) - (parseFloat(a.gpa) || 0);
+          if (Math.abs(gpaDiff) > 0.001) return gpaDiff;
+          const attDiff = (b.attendanceNumeric || 0) - (a.attendanceNumeric || 0);
+          if (Math.abs(attDiff) > 0.001) return attDiff;
+          return (parseInt(a.roll) || 0) - (parseInt(b.roll) || 0);
+        }
+        const totalDiff = parseFloat(b.total) - parseFloat(a.total);
+        if (Math.abs(totalDiff) > 0.001) return totalDiff;
+        return (parseInt(a.roll) || 0) - (parseInt(b.roll) || 0);
+      });
+
+      let currentRank = 1;
+      const ranked = processed.map((p, i) => {
+        if (i > 0) {
+          const prev = processed[i - 1];
+          const failedPrev = prev.grade === 'F' || parseFloat(prev.gpa) === 0;
+          const failedP = p.grade === 'F' || parseFloat(p.gpa) === 0;
+          const isTie =
+            meritMode === 'gpa_first' || meritMode === 'total_marks_first'
+              ? failedPrev === failedP &&
+                Math.abs((parseFloat(prev.gpa) || 0) - (parseFloat(p.gpa) || 0)) < 0.001 &&
+                Math.abs(parseFloat(prev.total) - parseFloat(p.total)) < 0.001 &&
+                Math.abs((prev.attendanceNumeric || 0) - (p.attendanceNumeric || 0)) < 0.001
+              : failedPrev === failedP && Math.abs(parseFloat(prev.total) - parseFloat(p.total)) < 0.001;
+          if (!isTie) currentRank++;
+        }
+        return { ...p, rank: currentRank };
+      });
+
+      return { ranked, subjectList };
+    }
+
+    // --- EXISTING SINGLE-TIER CALCULATION (unchanged behavior) ---
+    // 1. Fetch Marks, Subjects, exam metadata (for academic_year_id)
+    const examDataPromises = result.exams!.map(async (examCfg) => {
         const [{ data: marks }, { data: examSubjects }, examMetaRes] = await Promise.all([
           fetchAllPaginated(() =>
             supabase
@@ -349,12 +1043,7 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
         };
       });
 
-      const [examsData, instRes] = await Promise.all([
-        Promise.all(examDataPromises),
-        supabase.from('institutions').select('config_json').eq('id', madrasah.id).single()
-      ]);
-
-      const currentConfig = instRes?.data?.config_json || madrasah.config_json || {};
+      const examsData = await Promise.all(examDataPromises);
       const manualAttendanceConfig = currentConfig?.exam_manual_attendance || {};
       const configActiveYearId = currentConfig?.active_academic_year_id || madrasah?.config_json?.active_academic_year_id || null;
 
@@ -380,9 +1069,7 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
       });
 
       if (!students || students.length === 0) {
-        setCalculatedData([]);
-        setResultLoading(false);
-        return;
+        return { ranked: [], subjectList: [] };
       }
 
       // Fetch class attendance stats via paginated student_id query (avoids 1,000-row cap)
@@ -406,8 +1093,6 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
 
       // 3. Process Data
       // Collect unique subjects from exam subject definitions first, then marks (normalized against spaces/case)
-      const normalizeSubjectKey = (name?: string | null) => String(name || '').trim().replace(/\s+/g, ' ').toLowerCase();
-      const cleanSubjectDisplay = (name?: string | null) => String(name || '').trim().replace(/\s+/g, ' ');
       const uniqueSubjects = new Map<string, string>();
       examsData.forEach(e => {
         (e.subjects || []).forEach((s: any) => {
@@ -422,7 +1107,6 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
         });
       });
       const subjectList = Array.from(uniqueSubjects.values());
-      setSubjects(subjectList);
 
       // Build cross-term paired subject mapping by normalized subject name (childKey -> parentKey)
       const childKeyToParentKey = new Map<string, string>();
@@ -455,12 +1139,7 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
         });
       });
 
-      const roundOne = (n: number) => Math.round(n * 10) / 10;
-      const formatCleanMark = (n: number) => {
-        const r = roundOne(n);
-        return Number.isInteger(r) ? String(r) : r.toFixed(1);
-      };
-      const resolvedClassName = classes.find(c => c.id === result.class_id)?.class_name || '';
+      // (roundOne, formatCleanMark, resolvedClassName defined above in computeFinalResultDataset)
 
       // Calculate for each student
       const processed = students.map(student => {
@@ -874,6 +1553,7 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
         subjectList.forEach(sub => {
           if (std.subjectDetails?.[sub]) {
             std.subjectDetails[sub].class_highest = subjectHighestMap[sub] ?? '-';
+            std.subjectDetails[sub].max_no = subjectHighestMap[sub] ?? '-';
           }
         });
       });
@@ -972,26 +1652,61 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
         return { ...p, rank: currentRank };
       });
 
+      return { ranked, subjectList };
+  };
+
+  const calculateResult = async (result: FinalResult) => {
+    setResultLoading(true);
+    try {
+      if (!madrasah) throw new Error('Institution not found');
+      const { data: instRes } = await supabase
+        .from('institutions')
+        .select('config_json')
+        .eq('id', madrasah.id)
+        .single();
+      const currentConfig = instRes?.config_json || madrasah.config_json || {};
+
+      const { ranked, subjectList } = await computeFinalResultDataset(
+        result,
+        currentConfig,
+        results,
+        new Set<string>()
+      );
+
+      setSubjects(subjectList);
+
       // Attach any saved smart remarks for this final result
-      const savedRemarksForExam = (madrasah?.config_json as any)?.smart_remarks?.[result.id] || {};
+      const savedRemarksForExam = currentConfig?.smart_remarks?.[result.id] || {};
       if (savedRemarksForExam && Object.keys(savedRemarksForExam).length > 0) {
         setRemarksMap(savedRemarksForExam);
       }
 
-      const rankedWithRemarks = ranked.map(p => {
+      // Attach attendanceDays for single-tier Final Results too if not already populated (for Landscape Progress Report)
+      let attDaysFallback: Record<string, { present: number; total: number }> = {};
+      if (ranked.length > 0 && !ranked[0]?.attendanceDays) {
+        const sIds = ranked.map((s) => String(s.id)).filter(Boolean);
+        attDaysFallback = await fetchAttendanceDaysMap(
+          sIds,
+          result.class_id,
+          (result as any).academic_year_id || activeYear?.id || currentConfig?.active_academic_year_id || null
+        );
+      }
+
+      const finalRows = ranked.map((p) => {
         const r = savedRemarksForExam[p.student_id] || savedRemarksForExam[p.id];
+        const days = p.attendanceDays || attDaysFallback[String(p.id)] || null;
         return {
           ...p,
+          attendanceDays: days,
           smart_remarks: r?.full_remark_bn || r?.full_remark_en || p.smart_remarks,
-          teacher_remarks: r?.full_remark_bn || r?.full_remark_en || p.teacher_remarks
+          teacher_remarks: r?.full_remark_bn || r?.full_remark_en || p.teacher_remarks,
         };
       });
-      
-      setCalculatedData(rankedWithRemarks);
 
-    } catch (error) {
+      setCalculatedData(finalRows);
+    } catch (error: any) {
       console.error(error);
-      alert('Error calculating results');
+      alert(error?.message || 'Error calculating results');
     }
     setResultLoading(false);
   };
@@ -1033,12 +1748,79 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
     }
   };
 
+  const handleDownloadCompositeProgressReport = async (
+    student: any,
+    downloadLang: 'en' | 'bn' = lang
+  ) => {
+    if (!viewResult || !madrasah) return;
+    setIsDownloading(true);
+    setDownloadProgress(0);
+    try {
+      const className = classes.find(c => c.id === viewResult.class_id)?.class_name || '';
+      await generateCompositeProgressReportPDF(
+        student,
+        viewResult.title,
+        subjects,
+        madrasah,
+        downloadLang,
+        (p) => setDownloadProgress(p),
+        {
+          classId: viewResult.class_id,
+          className,
+          academicYear: activeYear?.year_name || '',
+          nestedMeta: student?.nestedTermBreakdown || null,
+          attendanceDays: student?.attendanceDays || null,
+        }
+      );
+    } catch (error) {
+      console.error('Progress Report Download error:', error);
+      alert('Error downloading Progress Report');
+    } finally {
+      setIsDownloading(false);
+      setDownloadProgress(0);
+    }
+  };
+
+  const handleMassCompositeProgressReport = async (
+    downloadLang: 'en' | 'bn' = lang
+  ) => {
+    if (!viewResult || !madrasah || calculatedData.length === 0) return;
+    setIsDownloading(true);
+    setDownloadProgress(0);
+    try {
+      const className = classes.find(c => c.id === viewResult.class_id)?.class_name || '';
+      await generateMassCompositeProgressReportPDF(
+        calculatedData,
+        viewResult.title,
+        subjects,
+        madrasah,
+        downloadLang,
+        (p) => setDownloadProgress(p),
+        {
+          classId: viewResult.class_id,
+          className,
+          academicYear: activeYear?.year_name || '',
+        }
+      );
+    } catch (error) {
+      console.error('Mass Progress Report Download error:', error);
+      alert('Error downloading Progress Reports');
+    } finally {
+      setIsDownloading(false);
+      setDownloadProgress(0);
+    }
+  };
+
   const handleDownloadIndividualPDF = async (
     student: any,
     downloadLang: 'en' | 'bn' = lang,
     includeTermBreakdown: boolean = marksheetDetailMode === 'detailed'
   ) => {
     if (!viewResult || !madrasah) return;
+    if (marksheetDetailMode === 'composite') {
+      await handleDownloadCompositeProgressReport(student, downloadLang);
+      return;
+    }
 
     setIsDownloading(true);
     setDownloadProgress(0);
@@ -1073,6 +1855,10 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
     includeTermBreakdown: boolean = marksheetDetailMode === 'detailed'
   ) => {
     if (!viewResult || !madrasah || calculatedData.length === 0) return;
+    if (marksheetDetailMode === 'composite') {
+      await handleMassCompositeProgressReport(downloadLang);
+      return;
+    }
 
     setIsDownloading(true);
     setDownloadProgress(0);
@@ -1198,6 +1984,18 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
               >
                 {lang === 'bn' ? 'সংক্ষিপ্ত' : 'Compact'}
               </button>
+              <button
+                type="button"
+                onClick={() => setMarksheetDetailMode('composite')}
+                className={`h-full px-3 rounded-lg transition-all whitespace-nowrap ${
+                  marksheetDetailMode === 'composite'
+                    ? 'bg-emerald-600 text-white shadow-sm'
+                    : (madrasah?.theme === 'dark' ? 'text-slate-300 hover:text-white' : 'text-slate-600 hover:text-slate-900')
+                }`}
+                title="Landscape A4 Composite Progress Report Card"
+              >
+                {lang === 'bn' ? 'প্রোগ্রেস রিপোর্ট' : 'Progress Card'}
+              </button>
             </div>
 
             <button 
@@ -1254,9 +2052,19 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
             visibleResults.map(result => (
               <div key={result.id} className={`${madrasah?.theme === 'dark' ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100'} p-5 rounded-[2rem] border shadow-bubble flex items-center justify-between`}>
                 <div>
-                  <h3 className={`text-lg font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E3A8A]'} font-noto`}>{result.title}</h3>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className={`text-lg font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E3A8A]'} font-noto`}>{result.title}</h3>
+                    {isNestedFinalResult(result) && (
+                      <span className="px-2 py-0.5 rounded-md text-[10px] font-black bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800">
+                        {lang === 'bn' ? 'গ্র্যান্ড ফাইনাল' : 'Grand Final'}
+                      </span>
+                    )}
+                  </div>
                   <p className="text-xs text-slate-400 font-bold mt-1">
-                    {classes.find(c => c.id === result.class_id)?.class_name} • {result.exams?.length} {lang === 'bn' ? 'টি পরীক্ষা' : 'Exams'}
+                    {classes.find(c => c.id === result.class_id)?.class_name} • {result.exams?.length}{' '}
+                    {isNestedFinalResult(result)
+                      ? (lang === 'bn' ? 'টি টার্ম' : 'Terms')
+                      : (lang === 'bn' ? 'টি পরীক্ষা' : 'Exams')}
                   </p>
                 </div>
                 <div className="flex gap-2">
@@ -1501,12 +2309,33 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
                       {lang === 'bn' ? 'শুধু চূড়ান্ত মোট নম্বর ও GPA' : 'Final totals & GPA only'}
                     </div>
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setMarksheetDetailMode('composite')}
+                    className={`p-3 rounded-2xl border text-left transition-all sm:col-span-2 ${
+                      marksheetDetailMode === 'composite'
+                        ? 'border-emerald-600 bg-emerald-50/90 dark:bg-emerald-950/50 text-emerald-900 dark:text-emerald-200 ring-2 ring-emerald-500/20 shadow-sm'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                    }`}
+                  >
+                    <div className="font-black text-xs leading-snug flex items-center justify-between gap-2">
+                      <span>{lang === 'bn' ? 'প্রোগ্রেস রিপোর্ট (ল্যান্ডস্কেপ A4)' : 'Progress Report (Landscape)'}</span>
+                      <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-emerald-600/15 text-emerald-700 dark:text-emerald-300">
+                        A4 Landscape
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 font-bold">
+                      {lang === 'bn'
+                        ? 'টার্মভিত্তিক সাব-কলাম, সর্বোচ্চ নম্বর, SBA চেকলিস্ট ও স্বাক্ষরসহ প্রিন্ট-রেডি কার্ড'
+                        : 'Composite Term table, Max No, Grade Scale, SBA checklist & signatures (1 student/page)'}
+                    </div>
+                  </button>
                 </div>
               </div>
             )}
 
-            {/* Page Layout selection if downloading mass marksheets */}
-            {downloadModalType === 'marksheet' && (
+            {/* Page Layout selection if downloading mass marksheets (portrait formats only) */}
+            {downloadModalType === 'marksheet' && marksheetDetailMode !== 'composite' && (
               <div className="mb-5 space-y-2 text-left">
                 <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest block px-1">
                   {lang === 'bn' ? '২. পেইজ ফরমেট নির্বাচন (Page Format)' : '2. Select Page Format'}
@@ -1631,89 +2460,260 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
 
               {selectedClassId && (
                 <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-1 block">
-                      {lang === 'bn' ? 'পরীক্ষা ও ওয়েটেজ (Weightage) সিলেক্ট করুন' : 'Select Exams & Weights'}
-                    </label>
+                  {/* 2-Tab Source Toggle: Raw Exams vs Saved Term Final Results */}
+                  <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (createSourceTab !== 'exams') {
+                          setCreateSourceTab('exams');
+                          setSelectedExams([]);
+                        }
+                      }}
+                      className={`py-2 px-2 rounded-xl text-[11px] font-black transition-all ${
+                        createSourceTab === 'exams'
+                          ? 'bg-white dark:bg-slate-900 text-[#2563EB] dark:text-blue-400 shadow-sm'
+                          : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      {lang === 'bn' ? 'সাধারণ পরীক্ষা (Exams)' : 'Exams'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (createSourceTab !== 'final_results') {
+                          setCreateSourceTab('final_results');
+                          setSelectedExams([]);
+                        }
+                      }}
+                      className={`py-2 px-2 rounded-xl text-[11px] font-black transition-all ${
+                        createSourceTab === 'final_results'
+                          ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-sm'
+                          : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      {lang === 'bn' ? 'টার্ম ফাইনাল রেজাল্ট' : 'Combine Saved Terms'}
+                    </button>
                   </div>
 
-                  {/* Preset Shortcuts */}
-                  <div className="p-3 bg-blue-50/70 dark:bg-slate-800/80 rounded-2xl border border-blue-100 dark:border-slate-700 space-y-2">
-                    <div className="flex items-center gap-1.5 text-xs font-black text-[#2563EB] dark:text-blue-400">
-                      <Sparkles size={14} />
-                      <span>{lang === 'bn' ? 'দ্রুত ওয়েটেজ সেটআপ (Quick Presets):' : 'Quick Weightage Presets:'}</span>
-                    </div>
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => applyPreset('20_20_60')}
-                        className="py-2 px-2 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl font-bold text-xs hover:border-blue-400 hover:text-blue-600 active:scale-95 transition-all text-center"
-                      >
-                        ২০% + ২০% + ৬০%
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => applyPreset('25_25_50')}
-                        className="py-2 px-2 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl font-bold text-xs hover:border-blue-400 hover:text-blue-600 active:scale-95 transition-all text-center"
-                      >
-                        ২৫% + ২৫% + ৫০%
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => applyPreset('50_50')}
-                        className="py-2 px-2 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl font-bold text-xs hover:border-blue-400 hover:text-blue-600 active:scale-95 transition-all text-center"
-                      >
-                        ৫০% + ৫০%
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => applyPreset('equal')}
-                        className="py-2 px-2 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl font-bold text-xs hover:border-blue-400 hover:text-blue-600 active:scale-95 transition-all text-center"
-                      >
-                        {lang === 'bn' ? 'সমান ভাগে' : 'Equal Shares'}
-                      </button>
-                    </div>
-                  </div>
+                  {createSourceTab === 'exams' ? (
+                    <>
+                      <div className="flex items-center justify-between">
+                        <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-1 block">
+                          {lang === 'bn' ? 'পরীক্ষা ও ওয়েটেজ (Weightage) সিলেক্ট করুন' : 'Select Exams & Weights'}
+                        </label>
+                      </div>
 
-                  {availableExams.map(exam => {
-                    const isSelected = selectedExams.some(e => e.examId === exam.id);
-                    const weight = selectedExams.find(e => e.examId === exam.id)?.weight || 0;
-
-                    return (
-                      <div key={exam.id} className={`p-4 rounded-2xl border transition-all ${isSelected ? (madrasah?.theme === 'dark' ? 'bg-blue-500/10 border-blue-500/20' : 'bg-blue-50 border-blue-200') : (madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700' : 'bg-slate-50 border-slate-100')}`}>
-                        <div className="flex items-center justify-between mb-2">
-                          <span className={`font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E3A8A]'} text-sm`}>{exam.exam_name}</span>
-                          <button 
-                            onClick={() => {
-                              if (isSelected) {
-                                setSelectedExams(selectedExams.filter(e => e.examId !== exam.id));
-                              } else {
-                                setSelectedExams([...selectedExams, { examId: exam.id, weight: 0 }]);
-                              }
-                            }}
-                            className={`w-6 h-6 rounded-lg flex items-center justify-center border ${isSelected ? 'bg-[#2563EB] border-[#2563EB] text-white' : (madrasah?.theme === 'dark' ? 'bg-slate-700 border-slate-600 text-transparent' : 'bg-white border-slate-200 text-transparent')}`}
+                      {/* Preset Shortcuts */}
+                      <div className="p-3 bg-blue-50/70 dark:bg-slate-800/80 rounded-2xl border border-blue-100 dark:border-slate-700 space-y-2">
+                        <div className="flex items-center gap-1.5 text-xs font-black text-[#2563EB] dark:text-blue-400">
+                          <Sparkles size={14} />
+                          <span>{lang === 'bn' ? 'দ্রুত ওয়েটেজ সেটআপ (Quick Presets):' : 'Quick Weightage Presets:'}</span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => applyPreset('ct10_mt20_term70')}
+                            className="col-span-2 py-2 px-2 bg-white dark:bg-slate-900 text-[#2563EB] dark:text-blue-300 border border-blue-200 dark:border-blue-800 rounded-xl font-black text-xs hover:border-blue-500 active:scale-95 transition-all text-center"
                           >
-                            <Check size={14} />
+                            CT 10% + MT 20% + Term 70%
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => applyPreset('20_20_60')}
+                            className="py-2 px-2 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl font-bold text-xs hover:border-blue-400 hover:text-blue-600 active:scale-95 transition-all text-center"
+                          >
+                            ২০% + ২০% + ৬০%
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => applyPreset('25_25_50')}
+                            className="py-2 px-2 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl font-bold text-xs hover:border-blue-400 hover:text-blue-600 active:scale-95 transition-all text-center"
+                          >
+                            ২৫% + ২৫% + ৫০%
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => applyPreset('50_50')}
+                            className="py-2 px-2 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl font-bold text-xs hover:border-blue-400 hover:text-blue-600 active:scale-95 transition-all text-center"
+                          >
+                            ৫০% + ৫০%
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => applyPreset('equal')}
+                            className="py-2 px-2 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl font-bold text-xs hover:border-blue-400 hover:text-blue-600 active:scale-95 transition-all text-center"
+                          >
+                            {lang === 'bn' ? 'সমান ভাগে' : 'Equal Shares'}
                           </button>
                         </div>
-                        {isSelected && (
-                          <div className="flex items-center gap-2">
-                            <input 
-                              type="number" 
-                              className={`w-20 h-8 ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-white border-blue-200 text-[#1E293B]'} rounded-lg px-2 font-black text-xs outline-none border text-center`} 
-                              placeholder="0"
-                              value={weight || ''}
-                              onChange={e => {
-                                const val = parseFloat(e.target.value) || 0;
-                                setSelectedExams(selectedExams.map(ex => ex.examId === exam.id ? { ...ex, weight: val } : ex));
-                              }}
-                            />
-                            <span className="text-xs font-black text-blue-400">% Weight</span>
-                          </div>
-                        )}
                       </div>
-                    );
-                  })}
+
+                      {availableExams.map(exam => {
+                        const isSelected = selectedExams.some(e => e.examId === exam.id && e.sourceType !== 'final_result');
+                        const weight = selectedExams.find(e => e.examId === exam.id && e.sourceType !== 'final_result')?.weight || 0;
+
+                        return (
+                          <div key={exam.id} className={`p-4 rounded-2xl border transition-all ${isSelected ? (madrasah?.theme === 'dark' ? 'bg-blue-500/10 border-blue-500/20' : 'bg-blue-50 border-blue-200') : (madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700' : 'bg-slate-50 border-slate-100')}`}>
+                            <div className="flex items-center justify-between mb-2">
+                              <span className={`font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E3A8A]'} text-sm`}>{exam.exam_name}</span>
+                              <button 
+                                type="button"
+                                onClick={() => {
+                                  if (isSelected) {
+                                    setSelectedExams(selectedExams.filter(e => !(e.examId === exam.id && e.sourceType !== 'final_result')));
+                                  } else {
+                                    setSelectedExams([...selectedExams, { examId: exam.id, weight: 0, sourceType: 'exam', examName: exam.exam_name }]);
+                                  }
+                                }}
+                                className={`w-6 h-6 rounded-lg flex items-center justify-center border ${isSelected ? 'bg-[#2563EB] border-[#2563EB] text-white' : (madrasah?.theme === 'dark' ? 'bg-slate-700 border-slate-600 text-transparent' : 'bg-white border-slate-200 text-transparent')}`}
+                              >
+                                <Check size={14} />
+                              </button>
+                            </div>
+                            {isSelected && (
+                              <div className="flex items-center gap-2">
+                                <input 
+                                  type="number" 
+                                  className={`w-20 h-8 ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-white border-blue-200 text-[#1E293B]'} rounded-lg px-2 font-black text-xs outline-none border text-center`} 
+                                  placeholder="0"
+                                  value={weight || ''}
+                                  onChange={e => {
+                                    const val = parseFloat(e.target.value) || 0;
+                                    setSelectedExams(selectedExams.map(ex => ex.examId === exam.id && ex.sourceType !== 'final_result' ? { ...ex, weight: val } : ex));
+                                  }}
+                                />
+                                <span className="text-xs font-black text-blue-400">% Weight</span>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </>
+                  ) : (
+                    <>
+                      <div className="flex items-center justify-between">
+                        <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-1 block">
+                          {lang === 'bn' ? 'সংরক্ষিত টার্ম ফাইনাল রেজাল্ট সিলেক্ট করুন' : 'Select Saved Term Finals'}
+                        </label>
+                      </div>
+
+                      {/* Nested Grand Final Presets */}
+                      <div className="p-3 bg-emerald-50/70 dark:bg-emerald-950/30 rounded-2xl border border-emerald-100 dark:border-emerald-900 space-y-2">
+                        <div className="flex items-center gap-1.5 text-xs font-black text-emerald-700 dark:text-emerald-400">
+                          <Sparkles size={14} />
+                          <span>{lang === 'bn' ? 'গ্র্যান্ড ফাইনাল প্রিসেট:' : 'Grand Final Presets:'}</span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => applyNestedTermPreset('25_25_50')}
+                            className="py-2 px-2 bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 rounded-xl font-black text-xs hover:border-emerald-500 active:scale-95 transition-all text-center"
+                          >
+                            25% + 25% + 50%
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => applyNestedTermPreset('50_50')}
+                            className="py-2 px-2 bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 rounded-xl font-black text-xs hover:border-emerald-500 active:scale-95 transition-all text-center"
+                          >
+                            50% + 50%
+                          </button>
+                        </div>
+                      </div>
+
+                      {availableChildFinalResults.length === 0 ? (
+                        <div className="p-4 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 text-center text-xs font-bold text-slate-400">
+                          {lang === 'bn'
+                            ? 'এই শ্রেণির জন্য কোনো পূর্ববর্তী ফাইনাল রেজাল্ট পাওয়া যায়নি। আগে টার্ম ফাইনাল তৈরি করুন।'
+                            : 'No saved Final Results found for this class yet. Create term finals first.'}
+                        </div>
+                      ) : (
+                        availableChildFinalResults.map((fr) => {
+                          const isSelected = selectedExams.some(
+                            (e) => e.sourceType === 'final_result' && (e.finalResultId === fr.id || e.examId === fr.id)
+                          );
+                          const weight =
+                            selectedExams.find(
+                              (e) => e.sourceType === 'final_result' && (e.finalResultId === fr.id || e.examId === fr.id)
+                            )?.weight || 0;
+
+                          return (
+                            <div
+                              key={fr.id}
+                              className={`p-4 rounded-2xl border transition-all ${
+                                isSelected
+                                  ? (madrasah?.theme === 'dark' ? 'bg-emerald-500/10 border-emerald-500/30' : 'bg-emerald-50 border-emerald-200')
+                                  : (madrasah?.theme === 'dark' ? 'bg-slate-800/50 border-slate-700' : 'bg-slate-50 border-slate-100')
+                              }`}
+                            >
+                              <div className="flex items-center justify-between mb-1.5">
+                                <div>
+                                  <span className={`font-black ${madrasah?.theme === 'dark' ? 'text-white' : 'text-[#1E3A8A]'} text-sm block`}>
+                                    {fr.title}
+                                  </span>
+                                  <span className="text-[10px] font-bold text-slate-400">
+                                    {fr.exams?.length || 0} {lang === 'bn' ? 'টি পরীক্ষা' : 'exams'}
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (isSelected) {
+                                      setSelectedExams(
+                                        selectedExams.filter(
+                                          (e) => !(e.sourceType === 'final_result' && (e.finalResultId === fr.id || e.examId === fr.id))
+                                        )
+                                      );
+                                    } else {
+                                      setSelectedExams([
+                                        ...selectedExams,
+                                        {
+                                          examId: fr.id,
+                                          finalResultId: fr.id,
+                                          sourceType: 'final_result',
+                                          examName: fr.title,
+                                          weight: 0,
+                                        },
+                                      ]);
+                                    }
+                                  }}
+                                  className={`w-6 h-6 rounded-lg flex items-center justify-center border ${
+                                    isSelected
+                                      ? 'bg-emerald-600 border-emerald-600 text-white'
+                                      : (madrasah?.theme === 'dark' ? 'bg-slate-700 border-slate-600 text-transparent' : 'bg-white border-slate-200 text-transparent')
+                                  }`}
+                                >
+                                  <Check size={14} />
+                                </button>
+                              </div>
+                              {isSelected && (
+                                <div className="flex items-center gap-2 mt-2">
+                                  <input
+                                    type="number"
+                                    className={`w-20 h-8 ${madrasah?.theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-white border-emerald-200 text-[#1E293B]'} rounded-lg px-2 font-black text-xs outline-none border text-center`}
+                                    placeholder="0"
+                                    value={weight || ''}
+                                    onChange={(e) => {
+                                      const val = parseFloat(e.target.value) || 0;
+                                      setSelectedExams(
+                                        selectedExams.map((ex) =>
+                                          ex.sourceType === 'final_result' && (ex.finalResultId === fr.id || ex.examId === fr.id)
+                                            ? { ...ex, weight: val }
+                                            : ex
+                                        )
+                                      );
+                                    }}
+                                  />
+                                  <span className="text-xs font-black text-emerald-500">% Weight</span>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })
+                      )}
+                    </>
+                  )}
                   
                   <div className="flex items-center justify-between px-2 pt-2">
                     <span className="text-xs font-black text-slate-400">Total Weight:</span>

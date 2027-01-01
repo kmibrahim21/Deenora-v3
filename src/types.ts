@@ -649,6 +649,9 @@ export interface FinalResultExam {
   exam_id: string;
   weight: number;
   exam?: Exam;
+  sourceType?: 'exam' | 'final_result';
+  finalResultId?: string;
+  examName?: string;
 }
 
 export interface AcademicYear {
