@@ -124,6 +124,31 @@ export default function Messages({
   const [editingItem, setEditingItem] = useState<any>(null);
   const messagesCountRef = React.useRef(0);
   messagesCountRef.current = messages.length;
+  const rawMessagesRef = React.useRef<any[]>([]);
+  const [isUploadingAttachment, setIsUploadingAttachment] = useState(false);
+  const [hasMoreMessages, setHasMoreMessages] = useState(false);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const [toastMessage, setToastMessage] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
+  const toastTimerRef = React.useRef<number | null>(null);
+
+  const showToast = (message: string, type: 'success' | 'error' | 'info' = 'success') => {
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    setToastMessage({ type, message });
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastMessage(null);
+      toastTimerRef.current = null;
+    }, 3000);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
   
   const userRole = String(profile?.role || '').toLowerCase();
   const isTeacherUser = userRole === 'teacher';
@@ -158,7 +183,7 @@ export default function Messages({
       await generateMessagePDF(madrasah, msg, lang);
     } catch (error) {
       console.error('Error generating PDF:', error);
-      alert(lang === 'bn' ? 'পিডিএফ তৈরি করতে সমস্যা হয়েছে' : 'Failed to generate PDF');
+      showToast(lang === 'bn' ? 'পিডিএফ তৈরি করতে সমস্যা হয়েছে' : 'Failed to generate PDF', 'error');
     } finally {
       setIsDownloading(null);
     }
@@ -487,6 +512,7 @@ export default function Messages({
 
   const MESSAGE_COLUMNS = 'id, institution_id, title, message, class_name, sender_name, created_at, updated_at';
   const MESSAGES_CACHE_TTL_MS = 3 * 60 * 1000; // 3 minutes SWR cache
+  const MESSAGES_PAGE_SIZE = 80;
 
   const filterVisibleMessages = (rows: any[] | null | undefined) => {
     const list = Array.isArray(rows) ? rows : [];
@@ -496,6 +522,45 @@ export default function Messages({
       if (canManageFeedback) return true;
       return cls !== '__PARENT_FEEDBACK__';
     });
+  };
+
+  const applyLocalMessagesUpdate = (updater: (prev: any[]) => any[]) => {
+    const nextList = updater(rawMessagesRef.current);
+    rawMessagesRef.current = nextList;
+    setMessages(filterVisibleMessages(nextList));
+    if (madrasah?.id) {
+      requestManager.setManualCache(`fetch:messages:messages:${madrasah.id}`, nextList);
+    }
+  };
+
+  const loadMoreMessages = async () => {
+    if (!madrasah?.id || isLoadingMore || !hasMoreMessages) return;
+    setIsLoadingMore(true);
+    try {
+      const offset = rawMessagesRef.current.length;
+      const { data, error } = await supabase
+        .from('messages')
+        .select(MESSAGE_COLUMNS)
+        .eq('institution_id', madrasah.id)
+        .is('conversation_id', null)
+        .order('created_at', { ascending: false })
+        .range(offset, offset + MESSAGES_PAGE_SIZE - 1);
+      if (error) throw error;
+      const moreRows = Array.isArray(data) ? data : [];
+      if (moreRows.length > 0) {
+        applyLocalMessagesUpdate((prev) => {
+          const existingIds = new Set(prev.map((m) => m.id));
+          const uniqueNew = moreRows.filter((m) => !existingIds.has(m.id));
+          return [...prev, ...uniqueNew];
+        });
+      }
+      setHasMoreMessages(moreRows.length >= MESSAGES_PAGE_SIZE);
+    } catch (err: any) {
+      console.error('Load more messages error:', err);
+      showToast('পুরনো তথ্য লোড করতে সমস্যা হয়েছে।', 'error');
+    } finally {
+      setIsLoadingMore(false);
+    }
   };
 
   const fetchFeedbackData = async (forceRefresh = false) => {
@@ -553,7 +618,7 @@ export default function Messages({
               .eq('institution_id', madrasah.id)
               .is('conversation_id', null)
               .order('created_at', { ascending: false })
-              .limit(200),
+              .limit(MESSAGES_PAGE_SIZE),
           `messages:${madrasah.id}`,
           MESSAGES_CACHE_TTL_MS
         )
@@ -572,7 +637,10 @@ export default function Messages({
         });
       }
 
-      setMessages(filterVisibleMessages(historyResult.data));
+      const fetchedRows = Array.isArray(historyResult.data) ? historyResult.data : [];
+      rawMessagesRef.current = fetchedRows;
+      setMessages(filterVisibleMessages(fetchedRows));
+      setHasMoreMessages(fetchedRows.length >= MESSAGES_PAGE_SIZE);
 
       if (forceRefresh && canManageFeedback && (activeTab === 'feedback' || feedbackLoaded)) {
         fetchFeedbackData(true);
@@ -590,8 +658,10 @@ export default function Messages({
 
     // Subscribe to background SWR revalidation updates for messages
     const unsubMessages = requestManager.subscribe(`fetch:messages:messages:${madrasah.id}`, (result) => {
-      if (Array.isArray(result?.data)) {
+      if (Array.isArray(result?.data) && result.data !== rawMessagesRef.current) {
+        rawMessagesRef.current = result.data;
         setMessages(filterVisibleMessages(result.data));
+        setHasMoreMessages(result.data.length >= MESSAGES_PAGE_SIZE);
       }
     });
     const unsubFeedback = requestManager.subscribe(`fetch:messages:messages:${madrasah.id}:feedback`, (result) => {
@@ -680,32 +750,41 @@ export default function Messages({
 
   const confirmDelete = async () => {
     if (!deletingId) return;
+    const targetId = deletingId;
     setIsSubmitting(true);
     try {
-      const { error } = await supabase.from('messages').delete().eq('id', deletingId);
+      const { error } = await supabase.from('messages').delete().eq('id', targetId);
       if (error) throw error;
-      await fetchData(true);
+      applyLocalMessagesUpdate((prev) => prev.filter((m) => m.id !== targetId));
+      sessionStorage.removeItem(`messages_cache_${madrasah?.id}`);
       setShowDeleteModal(false);
       setDeletingId(null);
+      showToast('সফলভাবে মুছে ফেলা হয়েছে!');
     } catch (err) {
       console.error(err);
-      alert('মুছে ফেলতে সমস্যা হয়েছে');
+      showToast('মুছে ফেলতে সমস্যা হয়েছে', 'error');
     } finally {
       setIsSubmitting(false);
     }
   };
 
   const handleStatusToggle = async (msg: any) => {
-    if(!msg.parsedMessage) return;
+    if (!msg.parsedMessage) return;
+    const prevRaw = rawMessagesRef.current;
     try {
       const newStatus = msg.parsedMessage.status === 'completed' ? 'pending' : 'completed';
       const newPayload = { ...msg.parsedMessage, status: newStatus };
+      const stringified = JSON.stringify(newPayload);
+      applyLocalMessagesUpdate((prev) =>
+        prev.map((m) => (m.id === msg.id ? { ...m, message: stringified, updated_at: new Date().toISOString() } : m))
+      );
       await OfflineService.safeUpdate('messages', msg.id, {
-        message: JSON.stringify(newPayload)
+        message: stringified
       });
-      fetchData(true);
     } catch (err) {
       console.error(err);
+      applyLocalMessagesUpdate(() => prevRaw);
+      showToast('স্ট্যাটাস আপডেট করতে সমস্যা হয়েছে', 'error');
     }
   };
 
@@ -716,7 +795,7 @@ export default function Messages({
   ) => {
     const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SpeechRecognition) {
-      alert('আপনার ব্রাউজার বা ডিভাইসে ভয়েস ইনপুট সমর্থিত নয়। অনুগ্রহ করে টাইপ করুন বা ক্রোম ব্যবহার করুন।');
+      showToast('আপনার ব্রাউজার বা ডিভাইসে ভয়েস ইনপুট সমর্থিত নয়। অনুগ্রহ করে টাইপ করুন বা ক্রোম ব্যবহার করুন।', 'error');
       return;
     }
     try {
@@ -738,40 +817,137 @@ export default function Messages({
     }
   };
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (!files || files.length === 0) return;
-    for (let i = 0; i < files.length; i++) {
-      const file = files[i];
-      const isPdf = file.type === 'application/pdf' || file.name.endsWith('.pdf');
-      const isImg = file.type.startsWith('image/');
-      if (!isPdf && !isImg) {
-        alert('শুধুমাত্র ছবি (JPG, PNG) বা PDF ফাইল আপলোড করতে পারবেন।');
-        continue;
-      }
-      if (file.size > 10 * 1024 * 1024) {
-        alert('ফাইল সাইজ ১০ মেগাবাইটের বেশি হতে পারবে না।');
-        continue;
-      }
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        const url = event.target?.result as string;
-        if (url) {
-          setDiaryAttachments(prev => [...prev, { url, name: file.name, type: isPdf ? 'pdf' : 'image' }]);
+  const compressImageToBlob = (file: File, maxDim = 1280, quality = 0.78): Promise<Blob> => {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      const objectUrl = URL.createObjectURL(file);
+      img.onload = () => {
+        URL.revokeObjectURL(objectUrl);
+        let { width, height } = img;
+        if (width > maxDim || height > maxDim) {
+          if (width >= height) {
+            height = Math.round((height * maxDim) / width);
+            width = maxDim;
+          } else {
+            width = Math.round((width * maxDim) / height);
+            height = maxDim;
+          }
         }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Canvas context unavailable'));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        canvas.toBlob(
+          (blob) => {
+            if (blob) resolve(blob);
+            else reject(new Error('Image compression failed'));
+          },
+          'image/jpeg',
+          quality
+        );
       };
-      reader.readAsDataURL(file);
+      img.onerror = () => {
+        URL.revokeObjectURL(objectUrl);
+        reject(new Error('Failed to read image'));
+      };
+      img.src = objectUrl;
+    });
+  };
+
+  const blobToDataUrl = (blob: Blob): Promise<string> => {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result as string);
+      reader.onerror = () => reject(new Error('Failed to read file'));
+      reader.readAsDataURL(blob);
+    });
+  };
+
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files ? Array.from(e.target.files) : [];
+    e.target.value = '';
+    if (files.length === 0) return;
+
+    setIsUploadingAttachment(true);
+    try {
+      for (const file of files) {
+        const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+        const isImg = file.type.startsWith('image/');
+        if (!isPdf && !isImg) {
+          showToast('শুধুমাত্র ছবি (JPG, PNG) বা PDF ফাইল আপলোড করতে পারবেন।', 'error');
+          continue;
+        }
+        if (file.size > 10 * 1024 * 1024) {
+          showToast('ফাইল সাইজ ১০ মেগাবাইটের বেশি হতে পারবে না।', 'error');
+          continue;
+        }
+
+        let uploadBlob: Blob = file;
+        let contentType = isPdf ? 'application/pdf' : (file.type || 'image/jpeg');
+        let safeBaseName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+
+        if (isImg) {
+          try {
+            uploadBlob = await compressImageToBlob(file, 1280, 0.78);
+            contentType = 'image/jpeg';
+            safeBaseName = safeBaseName.replace(/\.[^.]+$/, '') + '.jpg';
+          } catch (compressErr) {
+            console.warn('Image compression failed, using original file:', compressErr);
+          }
+        }
+
+        const storagePath = `diary-attachments/${madrasah?.id || 'common'}/${Date.now()}_${safeBaseName}`;
+        let uploadedUrl = '';
+
+        try {
+          const { error: uploadError } = await supabase.storage
+            .from('madrasah-assets')
+            .upload(storagePath, uploadBlob, {
+              contentType,
+              cacheControl: '31536000',
+              upsert: false
+            });
+          if (uploadError) throw uploadError;
+          const { data: publicData } = supabase.storage.from('madrasah-assets').getPublicUrl(storagePath);
+          uploadedUrl = publicData?.publicUrl || '';
+        } catch (storageErr) {
+          console.warn('Storage upload failed:', storageErr);
+          if (uploadBlob.size < 400 * 1024) {
+            try {
+              uploadedUrl = await blobToDataUrl(uploadBlob);
+            } catch {
+              uploadedUrl = '';
+            }
+          } else {
+            showToast(`"${file.name}" আপলোড করতে সমস্যা হয়েছে। দয়া করে আবার চেষ্টা করুন।`, 'error');
+            continue;
+          }
+        }
+
+        if (uploadedUrl) {
+          setDiaryAttachments(prev => [...prev, { url: uploadedUrl, name: file.name, type: isPdf ? 'pdf' : 'image' }]);
+        } else {
+          showToast(`"${file.name}" আপলোড করা যায়নি।`, 'error');
+        }
+      }
+    } finally {
+      setIsUploadingAttachment(false);
     }
   };
 
   const handleCopyYesterdayDiary = () => {
     if (!selectedClass) {
-      alert('অনুগ্রহ করে আগে শ্রেণী নির্বাচন করুন।');
+      showToast('অনুগ্রহ করে আগে শ্রেণী নির্বাচন করুন।', 'error');
       return;
     }
     const latest = messages.find(m => m.class_name === selectedClass);
     if (!latest) {
-      alert('এই শ্রেণীর জন্য পূর্বে পাঠানো কোনো ডায়েরি পাওয়া যায়নি।');
+      showToast('এই শ্রেণীর জন্য পূর্বে পাঠানো কোনো ডায়েরি পাওয়া যায়নি।', 'info');
       return;
     }
     try {
@@ -781,14 +957,16 @@ export default function Messages({
       }
       if (parsed.note) setDiaryNote(parsed.note);
       if (parsed.attachments) setDiaryAttachments(parsed.attachments);
-      alert('পূর্বের ডায়েরির তথ্য সফলভাবে কপি করা হয়েছে!');
+      showToast('পূর্বের ডায়েরির তথ্য সফলভাবে কপি করা হয়েছে!');
     } catch (e) {
-      alert('ডায়েরি কপি করতে সমস্যা হয়েছে।');
+      showToast('ডায়েরি কপি করতে সমস্যা হয়েছে।', 'error');
     }
   };
 
-  const submitMessage = async (e?: React.FormEvent, isDraft = false) => {
+  const submitMessage = async (e?: React.FormEvent, isDraft = false, overrideEditingItem?: any) => {
     if (e && e.preventDefault) e.preventDefault();
+
+    const activeEditingItem = overrideEditingItem ?? editingItem;
     
     // Determine which payload to use: New structured diary or standard message
     const isNewDiary = diarySubView === 'editor';
@@ -798,9 +976,9 @@ export default function Messages({
     const effectiveClass = selectedClass || (classes.length > 0 ? classes[0].class_name : '') || localStorage.getItem('deenora_last_selected_class') || '';
 
     if (isNewDiary) {
-      if (!effectiveClass || !effectiveSubject) return alert('শ্রেণি এবং বিষয় নির্বাচন করুন।');
+      if (!effectiveClass || !effectiveSubject) return showToast('শ্রেণি এবং বিষয় নির্বাচন করুন।', 'error');
     } else {
-      if (!effectiveClass || !title) return alert('অনুগ্রহ করে আবশ্যক তথ্যগুলো দিন।');
+      if (!effectiveClass || !title) return showToast('অনুগ্রহ করে আবশ্যক তথ্যগুলো দিন।', 'error');
     }
 
     setIsSubmitting(true);
@@ -833,7 +1011,7 @@ export default function Messages({
       }
       
       // Check for existing diary for same class, date & subject (for new diary v2)
-      if (!editingItem && !isDraft && isNewDiary) {
+      if (!activeEditingItem && !isDraft && isNewDiary) {
         const existing = messages.find(m => {
           try {
             const p = typeof m.message === 'string' ? JSON.parse(m.message) : m.message;
@@ -850,10 +1028,7 @@ export default function Messages({
           setConfirmAction(() => () => {
             setEditingItem(existing);
             setShowConfirmModal(false);
-            // Re-trigger submit with the now set editingItem
-            setTimeout(() => {
-              submitMessage(undefined, isDraft);
-            }, 100);
+            submitMessage(undefined, isDraft, existing);
           });
           setShowConfirmModal(true);
           setIsSubmitting(false);
@@ -868,33 +1043,36 @@ export default function Messages({
         } catch(e) { return false; }
       });
 
-      if (editingItem || (isNewDiary && !editingItem && existingRecord)) {
-        // Resolve ID if we found a duplicate
-        const targetId = editingItem?.id || existingRecord?.id;
-
-        const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
-        const res = await fetch('/api/messages', {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            id: targetId,
-            class_name: effectiveClass,
-            title: finalTitle,
-            message: payload,
-            sender_name: profile?.name || 'Teacher'
-          })
-        });
-        const result = await res.json();
-        if (!res.ok || !result.success) throw new Error(result.message || 'ডায়েরি আপডেট করতে সমস্যা হয়েছে।');
-      } else {
-        const { error } = await supabase.from('messages').insert({
-          institution_id: madrasah?.id,
+      if (activeEditingItem || (isNewDiary && !activeEditingItem && existingRecord)) {
+        const targetId = activeEditingItem?.id || existingRecord?.id;
+        const updatedRow = await updateMessageRecord({
+          id: targetId,
           class_name: effectiveClass,
           title: finalTitle,
-          message: JSON.stringify(payload),
+          message: payload,
           sender_name: profile?.name || 'Teacher'
         });
+        if (updatedRow) {
+          applyLocalMessagesUpdate((prev) =>
+            prev.map((m) => (m.id === updatedRow.id ? { ...m, ...updatedRow } : m))
+          );
+        }
+      } else {
+        const { data: insertedRow, error } = await supabase
+          .from('messages')
+          .insert({
+            institution_id: madrasah?.id,
+            class_name: effectiveClass,
+            title: finalTitle,
+            message: JSON.stringify(payload),
+            sender_name: profile?.name || 'Teacher'
+          })
+          .select(MESSAGE_COLUMNS)
+          .single();
         if (error) throw error;
+        if (insertedRow) {
+          applyLocalMessagesUpdate((prev) => [insertedRow, ...prev.filter((m) => m.id !== insertedRow.id)]);
+        }
         
         if (!isDraft && !isNewDiary) {
           pushToParents({
@@ -910,20 +1088,19 @@ export default function Messages({
       setDiarySubView('overview');
       setEditingItem(null);
       resetDiaryForm();
-      await fetchData(true);
       if (isNewDiary) {
-        alert('বিষয়টির ডায়েরি সংরক্ষিত হয়েছে! সকল বিষয়ের ডায়েরি লেখা শেষে তালিকার উপরের "ডায়েরি প্রকাশ করুন" বাটনে চাপুন।');
+        showToast('বিষয়টির ডায়েরি সংরক্ষিত হয়েছে! লেখা শেষে "ডায়েরি প্রকাশ করুন" বাটনে চাপুন।');
       } else {
-        alert('সফলভাবে সংরক্ষিত হয়েছে!');
+        showToast('সফলভাবে সংরক্ষিত হয়েছে!');
       }
     } catch (err: any) {
       console.error('Submit error:', err);
-      alert('তথ্য সংরক্ষণ করতে সমস্যা হয়েছে: ' + (err.message || 'Unknown error'));
+      showToast('তথ্য সংরক্ষণ করতে সমস্যা হয়েছে: ' + (err.message || 'Unknown error'), 'error');
     } finally { setIsSubmitting(false); }
   };
 
   const publishClassDiary = async (targetClass: string, targetDate: string) => {
-    if (!targetClass || !targetDate) return alert('শ্রেণি এবং তারিখ নির্বাচন করুন।');
+    if (!targetClass || !targetDate) return showToast('শ্রেণি এবং তারিখ নির্বাচন করুন।', 'error');
     
     // Find all diary messages for this class and date
     const dayDiaries = messages.filter(m => {
@@ -938,26 +1115,47 @@ export default function Messages({
     });
 
     if (dayDiaries.length === 0) {
-      return alert('এই শ্রেণির জন্য এখনও কোনো বিষয়ের ডায়েরি লেখা হয়নি। আগে কমপক্ষে একটি বিষয়ের ডায়েরি লিখুন।');
+      return showToast('এই শ্রেণির জন্য এখনও কোনো বিষয়ের ডায়েরি লেখা হয়নি। আগে কমপক্ষে একটি বিষয়ের ডায়েরি লিখুন।', 'info');
     }
 
     setIsPublishingDiary(true);
     try {
-      // Ensure all day diaries have status: 'published'
-      for (const diary of dayDiaries) {
+      const toPublish = dayDiaries.filter((diary) => {
         try {
           const p = typeof diary.message === 'string' ? JSON.parse(diary.message) : (diary.message || {});
-          if (p.status !== 'published') {
-            p.status = 'published';
-            await supabase.from('messages').update({
-              message: JSON.stringify(p)
-            }).eq('id', diary.id);
+          return p.status !== 'published';
+        } catch {
+          return false;
+        }
+      });
+
+      const updatedRows = await Promise.all(
+        toPublish.map(async (diary) => {
+          const p = typeof diary.message === 'string' ? JSON.parse(diary.message) : (diary.message || {});
+          const nextPayload = { ...p, status: 'published' };
+          const stringified = JSON.stringify(nextPayload);
+          const { data: updated, error } = await supabase
+            .from('messages')
+            .update({ message: stringified, updated_at: new Date().toISOString() })
+            .eq('id', diary.id)
+            .select(MESSAGE_COLUMNS)
+            .single();
+          if (error) {
+            throw error;
           }
-        } catch (e) {}
+          return updated || { ...diary, message: stringified, updated_at: new Date().toISOString() };
+        })
+      );
+
+      if (updatedRows.length > 0) {
+        const updatedMap = new Map(updatedRows.map((row) => [row.id, row]));
+        applyLocalMessagesUpdate((prev) =>
+          prev.map((m) => (updatedMap.has(m.id) ? { ...m, ...updatedMap.get(m.id) } : m))
+        );
       }
 
-      // Send single consolidated push notification to parents of this class
-      await pushToParents({
+      // Send single consolidated push notification (fire-and-forget)
+      pushToParents({
         institution_id: madrasah?.id,
         class_name: targetClass,
         title: `${getDisplayClassName(targetClass)} - আজকের ডায়েরি`,
@@ -970,11 +1168,10 @@ export default function Messages({
       } catch {}
 
       sessionStorage.removeItem(`messages_cache_${madrasah?.id}`);
-      await fetchData(true);
-      alert(`সফলভাবে ${getDisplayClassName(targetClass)} শ্রেণির মোট ${dayDiaries.length}টি বিষয়ের ডায়েরি সকল অভিভাবকের কাছে প্রকাশ করা হয়েছে!`);
+      showToast(`সফলভাবে ${getDisplayClassName(targetClass)} শ্রেণির মোট ${dayDiaries.length}টি বিষয়ের ডায়েরি প্রকাশ করা হয়েছে!`);
     } catch (err: any) {
       console.error('Publish diary error:', err);
-      alert('ডায়েরি প্রকাশ করতে সমস্যা হয়েছে: ' + (err?.message || 'Unknown error'));
+      showToast('ডায়েরি প্রকাশ করতে সমস্যা হয়েছে: ' + (err?.message || 'Unknown error'), 'error');
     } finally {
       setIsPublishingDiary(false);
     }
@@ -1062,7 +1259,9 @@ export default function Messages({
     class_name: string;
     message: any;
     sender_name: string;
-  }) => {
+  }): Promise<any> => {
+    const stringified = typeof params.message === 'string' ? params.message : JSON.stringify(params.message);
+    const nowIso = new Date().toISOString();
     let apiErrorMessage = '';
     try {
       const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
@@ -1074,7 +1273,16 @@ export default function Messages({
       const contentType = res.headers.get('content-type') || '';
       const result = contentType.includes('application/json') ? await res.json() : null;
       if (res.ok && result?.success) {
-        return;
+        const returnedRow = Array.isArray(result.data) ? result.data[0] : result.data;
+        return returnedRow || {
+          id: params.id,
+          institution_id: madrasah?.id,
+          title: params.title,
+          class_name: params.class_name,
+          message: stringified,
+          sender_name: params.sender_name,
+          updated_at: nowIso
+        };
       }
       if (res.status === 401 || res.status === 403) {
         throw new Error(result?.message || 'আপনার এই তথ্য আপডেট করার অনুমতি নেই।');
@@ -1091,21 +1299,31 @@ export default function Messages({
       throw new Error(apiErrorMessage || 'প্রতিষ্ঠানের তথ্য পাওয়া যায়নি।');
     }
     // Fallback to direct authenticated Supabase update if the API route is transiently unavailable
-    const stringified = typeof params.message === 'string' ? params.message : JSON.stringify(params.message);
-    const { error: directErr } = await supabase
+    const { data: updatedRow, error: directErr } = await supabase
       .from('messages')
       .update({
         title: params.title,
         class_name: params.class_name,
         message: stringified,
         sender_name: params.sender_name,
-        updated_at: new Date().toISOString()
+        updated_at: nowIso
       })
       .eq('id', params.id)
-      .eq('institution_id', madrasah.id);
+      .eq('institution_id', madrasah.id)
+      .select(MESSAGE_COLUMNS)
+      .single();
     if (directErr) {
       throw new Error(apiErrorMessage || directErr.message || 'আপডেট করতে সমস্যা হয়েছে।');
     }
+    return updatedRow || {
+      id: params.id,
+      institution_id: madrasah.id,
+      title: params.title,
+      class_name: params.class_name,
+      message: stringified,
+      sender_name: params.sender_name,
+      updated_at: nowIso
+    };
   };
 
   const findClassSyllabus = (targetClass: string, targetExam: string, preferredSession?: string) => {
@@ -1127,9 +1345,9 @@ export default function Messages({
 
   const submitSubjectSyllabus = async (isDraft = false) => {
     const effectiveClass = syllabusClass || selectedClass || (classes.length > 0 ? classes[0].class_name : '');
-    if (!effectiveClass) return alert('অনুগ্রহ করে শ্রেণি নির্বাচন করুন');
-    if (!syllabusSelectedSubject) return alert('অনুগ্রহ করে বিষয় নির্বাচন করুন');
-    if (!syllabusSubjectDetails.trim()) return alert('অনুগ্রহ করে সিলেবাসের বিবরণ লিখুন');
+    if (!effectiveClass) return showToast('অনুগ্রহ করে শ্রেণি নির্বাচন করুন', 'error');
+    if (!syllabusSelectedSubject) return showToast('অনুগ্রহ করে বিষয় নির্বাচন করুন', 'error');
+    if (!syllabusSubjectDetails.trim()) return showToast('অনুগ্রহ করে সিলেবাসের বিবরণ লিখুন', 'error');
 
     setIsSubmitting(true);
     try {
@@ -1173,22 +1391,34 @@ export default function Messages({
       const syllabusHeading = `সিলেবাস - ${effectiveClass} (${effectiveExam})`;
 
       if (existingMsg) {
-        await updateMessageRecord({
+        const updatedRow = await updateMessageRecord({
           id: existingMsg.id,
           title: syllabusHeading,
           class_name: targetClassName,
           message: payload,
           sender_name: profile?.name || 'Admin'
         });
+        if (updatedRow) {
+          applyLocalMessagesUpdate((prev) =>
+            prev.map((m) => (m.id === updatedRow.id ? { ...m, ...updatedRow } : m))
+          );
+        }
       } else {
-        const { error } = await supabase.from('messages').insert({
-          institution_id: madrasah?.id,
-          class_name: targetClassName,
-          title: syllabusHeading,
-          message: JSON.stringify(payload),
-          sender_name: profile?.name || 'Admin'
-        });
+        const { data: insertedRow, error } = await supabase
+          .from('messages')
+          .insert({
+            institution_id: madrasah?.id,
+            class_name: targetClassName,
+            title: syllabusHeading,
+            message: JSON.stringify(payload),
+            sender_name: profile?.name || 'Admin'
+          })
+          .select(MESSAGE_COLUMNS)
+          .single();
         if (error) throw error;
+        if (insertedRow) {
+          applyLocalMessagesUpdate((prev) => [insertedRow, ...prev.filter((m) => m.id !== insertedRow.id)]);
+        }
       }
 
       if (!isDraft) {
@@ -1205,11 +1435,10 @@ export default function Messages({
       setEditingItem(null);
       setSyllabusSubjectDetails('');
       setSyllabusSubjectNote('');
-      await fetchData(true);
-      alert(isDraft ? 'সিলেবাস ড্রাফট হিসেবে সংরক্ষিত হয়েছে!' : 'সিলেবাস সফলভাবে সংরক্ষণ ও পাবলিশ হয়েছে!');
+      showToast(isDraft ? 'সিলেবাস ড্রাফট হিসেবে সংরক্ষিত হয়েছে!' : 'সিলেবাস সফলভাবে সংরক্ষণ ও পাবলিশ হয়েছে!');
     } catch (err: any) {
       console.error(err);
-      alert('সিলেবাস সংরক্ষণ করতে সমস্যা হয়েছে: ' + (err.message || 'Unknown error'));
+      showToast('সিলেবাস সংরক্ষণ করতে সমস্যা হয়েছে: ' + (err.message || 'Unknown error'), 'error');
     } finally {
       setIsSubmitting(false);
     }
@@ -1218,13 +1447,13 @@ export default function Messages({
   const publishClassSyllabus = async (targetClass: string, targetExam: string, specificItem?: any) => {
     const existingMsg = specificItem || findClassSyllabus(targetClass, targetExam);
     if (!existingMsg) {
-      return alert('এই শ্রেণি ও পরীক্ষার জন্য এখনও কোনো সিলেবাস লেখা হয়নি। আগে কমপক্ষে একটি বিষয়ের সিলেবাস লিখুন।');
+      return showToast('এই শ্রেণি ও পরীক্ষার জন্য এখনও কোনো সিলেবাস লেখা হয়নি। আগে কমপক্ষে একটি বিষয়ের সিলেবাস লিখুন।', 'info');
     }
 
     const parsed = existingMsg.parsedMessage || {};
     const subjectsArr = Array.isArray(parsed.subjects) ? parsed.subjects : [];
     if (subjectsArr.length === 0) {
-      return alert('পাবলিশ করার জন্য কমপক্ষে একটি বিষয়ের সিলেবাস থাকা প্রয়োজন।');
+      return showToast('পাবলিশ করার জন্য কমপক্ষে একটি বিষয়ের সিলেবাস থাকা প্রয়োজন।', 'info');
     }
 
     const rawClass = existingMsg.class_name.replace('APP_SYLLABUS_', '') || targetClass;
@@ -1241,7 +1470,7 @@ export default function Messages({
         published_at: new Date().toISOString()
       };
 
-      await updateMessageRecord({
+      const updatedRow = await updateMessageRecord({
         id: existingMsg.id,
         title: existingMsg.title || `সিলেবাস - ${rawClass} (${effectiveExam})`,
         class_name: existingMsg.class_name,
@@ -1249,7 +1478,13 @@ export default function Messages({
         sender_name: profile?.name || existingMsg.sender_name || 'Admin'
       });
 
-      await pushToParents({
+      if (updatedRow) {
+        applyLocalMessagesUpdate((prev) =>
+          prev.map((m) => (m.id === updatedRow.id ? { ...m, ...updatedRow } : m))
+        );
+      }
+
+      pushToParents({
         institution_id: madrasah?.id,
         class_name: existingMsg.class_name,
         title: `${getDisplayClassName(rawClass)} - ${effectiveExam} সিলেবাস`,
@@ -1257,11 +1492,10 @@ export default function Messages({
       });
 
       sessionStorage.removeItem(`messages_cache_${madrasah?.id}`);
-      await fetchData(true);
-      alert(`সফলভাবে ${getDisplayClassName(rawClass)} শ্রেণির ${effectiveExam} সিলেবাস সকল অভিভাবকের কাছে পাবলিশ করা হয়েছে!`);
+      showToast(`সফলভাবে ${getDisplayClassName(rawClass)} শ্রেণির ${effectiveExam} সিলেবাস পাবলিশ করা হয়েছে!`);
     } catch (err: any) {
       console.error('Publish syllabus error:', err);
-      alert('সিলেবাস পাবলিশ করতে সমস্যা হয়েছে: ' + (err?.message || 'Unknown error'));
+      showToast('সিলেবাস পাবলিশ করতে সমস্যা হয়েছে: ' + (err?.message || 'Unknown error'), 'error');
     } finally {
       setIsPublishingSyllabus(false);
     }
@@ -1305,9 +1539,9 @@ export default function Messages({
 
   const submitSubjectSuggestion = async (isDraft = false) => {
     const effectiveClass = suggestionClass || selectedClass || (classes.length > 0 ? classes[0].class_name : '');
-    if (!effectiveClass) return alert('অনুগ্রহ করে শ্রেণি নির্বাচন করুন');
-    if (!suggestionSelectedSubject) return alert('অনুগ্রহ করে বিষয় নির্বাচন করুন');
-    if (!suggestionSubjectDetails.trim()) return alert('অনুগ্রহ করে সাজেশনের বিবরণ লিখুন');
+    if (!effectiveClass) return showToast('অনুগ্রহ করে শ্রেণি নির্বাচন করুন', 'error');
+    if (!suggestionSelectedSubject) return showToast('অনুগ্রহ করে বিষয় নির্বাচন করুন', 'error');
+    if (!suggestionSubjectDetails.trim()) return showToast('অনুগ্রহ করে সাজেশনের বিবরণ লিখুন', 'error');
 
     setIsSubmitting(true);
     try {
@@ -1354,31 +1588,34 @@ export default function Messages({
       };
 
       if (existingMsg) {
-        const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
-        const res = await fetch('/api/messages', {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            id: existingMsg.id,
-            title: `সাজেশন - ${effectiveClass} (${effectiveExam})`,
-            class_name: targetClassName,
-            message: payload,
-            sender_name: profile?.name || 'Admin'
-          })
-        });
-        const result = await res.json();
-        if (!res.ok || !result.success) {
-          throw new Error(result.message || 'সাজেশন আপডেট করতে সমস্যা হয়েছে।');
-        }
-      } else {
-        const { error } = await supabase.from('messages').insert({
-          institution_id: madrasah?.id,
-          class_name: targetClassName,
+        const updatedRow = await updateMessageRecord({
+          id: existingMsg.id,
           title: `সাজেশন - ${effectiveClass} (${effectiveExam})`,
-          message: JSON.stringify(payload),
+          class_name: targetClassName,
+          message: payload,
           sender_name: profile?.name || 'Admin'
         });
+        if (updatedRow) {
+          applyLocalMessagesUpdate((prev) =>
+            prev.map((m) => (m.id === updatedRow.id ? { ...m, ...updatedRow } : m))
+          );
+        }
+      } else {
+        const { data: insertedRow, error } = await supabase
+          .from('messages')
+          .insert({
+            institution_id: madrasah?.id,
+            class_name: targetClassName,
+            title: `সাজেশন - ${effectiveClass} (${effectiveExam})`,
+            message: JSON.stringify(payload),
+            sender_name: profile?.name || 'Admin'
+          })
+          .select(MESSAGE_COLUMNS)
+          .single();
         if (error) throw error;
+        if (insertedRow) {
+          applyLocalMessagesUpdate((prev) => [insertedRow, ...prev.filter((m) => m.id !== insertedRow.id)]);
+        }
       }
 
       sessionStorage.removeItem(`messages_cache_${madrasah?.id}`);
@@ -1386,11 +1623,10 @@ export default function Messages({
       setEditingItem(null);
       setSuggestionSubjectDetails('');
       setSuggestionSubjectNote('');
-      await fetchData(true);
-      alert('সাজেশন সফলভাবে সংরক্ষিত হয়েছে!');
+      showToast('সাজেশন সফলভাবে সংরক্ষিত হয়েছে!');
     } catch (err: any) {
       console.error(err);
-      alert('সাজেশন সংরক্ষণ করতে সমস্যা হয়েছে: ' + (err.message || 'Unknown error'));
+      showToast('সাজেশন সংরক্ষণ করতে সমস্যা হয়েছে: ' + (err.message || 'Unknown error'), 'error');
     } finally {
       setIsSubmitting(false);
     }
@@ -1398,7 +1634,7 @@ export default function Messages({
 
   const submitNotice = async (e: React.FormEvent, isDraft = false) => {
     e.preventDefault();
-    if (!noticeTitle) return alert('সব তথ্য দিন');
+    if (!noticeTitle) return showToast('সব তথ্য দিন', 'error');
     setIsSubmitting(true);
     try {
       const payload = { 
@@ -1410,31 +1646,34 @@ export default function Messages({
       };
 
       if (editingItem) {
-        const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
-        const res = await fetch('/api/messages', {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            id: editingItem.id,
-            class_name: noticeType,
-            title: noticeTitle,
-            message: payload,
-            sender_name: profile?.name || 'Admin'
-          })
-        });
-        const result = await res.json();
-        if (!res.ok || !result.success) {
-          throw new Error(result.message || 'নোটিশ আপডেট করতে সমস্যা হয়েছে।');
-        }
-      } else {
-        const { error } = await supabase.from('messages').insert({
-          institution_id: madrasah?.id,
+        const updatedRow = await updateMessageRecord({
+          id: editingItem.id,
           class_name: noticeType,
           title: noticeTitle,
-          message: JSON.stringify(payload),
+          message: payload,
           sender_name: profile?.name || 'Admin'
         });
+        if (updatedRow) {
+          applyLocalMessagesUpdate((prev) =>
+            prev.map((m) => (m.id === updatedRow.id ? { ...m, ...updatedRow } : m))
+          );
+        }
+      } else {
+        const { data: insertedRow, error } = await supabase
+          .from('messages')
+          .insert({
+            institution_id: madrasah?.id,
+            class_name: noticeType,
+            title: noticeTitle,
+            message: JSON.stringify(payload),
+            sender_name: profile?.name || 'Admin'
+          })
+          .select(MESSAGE_COLUMNS)
+          .single();
         if (error) throw error;
+        if (insertedRow) {
+          applyLocalMessagesUpdate((prev) => [insertedRow, ...prev.filter((m) => m.id !== insertedRow.id)]);
+        }
         // Native Android push for parents (fire-and-forget, skip drafts)
         if (!isDraft) {
           pushToParents({
@@ -1450,36 +1689,62 @@ export default function Messages({
       setShowNoticeModal(false);
       setEditingItem(null);
       setNoticeTitle(''); setNoticeDate(''); setNoticeDesc('');
-      await fetchData(true);
+      showToast(isDraft ? 'নোটিশ ড্রাফট হিসেবে সংরক্ষিত হয়েছে!' : 'নোটিশ সফলভাবে প্রকাশিত হয়েছে!');
+    } catch (err: any) {
+      console.error('Submit notice error:', err);
+      showToast('নোটিশ সংরক্ষণ করতে সমস্যা হয়েছে: ' + (err?.message || 'Unknown error'), 'error');
     } finally { setIsSubmitting(false); }
   };
 
   const submitRoutine = async (e: React.FormEvent, isDraft = false) => {
     e.preventDefault();
-    if (!routineClass) return alert('সব তথ্য দিন');
+    if (!routineClass) return showToast('সব তথ্য দিন', 'error');
     setIsSubmitting(true);
     try {
-      await OfflineService.safeInsert('messages', {
-        institution_id: madrasah?.id,
-        class_name: `APP_ROUTINE_${routineClass}`,
-        title: "Class Routine",
-        message: JSON.stringify({
-          effectiveDate: routineEffectiveDate,
-          note: routineNote,
-          rows: routineRows,
-          status: isDraft ? 'draft' : 'published'
-        }),
-        sender_name: profile?.name || 'Admin'
-      });
+      const payload = {
+        effectiveDate: routineEffectiveDate,
+        note: routineNote,
+        rows: routineRows,
+        status: isDraft ? 'draft' : 'published'
+      };
+      if (navigator.onLine) {
+        const { data: insertedRow, error } = await supabase
+          .from('messages')
+          .insert({
+            institution_id: madrasah?.id,
+            class_name: `APP_ROUTINE_${routineClass}`,
+            title: "Class Routine",
+            message: JSON.stringify(payload),
+            sender_name: profile?.name || 'Admin'
+          })
+          .select(MESSAGE_COLUMNS)
+          .single();
+        if (error) throw error;
+        if (insertedRow) {
+          applyLocalMessagesUpdate((prev) => [insertedRow, ...prev.filter((m) => m.id !== insertedRow.id)]);
+        }
+      } else {
+        await OfflineService.safeInsert('messages', {
+          institution_id: madrasah?.id,
+          class_name: `APP_ROUTINE_${routineClass}`,
+          title: "Class Routine",
+          message: JSON.stringify(payload),
+          sender_name: profile?.name || 'Admin'
+        });
+      }
+      sessionStorage.removeItem(`messages_cache_${madrasah?.id}`);
       setShowRoutineModal(false);
-      fetchData(true);
+      showToast('রুটিন সফলভাবে সংরক্ষিত হয়েছে!');
+    } catch (err: any) {
+      console.error('Submit routine error:', err);
+      showToast('রুটিন সংরক্ষণ করতে সমস্যা হয়েছে: ' + (err?.message || 'Unknown error'), 'error');
     } finally { setIsSubmitting(false); }
   };
 
   
   const submitSuggestion = async (e: React.FormEvent, isDraft = false) => {
     e.preventDefault();
-    if (!suggestionClass) return alert('সব তথ্য দিন');
+    if (!suggestionClass) return showToast('সব তথ্য দিন', 'error');
     setIsSubmitting(true);
     try {
       const payload = { 
@@ -1489,31 +1754,34 @@ export default function Messages({
         status: isDraft ? 'draft' : 'published' 
       };
       if (editingItem) {
-        const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
-        const res = await fetch('/api/messages', {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            id: editingItem.id,
-            title: suggestionTitle || `Suggestion ${suggestionSession}`,
-            class_name: `APP_SUGGESTION_${suggestionClass}`,
-            message: payload,
-            sender_name: profile?.name || 'Admin'
-          })
-        });
-        const result = await res.json();
-        if (!res.ok || !result.success) {
-          throw new Error(result.message || 'সাজেশন আপডেট করতে সমস্যা হয়েছে।');
-        }
-      } else {
-        const { error } = await supabase.from('messages').insert({
-          institution_id: madrasah?.id,
-          class_name: `APP_SUGGESTION_${suggestionClass}`,
+        const updatedRow = await updateMessageRecord({
+          id: editingItem.id,
           title: suggestionTitle || `Suggestion ${suggestionSession}`,
-          message: JSON.stringify(payload),
+          class_name: `APP_SUGGESTION_${suggestionClass}`,
+          message: payload,
           sender_name: profile?.name || 'Admin'
         });
+        if (updatedRow) {
+          applyLocalMessagesUpdate((prev) =>
+            prev.map((m) => (m.id === updatedRow.id ? { ...m, ...updatedRow } : m))
+          );
+        }
+      } else {
+        const { data: insertedRow, error } = await supabase
+          .from('messages')
+          .insert({
+            institution_id: madrasah?.id,
+            class_name: `APP_SUGGESTION_${suggestionClass}`,
+            title: suggestionTitle || `Suggestion ${suggestionSession}`,
+            message: JSON.stringify(payload),
+            sender_name: profile?.name || 'Admin'
+          })
+          .select(MESSAGE_COLUMNS)
+          .single();
         if (error) throw error;
+        if (insertedRow) {
+          applyLocalMessagesUpdate((prev) => [insertedRow, ...prev.filter((m) => m.id !== insertedRow.id)]);
+        }
         // Native Android push for parents (fire-and-forget, skip drafts)
         if (!isDraft) {
           pushToParents({
@@ -1527,16 +1795,16 @@ export default function Messages({
       sessionStorage.removeItem(`messages_cache_${madrasah?.id}`);
       setShowSuggestionModal(false);
       setEditingItem(null);
-      await fetchData(true);
+      showToast(isDraft ? 'সাজেশন ড্রাফট হিসেবে সংরক্ষিত হয়েছে!' : 'সাজেশন সফলভাবে সংরক্ষিত হয়েছে!');
     } catch (err: any) {
       console.error('Submit suggestion error:', err);
-      alert('সাজেশন সংরক্ষণ করতে সমস্যা হয়েছে: ' + (err?.message || 'Unknown error'));
+      showToast('সাজেশন সংরক্ষণ করতে সমস্যা হয়েছে: ' + (err?.message || 'Unknown error'), 'error');
     } finally { setIsSubmitting(false); }
   };
 
   const submitSyllabus = async (e: React.FormEvent, isDraft = false) => {
     e.preventDefault();
-    if (!syllabusClass) return alert('সব তথ্য দিন');
+    if (!syllabusClass) return showToast('সব তথ্য দিন', 'error');
     setIsSubmitting(true);
     try {
       const payload = { 
@@ -1550,22 +1818,34 @@ export default function Messages({
       const finalTitle = syllabusTitle || `সিলেবাস - ${syllabusClass} (${syllabusExam || syllabusSession})`;
 
       if (editingItem) {
-        await updateMessageRecord({
+        const updatedRow = await updateMessageRecord({
           id: editingItem.id,
           title: finalTitle,
           class_name: targetClassName,
           message: payload,
           sender_name: profile?.name || 'Admin'
         });
+        if (updatedRow) {
+          applyLocalMessagesUpdate((prev) =>
+            prev.map((m) => (m.id === updatedRow.id ? { ...m, ...updatedRow } : m))
+          );
+        }
       } else {
-        const { error } = await supabase.from('messages').insert({
-          institution_id: madrasah?.id,
-          class_name: targetClassName,
-          title: finalTitle,
-          message: JSON.stringify(payload),
-          sender_name: profile?.name || 'Admin'
-        });
+        const { data: insertedRow, error } = await supabase
+          .from('messages')
+          .insert({
+            institution_id: madrasah?.id,
+            class_name: targetClassName,
+            title: finalTitle,
+            message: JSON.stringify(payload),
+            sender_name: profile?.name || 'Admin'
+          })
+          .select(MESSAGE_COLUMNS)
+          .single();
         if (error) throw error;
+        if (insertedRow) {
+          applyLocalMessagesUpdate((prev) => [insertedRow, ...prev.filter((m) => m.id !== insertedRow.id)]);
+        }
       }
 
       // Native Android push for parents (fire-and-forget, skip drafts)
@@ -1581,11 +1861,10 @@ export default function Messages({
       sessionStorage.removeItem(`messages_cache_${madrasah?.id}`);
       setShowSyllabusModal(false);
       setEditingItem(null);
-      await fetchData(true);
-      alert(isDraft ? 'সিলেবাস ড্রাফট হিসেবে সংরক্ষিত হয়েছে!' : 'সিলেবাস সফলভাবে সংরক্ষণ ও পাবলিশ হয়েছে!');
+      showToast(isDraft ? 'সিলেবাস ড্রাফট হিসেবে সংরক্ষিত হয়েছে!' : 'সিলেবাস সফলভাবে সংরক্ষণ ও পাবলিশ হয়েছে!');
     } catch (err: any) {
       console.error('Submit syllabus error:', err);
-      alert('সিলেবাস সংরক্ষণ করতে সমস্যা হয়েছে: ' + (err?.message || 'Unknown error'));
+      showToast('সিলেবাস সংরক্ষণ করতে সমস্যা হয়েছে: ' + (err?.message || 'Unknown error'), 'error');
     } finally { setIsSubmitting(false); }
   };
 
@@ -1593,23 +1872,29 @@ export default function Messages({
     if (!madrasah?.id) return;
     setIsSubmitting(true);
     try {
-      const { error } = await supabase.from('messages').insert({
-        institution_id: madrasah.id,
-        class_name: msg.class_name,
-        title: `${msg.title} (Copy)`,
-        message: typeof msg.message === 'string' ? msg.message : JSON.stringify(msg.message),
-        sender_name: profile?.name || 'Admin',
-        created_at: new Date().toISOString()
-      });
+      const { data: insertedRow, error } = await supabase
+        .from('messages')
+        .insert({
+          institution_id: madrasah.id,
+          class_name: msg.class_name,
+          title: `${msg.title} (Copy)`,
+          message: typeof msg.message === 'string' ? msg.message : JSON.stringify(msg.message),
+          sender_name: profile?.name || 'Admin',
+          created_at: new Date().toISOString()
+        })
+        .select(MESSAGE_COLUMNS)
+        .single();
 
       if (error) throw error;
+      if (insertedRow) {
+        applyLocalMessagesUpdate((prev) => [insertedRow, ...prev.filter((m) => m.id !== insertedRow.id)]);
+      }
       
       sessionStorage.removeItem(`messages_cache_${madrasah.id}`);
-      await fetchData(true);
-      alert('ডায়েরিটি সফলভাবে কপি করা হয়েছে।');
+      showToast('ডায়েরিটি সফলভাবে কপি করা হয়েছে।');
     } catch (err) {
       console.error(err);
-      alert('কপি করতে সমস্যা হয়েছে।');
+      showToast('কপি করতে সমস্যা হয়েছে।', 'error');
     } finally {
       setIsSubmitting(false);
     }
@@ -2735,13 +3020,27 @@ export default function Messages({
                                     className="px-4 py-2 bg-blue-600 text-white rounded-xl text-xs font-black shadow-md shadow-blue-200 active:scale-95 transition-all cursor-pointer"
                                   >
                                     সকল ডায়েরি দেখুন
-                                  </button>
-                                )}
-                             </div>
-                           )}
-                        </div>
-                      )}
-                    </div>
+                                 </button>
+                               )}
+                            </div>
+                          )}
+
+                          {hasMoreMessages && (
+                            <div className="flex justify-center pt-4">
+                              <button
+                                type="button"
+                                onClick={loadMoreMessages}
+                                disabled={isLoadingMore}
+                                className="px-5 py-2.5 rounded-2xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-black text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-slate-700 shadow-xs transition-all flex items-center gap-2 disabled:opacity-60 cursor-pointer"
+                              >
+                                {isLoadingMore ? <RefreshCw size={14} className="animate-spin" /> : <ChevronDown size={14} />}
+                                {isLoadingMore ? 'লোড হচ্ছে...' : 'আরও পুরনো লোড করুন'}
+                              </button>
+                            </div>
+                          )}
+                       </div>
+                     )}
+                   </div>
                   ) : (
                     /* DIARY EDITOR VIEW */
                     <div className="animate-in slide-in-from-right-4 duration-500 pb-12">
@@ -2844,17 +3143,24 @@ export default function Messages({
                              </div>
                              
                              <div className="grid grid-cols-2 gap-3 mb-4">
-                               <label className="flex flex-col items-center justify-center gap-2 p-4 bg-slate-50 border-2 border-dashed border-slate-200 rounded-2xl hover:bg-blue-50 hover:border-blue-300 transition-all cursor-pointer group">
-                                  <ImageIcon size={24} className="text-slate-400 group-hover:text-blue-500" />
-                                  <span className="text-[10px] font-black text-slate-500 group-hover:text-blue-600">ছবি আপলোড</span>
-                                  <input type="file" accept="image/*" multiple onChange={handleFileUpload} className="hidden" />
+                               <label className={`flex flex-col items-center justify-center gap-2 p-4 bg-slate-50 border-2 border-dashed border-slate-200 rounded-2xl hover:bg-blue-50 hover:border-blue-300 transition-all cursor-pointer group ${isUploadingAttachment ? 'opacity-60 pointer-events-none' : ''}`}>
+                                  {isUploadingAttachment ? <RefreshCw size={24} className="text-blue-500 animate-spin" /> : <ImageIcon size={24} className="text-slate-400 group-hover:text-blue-500" />}
+                                  <span className="text-[10px] font-black text-slate-500 group-hover:text-blue-600">{isUploadingAttachment ? 'আপলোড হচ্ছে...' : 'ছবি আপলোড'}</span>
+                                  <input type="file" accept="image/*" multiple onChange={handleFileUpload} disabled={isUploadingAttachment} className="hidden" />
                                </label>
-                               <label className="flex flex-col items-center justify-center gap-2 p-4 bg-slate-50 border-2 border-dashed border-slate-200 rounded-2xl hover:bg-red-50 hover:border-red-300 transition-all cursor-pointer group">
-                                  <FileText size={24} className="text-slate-400 group-hover:text-red-500" />
-                                  <span className="text-[10px] font-black text-slate-500 group-hover:text-red-600">PDF আপলোড</span>
-                                  <input type="file" accept="application/pdf" multiple onChange={handleFileUpload} className="hidden" />
+                               <label className={`flex flex-col items-center justify-center gap-2 p-4 bg-slate-50 border-2 border-dashed border-slate-200 rounded-2xl hover:bg-red-50 hover:border-red-300 transition-all cursor-pointer group ${isUploadingAttachment ? 'opacity-60 pointer-events-none' : ''}`}>
+                                  {isUploadingAttachment ? <RefreshCw size={24} className="text-red-500 animate-spin" /> : <FileText size={24} className="text-slate-400 group-hover:text-red-500" />}
+                                  <span className="text-[10px] font-black text-slate-500 group-hover:text-red-600">{isUploadingAttachment ? 'আপলোড হচ্ছে...' : 'PDF আপলোড'}</span>
+                                  <input type="file" accept="application/pdf" multiple onChange={handleFileUpload} disabled={isUploadingAttachment} className="hidden" />
                                </label>
                              </div>
+
+                             {isUploadingAttachment && (
+                               <div className="mb-3 flex items-center gap-2 text-xs font-bold text-blue-600 bg-blue-50 border border-blue-100 rounded-xl px-3 py-2">
+                                 <RefreshCw size={14} className="animate-spin shrink-0" />
+                                 <span>ফাইল আপলোড হচ্ছে, অনুগ্রহ করে অপেক্ষা করুন...</span>
+                               </div>
+                             )}
 
                              {diaryAttachments.length > 0 && (
                                <div className="flex flex-wrap gap-2">
@@ -3207,6 +3513,20 @@ export default function Messages({
                         className="px-5 py-2.5 bg-amber-600 text-white rounded-xl text-xs font-black shadow-md shadow-amber-200 active:scale-95 transition-all cursor-pointer inline-flex items-center gap-1.5"
                       >
                         <Plus size={14} /> নতুন নোটিশ দিন
+                      </button>
+                    </div>
+                  )}
+
+                  {hasMoreMessages && (
+                    <div className="flex justify-center pt-2">
+                      <button
+                        type="button"
+                        onClick={loadMoreMessages}
+                        disabled={isLoadingMore}
+                        className="px-5 py-2.5 rounded-2xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-black text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-slate-700 shadow-xs transition-all flex items-center gap-2 disabled:opacity-60 cursor-pointer"
+                      >
+                        {isLoadingMore ? <RefreshCw size={14} className="animate-spin" /> : <ChevronDown size={14} />}
+                        {isLoadingMore ? 'লোড হচ্ছে...' : 'আরও পুরনো লোড করুন'}
                       </button>
                     </div>
                   )}
@@ -3749,6 +4069,20 @@ export default function Messages({
                               <p className="text-xs text-slate-400">বিষয়ভিত্তিক সিলেবাস ট্যাব থেকে সহজেই বিষয় নির্বাচন করে সিলেবাস লিখুন।</p>
                             </div>
                           )}
+
+                          {hasMoreMessages && (
+                            <div className="flex justify-center pt-3">
+                              <button
+                                type="button"
+                                onClick={loadMoreMessages}
+                                disabled={isLoadingMore}
+                                className="px-5 py-2.5 rounded-2xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-black text-purple-600 dark:text-purple-400 hover:bg-purple-50 dark:hover:bg-slate-700 shadow-xs transition-all flex items-center gap-2 disabled:opacity-60 cursor-pointer"
+                              >
+                                {isLoadingMore ? <RefreshCw size={14} className="animate-spin" /> : <ChevronDown size={14} />}
+                                {isLoadingMore ? 'লোড হচ্ছে...' : 'আরও পুরনো লোড করুন'}
+                              </button>
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
@@ -4247,6 +4581,20 @@ export default function Messages({
                                 className="px-5 py-2.5 bg-emerald-600 text-white rounded-xl text-xs font-black shadow-md shadow-emerald-200 active:scale-95 transition-all cursor-pointer inline-flex items-center gap-1.5"
                               >
                                 <Plus size={14} /> নতুন সাজেশন যোগ করুন
+                              </button>
+                            </div>
+                          )}
+
+                          {hasMoreMessages && (
+                            <div className="flex justify-center pt-3">
+                              <button
+                                type="button"
+                                onClick={loadMoreMessages}
+                                disabled={isLoadingMore}
+                                className="px-5 py-2.5 rounded-2xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-black text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-slate-700 shadow-xs transition-all flex items-center gap-2 disabled:opacity-60 cursor-pointer"
+                              >
+                                {isLoadingMore ? <RefreshCw size={14} className="animate-spin" /> : <ChevronDown size={14} />}
+                                {isLoadingMore ? 'লোড হচ্ছে...' : 'আরও পুরনো লোড করুন'}
                               </button>
                             </div>
                           )}
@@ -4859,14 +5207,17 @@ export default function Messages({
                         <span className="text-[9px] font-bold text-slate-400">সর্বোচ্চ ১০MB</span>
                       </div>
 
-                      <label className="w-full h-11 border border-dashed border-blue-300 hover:border-blue-500 bg-white hover:bg-blue-50/50 rounded-xl flex items-center justify-center gap-2 cursor-pointer transition-all">
-                        <Paperclip size={16} className="text-blue-600" />
-                        <span className="text-xs font-bold text-blue-700">ছবি বা PDF আপলোড করুন</span>
+                      <label className={`w-full h-11 border border-dashed border-blue-300 hover:border-blue-500 bg-white hover:bg-blue-50/50 rounded-xl flex items-center justify-center gap-2 cursor-pointer transition-all ${isUploadingAttachment ? 'opacity-60 pointer-events-none' : ''}`}>
+                        {isUploadingAttachment ? <RefreshCw size={16} className="text-blue-600 animate-spin" /> : <Paperclip size={16} className="text-blue-600" />}
+                        <span className="text-xs font-bold text-blue-700">
+                          {isUploadingAttachment ? 'ফাইল আপলোড হচ্ছে...' : 'ছবি বা PDF আপলোড করুন'}
+                        </span>
                         <input
                           type="file"
                           multiple
                           accept="image/*,.pdf"
                           onChange={handleFileUpload}
+                          disabled={isUploadingAttachment}
                           className="hidden"
                         />
                       </label>
@@ -5776,6 +6127,35 @@ export default function Messages({
               )}
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Non-blocking Floating Toast */}
+      {toastMessage && (
+        <div
+          className={`fixed bottom-24 sm:bottom-6 left-1/2 -translate-x-1/2 z-[10000] max-w-[92vw] sm:max-w-md px-4 py-3 rounded-2xl shadow-xl border text-xs sm:text-sm font-bold flex items-center gap-2.5 animate-in fade-in slide-in-from-bottom-3 duration-200 ${
+            toastMessage.type === 'error'
+              ? 'bg-red-600 text-white border-red-500 dark:bg-red-700 dark:border-red-600'
+              : toastMessage.type === 'info'
+                ? 'bg-slate-800 text-white border-slate-700 dark:bg-slate-900 dark:border-slate-700'
+                : 'bg-emerald-600 text-white border-emerald-500 dark:bg-emerald-700 dark:border-emerald-600'
+          }`}
+        >
+          {toastMessage.type === 'error' ? (
+            <AlertTriangle size={16} className="shrink-0" />
+          ) : toastMessage.type === 'info' ? (
+            <Info size={16} className="shrink-0" />
+          ) : (
+            <CheckCircle2 size={16} className="shrink-0" />
+          )}
+          <span className="leading-snug">{toastMessage.message}</span>
+          <button
+            type="button"
+            onClick={() => setToastMessage(null)}
+            className="ml-1 p-0.5 rounded-lg hover:bg-white/20 transition-colors shrink-0 cursor-pointer"
+          >
+            <X size={14} />
+          </button>
         </div>
       )}
 

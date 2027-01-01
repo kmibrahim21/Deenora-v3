@@ -5035,39 +5035,43 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
       )}
 
       {showUploadModal && createPortal(
-        <div className="modal-overlay bg-[#080A12]/50 backdrop-blur-md animate-in fade-in duration-300 z-[9999] flex items-center justify-center p-4">
-          <div className="bg-white w-full max-w-lg rounded-[2.5rem] p-6 sm:p-8 shadow-2xl border border-slate-100 space-y-6 animate-in zoom-in-95 duration-300 relative">
-            <button 
-              onClick={() => {
-                if (isRecording) stopRecording();
-                setShowUploadModal(false);
-              }} 
-              className="absolute top-6 right-6 w-9 h-9 bg-slate-100 text-slate-400 hover:text-slate-600 rounded-full flex items-center justify-center active:scale-95 transition-all cursor-pointer"
-            >
-              <X size={20} />
-            </button>
-
-            <div className="flex items-center gap-3.5">
-              <div className="w-12 h-12 bg-blue-50 text-[#2563EB] rounded-2xl flex items-center justify-center border border-blue-100">
-                <Mic size={24} />
+        <div className="fixed inset-0 z-[9999] bg-[#080A12]/55 backdrop-blur-md flex items-end sm:items-center justify-center p-2 sm:p-4 animate-in fade-in duration-200">
+          <div className="bg-white w-full max-w-lg max-h-[90dvh] sm:max-h-[88dvh] rounded-3xl sm:rounded-[2.25rem] shadow-2xl border border-slate-100 flex flex-col overflow-hidden animate-in zoom-in-95 duration-200 relative">
+            {/* Fixed Top Header */}
+            <div className="shrink-0 px-4 sm:px-6 pt-4 sm:pt-5 pb-3 border-b border-slate-100 flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 sm:w-11 sm:h-11 bg-blue-50 text-[#2563EB] rounded-2xl flex items-center justify-center border border-blue-100 shrink-0">
+                  <Mic size={21} />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-base sm:text-lg font-black text-[#1E3A8A] font-noto truncate">
+                    {lang === 'bn' ? 'নতুন ভয়েস বার্তা যোগ করুন' : 'Add New Voice Message'}
+                  </h3>
+                  <p className="text-[11px] sm:text-xs font-bold text-slate-400 mt-0.5 font-noto">
+                    {isSuperAdmin 
+                      ? (lang === 'bn' ? 'সরাসরি আপলোড ও অনুমোদন' : 'Direct upload and approval') 
+                      : (lang === 'bn' ? 'আপলোডকৃত ভয়েসটি সুপার এডমিন অনুমোদনের পর ব্যবহৃত হবে' : 'Uploaded voice will be pending Super Admin approval')}
+                  </p>
+                </div>
               </div>
-              <div>
-                <h3 className="text-lg font-black text-[#1E3A8A] font-noto">
-                  {lang === 'bn' ? 'নতুন ভয়েস বার্তা যোগ করুন' : 'Add New Voice Message'}
-                </h3>
-                <p className="text-xs font-bold text-slate-400 mt-0.5 font-noto">
-                  {isSuperAdmin 
-                    ? (lang === 'bn' ? 'সরাসরি আপলোড ও অনুমোদন' : 'Direct upload and approval') 
-                    : (lang === 'bn' ? 'আপলোডকৃত ভয়েসটি সুপার এডমিন অনুমোদনের পর ব্যবহৃত হবে' : 'Uploaded voice will be pending Super Admin approval')}
-                </p>
-              </div>
+              <button 
+                type="button"
+                onClick={() => {
+                  if (isRecording) stopRecording();
+                  setShowUploadModal(false);
+                }} 
+                className="w-8 h-8 sm:w-9 sm:h-9 shrink-0 bg-slate-100 text-slate-400 hover:text-slate-600 rounded-full flex items-center justify-center active:scale-95 transition-all cursor-pointer"
+              >
+                <X size={18} />
+              </button>
             </div>
 
-            <div className="space-y-4">
+            {/* Scrollable Middle Body */}
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-6 py-3.5 sm:py-4 space-y-3.5">
               {canUseInternetVoiceCall && (
-                <div className="p-3.5 rounded-2xl bg-blue-50/80 border border-blue-200/80 flex items-start gap-2.5 text-left">
-                  <Info size={16} className="text-blue-600 shrink-0 mt-0.5" />
-                  <p className="text-xs font-bold text-blue-900 font-noto leading-relaxed">
+                <div className="p-2.5 sm:p-3 rounded-2xl bg-blue-50/80 border border-blue-200/80 flex items-start gap-2 text-left">
+                  <Info size={15} className="text-blue-600 shrink-0 mt-0.5" />
+                  <p className="text-[11px] sm:text-xs font-bold text-blue-900 font-noto leading-relaxed">
                     {lang === 'bn'
                       ? 'একবার ভয়েস আপলোড করলেই অনুমোদনের পর ডিরেক্ট মোবাইল কল (জিএসএম) এবং ফ্রি ইন্টারনেট ভয়েস কল — উভয় জায়গাতেই ব্যবহার করা যাবে।'
                       : 'Once approved, this voice can be used for both Direct Mobile Call (GSM) and Free Internet Voice Call.'}
@@ -5076,7 +5080,7 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
               )}
 
               <div>
-                <label className="text-[11px] font-black text-slate-500 uppercase tracking-widest px-1 mb-1.5 block font-noto">
+                <label className="text-[11px] font-black text-slate-500 uppercase tracking-widest px-1 mb-1 block font-noto">
                   {lang === 'bn' ? 'ভয়েস এর শিরোনাম / বিষয় *' : 'Voice Title / Subject *'}
                 </label>
                 <input 
@@ -5084,11 +5088,11 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
                   placeholder={lang === 'bn' ? 'যেমন: ফি জমার তাগাদা বার্তা' : 'e.g. Fee Due Notice Voice'}
                   value={uploadName}
                   onChange={(e) => setUploadName(e.target.value)}
-                  className="w-full h-13 px-4 rounded-2xl bg-slate-50 border border-slate-200 font-bold text-sm text-slate-800 focus:outline-none focus:border-blue-500 transition-all font-noto"
+                  className="w-full h-11 sm:h-12 px-4 rounded-2xl bg-slate-50 border border-slate-200 font-bold text-sm text-slate-800 focus:outline-none focus:border-blue-500 transition-all font-noto"
                 />
               </div>
 
-              <div className="space-y-3">
+              <div className="space-y-2.5">
                 <label className="text-[11px] font-black text-slate-500 uppercase tracking-widest px-1 block font-noto">
                   {canApproveVoice
                     ? (lang === 'bn' ? 'অডিও ইনপুট বা সরাসরি রেকর্ড করুন *' : 'Audio Input or Live Record *')
@@ -5096,7 +5100,7 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
                 </label>
 
                 {/* Sleek Recording & Upload Zone Card */}
-                <div className="bg-gradient-to-br from-slate-50 to-blue-50/40 p-5 rounded-[2rem] border-2 border-dashed border-blue-200/80 text-center space-y-4 shadow-xs">
+                <div className="bg-gradient-to-br from-slate-50 to-blue-50/40 p-3.5 sm:p-4 rounded-3xl border-2 border-dashed border-blue-200/80 text-center space-y-3 shadow-xs">
                   {/* Live Recording: Available for Super Admin / Voice Approvers */}
                   {canApproveVoice && (
                     <div className="flex items-center justify-center gap-3">
@@ -5104,18 +5108,18 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
                         <button 
                           type="button" 
                           onClick={startRecording}
-                          className="px-6 py-3.5 rounded-full bg-red-600 hover:bg-red-700 text-white font-black text-xs flex items-center gap-2.5 active:scale-95 transition-all shadow-md shadow-red-200 cursor-pointer font-noto"
+                          className="px-5 py-3 rounded-full bg-red-600 hover:bg-red-700 text-white font-black text-xs flex items-center gap-2 active:scale-95 transition-all shadow-md shadow-red-200 cursor-pointer font-noto"
                         >
-                          <Mic size={18} className="animate-pulse" />
+                          <Mic size={17} className="animate-pulse" />
                           <span>{lang === 'bn' ? 'মাইক্রোফোনে রেকর্ড শুরু করুন' : 'Start Live Recording'}</span>
                         </button>
                       ) : (
                         <button 
                           type="button" 
                           onClick={stopRecording}
-                          className="px-6 py-3.5 rounded-full bg-red-700 hover:bg-red-800 text-white font-black text-xs flex items-center gap-2.5 active:scale-95 transition-all cursor-pointer animate-pulse font-noto shadow-lg shadow-red-300"
+                          className="px-5 py-3 rounded-full bg-red-700 hover:bg-red-800 text-white font-black text-xs flex items-center gap-2 active:scale-95 transition-all cursor-pointer animate-pulse font-noto shadow-lg shadow-red-300"
                         >
-                          <Square size={16} />
+                          <Square size={15} />
                           <span>{lang === 'bn' ? `রেকর্ডিং থামান (${Math.floor(recordingTime / 60)}:${('0' + (recordingTime % 60)).slice(-2)})` : `Stop Recording (${recordingTime}s)`}</span>
                         </button>
                       )}
@@ -5125,7 +5129,7 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
                   {!uploadFile && (
                     <>
                       {canApproveVoice && (
-                        <div className="relative flex items-center justify-center my-2">
+                        <div className="relative flex items-center justify-center my-1.5">
                           <div className="border-t border-slate-200 w-full" />
                           <span className="bg-slate-50 px-3 text-[10px] font-black text-slate-400 uppercase tracking-widest absolute font-noto">
                             {lang === 'bn' ? 'অথবা অডিও ফাইল আপলোড করুন' : 'OR Upload Audio File'}
@@ -5134,9 +5138,9 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
                       )}
 
                       {!canApproveVoice ? (
-                        <label className="cursor-pointer flex flex-col items-center justify-center gap-2.5 px-5 py-6 rounded-2xl bg-white border-2 border-blue-100 hover:border-blue-400 text-slate-700 font-bold text-xs shadow-sm transition-all w-full font-noto group hover:shadow-md">
-                          <div className="w-12 h-12 rounded-2xl bg-blue-50 text-[#2563EB] flex items-center justify-center group-hover:scale-110 transition-transform shadow-xs">
-                            <Upload size={22} />
+                        <label className="cursor-pointer flex flex-col items-center justify-center gap-2 px-4 py-5 rounded-2xl bg-white border-2 border-blue-100 hover:border-blue-400 text-slate-700 font-bold text-xs shadow-sm transition-all w-full font-noto group hover:shadow-md">
+                          <div className="w-11 h-11 rounded-2xl bg-blue-50 text-[#2563EB] flex items-center justify-center group-hover:scale-110 transition-transform shadow-xs">
+                            <Upload size={20} />
                           </div>
                           <span className="text-sm font-black text-[#1E3A8A]">
                             {lang === 'bn' ? 'মোবাইল বা কম্পিউটার থেকে অডিও ফাইল বেছে নিন' : 'Choose Audio File from Device'}
@@ -5158,8 +5162,8 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
                           />
                         </label>
                       ) : (
-                        <label className="cursor-pointer inline-flex items-center justify-center gap-2 px-5 py-3.5 rounded-2xl bg-white border-2 border-blue-100 hover:border-blue-400 text-slate-700 font-bold text-xs shadow-sm transition-all w-full font-noto group">
-                          <Upload size={18} className="text-[#2563EB] group-hover:scale-110 transition-transform" />
+                        <label className="cursor-pointer inline-flex items-center justify-center gap-2 px-4 py-3 rounded-2xl bg-white border-2 border-blue-100 hover:border-blue-400 text-slate-700 font-bold text-xs shadow-sm transition-all w-full font-noto group">
+                          <Upload size={17} className="text-[#2563EB] group-hover:scale-110 transition-transform" />
                           <span>{lang === 'bn' ? 'কম্পিউটার/মোবাইল থেকে বাছুন (MP3, WAV, M4A, OGG)' : 'Choose Audio File (MP3, WAV, M4A, OGG)'}</span>
                           <input 
                             type="file" 
@@ -5179,27 +5183,27 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
                   )}
 
                   {!uploadFile && (
-                    <div className="pt-1">
+                    <div className="pt-0.5">
                       <a
                         href="https://deevox.deenora.app/"
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center justify-center gap-2 p-3 rounded-2xl bg-purple-50/80 hover:bg-purple-100 text-purple-700 font-bold text-xs transition-all w-full border border-purple-100 group font-noto"
+                        className="inline-flex items-center justify-center gap-2 p-2.5 rounded-2xl bg-purple-50/80 hover:bg-purple-100 text-purple-700 font-bold text-xs transition-all w-full border border-purple-100 group font-noto"
                       >
-                        <Sparkles size={15} className="text-purple-600 animate-pulse group-hover:scale-110 transition-transform shrink-0" />
+                        <Sparkles size={14} className="text-purple-600 animate-pulse group-hover:scale-110 transition-transform shrink-0" />
                         <span>{lang === 'bn' ? 'টেক্সট থেকে এআই ভয়েস তৈরি করতে চান? Deevox-এ যান' : 'Want to generate AI voice from text? Open Deevox'}</span>
-                        <ExternalLink size={13} className="text-purple-400 group-hover:text-purple-600 shrink-0" />
+                        <ExternalLink size={12} className="text-purple-400 group-hover:text-purple-600 shrink-0" />
                       </a>
                     </div>
                   )}
 
                   {/* Recorded / Selected Audio Live Preview Player */}
                   {uploadFile && (
-                    <div className="p-4 bg-gradient-to-br from-blue-50 to-indigo-50/80 rounded-3xl border-2 border-blue-300/80 space-y-3 shadow-sm text-left animate-in fade-in zoom-in-95">
-                      <div className="flex items-center justify-between">
+                    <div className="p-3 sm:p-3.5 bg-gradient-to-br from-blue-50 to-indigo-50/80 rounded-2xl border-2 border-blue-300/80 space-y-2.5 shadow-sm text-left animate-in fade-in zoom-in-95">
+                      <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2.5 overflow-hidden">
-                          <div className="w-9 h-9 rounded-2xl bg-[#2563EB] text-white flex items-center justify-center shrink-0 shadow-md">
-                            <Mic size={18} />
+                          <div className="w-8 h-8 rounded-xl bg-[#2563EB] text-white flex items-center justify-center shrink-0 shadow-md">
+                            <Mic size={16} />
                           </div>
                           <div className="min-w-0">
                             <p className="text-xs font-black text-slate-800 truncate font-noto">{uploadFile.name}</p>
@@ -5211,16 +5215,16 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
                         <button 
                           type="button" 
                           onClick={() => { setUploadFile(null); setRecordingTime(0); setPreviewSpeed(1.0); setPreviewAudioPlaying(false); }} 
-                          className="w-8 h-8 rounded-full bg-red-50 text-red-500 hover:bg-red-100 flex items-center justify-center transition-colors shrink-0 cursor-pointer"
+                          className="w-7 h-7 rounded-full bg-red-50 text-red-500 hover:bg-red-100 flex items-center justify-center transition-colors shrink-0 cursor-pointer"
                           title="বাতিল করুন"
                         >
-                          <X size={16} />
+                          <X size={15} />
                         </button>
                       </div>
 
                       {/* Audio Player & Speed Controller */}
                       {previewObjectUrl && (
-                        <div className="bg-white p-3.5 rounded-2xl border border-blue-100/90 space-y-3 shadow-xs">
+                        <div className="bg-white p-3 rounded-2xl border border-blue-100/90 space-y-2.5 shadow-xs">
                           <div className="flex items-center justify-between gap-3">
                             <button
                               type="button"
@@ -5236,13 +5240,13 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
                                   }
                                 }
                               }}
-                              className="w-10 h-10 rounded-full bg-[#2563EB] hover:bg-blue-700 text-white flex items-center justify-center shadow-md active:scale-95 transition-all shrink-0 cursor-pointer"
+                              className="w-9 h-9 rounded-full bg-[#2563EB] hover:bg-blue-700 text-white flex items-center justify-center shadow-md active:scale-95 transition-all shrink-0 cursor-pointer"
                             >
-                              {previewAudioPlaying ? <Pause size={18} /> : <Play size={18} fill="currentColor" />}
+                              {previewAudioPlaying ? <Pause size={16} /> : <Play size={16} fill="currentColor" />}
                             </button>
 
                             {/* Simulated Waveform Visualizer */}
-                            <div className="flex-1 flex items-center gap-1 h-6 px-2 overflow-hidden">
+                            <div className="flex-1 flex items-center gap-1 h-5 px-1.5 overflow-hidden">
                               {[40, 70, 30, 90, 60, 100, 45, 80, 50, 95, 35, 75, 65, 85, 40, 90, 50].map((h, i) => (
                                 <div 
                                   key={i} 
@@ -5263,14 +5267,14 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
                           </div>
 
                           {/* Speed Adjustment Badges & Duration Summary */}
-                          <div className="space-y-2.5 pt-2 border-t border-slate-100">
+                          <div className="space-y-2 pt-2 border-t border-slate-100">
                             <div className="flex items-center justify-between">
                               <span className="text-[10px] font-black text-slate-500 uppercase tracking-wider font-noto flex items-center gap-1">
                                 <Zap size={12} className="text-amber-500" />
                                 <span>প্লেব্যাক গতি (Speed):</span>
                               </span>
 
-                              <div className="flex items-center gap-1.5 bg-white px-2 py-1 rounded-xl border border-slate-200 shadow-2xs">
+                              <div className="flex items-center gap-1.5 bg-white px-2 py-0.5 rounded-xl border border-slate-200 shadow-2xs">
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -5290,7 +5294,7 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
                                     if (previewAudioRef.current) previewAudioRef.current.playbackRate = 1.0;
                                   }}
                                   title="স্বাভাবিক গতিতে (১.০০x) রিসেট করতে ক্লিক করুন"
-                                  className="min-w-[44px] text-center text-xs font-black font-mono text-[#1E3A8A] cursor-pointer hover:underline select-none"
+                                  className="min-w-[42px] text-center text-xs font-black font-mono text-[#1E3A8A] cursor-pointer hover:underline select-none"
                                 >
                                   {previewSpeed.toFixed(2)}x
                                 </span>
@@ -5311,8 +5315,8 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
                             </div>
 
                             {/* Live Duration Summary Cards */}
-                            <div className="grid grid-cols-2 gap-2 pt-1">
-                              <div className="bg-blue-50/90 p-2.5 rounded-2xl border border-blue-100 text-center space-y-0.5">
+                            <div className="grid grid-cols-2 gap-2">
+                              <div className="bg-blue-50/90 p-2 rounded-xl border border-blue-100 text-center space-y-0.5">
                                 <span className="text-[9px] font-black text-blue-500 uppercase tracking-wider block font-noto">
                                   মূল সময়
                                 </span>
@@ -5320,7 +5324,7 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
                                   {originalDuration} সেকেন্ড
                                 </span>
                               </div>
-                              <div className="bg-amber-50/90 p-2.5 rounded-2xl border border-amber-200/80 text-center space-y-0.5">
+                              <div className="bg-amber-50/90 p-2 rounded-xl border border-amber-200/80 text-center space-y-0.5">
                                 <span className="text-[9px] font-black text-amber-700 uppercase tracking-wider block font-noto">
                                   গতি পরিবর্তনের পর
                                 </span>
@@ -5338,29 +5342,37 @@ const VoiceBroadcast: React.FC<VoiceBroadcastProps> = ({ lang, madrasah, trigger
               </div>
             </div>
 
-            <div className="flex items-center gap-3 pt-2">
-              <button
-                type="button"
-                onClick={() => {
-                  if (isRecording) stopRecording();
-                  setRecordingTime(0);
-                  setPreviewSpeed(1.0);
-                  setPreviewAudioPlaying(false);
-                  setShowUploadModal(false);
-                }}
-                className="w-1/3 py-3.5 bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold rounded-2xl text-xs transition-all cursor-pointer font-noto"
-              >
-                {lang === 'bn' ? 'বাতিল' : 'Cancel'}
-              </button>
-              <button
-                type="button"
-                onClick={handleVoiceUpload}
-                disabled={isUploading || !uploadName.trim() || !uploadFile}
-                className="w-2/3 py-3.5 bg-[#2563EB] hover:bg-blue-700 disabled:opacity-50 text-white font-black rounded-2xl text-xs shadow-lg shadow-blue-200 flex items-center justify-center gap-2 transition-all cursor-pointer font-noto"
-              >
-                {isUploading ? <Loader2 className="animate-spin" size={16} /> : <Upload size={16} />}
-                <span>{lang === 'bn' ? 'জমা দিন' : 'Upload Voice'}</span>
-              </button>
+            {/* Always-Visible Sticky Footer */}
+            <div className="shrink-0 px-4 sm:px-6 py-3 sm:py-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] bg-white/95 backdrop-blur border-t border-slate-100 flex flex-col gap-1.5">
+              {uploadFile && !uploadName.trim() && (
+                <p className="text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200/80 rounded-xl px-3 py-1.5 text-center font-noto">
+                  {lang === 'bn' ? 'জমা দিতে উপরে ভয়েস এর শিরোনাম লিখুন' : 'Enter a voice title above to submit'}
+                </p>
+              )}
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isRecording) stopRecording();
+                    setRecordingTime(0);
+                    setPreviewSpeed(1.0);
+                    setPreviewAudioPlaying(false);
+                    setShowUploadModal(false);
+                  }}
+                  className="w-1/3 py-3 bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold rounded-2xl text-xs transition-all cursor-pointer font-noto"
+                >
+                  {lang === 'bn' ? 'বাতিল' : 'Cancel'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleVoiceUpload}
+                  disabled={isUploading || !uploadName.trim() || !uploadFile}
+                  className="w-2/3 py-3 bg-[#2563EB] hover:bg-blue-700 disabled:opacity-50 text-white font-black rounded-2xl text-xs shadow-lg shadow-blue-200 flex items-center justify-center gap-2 transition-all cursor-pointer font-noto"
+                >
+                  {isUploading ? <Loader2 className="animate-spin" size={16} /> : <Upload size={16} />}
+                  <span>{lang === 'bn' ? 'জমা দিন' : 'Upload Voice'}</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>,
