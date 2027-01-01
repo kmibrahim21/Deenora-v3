@@ -451,7 +451,7 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
   // Helper: compute clean sub-column labels for a child term in a Grand Final Progress Report
   const buildChildTermColumns = (
     termTitle: string,
-    examMetaList: Array<{ examName: string; weight: number }>
+    examMetaList: Array<{ examName: string; weight: number; fullMarks?: number }>
   ): Array<{
     key: string;
     label: string;
@@ -484,9 +484,18 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
 
     examMetaList.forEach((ex, idx) => {
       const shortName = abbreviate(ex.examName);
+      const fullMarksNum = Number(ex.fullMarks);
+      const fullMatchesWeight =
+        Number.isFinite(fullMarksNum) &&
+        fullMarksNum > 0 &&
+        ex.weight > 0 &&
+        Math.abs(fullMarksNum - ex.weight) < 0.01;
+      const isCtOrMt = /\bct\b|class\s*test|\bmt\b|mid\s*term|model\s*test/i.test(ex.examName || '');
       const isMainTermExam =
-        (ex.weight >= 40 && ex.weight < 100) ||
-        /term|annual|final|half|sem|বার্ষিক|সাময়িক|টার্ম/i.test(ex.examName || '');
+        !fullMatchesWeight &&
+        !(isCtOrMt && ex.weight < 40) &&
+        ((ex.weight >= 40 && ex.weight < 100) ||
+          /term|annual|final|half|sem|বার্ষিক|সাময়িক|টার্ম/i.test(ex.examName || ''));
 
       if (isMainTermExam && ex.weight > 0 && ex.weight !== 100) {
         cols.push({
@@ -498,7 +507,7 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
         });
         cols.push({
           key: `t_${termTitle}_${idx}_pct`,
-          label: `${shortName} (${fmtW(ex.weight)}%)`,
+          label: `${fmtW(ex.weight)}%`,
           examName: ex.examName,
           weight: ex.weight,
           mode: 'scaled',
@@ -564,7 +573,7 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
         weight: number;
         ranked: any[];
         subjectList: string[];
-        subExamMeta: Array<{ examName: string; weight: number }>;
+        subExamMeta: Array<{ examName: string; weight: number; fullMarks?: number }>;
       }> = [];
 
       for (const cfg of childEntries) {
@@ -576,7 +585,7 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
         }
         const computed = await computeFinalResultDataset(childRes, currentConfig, allResults, nextVisited);
         // Gather ordered constituent exams from child's computed termBreakdown (or child.exams metadata)
-        const subExamMeta: Array<{ examName: string; weight: number }> = [];
+        const subExamMeta: Array<{ examName: string; weight: number; fullMarks?: number }> = [];
         const seenNames = new Set<string>();
         for (const std of computed.ranked) {
           const tb = std?.termBreakdown;
@@ -588,7 +597,11 @@ const FinalResults: React.FC<FinalResultsProps> = ({ lang, madrasah, onBack, rol
               const k = normalizeSubjectKey(nm);
               if (nm && !seenNames.has(k)) {
                 seenNames.add(k);
-                subExamMeta.push({ examName: nm, weight: Number(entry?.weight) || 0 });
+                subExamMeta.push({
+                  examName: nm,
+                  weight: Number(entry?.weight) || 0,
+                  fullMarks: Number(entry?.fullMarks) > 0 ? Number(entry.fullMarks) : undefined,
+                });
               }
             });
           }

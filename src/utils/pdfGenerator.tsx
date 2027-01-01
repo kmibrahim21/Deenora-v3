@@ -383,14 +383,16 @@ const getMarksheetFontEmbedCSS = async (): Promise<string> => {
 const captureMarksheetPage = async (
     el: HTMLElement,
     preferFormat: 'png' | 'jpeg' = 'png',
-    pixelRatio: number = 2.5
+    pixelRatio: number = 2.5,
+    captureWidth: number = 794,
+    captureHeight: number = 1123
 ): Promise<string> => {
     const marksheetFontCSS = await getMarksheetFontEmbedCSS();
     const captureOpts = {
         pixelRatio,
         backgroundColor: '#ffffff',
-        width: 794,
-        height: 1123,
+        width: captureWidth,
+        height: captureHeight,
         skipFonts: true,
         fontEmbedCSS: marksheetFontCSS,
         imagePlaceholder: TRANSPARENT_PNG_PLACEHOLDER,
@@ -2638,7 +2640,7 @@ export const generateCompositeProgressReportPDF = async (
         const safeName = (student?.student_name || 'Student').replace(/[^a-zA-Z0-9_\u0980-\u09FF-]/g, '_');
         const fileName = `ProgressReport_${safeName}.pdf`;
 
-        const imgData = await captureMarksheetPage(targetEl, 'png', 2.0);
+        const imgData = await captureMarksheetPage(targetEl, 'png', 2.0, 1400, 990);
         onProgress?.(85);
 
         const doc = new jsPDF('l', 'mm', 'a4');
@@ -2741,7 +2743,7 @@ export const generateMassCompositeProgressReportPDF = async (
             const pages = Array.from(wrapper.children);
             for (let i = 0; i < pages.length; i++) {
                 const pageElement = (pages[i].querySelector('.pdf-page-container') || pages[i]) as HTMLElement;
-                const imgData = await captureMarksheetPage(pageElement, preferFmt, ratio);
+                const imgData = await captureMarksheetPage(pageElement, preferFmt, ratio, 1400, 990);
                 if (i > 0) doc.addPage('a4', 'l');
                 addCapturedImageToPdf(doc, imgData, 0, 0, pageWidth, pageHeight);
                 onProgress?.(25 + Math.floor(((i + 1) / pages.length) * 70));

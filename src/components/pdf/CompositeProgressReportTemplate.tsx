@@ -262,8 +262,15 @@ export const CompositeProgressReportTemplate: React.FC<CompositeProgressReportPr
   const resolvedYear = academicYear || student?.academic_year || '';
   const reportTitle = React.useMemo(() => {
     const cleanTitle = String(title || '').trim();
-    const prefix = isBn ? 'প্রোগ্রেস রিপোর্ট' : 'PROGRESS REPORT';
     const yearSuffix = resolvedYear && !cleanTitle.includes(String(resolvedYear)) ? ` ${resolvedYear}` : '';
+    const alreadyHasPrefix =
+      /progress\s*report/i.test(cleanTitle) ||
+      cleanTitle.includes('অগ্রগতি প্রতিবেদন') ||
+      cleanTitle.includes('প্রোগ্রেস রিপোর্ট');
+    if (alreadyHasPrefix) {
+      return `${cleanTitle.toUpperCase()}${yearSuffix}`;
+    }
+    const prefix = isBn ? 'প্রোগ্রেস রিপোর্ট' : 'PROGRESS REPORT';
     return `${prefix} — ${cleanTitle.toUpperCase()}${yearSuffix}`;
   }, [title, resolvedYear, isBn]);
 
@@ -492,23 +499,23 @@ export const CompositeProgressReportTemplate: React.FC<CompositeProgressReportPr
                 borderBottom: '2px solid #e2e8f0',
               }}
             >
-              {/* Left: Institution Logo */}
+              {/* Left: Institution Logo (omitted cleanly when not configured) */}
               <div style={{ width: '210px', flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'flex-start' }}>
-                <div
-                  style={{
-                    width: '82px',
-                    height: '82px',
-                    borderRadius: '14px',
-                    padding: '3px',
-                    border: '1.5px solid #cbd5e1',
-                    boxShadow: '0 0 0 3px #f1f5f9',
-                    backgroundColor: '#ffffff',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }}
-                >
-                  {logoUrl ? (
+                {logoUrl && (
+                  <div
+                    style={{
+                      width: '82px',
+                      height: '82px',
+                      borderRadius: '14px',
+                      padding: '3px',
+                      border: '1.5px solid #cbd5e1',
+                      boxShadow: '0 0 0 3px #f1f5f9',
+                      backgroundColor: '#ffffff',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
                     <img
                       src={logoUrl}
                       alt="Logo"
@@ -520,10 +527,8 @@ export const CompositeProgressReportTemplate: React.FC<CompositeProgressReportPr
                         borderRadius: '10px',
                       }}
                     />
-                  ) : (
-                    <span style={{ fontSize: '10px', fontWeight: 800, color: '#64748b' }}>LOGO</span>
-                  )}
-                </div>
+                  </div>
+                )}
               </div>
 
               {/* Center: Institution Name, Address & Navy Pill Title Badge */}
