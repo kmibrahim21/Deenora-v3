@@ -1538,7 +1538,7 @@ export default async function handler(req, res) {
                 .limit(5),
               supabase
                 .from('institutions')
-                .select('id, institute_code')
+                .select('id, institute_code, config_json')
                 .ilike('institute_code', normalizedSlug)
                 .neq('id', id)
                 .limit(5),
@@ -1550,17 +1550,30 @@ export default async function handler(req, res) {
                 .limit(5),
             ]);
 
+            const currentParentId = String(effectiveCfg?.parent_institution_id || '').trim();
+            const currentFamilyRootId = currentParentId || String(id);
+            const isSameBranchFamily = (row: any) => {
+              const rowCfg = parseConfigJson(row?.config_json);
+              const rowParentId = String(rowCfg?.parent_institution_id || '').trim();
+              const rowFamilyRootId = rowParentId || String(row?.id || '');
+              return rowFamilyRootId === currentFamilyRootId;
+            };
+
             const slugConflict = (bySlugRes.data || []).some(
               (row: any) =>
+                !isSameBranchFamily(row) &&
                 String(parseConfigJson(row.config_json)?.public_site?.slug || '')
                   .trim()
                   .toLowerCase() === normalizedSlug
             );
             const topCodeConflict = (byTopCodeRes.data || []).some(
-              (row: any) => String(row.institute_code || '').trim().toLowerCase() === normalizedSlug
+              (row: any) =>
+                !isSameBranchFamily(row) &&
+                String(row.institute_code || '').trim().toLowerCase() === normalizedSlug
             );
             const jsonCodeConflict = (byJsonCodeRes.data || []).some(
               (row: any) =>
+                !isSameBranchFamily(row) &&
                 String(parseConfigJson(row.config_json)?.institute_code || '')
                   .trim()
                   .toLowerCase() === normalizedSlug
