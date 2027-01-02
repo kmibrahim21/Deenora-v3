@@ -3188,9 +3188,15 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ lang, currentView = 'list', dat
           return typeof raw === 'object' ? raw : {};
         };
 
+        const selectedParentId = String(latestConfig?.parent_institution_id || '').trim();
+        const selectedFamilyRootId = selectedParentId || String(selectedUser.id);
+
         const hasSlugConflict = madrasahs.some((inst: any) => {
           if (inst.id === selectedUser.id) return false;
           const cfg = parseSafeCfg(inst.config_json);
+          const otherParentId = String(cfg?.parent_institution_id || '').trim();
+          const otherFamilyRootId = otherParentId || String(inst.id);
+          if (otherFamilyRootId === selectedFamilyRootId) return false;
           const otherSlug = String(cfg?.public_site?.slug || '').trim().toLowerCase();
           const otherCode = String(inst.institute_code || cfg?.institute_code || '').trim().toLowerCase();
           return otherSlug === cleanPublicSlug || otherCode === cleanPublicSlug;

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { BookMarked, BookType, BookOpenCheck, Settings2, Trash2, Edit, Plus, Search, ShieldAlert, ArrowLeft, Filter, CalendarDays, CheckCircle2 } from 'lucide-react';
+import { BookMarked, BookType, BookOpenCheck, Settings2, Trash2, Edit, Plus, Search, ShieldAlert, ArrowLeft, Filter, CalendarDays, CheckCircle2, X } from 'lucide-react';
 import { supabase } from '../supabase';
 import { t } from '../translations';
 import { Language, Institution, Profile } from '../types';
@@ -30,8 +30,8 @@ interface LibraryIssue {
   status: 'issued' | 'returned' | 'lost';
   notes: string;
   book?: LibraryBook;
-  student?: { student_name: string; roll: string };
-  teacher?: { name: string };
+  student?: { student_name: string; roll: string; guardian_phone?: string };
+  teacher?: { name: string; phone?: string };
 }
 
 interface LibraryProps {
@@ -65,6 +65,8 @@ export default function Library({ lang, madrasah, profile }: LibraryProps) {
 
   // Search
   const [searchQuery, setSearchQuery] = useState('');
+  const [issueSearchQuery, setIssueSearchQuery] = useState('');
+  const [issueStatusFilter, setIssueStatusFilter] = useState<'all' | 'issued' | 'overdue' | 'returned'>('all');
 
   const [tableExists, setTableExists] = useState(true);
   const [dbError, setDbError] = useState<string>('');
@@ -80,8 +82,8 @@ export default function Library({ lang, madrasah, profile }: LibraryProps) {
         supabase.from('library_issues').select(`
           *,
           book:library_books(title, author, rack_number),
-          student:students(student_name, roll),
-          teacher:teachers(name:teacher_name)
+          student:students(student_name, roll, guardian_phone),
+          teacher:teachers(name:teacher_name, phone:mobile)
         `).eq('institution_id', madrasah.id).order('created_at', { ascending: false })
       ]);
 
@@ -297,6 +299,56 @@ export default function Library({ lang, madrasah, profile }: LibraryProps) {
     (b.category?.toLowerCase() || '').includes(searchQuery.toLowerCase())
   );
 
+  const issueCounts = useMemo(() => {
+    const today = new Date().toISOString().split('T')[0];
+    let issued = 0;
+    let overdue = 0;
+    let returned = 0;
+    for (const issue of issues) {
+      if (issue.status === 'issued') {
+        issued += 1;
+        if (issue.due_date < today) overdue += 1;
+      } else if (issue.status === 'returned') {
+        returned += 1;
+      }
+    }
+    return { all: issues.length, issued, overdue, returned };
+  }, [issues]);
+
+  const filteredIssues = useMemo(() => {
+    const today = new Date().toISOString().split('T')[0];
+    const query = issueSearchQuery.trim().toLowerCase();
+
+    return issues.filter((issue) => {
+      if (issueStatusFilter === 'issued' && issue.status !== 'issued') return false;
+      if (issueStatusFilter === 'overdue' && !(issue.status === 'issued' && issue.due_date < today)) return false;
+      if (issueStatusFilter === 'returned' && issue.status !== 'returned') return false;
+
+      if (!query) return true;
+
+      const raw = issue as any;
+      const fields = [
+        issue.book?.title,
+        raw.library_books?.title,
+        raw.book_title,
+        issue.book?.rack_number,
+        raw.library_books?.rack_number,
+        issue.student?.student_name,
+        raw.students?.student_name,
+        issue.student?.roll,
+        raw.students?.roll,
+        issue.student?.guardian_phone,
+        raw.students?.guardian_phone,
+        issue.teacher?.name,
+        raw.teachers?.name,
+        issue.teacher?.phone,
+        raw.teachers?.phone,
+      ];
+
+      return fields.some((val) => String(val || '').toLowerCase().includes(query));
+    });
+  }, [issues, issueSearchQuery, issueStatusFilter]);
+
   return (
     <div className={`animate-in slide-in-from-right-4 duration-700 pb-24 space-y-8 ${isDark ? 'text-slate-100' : 'text-slate-900'}`}>
       {dbError && (
@@ -450,40 +502,129 @@ export default function Library({ lang, madrasah, profile }: LibraryProps) {
 
             {activeTab === 'issues' && (
               <div className="space-y-4">
-                 {issues.map(issue => (
-                   <div key={issue.id} className={`p-4 md:p-5 rounded-[2rem] border flex flex-col md:flex-row md:items-center justify-between gap-4 ${isDark ? 'bg-slate-800 border-slate-700' : 'bg-white shadow-sm'}`}>
-                      <div>
-                         <div className="flex items-center gap-2 mb-1">
-                            <span className={`px-2 py-0.5 rounded text-[9px] font-black uppercase tracking-widest ${issue.status === 'returned' ? 'bg-emerald-500/10 text-emerald-500' : issue.status === 'lost' ? 'bg-red-500/10 text-red-500' : 'bg-blue-500/10 text-blue-500'}`}>
-                               {issue.status}
-                            </span>
-                            <span className="text-[10px] font-black text-slate-400 uppercase">{issue.user_type}</span>
-                         </div>
-                         <h3 className="font-black text-sm">{issue.book?.title}</h3>
-                         <p className="text-xs font-bold text-slate-500 mt-1">{issue.user_type === 'student' ? issue.student?.student_name + (issue.student?.roll ? ` (Roll: ${issue.student.roll})` : '') : issue.teacher?.name}</p>
-                      </div>
-                      <div className={`p-3 rounded-xl flex items-center gap-6 shrink-0 ${isDark ? 'bg-slate-900 border-slate-800' : 'bg-slate-50'} border`}>
-                         <div>
-                            <p className="text-[9px] font-black text-slate-400 uppercase">Issue Date</p>
-                            <p className="font-bold text-xs">{new Date(issue.issue_date).toLocaleDateString()}</p>
-                         </div>
-                         <div>
-                            <p className={`text-[9px] font-black uppercase ${issue.status === 'issued' && issue.due_date < new Date().toISOString().split('T')[0] ? 'text-red-500' : 'text-slate-400'}`}>Due Date</p>
-                            <p className={`font-bold text-xs ${issue.status === 'issued' && issue.due_date < new Date().toISOString().split('T')[0] ? 'text-red-500' : ''}`}>{new Date(issue.due_date).toLocaleDateString()}</p>
-                         </div>
-                      </div>
-                      <div className="text-right shrink-0">
-                         {issue.status === 'issued' && (
-                            <button onClick={() => handleReturnBook(issue)} className="w-full md:w-auto px-6 py-3 bg-emerald-500 text-white font-black text-[11px] uppercase tracking-widest rounded-xl hover:bg-emerald-600 active:scale-95 transition-all shadow-premium">
-                               Return Item
-                            </button>
-                         )}
-                         {issue.status === 'returned' && (
-                            <div className="flex items-center justify-end gap-1 text-emerald-500 text-[10px] font-black uppercase"><CheckCircle2 size={12} /> Returned on {issue.return_date ? new Date(issue.return_date).toLocaleDateString() : ''}</div>
-                         )}
-                      </div>
+                 {/* Instant Search & Status Filter */}
+                 <div className="space-y-3">
+                    <div className={`flex items-center gap-2 p-2 rounded-2xl border transition-all ${isDark ? 'bg-slate-800 border-slate-700 focus-within:border-blue-500' : 'bg-white border-slate-200 shadow-sm focus-within:border-blue-500'}`}>
+                       <Search size={18} className="ml-3 text-slate-400 shrink-0" />
+                       <input
+                         type="text"
+                         placeholder={lang === 'bn' ? 'বইয়ের নাম, শিক্ষার্থী/শিক্ষকের নাম, রোল বা মোবাইল দিয়ে সার্চ করুন...' : 'Search by book, student/teacher name, roll or phone...'}
+                         value={issueSearchQuery}
+                         onChange={e => setIssueSearchQuery(e.target.value)}
+                         className={`flex-1 bg-transparent border-none outline-none text-sm font-bold p-2 min-w-0 ${isDark ? 'text-slate-100 placeholder:text-slate-500' : 'text-slate-800 placeholder:text-slate-400'}`}
+                       />
+                       {issueSearchQuery && (
+                         <button
+                           type="button"
+                           onClick={() => setIssueSearchQuery('')}
+                           aria-label={lang === 'bn' ? 'সার্চ মুছুন' : 'Clear search'}
+                           className={`mr-1 p-1.5 rounded-xl transition-colors cursor-pointer ${isDark ? 'text-slate-400 hover:bg-slate-700 hover:text-slate-200' : 'text-slate-400 hover:bg-slate-100 hover:text-slate-600'}`}
+                         >
+                           <X size={16} />
+                         </button>
+                       )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                       {([
+                         { key: 'all', label: lang === 'bn' ? 'সব' : 'All', count: issueCounts.all, activeCls: 'bg-blue-600 text-white border-blue-600 shadow-sm' },
+                         { key: 'issued', label: lang === 'bn' ? 'চলমান' : 'Issued', count: issueCounts.issued, activeCls: 'bg-indigo-600 text-white border-indigo-600 shadow-sm' },
+                         { key: 'overdue', label: lang === 'bn' ? 'মেয়াদোত্তীর্ণ' : 'Overdue', count: issueCounts.overdue, activeCls: 'bg-red-600 text-white border-red-600 shadow-sm' },
+                         { key: 'returned', label: lang === 'bn' ? 'ফেরত' : 'Returned', count: issueCounts.returned, activeCls: 'bg-emerald-600 text-white border-emerald-600 shadow-sm' },
+                       ] as const).map((pill) => {
+                         const isActive = issueStatusFilter === pill.key;
+                         return (
+                           <button
+                             key={pill.key}
+                             type="button"
+                             onClick={() => setIssueStatusFilter(pill.key)}
+                             className={`px-3.5 py-1.5 rounded-full text-xs font-black border transition-all flex items-center gap-1.5 cursor-pointer active:scale-95 ${
+                               isActive
+                                 ? pill.activeCls
+                                 : isDark
+                                   ? 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
+                                   : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                             }`}
+                           >
+                             <span>{pill.label}</span>
+                             <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none ${
+                               isActive
+                                 ? 'bg-white/20 text-white'
+                                 : isDark
+                                   ? 'bg-slate-700 text-slate-300'
+                                   : 'bg-slate-100 text-slate-500'
+                             }`}>
+                               {pill.count}
+                             </span>
+                           </button>
+                         );
+                       })}
+                    </div>
+                 </div>
+
+                 {filteredIssues.length === 0 ? (
+                   <div className={`p-10 rounded-[2rem] border border-dashed text-center space-y-2 ${isDark ? 'bg-slate-800/50 border-slate-700 text-slate-400' : 'bg-white border-slate-200 text-slate-500'}`}>
+                      <BookOpenCheck size={36} className="mx-auto opacity-40" />
+                      <p className="text-sm font-black">
+                        {issueSearchQuery || issueStatusFilter !== 'all'
+                          ? (lang === 'bn' ? 'সার্চ বা ফিল্টারের সাথে মিলছে এমন কোনো ইস্যু পাওয়া যায়নি' : 'No matching book issues found')
+                          : (lang === 'bn' ? 'এখনও কোনো বই ইস্যু করা হয়নি' : 'No books issued yet')}
+                      </p>
+                      {(issueSearchQuery || issueStatusFilter !== 'all') && (
+                        <button
+                          type="button"
+                          onClick={() => { setIssueSearchQuery(''); setIssueStatusFilter('all'); }}
+                          className={`mt-2 px-4 py-2 rounded-xl text-xs font-black transition-all cursor-pointer ${isDark ? 'bg-slate-700 text-slate-200 hover:bg-slate-600' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}`}
+                        >
+                          {lang === 'bn' ? 'ফিল্টার রিসেট করুন' : 'Reset Filters'}
+                        </button>
+                      )}
                    </div>
-                 ))}
+                 ) : (
+                   filteredIssues.map(issue => (
+                     <div key={issue.id} className={`p-4 md:p-5 rounded-[2rem] border flex flex-col md:flex-row md:items-center justify-between gap-4 ${isDark ? 'bg-slate-800 border-slate-700' : 'bg-white shadow-sm'}`}>
+                        <div>
+                           <div className="flex items-center gap-2 mb-1">
+                              <span className={`px-2 py-0.5 rounded text-[9px] font-black uppercase tracking-widest ${issue.status === 'returned' ? 'bg-emerald-500/10 text-emerald-500' : issue.status === 'lost' ? 'bg-red-500/10 text-red-500' : 'bg-blue-500/10 text-blue-500'}`}>
+                                 {issue.status}
+                              </span>
+                              <span className="text-[10px] font-black text-slate-400 uppercase">{issue.user_type}</span>
+                              {issue.book?.rack_number && (
+                                <span className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded ${isDark ? 'bg-slate-900 text-blue-400' : 'bg-blue-50 text-blue-600'}`}>
+                                  Rack: {issue.book.rack_number}
+                                </span>
+                              )}
+                           </div>
+                           <h3 className="font-black text-sm">{issue.book?.title}</h3>
+                           <p className="text-xs font-bold text-slate-500 mt-1">
+                             {issue.user_type === 'student'
+                               ? `${issue.student?.student_name || ''}${issue.student?.roll ? ` (Roll: ${issue.student.roll})` : ''}${issue.student?.guardian_phone ? ` • ${issue.student.guardian_phone}` : ''}`
+                               : `${issue.teacher?.name || ''}${issue.teacher?.phone ? ` • ${issue.teacher.phone}` : ''}`}
+                           </p>
+                        </div>
+                        <div className={`p-3 rounded-xl flex items-center gap-6 shrink-0 ${isDark ? 'bg-slate-900 border-slate-800' : 'bg-slate-50'} border`}>
+                           <div>
+                              <p className="text-[9px] font-black text-slate-400 uppercase">Issue Date</p>
+                              <p className="font-bold text-xs">{new Date(issue.issue_date).toLocaleDateString()}</p>
+                           </div>
+                           <div>
+                              <p className={`text-[9px] font-black uppercase ${issue.status === 'issued' && issue.due_date < new Date().toISOString().split('T')[0] ? 'text-red-500' : 'text-slate-400'}`}>Due Date</p>
+                              <p className={`font-bold text-xs ${issue.status === 'issued' && issue.due_date < new Date().toISOString().split('T')[0] ? 'text-red-500' : ''}`}>{new Date(issue.due_date).toLocaleDateString()}</p>
+                           </div>
+                        </div>
+                        <div className="text-right shrink-0">
+                           {issue.status === 'issued' && (
+                              <button onClick={() => handleReturnBook(issue)} className="w-full md:w-auto px-6 py-3 bg-emerald-500 text-white font-black text-[11px] uppercase tracking-widest rounded-xl hover:bg-emerald-600 active:scale-95 transition-all shadow-premium">
+                                 Return Item
+                              </button>
+                           )}
+                           {issue.status === 'returned' && (
+                              <div className="flex items-center justify-end gap-1 text-emerald-500 text-[10px] font-black uppercase"><CheckCircle2 size={12} /> Returned on {issue.return_date ? new Date(issue.return_date).toLocaleDateString() : ''}</div>
+                           )}
+                        </div>
+                     </div>
+                   ))
+                 )}
               </div>
             )}
           </>
